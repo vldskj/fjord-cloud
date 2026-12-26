@@ -144,6 +144,9 @@ test("a temporary password has to be changed before anything else", async ({ pag
   expect(state.calls).toEqual([{ call: "PUT /auth/password", body: { current: "kT7m-Rq2x-Vb9d", new: "a new password" } }]);
 });
 
+// The switch follows the address, a moment after the click. uncheck() looks at it at once, and fails on a slow machine.
+const adminSwitch = (page: Page) => page.getByRole("switch", { name: "관리자 모드" });
+
 test("admin mode has a menu of its own", async ({ page }) => {
   await serve(page, admin);
   await page.goto("/projects/platform/volumes");
@@ -154,7 +157,7 @@ test("admin mode has a menu of its own", async ({ page }) => {
   await expect(menu(page).getByRole("link")).toHaveText(["클러스터", "머신 타입", "공용 이미지", "프로젝트", "사용자", "작업 기록"]);
   await expect(page.getByLabel("프로젝트 선택")).toHaveCount(0);
   await shot(page, "admin-cluster");
-  await page.getByRole("switch", { name: "관리자 모드" }).uncheck({ force: true });
+  await adminSwitch(page).click({ force: true });
   await expect(page).toHaveURL(/\/projects\/platform$/);
   await expect(page.getByLabel("프로젝트 선택")).toHaveValue("platform");
 });
@@ -166,7 +169,7 @@ test("looking at a project in admin mode does not change the one to go back to",
   await menu(page).getByRole("link", { name: "프로젝트" }).click();
   await page.getByRole("link", { name: "Platform" }).click();
   await expect(page.getByRole("heading", { name: "Platform" })).toBeVisible();
-  await page.getByRole("switch", { name: "관리자 모드" }).uncheck({ force: true });
+  await adminSwitch(page).click({ force: true });
   await expect(page).toHaveURL(/\/projects\/data$/);
 });
 
