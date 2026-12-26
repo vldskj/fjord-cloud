@@ -75,4 +75,5 @@ test("a VM being deleted whose guest is gone already has no force stop", async (
   await page.goto("/projects/p/vms/p-win-01");
   await expect(page.getByText("삭제 중").first()).toBeVisible();
   await expect(page.getByRole("button", { name: "강제 중지" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "중지", exact: true })).toBeDisabled();
 });

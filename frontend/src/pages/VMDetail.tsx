@@ -186,7 +186,13 @@ export function VMDetail() {
                 {t.vmForceStop}
               </Button>
             ) : (
-              <Button icon={Square} loading={action.isPending && action.variables?.kind === "stop"} onClick={() => run("stop")}>
+              <Button
+                icon={Square}
+                disabled={deleting}
+                title={deleting ? t.errorVM_DELETING : undefined}
+                loading={action.isPending && action.variables?.kind === "stop"}
+                onClick={() => run("stop")}
+              >
                 {t.vmStop}
               </Button>
             )}
