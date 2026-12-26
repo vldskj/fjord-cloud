@@ -63,14 +63,30 @@ FROM kubernetes_workers WHERE cluster_id = ANY($1) ORDER BY created_at, id`, ids
 	return nil
 }
 
-// CreateKubernetesWorker records a worker of a cluster. Its VM comes after.
-func (p *Postgres) CreateKubernetesWorker(ctx context.Context, clusterID, version string) error {
-	suffix, err := randomID()
-	if err != nil {
-		return err
-	}
-	_, err = p.pool.Exec(ctx, `INSERT INTO kubernetes_workers (id, cluster_id, version) VALUES ($1, $2, $3)`, clusterID+"-"+suffix[:6], clusterID, version)
-	return err
+// ChangeKubernetesWorkers marks workers as leaving and records new ones, whose VMs come after, and returns the cluster as
+// it is then. What to change was worked out from read. When users have asked for another version or number of workers
+// since, it no longer holds, and nothing changes. A worker that leaves already goes on doing so.
+func (p *Postgres) ChangeKubernetesWorkers(ctx context.Context, read domain.KubernetesCluster, add int, remove []string) (domain.KubernetesCluster, error) {
+	return p.changeKubernetesCluster(ctx, read.ProjectID, read.ID, func(tx pgx.Tx, before domain.KubernetesCluster) error {
+		if before.Version != read.Version || before.WorkerCount != read.WorkerCount {
+			return ErrKubernetesChanged
+		}
+		if _, err := tx.Exec(ctx, `
+UPDATE kubernetes_workers SET deleting_at = COALESCE(deleting_at, now()) WHERE cluster_id = $1 AND id = ANY($2)`, read.ID, remove); err != nil {
+			return err
+		}
+		for range add {
+			suffix, err := randomID()
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO kubernetes_workers (id, cluster_id, version) VALUES ($1, $2, $3)`,
+				read.ID+"-"+suffix[:6], read.ID, read.Version); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // SetKubernetesWorkerNode records what was seen of a worker's node. A worker that has joined stays so.
@@ -82,12 +98,7 @@ WHERE id = $1`, id, joined, ready)
 	return err
 }
 
-// MarkKubernetesWorkerDeleting comes before DeleteKubernetesWorker, which only removes the record. It can be repeated.
-func (p *Postgres) MarkKubernetesWorkerDeleting(ctx context.Context, id string) error {
-	_, err := p.pool.Exec(ctx, `UPDATE kubernetes_workers SET deleting_at = COALESCE(deleting_at, now()) WHERE id = $1`, id)
-	return err
-}
-
+// DeleteKubernetesWorker only removes the record, once the VM of a worker that was marked is gone.
 func (p *Postgres) DeleteKubernetesWorker(ctx context.Context, id string) error {
 	_, err := p.pool.Exec(ctx, `DELETE FROM kubernetes_workers WHERE id = $1`, id)
 	return err

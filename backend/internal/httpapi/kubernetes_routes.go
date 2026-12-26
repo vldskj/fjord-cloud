@@ -77,10 +77,11 @@ type KubernetesStore interface {
 
 	// SetKubernetesNetwork records that the pod network was made in a cluster.
 	SetKubernetesNetwork(ctx context.Context, id string) error
-	CreateKubernetesWorker(ctx context.Context, clusterID, version string) error
+	// ChangeKubernetesWorkers records new workers and marks others as leaving. It fails, as an upgrade does, when the
+	// version or the number of workers is not what it was in read.
+	ChangeKubernetesWorkers(ctx context.Context, read domain.KubernetesCluster, add int, remove []string) (domain.KubernetesCluster, error)
 	SetKubernetesWorkerNode(ctx context.Context, id string, joined, ready bool) error
-	// MarkKubernetesWorkerDeleting comes before DeleteKubernetesWorker, which only removes the record.
-	MarkKubernetesWorkerDeleting(ctx context.Context, id string) error
+	// DeleteKubernetesWorker only removes the record.
 	DeleteKubernetesWorker(ctx context.Context, id string) error
 }
 
