@@ -1,0 +1,105 @@
+# Backups of the etcd that has every user cluster, four a day. They hold those clusters' secrets as they are.
+# They are on the same storage as etcd, so they do not survive losing it. How to restore is in README.md.
+# Applied by hand, like Kamaji: Flux does not manage it.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: kamaji-etcd-backup
+  namespace: kamaji-system
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: kvirt
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kamaji-etcd-backup
+  namespace: kamaji-system
+data:
+  # Keeps the newest 20.
+  store.sh: |
+    set -eu
+    umask 077
+    file=/backup/etcd-$(date -u +%Y%m%dT%H%M%SZ).db.gz
+    trap 'rm -f "$file.part"' EXIT
+    find /backup -name '*.part' -mmin +60 -exec rm -f {} +
+    gzip -c /work/snapshot.db > "$file.part"
+    gzip -t "$file.part"
+    mv "$file.part" "$file"
+    # Only now, so that a run that fails takes no older backup with it.
+    ls -1 /backup | grep '^etcd-.*\.db\.gz$' | sort -r | tail -n +21 | sed 's|^|/backup/|' | xargs -r rm -f --
+    echo "wrote $file"
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: kamaji-etcd-backup
+  namespace: kamaji-system
+spec:
+  schedule: "30 */6 * * *"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 1800
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: kamaji-etcd-backup
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          # The etcd image has no shell, so each step is a container.
+          initContainers:
+            - name: save
+              image: quay.io/coreos/etcd:v3.6.12
+              command:
+                - etcdctl
+                - --endpoints=https://kamaji-etcd-0.kamaji-etcd.kamaji-system.svc.cluster.local:2379
+                - --cacert=/certs/ca.crt
+                - --cert=/certs/tls.crt
+                - --key=/certs/tls.key
+                - --command-timeout=10m
+                - snapshot
+                - save
+                - /work/snapshot.db
+              volumeMounts:
+                - name: certs
+                  mountPath: /certs
+                  readOnly: true
+                - name: work
+                  mountPath: /work
+            - name: check
+              image: quay.io/coreos/etcd:v3.6.12
+              command: ["etcdutl", "snapshot", "status", "/work/snapshot.db", "-w", "table"]
+              volumeMounts:
+                - name: work
+                  mountPath: /work
+          containers:
+            - name: store
+              image: busybox:1.37
+              command: ["sh", "/scripts/store.sh"]
+              volumeMounts:
+                - name: work
+                  mountPath: /work
+                - name: backup
+                  mountPath: /backup
+                - name: scripts
+                  mountPath: /scripts
+          volumes:
+            - name: certs
+              secret:
+                secretName: kamaji-etcd-client-certs
+            - name: work
+              emptyDir:
+                sizeLimit: 3Gi
+            - name: backup
+              persistentVolumeClaim:
+                claimName: kamaji-etcd-backup
+            - name: scripts
+              configMap:
+                name: kamaji-etcd-backup

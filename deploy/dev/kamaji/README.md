@@ -40,7 +40,37 @@ These are the versions installed on the kvirt cluster (`helm get values` on 2026
 Before opening it to users:
 
 - Kamaji's free releases are `edge` ones, meant for testing and evaluation.
-- There is no backup of etcd yet.
+- Restoring a backup was only rehearsed with a single etcd in local containers, not with user clusters.
 - All clusters share one etcd. One that fills it up stops writes for all of them, and nothing limits a single
   cluster yet.
 - `helm uninstall kamaji` deletes etcd's volume with these values, and with it every user cluster.
+
+## Backups
+
+`kubectl apply -f backup.yaml` makes four backups of etcd a day and keeps 20, in a volume that `helm uninstall` leaves
+alone. Set its `storageClassName` too. They hold the secrets of all user clusters. To make one now:
+
+```bash
+kubectl -n kamaji-system create job --from=cronjob/kamaji-etcd-backup kamaji-etcd-backup-now
+```
+
+### Restore
+
+This takes **every** user cluster back to the time of the backup, and their APIs are down meanwhile. First empty
+`FJORD_KUBERNETES_VERSIONS` so that nobody makes a cluster, and make a backup of what is there if etcd still runs.
+
+```bash
+kubectl -n kamaji-system scale deploy/kamaji --replicas=0
+kubectl -n kamaji-system scale sts/kamaji-etcd --replicas=0
+kubectl -n kamaji-system wait --for=delete pod/kamaji-etcd-0 --timeout=2m
+kubectl create -f restore.yaml   # set BACKUP in it first
+kubectl -n kamaji-system wait --for=condition=complete job/kamaji-etcd-restore --timeout=10m
+kubectl -n kamaji-system scale sts/kamaji-etcd --replicas=1
+kubectl -n kamaji-system rollout status sts/kamaji-etcd
+kubectl -n kamaji-system scale deploy/kamaji --replicas=1
+kubectl -n fjord-kubernetes delete pod -l kamaji.clastix.io/name   # the control planes start afresh
+kubectl -n kamaji-system delete job kamaji-etcd-restore
+```
+
+What etcd had before stays in its volume as `member.lost`; delete it once all is well. Clusters made after the backup
+have no data: delete them in the console. Clusters deleted after it left data, a user and a role in etcd.

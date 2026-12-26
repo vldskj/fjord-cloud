@@ -1,0 +1,75 @@
+# Puts a backup in place of what etcd has, while etcd is stopped. See README.md.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: kamaji-etcd-restore
+  namespace: kamaji-system
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      initContainers:
+        - name: unpack
+          image: busybox:1.37
+          env:
+            - name: BACKUP
+              value: "" # such as etcd-20261227T063000Z.db.gz
+          command:
+            - sh
+            - -euc
+            - |
+              test -f "/backup/$BACKUP"
+              # An older member.lost stops this, so that restoring twice loses nothing.
+              test ! -e /var/run/etcd/member.lost
+              # What a restore that failed left.
+              rm -rf /var/run/etcd/restored
+              gzip -dc "/backup/$BACKUP" > /work/snapshot.db
+          volumeMounts: &mounts
+            - name: work
+              mountPath: /work
+            - name: backup
+              mountPath: /backup
+              readOnly: true
+            - name: data
+              mountPath: /var/run/etcd
+        - name: restore
+          image: quay.io/coreos/etcd:v3.6.12
+          # The names are those of the etcd StatefulSet. The revision goes up, so that nobody who watches takes old
+          # data for new.
+          command:
+            - etcdutl
+            - snapshot
+            - restore
+            - /work/snapshot.db
+            - --data-dir=/var/run/etcd/restored
+            - --name=kamaji-etcd-0
+            - --initial-cluster=kamaji-etcd-0=https://kamaji-etcd-0.kamaji-etcd.kamaji-system.svc.cluster.local:2380
+            - --initial-advertise-peer-urls=https://kamaji-etcd-0.kamaji-etcd.kamaji-system.svc.cluster.local:2380
+            - --initial-cluster-token=kamaji
+            - --bump-revision=1000000000
+            - --mark-compacted
+          volumeMounts: *mounts
+      containers:
+        - name: swap
+          image: busybox:1.37
+          command:
+            - sh
+            - -euc
+            - |
+              cd /var/run/etcd
+              if [ -e member ]; then mv member member.lost; fi
+              mv restored/member member
+              rmdir restored
+          volumeMounts: *mounts
+      volumes:
+        - name: work
+          emptyDir:
+            sizeLimit: 3Gi
+        - name: backup
+          persistentVolumeClaim:
+            claimName: kamaji-etcd-backup
+        - name: data
+          persistentVolumeClaim:
+            claimName: data-kamaji-etcd-0
