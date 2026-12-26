@@ -17,7 +17,7 @@ type AuditEntry struct {
 	Count       int    `json:"count"`
 	// Detail is what a change was to, where the target alone does not say it, such as role:admin.
 	Detail string `json:"detail"`
-	// Result sums up Status and ErrorCode: ok, refused, failed, or unknown without an end. The store fills it in.
+	// Result sums up Status and ErrorCode: ok, refused, failed, cancelled for a read its client left, or unknown without an end. The store fills it in.
 	Result string `json:"result"`
 }
 

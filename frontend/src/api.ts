@@ -87,7 +87,7 @@ export type AuditEntry = {
   errorCode: string;
   count: number;
   detail: string; // such as "name role:admin"
-  result: "ok" | "refused" | "failed" | "unknown";
+  result: "ok" | "refused" | "failed" | "cancelled" | "unknown";
 };
 
 export type AuditFilter = { projectId: string; result: string; q: string; since?: string; before?: number };

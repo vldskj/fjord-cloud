@@ -248,6 +248,45 @@ func TestScreenKnowsEveryAuditedRoute(t *testing.T) {
 	}
 }
 
+// Somebody closes the page while their console is being opened. That is no failure, but a refusal stays one, and a
+// change goes on without them.
+func TestAuditOfARequestLeftByItsClient(t *testing.T) {
+	const vm = "/api/v1/projects/{projectID}/vms/{vmID}"
+	for name, c := range map[string]struct {
+		method, path string
+		status       int
+		code         string
+		want         int
+	}{
+		"console":        {"GET", vm + "/console/stream", 500, "VM_CONSOLE_UNAVAILABLE", 499},
+		"screen":         {"GET", vm + "/vnc", 404, "VM_NOT_FOUND", 499},
+		"refused":        {"GET", vm + "/vnc", 403, "ORIGIN_NOT_ALLOWED", 403},
+		"not in project": {"GET", vm + "/vnc", 404, "PROJECT_NOT_FOUND", 404},
+		"change":         {"DELETE", vm, 500, "VM_DELETE_FAILED", 500},
+	} {
+		asked := make(chan struct{})
+		inner := chi.NewRouter()
+		inner.MethodFunc(c.method, c.path, func(w http.ResponseWriter, r *http.Request) {
+			close(asked)
+			<-r.Context().Done()
+			writeError(w, c.status, c.code, "it could not be read")
+		})
+		a, audit := newAuditTest(t, inner)
+		server := httptest.NewServer(a.api)
+		ctx, leave := context.WithCancel(context.Background())
+		go func() { <-asked; leave() }()
+		r, _ := http.NewRequestWithContext(ctx, c.method, server.URL+pathParam.ReplaceAllString(strings.Replace(c.path, "{projectID}", "mine", 1), "x"), nil)
+		r.AddCookie(&http.Cookie{Name: sessionCookie, Value: "token-member"})
+		if _, err := http.DefaultClient.Do(r); err == nil {
+			t.Errorf("%s: it got an answer", name)
+		}
+		server.Close() // waits for the handler
+		if got := audit.take(); len(got) != 1 || got[0].Status != c.want || got[0].ErrorCode != c.code {
+			t.Errorf("%s: %+v, want %d", name, got, c.want)
+		}
+	}
+}
+
 // The browser is gone before the change ends, and a console is taken over from the server.
 func TestAuditEndsAfterTheRequest(t *testing.T) {
 	inner := chi.NewRouter()

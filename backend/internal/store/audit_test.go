@@ -100,6 +100,7 @@ func TestAuditFilter(t *testing.T) {
 		{UserID: "jun", ProjectID: "platform", TargetID: "vm%", Status: 404, ErrorCode: "VM_NOT_FOUND"},
 		{UserID: "", Status: 429, ErrorCode: "LOGIN_LOCKED"},
 		{UserID: "root", Status: 502},
+		{UserID: "root", TargetID: "left", Status: 499, ErrorCode: "VM_NOT_FOUND"},
 		{UserID: "root", TargetID: "running"},
 	} {
 		e.Action = "x"
@@ -114,12 +115,13 @@ func TestAuditFilter(t *testing.T) {
 		filter domain.AuditFilter
 		want   string // the users and targets, newest first
 	}{
-		"all":               {domain.AuditFilter{}, "root/running root/ / jun/vm% jun/data-WEB_2 minji/data-web minji/data-old"},
-		"limit":             {domain.AuditFilter{Limit: 2}, "root/running root/"},
+		"all":               {domain.AuditFilter{}, "root/running root/left root/ / jun/vm% jun/data-WEB_2 minji/data-web minji/data-old"},
+		"limit":             {domain.AuditFilter{Limit: 2}, "root/running root/left"},
 		"project":           {domain.AuditFilter{ProjectID: "platform"}, "jun/vm%"},
 		"since":             {domain.AuditFilter{Since: time.Now().Add(-time.Hour), ProjectID: "data"}, "jun/data-WEB_2 minji/data-web"},
 		"ok":                {domain.AuditFilter{Result: "ok"}, "minji/data-web minji/data-old"},
 		"refused":           {domain.AuditFilter{Result: "refused"}, "/ jun/data-WEB_2"},
+		"cancelled":         {domain.AuditFilter{Result: "cancelled"}, "root/left"},
 		"failed":            {domain.AuditFilter{Result: "failed"}, "root/ jun/vm%"},
 		"user":              {domain.AuditFilter{Search: "MINJ"}, "minji/data-web minji/data-old"},
 		"target":            {domain.AuditFilter{Search: "web"}, "jun/data-WEB_2 minji/data-web"},
@@ -139,11 +141,11 @@ func TestAuditFilter(t *testing.T) {
 		}
 	}
 
-	first, err := db.ListAudit(ctx, domain.AuditFilter{Limit: 3})
-	if err != nil || len(first) != 3 || first[0].Result != "unknown" {
+	first, err := db.ListAudit(ctx, domain.AuditFilter{Limit: 4})
+	if err != nil || len(first) != 4 || first[0].Result != "unknown" {
 		t.Fatalf("%v %+v", err, first)
 	}
-	rest, err := db.ListAudit(ctx, domain.AuditFilter{Limit: 10, Before: first[2].ID})
+	rest, err := db.ListAudit(ctx, domain.AuditFilter{Limit: 10, Before: first[3].ID})
 	if err != nil || len(rest) != 4 || rest[0].TargetID != "vm%" {
 		t.Errorf("the page after: %v %+v", err, rest)
 	}

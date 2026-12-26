@@ -33,6 +33,8 @@ const (
 	// auditMaxAnswer is how much of an answer is looked at for its ID or error code.
 	auditMaxAnswer = 64 << 10
 	auditPage      = 50
+	// auditLeft is the status of a read its client left before the answer, or that ended as the API stops.
+	auditLeft = 499
 )
 
 // audited serves a request of somebody logged in and writes it to the audit log when it is a change, lets them in
@@ -74,6 +76,11 @@ func (a *accounts) audited(w http.ResponseWriter, r *http.Request, user domain.U
 	made, code := answer.read()
 	made = cmp.Or(made, answer.target)
 	entry.Status, entry.ErrorCode, entry.Detail = answer.statusOrOK(), code, answer.detail
+	// The answer then only says that the read was cut off. A refusal stays one: leaving must not hide it. A change goes
+	// on without its client, so its answer is what happened.
+	if readsOnly(r) && r.Context().Err() != nil && (entry.Status >= 500 || entry.Status == http.StatusNotFound && code != "PROJECT_NOT_FOUND") {
+		entry.Status = auditLeft
+	}
 	if entry.TargetID == "" {
 		entry.TargetID = made
 	} else if answer.status == http.StatusCreated && made != "" {
@@ -208,7 +215,7 @@ func (a *accounts) listAudit(w http.ResponseWriter, r *http.Request) {
 	if since := query.Get("since"); since != "" {
 		filter.Since, badSince = time.Parse(time.RFC3339, since)
 	}
-	if badBefore != nil || filter.Before < 0 || badSince != nil || !slices.Contains([]string{"", "ok", "refused", "failed"}, filter.Result) {
+	if badBefore != nil || filter.Before < 0 || badSince != nil || !slices.Contains([]string{"", "ok", "refused", "failed", "cancelled"}, filter.Result) {
 		writeError(w, http.StatusBadRequest, "INVALID_AUDIT_FILTER", "before is an entry's id, since a time, and result ok, refused or failed")
 		return
 	}

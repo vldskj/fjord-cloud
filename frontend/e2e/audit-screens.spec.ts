@@ -15,6 +15,7 @@ const entries = [
   entry(87, { ...none, userId: "admin", action: "PATCH /api/v1/admin/users/{userID}", targetId: "minji", detail: "name role:admin" }),
   entry(86, { ...none, userId: "", action: "POST /api/v1/auth/login", status: 401, errorCode: "LOGIN_FAILED", result: "refused", count: 27 }),
   entry(85, { projectId: "gone", projectName: "Old name", action: "POST /api/v1/something/new", targetId: "x", status: 0, result: "unknown" }),
+  entry(84, { action: `GET ${P}/vms/{vmID}/console/stream`, targetId: "platform-web-1", status: 499, errorCode: "VM_NOT_FOUND", result: "cancelled" }),
 ];
 
 async function serve(page: Page) {
@@ -62,6 +63,7 @@ test("the audit log says who did what, and how it went", async ({ page }) => {
   await expect(row(page, "사용자 수정")).toContainText("이름, 역할: 관리자");
   await expect(row(page, "로그인")).toContainText(/없는 아이디.*거절.*27번/);
   await expect(row(page, "POST /api/v1/something/new")).toContainText(/Old name.*알 수 없음/);
+  await expect(row(page, "가상 머신 콘솔 연결")).toContainText(/취소끝나기 전에 연결이 끊겼습니다$/);
   // It cannot be deleted.
   await expect(page.getByRole("main").getByRole("checkbox")).toHaveCount(0);
   if (process.env.SHOTS) {
@@ -92,7 +94,7 @@ test("the audit log asks for what is picked, and for older entries", async ({ pa
   await page.getByRole("button", { name: "이전 기록 더 보기" }).click();
   await expect(row(page, "platform-old")).toBeVisible();
   await expect(row(page, "가상 머신 삭제")).toBeVisible();
-  expect(state.asked.at(-1)?.get("before")).toBe("85");
+  expect(state.asked.at(-1)?.get("before")).toBe("84");
   await expect(page.getByRole("button", { name: "이전 기록 더 보기" })).toBeHidden();
 
   await page.getByLabel("프로젝트", { exact: true }).selectOption("platform");

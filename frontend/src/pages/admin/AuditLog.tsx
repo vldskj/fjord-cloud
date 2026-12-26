@@ -11,7 +11,7 @@ import type { Messages } from "../../i18n";
 import { Alert, Badge, Breadcrumbs, Button, DescriptionList, Empty, Input, ListCard, Modal, Select, Spinner } from "../../ui";
 
 const DAY = 24 * 60 * 60 * 1000;
-const tones = { ok: "success", refused: "warning", failed: "error", unknown: "neutral" } as const;
+const tones = { ok: "success", refused: "warning", failed: "error", cancelled: "neutral", unknown: "neutral" } as const;
 
 export function AuditLog() {
   const { t, language, errorText } = useI18n();
@@ -65,6 +65,7 @@ export function AuditLog() {
                 <option value="ok">{results.ok}</option>
                 <option value="refused">{results.refused}</option>
                 <option value="failed">{results.failed}</option>
+                <option value="cancelled">{results.cancelled}</option>
               </Select>
             </div>
             <div className="toolbar-filter">
@@ -176,7 +177,7 @@ export function AuditLog() {
 }
 
 function resultNames(t: Messages) {
-  return { ok: t.audOk, refused: t.audRefused, failed: t.audFailed, unknown: t.audUnknown };
+  return { ok: t.audOk, refused: t.audRefused, failed: t.audFailed, cancelled: t.audCancelled, unknown: t.audUnknown };
 }
 
 // A failed login with an ID nobody has names no user.
@@ -185,6 +186,9 @@ function userOf(entry: AuditEntry, t: Messages) {
 }
 
 function reasonOf(entry: AuditEntry, t: Messages) {
+  if (entry.result === "cancelled") {
+    return t.audLeft; // its error code only says what was cut off
+  }
   const key = `error${entry.errorCode}` as keyof Messages;
   return entry.errorCode && key in t ? t[key] : entry.errorCode;
 }
