@@ -1,5 +1,5 @@
 # Images from others that we run, test with or build with. The Vulnerabilities workflow scans them every week.
-# TestOutsideImagesAreScanned checks that the ones the API uses by default are here.
+# TestOutsideImagesAreScanned checks that the API's defaults and those named in deploy/*.yaml are here.
 
 # The API's defaults
 docker.io/kubeovn/kube-ovn:v1.16.14

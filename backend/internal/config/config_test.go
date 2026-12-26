@@ -1,7 +1,10 @@
 package config
 
 import (
+	"io/fs"
 	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -234,7 +237,32 @@ func TestOutsideImagesAreScanned(t *testing.T) {
 		t.Setenv(name, "")
 	}
 	cfg := Load()
-	for _, image := range []string{cfg.EgressGatewayImage, cfg.LoadBalancerImage, cfg.VPCDNSImage} {
+	images := []string{cfg.EgressGatewayImage, cfg.LoadBalancerImage, cfg.VPCDNSImage}
+	inManifest := regexp.MustCompile(`(?m)^[ -]*image: *"?([^\s"]+)`)
+	err = filepath.WalkDir("../../../deploy", func(path string, _ fs.DirEntry, err error) error {
+		if err != nil || filepath.Ext(path) != ".yaml" {
+			return err
+		}
+		manifest, err := os.ReadFile(path)
+		for _, found := range inManifest.FindAllStringSubmatch(string(manifest), -1) {
+			image := found[1]
+			if strings.HasPrefix(image, "localhost/") { // our own
+				continue
+			}
+			if !strings.Contains(image, "/") {
+				image = "docker.io/library/" + image
+			}
+			images = append(images, image)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(images) < 4 {
+		t.Error("found no image in deploy")
+	}
+	for _, image := range images {
 		if !slices.Contains(strings.Split(string(raw), "\n"), image) {
 			t.Errorf("%s is not in .github/outside-images.txt", image)
 		}
