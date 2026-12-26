@@ -81,8 +81,10 @@ func (s *VMDeleteSync) Run(ctx context.Context, every time.Duration) {
 // round lines up the VMs being deleted that are due, the ones that have failed least and then the ones tried longest
 // ago first, and starts as many as may run at once; the rest start as tries end. It does not wait for them.
 //
-// It says how the VMs went (failures) only once the tries of the round before have all ended and every VM listed has
-// been tried, so that a VM not tried yet is never taken for one that went well.
+// Each round logs every VM whose last try failed, at once, however many have not been tried yet. A VM is said to fail
+// no longer only when a try at it went well or it is gone; one not tried yet was never logged, so it is not taken for
+// one that went well. reported is told only once the tries of the round before have all ended and every VM listed has
+// been tried, so that what it is told is about all of them.
 func (s *VMDeleteSync) round(ctx context.Context) {
 	vms, err := s.store.ListDeletingVirtualMachines(ctx)
 	s.mu.Lock()
@@ -94,6 +96,12 @@ func (s *VMDeleteSync) round(ctx context.Context) {
 	failures := map[string]error{}
 	if err != nil {
 		failures["list"] = err
+		// The VMs are not listed: those whose last try failed still do, as far as is known.
+		for id, t := range s.tries {
+			if t.err != nil {
+				failures["vm "+id] = t.err
+			}
+		}
 	}
 	settled := len(s.queue) == 0
 	for _, t := range s.tries {
@@ -116,11 +124,9 @@ func (s *VMDeleteSync) round(ctx context.Context) {
 			due = append(due, vm)
 		}
 	}
-	if settled || err != nil {
-		s.failures.log(failures)
-		if s.reported != nil {
-			s.reported(failures)
-		}
+	s.failures.log(failures)
+	if (settled || err != nil) && s.reported != nil {
+		s.reported(failures)
 	}
 	if err != nil {
 		return // the VMs lined up before are left to go on

@@ -1,9 +1,13 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -215,13 +219,25 @@ func TestVMDeleteSyncTellsWhatIsLeftAfterAWhile(t *testing.T) {
 // lockedStore lets the delete loop's tries at several VMs share the fake store.
 type lockedStore struct {
 	*fakeCatalogStore
-	mu sync.Mutex
+	mu      sync.Mutex
+	listErr error // what listing the VMs being deleted fails with, if it does
 }
 
 func (s *lockedStore) ListDeletingVirtualMachines(ctx context.Context) ([]domain.VirtualMachine, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.listErr != nil {
+		return nil, s.listErr
+	}
 	return s.fakeCatalogStore.ListDeletingVirtualMachines(ctx)
+}
+
+// isRunning says whether a try at the VM is under way.
+func (s *VMDeleteSync) isRunning(vmID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t := s.tries[vmID]
+	return t != nil && t.running
 }
 
 func (s *lockedStore) GetVirtualMachine(ctx context.Context, projectID, vmID string) (domain.VirtualMachine, error) {
@@ -419,5 +435,45 @@ func TestVMDeleteSyncTellsHowItWentOnceEveryVMWasTried(t *testing.T) {
 	loop.round(context.Background())
 	if !slices.Equal(lines, []string{"1"}) {
 		t.Fatalf("told %v, want once, with platform-a failing", lines)
+	}
+}
+
+// A VM whose try failed is logged at the next round, however many VMs have not been tried yet; and it is said to fail
+// no longer only once a try at it went well or it is gone, never because the cluster could not be listed.
+func TestVMDeleteSyncLogsAFailureAtOnce(t *testing.T) {
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+	stuck := []string{"platform-a", "platform-b", "platform-c", "platform-d", "platform-e", "platform-f", "platform-g", "platform-h"}
+	loop, store, provisioner := newStuckDeleteLoop(stuck...)
+	loop.timeout = 50 * time.Millisecond
+	loop.round(context.Background())
+	for provisioner.triesAt("platform-a") == 0 || loop.isRunning("platform-a") {
+		time.Sleep(5 * time.Millisecond)
+	}
+	loop.round(context.Background()) // others have not been tried yet
+	if !strings.Contains(logged.String(), "vm platform-a:") {
+		t.Fatalf("platform-a's failure waits for the others: %q", logged.String())
+	}
+	loop.settle()
+	store.mu.Lock()
+	store.listErr = errors.New("database down")
+	store.mu.Unlock()
+	loop.round(context.Background())
+	if strings.Contains(logged.String(), "no longer fails") {
+		t.Fatalf("a list that failed was taken for VMs that went well: %q", logged.String())
+	}
+	store.mu.Lock()
+	store.listErr = nil
+	store.mu.Unlock()
+	provisioner.mu.Lock()
+	delete(provisioner.stuck, "platform-a")
+	provisioner.mu.Unlock()
+	loop.now = func() time.Time { return time.Now().Add(time.Hour) } // every VM is due again
+	loop.round(context.Background())
+	loop.settle()
+	loop.round(context.Background())
+	if !strings.Contains(logged.String(), "vm platform-a: no longer fails") || strings.Contains(logged.String(), "vm platform-b: no longer fails") {
+		t.Fatalf("logged %q", logged.String())
 	}
 }
