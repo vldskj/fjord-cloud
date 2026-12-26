@@ -1,9 +1,12 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
 	"net/http"
+	"os"
 	"testing"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
@@ -305,5 +308,26 @@ func TestRevertHoldsVolumeAndSnapshot(t *testing.T) {
 	vs := withVolumeState(context.Background(), nil, []domain.Volume{{ID: vol, RevertingTo: snap}})
 	if vs[0].Status != kubevirt.VolumeReverting {
 		t.Fatalf("fallback status %q", vs[0].Status)
+	}
+}
+
+// The volume's page, the list and others read at the same moment, and all see that the new disk is ready or failed.
+func TestRevertIsFinishedOnceByReadsAtTheSameTime(t *testing.T) {
+	for _, state := range []string{kubevirt.RevertSucceeded, kubevirt.RevertFailed} {
+		e := newSnapEnv()
+		vol, snap := e.readySnapshot(t, "data-01")
+		e.revert(t, vol, snap)
+		read, _ := e.store.GetVolume(context.Background(), "platform", vol)
+		var out bytes.Buffer
+		log.SetOutput(&out)
+		for range 2 {
+			if !settleRevert(context.Background(), e.store, e.prov, &vpcLocks{}, "platform", read, kubevirt.VolumeState{Revert: state}) {
+				t.Errorf("%s: a read answers with the volume as it was", state)
+			}
+		}
+		log.SetOutput(os.Stderr)
+		if n := len(e.prov.reverts.disksDeleted) + len(e.prov.reverts.deleted); n != 1 || out.Len() > 0 {
+			t.Errorf("%s: %d disks removed, and logged %q", state, n, &out)
+		}
 	}
 }
