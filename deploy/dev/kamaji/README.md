@@ -42,8 +42,8 @@ These are the versions installed on the kvirt cluster (`helm get values` on 2026
 | `quay.io/coreos/etcd:v3.6.12` | `sha256:702d7b4881c6da8e66ae010cb9fb11b20076d4842da63fa2259425e5a351f5b6` |
 
 That etcd is the shared one. Those of user clusters, their backups and `restore-cluster.yaml` use `DefaultEtcdImage` in
-`backend/internal/config/config.go`, by digest. A new one there is for clusters made after that: Fjord does not change
-the etcd or the backup job of a cluster that exists.
+`backend/internal/config/config.go`, by digest. A new one there is for clusters made after that. Those that exist get
+it from `upgrade-etcd.sh`, see below.
 
 Before opening it to users:
 
@@ -111,3 +111,28 @@ failed restore did not finish; the backup still has it.
 
 Only one run at a time works on a cluster. One that was killed leaves its lock, and the next says who took it and when:
 `--unlock $id` takes it away.
+
+### Upgrading the etcd of user clusters
+
+```bash
+deploy/dev/kamaji/upgrade-etcd.sh                 # which cluster has which
+deploy/dev/kamaji/upgrade-etcd.sh $id             # one of them
+deploy/dev/kamaji/upgrade-etcd.sh --all           # one after the other
+deploy/dev/kamaji/upgrade-etcd.sh --back $id      # to the one before, with the data of now
+```
+
+Nothing starts it but an administrator: a cluster has one etcd, so its API is down until that is up again. Workers and what
+runs on them go on. For each cluster the script
+
+1. has every node that takes pods fetch the image, since a StatefulSet ends the old pod first,
+2. refuses while a restore, a backup or an upgrade of the control plane is not finished,
+3. makes a backup, which is checked as always,
+4. changes etcd, and waits until the cluster's API says that it is ready,
+5. changes the backup job, and makes a backup with it.
+
+The first that fails ends it, `--all` too, and the last line says how to go back. It shares its lock with
+`restore-cluster.sh`; `restore-cluster.sh --unlock $id` takes away one that was left. Fjord does not know of that lock: do
+not upgrade a cluster in the console meanwhile.
+
+It goes from one patch version to another only. A new minor version may change the data so that the one before cannot read
+it, and needs a way of its own.
