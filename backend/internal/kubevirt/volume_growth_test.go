@@ -87,9 +87,11 @@ func TestARevertOfAGrownVolumeKeepsItsSize(t *testing.T) {
 }
 
 // A VM's current root disk is asked for the VM's root disk size as it was made: exactly, rounded up to a MiB, since
-// root disks are made with the pvc API, which CDI does not add to. Nothing else of the claim is patched.
+// root disks are made with the pvc API, which CDI does not add to, whatever overhead CDIConfig has (140.99: a 2Gi
+// root DataVolume has a 2Gi claim). Nothing else of the claim is patched.
 func TestGrowRootDisksAsksForTheirSize(t *testing.T) {
 	applier := &recordingApplier{existing: []map[string]any{
+		cdiConfig(map[string]any{"global": "0.06", "storageClass": map[string]any{"fjord-sc": "0.06"}}), // not for root disks
 		claim("platform-web-rootdisk", "20Gi", "20Gi"),
 		claim("platform-web-rootdisk-r2", "20Gi", "20Gi"),
 		claim("platform-db-rootdisk", "40Gi", "40Gi"),
