@@ -1,35 +1,56 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { FolderOpen, Plus, Search } from "lucide-react";
+import { FolderOpen, Plus, Search, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
 import { api } from "../../api";
 import type { ProjectSummary } from "../../api";
 import { keys } from "../../app/queries";
-import { formatDateTime } from "../../format";
+import { fill, formatBytes, formatCpu, formatDateTime } from "../../format";
 import { useI18n } from "../../i18n";
-import { Alert, Breadcrumbs, Button, Empty, Field, Input, ListCard, Modal, Spinner } from "../../ui";
+import { Alert, Breadcrumbs, Button, Empty, Field, Input, ListCard, Modal, Spinner, useSelection } from "../../ui";
+import { BulkDeleteDialog, useDeleteFailureText } from "../listParts";
+import { useContentsText } from "./accountParts";
 
 const PROJECT_ID = /^(?!public$)[a-z][a-z0-9]{0,19}$/;
 
 export function Projects() {
   const { t, language, errorText } = useI18n();
+  const queryClient = useQueryClient();
+  const failureText = useDeleteFailureText();
+  const contentsText = useContentsText();
   const projects = useQuery({ queryKey: keys.adminProjects, queryFn: api.admin.projects });
   const [search, setSearch] = useState("");
   const [creating, setCreating] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
   const all = projects.data ?? [];
   const query = search.trim().toLowerCase();
   const visible = all.filter((project) => !query || `${project.name} ${project.id}`.toLowerCase().includes(query));
+  const selection = useSelection(visible, (project) => project.id);
 
   return (
     <>
-      <Breadcrumbs crumbs={[{ label: t.navAccounts }, { label: t.project }]} />
+      <Breadcrumbs crumbs={[{ label: t.navAccounts }, { label: t.navProjects }]} />
+      {deleteError && <Alert tone="error">{deleteError}</Alert>}
       <ListCard
         title={t.navProjects}
         count={projects.isSuccess ? all.length : undefined}
         actions={
-          <Button icon={Plus} variant="primary" onClick={() => setCreating(true)}>
-            {t.prjCreate}
-          </Button>
+          <>
+            <Button
+              icon={Trash2}
+              disabled={selection.picked.length === 0}
+              onClick={() => {
+                setDeleteError("");
+                setDeleting(true);
+              }}
+            >
+              {t.delete}
+            </Button>
+            <Button icon={Plus} variant="primary" onClick={() => setCreating(true)}>
+              {t.prjCreate}
+            </Button>
+          </>
         }
         filters={
           <div className="toolbar-search row" style={{ flexWrap: "nowrap" }}>
@@ -37,6 +58,7 @@ export function Projects() {
             <Input type="search" aria-label={t.prjSearch} placeholder={t.prjSearch} value={search} onChange={(event) => setSearch(event.target.value)} />
           </div>
         }
+        selected={selection.picked.length > 0 ? fill(t.selectedCount, { n: selection.picked.length }) : undefined}
       >
         {projects.isLoading ? (
           <Empty title={<Spinner label={t.loading} />} />
@@ -53,27 +75,42 @@ export function Projects() {
             <table className="table">
               <thead>
                 <tr>
+                  <th className="col-check">
+                    <input type="checkbox" aria-label={t.prjSelectAll} checked={selection.allPicked} onChange={selection.toggleAll} />
+                  </th>
                   <th>{t.name}</th>
-                  <th>{t.prjDescription}</th>
-                  <th>{t.prjMembers}</th>
-                  <th>{t.navVMs}</th>
-                  <th>{t.navContainers}</th>
+                  <th className="num">{t.prjMembers}</th>
+                  <th className="num">{t.navVMs}</th>
+                  <th className="num">{t.navContainers}</th>
+                  <th className="num">{t.vcpu}</th>
+                  <th className="num">{t.memory}</th>
+                  <th className="num">{t.disk}</th>
                   <th>{t.prjCreatedAt}</th>
                 </tr>
               </thead>
               <tbody>
                 {visible.map((project) => (
-                  <tr key={project.id}>
+                  <tr key={project.id} className={selection.isPicked(project) ? "is-selected" : undefined}>
+                    <td className="col-check">
+                      <input
+                        type="checkbox"
+                        aria-label={fill(t.vmSelect, { name: project.name })}
+                        checked={selection.isPicked(project)}
+                        onChange={() => selection.toggle(project)}
+                      />
+                    </td>
                     <td>
                       <div className="cell-main">
                         <Link to={`/admin/projects/${project.id}`}>{project.name}</Link>
                         <span className="cell-sub mono">{project.id}</span>
                       </div>
                     </td>
-                    <td style={{ overflowWrap: "anywhere" }}>{project.description || "—"}</td>
-                    <td>{project.memberCount}</td>
-                    <td>{project.vmCount}</td>
-                    <td>{project.containerCount}</td>
+                    <td className="num">{project.memberCount}</td>
+                    <td className="num">{project.contents.vms}</td>
+                    <td className="num">{project.contents.containers}</td>
+                    <td className="num">{formatCpu(project.cpuMillis)}</td>
+                    <td className="num">{project.memoryBytes ? formatBytes(project.memoryBytes) : "0 GiB"}</td>
+                    <td className="num">{project.diskBytes ? formatBytes(project.diskBytes) : "0 GiB"}</td>
                     <td className="muted">{formatDateTime(project.createdAt, language)}</td>
                   </tr>
                 ))}
@@ -82,6 +119,26 @@ export function Projects() {
           </div>
         )}
       </ListCard>
+      {deleting && (
+        <BulkDeleteDialog
+          noun={t.nounProject}
+          message={t.prjDeleteMessage}
+          picks={selection.picked.map((project) => {
+            const what = contentsText(project.contents);
+            return { id: project.id, name: project.name, detail: project.id, skip: what && fill(t.prjSkipContents, { what }) };
+          })}
+          skipTitle={t.prjSkipTitle}
+          remove={(pick) => api.admin.deleteProject(pick.id)}
+          onDone={(failures) => {
+            setDeleting(false);
+            setDeleteError(failureText(failures));
+            void queryClient.invalidateQueries({ queryKey: keys.adminProjects });
+            void queryClient.invalidateQueries({ queryKey: keys.projects });
+            void queryClient.invalidateQueries({ queryKey: keys.adminUsers }); // with the projects of each
+          }}
+          onClose={() => setDeleting(false)}
+        />
+      )}
       {creating && <ProjectDialog onClose={() => setCreating(false)} />}
     </>
   );

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -320,12 +321,25 @@ func (p *Postgres) ListProjectSummaries(ctx context.Context) ([]domain.ProjectSu
 	return listProjectSummaries(ctx, p.pool, "")
 }
 
+// projectContents counts what is in a project, in the order of intoContents. Subnets and security groups are in
+// networks. A test fails when another table of a project is left out.
+func projectContents(id string) string {
+	tables := []string{"virtual_machines", "containers", "volumes", "snapshots", "images", "networks", "load_balancers", "floating_ips", "kubernetes_clusters"}
+	counts := make([]string, len(tables))
+	for i, table := range tables {
+		counts[i] = "(SELECT count(*) FROM " + table + " x WHERE x.project_id = " + id + ")"
+	}
+	return strings.Join(counts, ", ")
+}
+
+func intoContents(c *domain.ProjectContents) []any {
+	return []any{&c.VMs, &c.Containers, &c.Volumes, &c.Snapshots, &c.Images, &c.Networks, &c.LoadBalancers, &c.FloatingIPs, &c.KubernetesClusters}
+}
+
 func listProjectSummaries(ctx context.Context, q queryer, id string) ([]domain.ProjectSummary, error) {
 	rows, err := q.Query(ctx, `
 SELECT p.id, p.name, p.description, p.created_at,
   (SELECT count(*) FROM project_members m JOIN users u ON u.id = m.user_id WHERE m.project_id = p.id AND u.role = 'user' AND u.deleted_at IS NULL),
-  (SELECT count(*) FROM virtual_machines v WHERE v.project_id = p.id),
-  (SELECT count(*) FROM containers c WHERE c.project_id = p.id),
   (SELECT COALESCE(sum(v.cpu), 0) * 1000 FROM virtual_machines v WHERE v.project_id = p.id)
     + (SELECT COALESCE(sum(c.cpu_millis), 0) FROM containers c WHERE c.project_id = p.id)
     + (SELECT COALESCE(sum(k.cpu), 0) * 1000 FROM kubernetes_workers w JOIN kubernetes_clusters k ON k.id = w.cluster_id WHERE k.project_id = p.id)::bigint,
@@ -335,9 +349,7 @@ SELECT p.id, p.name, p.description, p.created_at,
   ((SELECT COALESCE(sum(v.root_disk_bytes), 0) FROM virtual_machines v WHERE v.project_id = p.id)
     + (SELECT COALESCE(sum(d.size_bytes), 0) FROM volumes d WHERE d.project_id = p.id)
     + (SELECT COALESCE(sum(k.root_disk_bytes), 0) FROM kubernetes_workers w JOIN kubernetes_clusters k ON k.id = w.cluster_id WHERE k.project_id = p.id))::bigint,
-  (SELECT count(*) FROM snapshots s WHERE s.project_id = p.id),
-  (SELECT count(*) FROM floating_ips f WHERE f.project_id = p.id),
-  (SELECT count(*) FROM kubernetes_clusters k WHERE k.project_id = p.id)
+  `+projectContents("p.id")+`
 FROM projects p WHERE $1 = '' OR p.id = $1
 ORDER BY p.name, p.id`, id)
 	if err != nil {
@@ -345,8 +357,8 @@ ORDER BY p.name, p.id`, id)
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (domain.ProjectSummary, error) {
 		var s domain.ProjectSummary
-		err := row.Scan(&s.ID, &s.Name, &s.Description, &s.CreatedAt, &s.MemberCount, &s.VMCount, &s.ContainerCount,
-			&s.CPUMillis, &s.MemoryBytes, &s.DiskBytes, &s.SnapshotCount, &s.FloatingIPCount, &s.KubernetesClusterCount)
+		err := row.Scan(append([]any{&s.ID, &s.Name, &s.Description, &s.CreatedAt, &s.MemberCount,
+			&s.CPUMillis, &s.MemoryBytes, &s.DiskBytes}, intoContents(&s.Contents)...)...)
 		return s, err
 	})
 }
@@ -405,18 +417,7 @@ func (p *Postgres) DeleteProject(ctx context.Context, id string, inCluster func(
 		if err := tx.QueryRow(ctx, `SELECT id FROM projects WHERE id = $1 FOR UPDATE`, id).Scan(&locked); err != nil {
 			return notFound(err)
 		}
-		// Subnets and security groups are in networks. A test fails when another table of a project is left out.
-		if err := tx.QueryRow(ctx, `
-SELECT (SELECT count(*) FROM virtual_machines WHERE project_id = $1),
-  (SELECT count(*) FROM containers WHERE project_id = $1),
-  (SELECT count(*) FROM volumes WHERE project_id = $1),
-  (SELECT count(*) FROM snapshots WHERE project_id = $1),
-  (SELECT count(*) FROM images WHERE project_id = $1),
-  (SELECT count(*) FROM networks WHERE project_id = $1),
-  (SELECT count(*) FROM load_balancers WHERE project_id = $1),
-  (SELECT count(*) FROM floating_ips WHERE project_id = $1),
-  (SELECT count(*) FROM kubernetes_clusters WHERE project_id = $1)`, id).
-			Scan(&c.VMs, &c.Containers, &c.Volumes, &c.Snapshots, &c.Images, &c.Networks, &c.LoadBalancers, &c.FloatingIPs, &c.KubernetesClusters); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT `+projectContents("$1"), id).Scan(intoContents(&c)...); err != nil {
 			return err
 		}
 		if c != (domain.ProjectContents{}) {

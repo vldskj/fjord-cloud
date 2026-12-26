@@ -208,7 +208,7 @@ func TestDeletedDefaultsStayDeleted(t *testing.T) {
 
 func TestProjectUsage(t *testing.T) {
 	db, ctx := accountDB(t), context.Background()
-	if p, err := db.CreateProject(ctx, "web", "Web", ""); err != nil || p.CPUMillis != 0 || p.MemoryBytes != 0 || p.DiskBytes != 0 {
+	if p, err := db.CreateProject(ctx, "web", "Web", ""); err != nil || p.CPUMillis != 0 || p.MemoryBytes != 0 || p.DiskBytes != 0 || p.Contents != (domain.ProjectContents{}) {
 		t.Fatalf("an empty project: %+v %v", p, err)
 	}
 	for _, c := range contents {
@@ -218,7 +218,7 @@ func TestProjectUsage(t *testing.T) {
 	exec(t, db, containerOfWeb)
 	exec(t, db, kubernetesOfWeb)
 	p, err := db.GetProjectSummary(ctx, "web")
-	if err != nil || p.CPUMillis != 6250 || p.MemoryBytes != 144 || p.DiskBytes != 6022 || p.SnapshotCount != 1 || p.FloatingIPCount != 1 || p.VMCount != 1 || p.ContainerCount != 1 || p.KubernetesClusterCount != 1 {
+	if err != nil || p.CPUMillis != 6250 || p.MemoryBytes != 144 || p.DiskBytes != 6022 || p.Contents != (domain.ProjectContents{VMs: 1, Containers: 1, Volumes: 1, Snapshots: 1, Images: 1, Networks: 1, FloatingIPs: 1, KubernetesClusters: 1}) {
 		t.Errorf("%+v %v", p, err)
 	}
 	if left, err := db.DeleteProject(ctx, "web", inNoCluster); !errors.Is(err, ErrProjectInUse) || left.Containers != 1 {

@@ -30,7 +30,27 @@ export type User = {
   projects: { id: string; name: string }[]; // where they are a member; admins use every project
 };
 
-export type ProjectSummary = Project & { createdAt: string; memberCount: number; vmCount: number; containerCount: number };
+export type ProjectSummary = Project & {
+  memberCount: number;
+  // What its VMs, stopped ones too, containers and Kubernetes workers were given.
+  cpuMillis: number;
+  memoryBytes: number;
+  diskBytes: number;
+  contents: ProjectContents;
+};
+
+// ProjectContents counts what has to be deleted before a project is.
+export type ProjectContents = {
+  vms: number;
+  containers: number;
+  kubernetesClusters: number;
+  volumes: number;
+  snapshots: number;
+  images: number;
+  networks: number;
+  loadBalancers: number;
+  floatingIps: number;
+};
 
 export type ProjectMember = { id: string; displayName: string; disabled: boolean; addedAt: string };
 
@@ -596,11 +616,13 @@ export const api = {
     createUser: (user: { id: string; displayName: string; role: Role; projectIds: string[] }) =>
       data<{ user: User; temporaryPassword: string }>("POST", "/admin/users", user),
     updateUser: (id: string, update: { displayName?: string; role?: Role; disabled?: boolean }) => data<User>("PATCH", `/admin/users/${id}`, update),
+    deleteUser: (id: string) => request<void>("DELETE", `/admin/users/${id}`),
     resetPassword: (id: string) => data<{ temporaryPassword: string }>("POST", `/admin/users/${id}/reset-password`),
     projects: () => data<ProjectSummary[]>("GET", "/admin/projects"),
     project: (id: string) => data<ProjectSummary>("GET", `/admin/projects/${encodeURIComponent(id)}`),
     createProject: (project: { id: string; name: string; description: string }) => data<ProjectSummary>("POST", "/admin/projects", project),
     updateProject: (id: string, update: { name: string; description: string }) => data<ProjectSummary>("PATCH", `/admin/projects/${id}`, update),
+    deleteProject: (id: string) => request<void>("DELETE", `/admin/projects/${id}`),
     members: (id: string) => data<ProjectMember[]>("GET", `/admin/projects/${encodeURIComponent(id)}/members`),
     addMembers: (id: string, userIds: string[]) => request<void>("POST", `/admin/projects/${id}/members`, { userIds }),
     removeMember: (id: string, userId: string) => request<void>("DELETE", `/admin/projects/${id}/members/${userId}`),

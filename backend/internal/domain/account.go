@@ -46,17 +46,14 @@ type UserUpdate struct {
 
 type ProjectSummary struct {
 	Project
-	MemberCount    int `json:"memberCount"`
-	VMCount        int `json:"vmCount"`
-	ContainerCount int `json:"containerCount"`
+	MemberCount int `json:"memberCount"`
 	// What the project's VMs, stopped ones too, containers and workers of Kubernetes clusters were given. Disks are
 	// root disks and volumes.
-	CPUMillis              int64 `json:"cpuMillis"`
-	MemoryBytes            int64 `json:"memoryBytes"`
-	DiskBytes              int64 `json:"diskBytes"`
-	SnapshotCount          int   `json:"snapshotCount"`
-	FloatingIPCount        int   `json:"floatingIpCount"`
-	KubernetesClusterCount int   `json:"kubernetesClusterCount"`
+	CPUMillis   int64 `json:"cpuMillis"`
+	MemoryBytes int64 `json:"memoryBytes"`
+	DiskBytes   int64 `json:"diskBytes"`
+	// Contents is what is in the project. One with anything in it is not deleted.
+	Contents ProjectContents `json:"contents"`
 }
 
 // ProjectContents counts by kind what has to be deleted before a project is.
