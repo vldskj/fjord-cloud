@@ -11,20 +11,27 @@ import (
 const HeaderLen = 512
 
 // ErrUploadFormat is returned for a file, uploaded or at a URL, whose disk size is not known before it is converted
-// (compressed files and vmdk, vdi, vhd and vhdx disks), and for a qcow2 that reads other files: a backing file
+// (compressed files and the other disk formats qemu knows), and for a qcow2 that reads other files: a backing file
 // or an external data file would be opened inside the importer.
 var ErrUploadFormat = errors.New("only qcow2, raw and iso files are taken")
 
 // Magic numbers at offset 0 of the files ReadHeader refuses.
 var unsizedMagics = [][]byte{
-	{0x1f, 0x8b},                     // gzip
-	{0xfd, '7', 'z', 'X', 'Z', 0x00}, // xz
-	{0x28, 0xb5, 0x2f, 0xfd},         // zstd
-	[]byte("BZh"),                    // bzip2
-	[]byte("KDMV"),                   // vmdk sparse extent
-	[]byte("# Disk DescriptorFile"),  // vmdk descriptor, which names its extent files
-	[]byte("vhdxfile"),               // vhdx
-	[]byte("conectix"),               // vhd (dynamic disks keep a copy of the footer at the start)
+	{0x1f, 0x8b},                      // gzip
+	{0xfd, '7', 'z', 'X', 'Z', 0x00},  // xz
+	{0x28, 0xb5, 0x2f, 0xfd},          // zstd
+	[]byte("BZh"),                     // bzip2
+	[]byte("KDMV"),                    // vmdk sparse extent
+	[]byte("COWD"),                    // vmdk, older
+	[]byte("# Disk DescriptorFile"),   // vmdk descriptor, which names its extent files
+	[]byte("vhdxfile"),                // vhdx
+	[]byte("conectix"),                // vhd (dynamic disks keep a copy of the footer at the start)
+	[]byte("QED\x00"),                 // qed
+	[]byte("WithoutFreeSpace"),        // parallels
+	[]byte("WithouFreSpacExt"),        // parallels
+	[]byte("Bochs Virtual HD Image"),  // bochs
+	[]byte("LUKS\xba\xbe"),            // luks
+	[]byte("#!/bin/sh\n#V2.0 Format"), // cloop
 }
 
 // vdiMagic is the VDI image signature at offset 0x40.
@@ -44,7 +51,22 @@ func ReadHeader(header []byte, fileBytes int64) (int64, error) {
 	if len(header) >= 0x44 && bytes.Equal(header[0x40:0x44], vdiMagic) {
 		return 0, ErrUploadFormat
 	}
+	if isVMDKDescriptor(header) {
+		return 0, ErrUploadFormat
+	}
 	return fileBytes, nil
+}
+
+// isVMDKDescriptor says whether a file starts as qemu's vmdk_probe wants a descriptor to: with its version, after
+// nothing but comments and blank lines.
+func isVMDKDescriptor(header []byte) bool {
+	for {
+		header = bytes.TrimLeft(header, " \t\r\n")
+		if !bytes.HasPrefix(header, []byte("#")) {
+			return bytes.HasPrefix(header, []byte("version="))
+		}
+		_, header, _ = bytes.Cut(header, []byte("\n"))
+	}
 }
 
 // checkedQCOW2Size reads the virtual size of a qcow2 header that reads no other file.
