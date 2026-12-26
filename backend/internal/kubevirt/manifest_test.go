@@ -349,3 +349,31 @@ func TestFirstBootSetsUpVolumesWhenAsked(t *testing.T) {
 		t.Fatal("the shell command for the user went")
 	}
 }
+
+// With no user, password or key the image's own accounts are left as they are: the image's cloud.cfg would make its
+// default user and lock its password (users: [default], lock_passwd: True on Ubuntu), which a VM made from another
+// VM's image needs. users: [] turns that off; without ssh_pwauth cloud-init leaves sshd as it is.
+func TestFirstBootWithNoAccountLeavesTheImagesAccounts(t *testing.T) {
+	data := buildCloudInitUserData(domain.CloudInitConfig{}, []string{`["true"]`})
+	var parsed map[string]any
+	if err := yaml.Unmarshal([]byte(data), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if users, ok := parsed["users"].([]any); !ok || len(users) != 0 {
+		t.Errorf("users %#v, want []", parsed["users"])
+	}
+	for _, key := range []string{"ssh_pwauth", "chpasswd"} {
+		if _, ok := parsed[key]; ok {
+			t.Errorf("%s is set:\n%s", key, data)
+		}
+	}
+	if runcmd, _ := parsed["runcmd"].([]any); len(runcmd) != 1 {
+		t.Errorf("runcmd %v, want the volume command alone", parsed["runcmd"])
+	}
+	// Any one of them, and the VM's account is made as before.
+	for _, c := range []domain.CloudInitConfig{{Username: "dev"}, {Password: "pw"}, {SSHPublicKey: "ssh-ed25519 AAAA k"}} {
+		if d := buildCloudInitUserData(c); !strings.Contains(d, "  - default\n") || !strings.Contains(d, "ssh_pwauth:") {
+			t.Errorf("%+v:\n%s", c, d)
+		}
+	}
+}

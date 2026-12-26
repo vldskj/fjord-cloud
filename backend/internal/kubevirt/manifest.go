@@ -270,6 +270,14 @@ func buildCloudInitUserData(cloudInit domain.CloudInitConfig, commands ...[]stri
 	sshPublicKey := sanitizeCloudInitLine(cloudInit.SSHPublicKey)
 	var b strings.Builder
 	b.WriteString("#cloud-config\n")
+	var runcmd []string
+	if username == "cirros" && cloudInit.Username == "" && password == "" && sshPublicKey == "" {
+		// No account asked for: the image's own stay as they are. Its cloud.cfg would make its default user and lock
+		// that one's password (Ubuntu: users: [default], lock_passwd: True), which a VM made from another VM's image
+		// still logs in with; and without ssh_pwauth cloud-init leaves sshd's password login as the image has it.
+		b.WriteString("users: []\n")
+		return withRuncmd(&b, nil, commands)
+	}
 	b.WriteString("users:\n")
 	b.WriteString("  - default\n")
 	if username != "cirros" {
@@ -284,7 +292,6 @@ func buildCloudInitUserData(cloudInit domain.CloudInitConfig, commands ...[]stri
 			fmt.Fprintf(&b, "      - %s\n", sshPublicKey)
 		}
 	}
-	var runcmd []string
 	fmt.Fprintf(&b, "ssh_pwauth: %t\n", password != "")
 	if password != "" {
 		b.WriteString("chpasswd:\n")
@@ -304,13 +311,18 @@ func buildCloudInitUserData(cloudInit domain.CloudInitConfig, commands ...[]stri
 		}
 		runcmd = append(runcmd, "["+strings.Join(quoted, ", ")+"]")
 	}
+	return withRuncmd(&b, runcmd, commands)
+}
+
+// withRuncmd ends user data with its runcmd, runcmd and then commands, each a YAML flow list.
+func withRuncmd(b *strings.Builder, runcmd []string, commands [][]string) string {
 	for _, more := range commands {
 		runcmd = append(runcmd, more...)
 	}
 	if len(runcmd) > 0 {
 		b.WriteString("runcmd:\n")
 		for _, c := range runcmd {
-			fmt.Fprintf(&b, "  - %s\n", c)
+			fmt.Fprintf(b, "  - %s\n", c)
 		}
 	}
 	return b.String()
