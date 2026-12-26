@@ -161,6 +161,13 @@ func TestForceStopEndsAGuestThatDoesNotShutDown(t *testing.T) {
 	const project = "platform"
 	suffix := fmt.Sprintf("%d", time.Now().Unix()%100000)
 	isoID := e.importAlpineISO(t, project, suffix)
+	network := project + "-force-" + suffix
+	t.Cleanup(func() { e.deleteNetwork(t, "/projects/"+project+"/networks/"+network) })
+	t.Cleanup(func() { e.deleteSubnets(t, "/projects/"+project+"/networks/"+network+"/subnets") })
+	e.mustCall(t, http.MethodPost, "/projects/"+project+"/networks", map[string]any{
+		"name": "force-" + suffix, "cidr": "10.236.0.0/16",
+		"subnets": []map[string]string{{"name": "a", "cidr": "10.236.1.0/24", "type": "private"}},
+	}, http.StatusCreated, nil)
 
 	var vm struct {
 		Data struct {
@@ -168,7 +175,8 @@ func TestForceStopEndsAGuestThatDoesNotShutDown(t *testing.T) {
 		} `json:"data"`
 	}
 	e.mustCall(t, http.MethodPost, "/projects/"+project+"/vms", map[string]any{
-		"name": "force-" + suffix, "machineTypeId": "small", "boot": map[string]string{"iso": isoID, "osType": "windows"},
+		"name": "force-" + suffix, "machineTypeId": "small", "subnetId": network + "-a",
+		"boot": map[string]string{"iso": isoID, "osType": "windows"},
 	}, http.StatusCreated, &vm)
 	vmID := vm.Data.ID
 	t.Cleanup(func() {
