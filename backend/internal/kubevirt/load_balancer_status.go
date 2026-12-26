@@ -24,8 +24,8 @@ const (
 )
 
 // SubnetAddresses returns the addresses kube-ovn has given out in a subnet, also those it keeps for VMs that
-// are off.
-func (r *StatusReader) SubnetAddresses(ctx context.Context, subnet domain.Subnet) (map[string]bool, error) {
+// are off, each with the name of the pod or VM that has it.
+func (r *StatusReader) SubnetAddresses(ctx context.Context, subnet domain.Subnet) (map[string]string, error) {
 	if r == nil || r.client == nil {
 		return nil, nil
 	}
@@ -33,11 +33,11 @@ func (r *StatusReader) SubnetAddresses(ctx context.Context, subnet domain.Subnet
 	if err != nil {
 		return nil, err
 	}
-	used := map[string]bool{}
+	used := map[string]string{}
 	for i := range list.Items {
 		spec, _, _ := unstructured.NestedMap(list.Items[i].Object, "spec")
 		if ip, _ := spec["v4IpAddress"].(string); ip != "" && spec["subnet"] == subnet.OVNSubnetName {
-			used[ip] = true
+			used[ip], _ = spec["podName"].(string)
 		}
 	}
 	return used, nil

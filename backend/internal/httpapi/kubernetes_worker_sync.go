@@ -192,7 +192,9 @@ func (s *KubernetesSync) changeWorkers(ctx context.Context, k domain.KubernetesC
 	}
 	if add > 0 {
 		// Before the record: the time to join runs from there.
-		if ready, err := s.k.Workers.ImageReady(ctx); err != nil || !ready {
+		ready, err := s.k.Workers.ImageReady(ctx)
+		s.setImage(ready, err)
+		if err != nil || !ready {
 			return err
 		}
 		for range add {
@@ -200,7 +202,6 @@ func (s *KubernetesSync) changeWorkers(ctx context.Context, k domain.KubernetesC
 				return err
 			}
 		}
-		var err error
 		if k, err = s.k.Store.GetKubernetesCluster(ctx, k.ProjectID, k.ID); err != nil {
 			return err
 		}

@@ -191,6 +191,9 @@ func (k *KubernetesWorkers) imageVolume() string {
 // workerImageTimeout is how long the download may take before it is reported. It goes on after that.
 const workerImageTimeout = 20 * time.Minute
 
+// ErrWorkerImageLate is returned while the download takes longer than that.
+var ErrWorkerImageLate = errors.New("the worker image is still not downloaded")
+
 // ImageReady downloads the workers' image into the cluster the first time it is asked, and says whether it is there.
 func (k *KubernetesWorkers) ImageReady(ctx context.Context) (bool, error) {
 	name := k.imageVolume()
@@ -200,7 +203,7 @@ func (k *KubernetesWorkers) ImageReady(ctx context.Context) (bool, error) {
 			return true, nil
 		}
 		if time.Since(dv.GetCreationTimestamp().Time) > workerImageTimeout {
-			return false, fmt.Errorf("the worker image %s is still not downloaded: %s", name, statusField(dv, "phase"))
+			return false, fmt.Errorf("%w: %s: %s", ErrWorkerImageLate, name, statusField(dv, "phase"))
 		}
 		return false, nil
 	}

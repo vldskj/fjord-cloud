@@ -22,6 +22,7 @@ import (
 // fakeKubernetes is the store, the control planes and the links of a test. The loop does not run by itself.
 type fakeKubernetes struct {
 	noRoom   []string // workers that wait for room
+	imageErr error
 	clusters []domain.KubernetesCluster
 	states   map[string]*domain.KubernetesControlPlaneState
 	missing  bool
@@ -394,14 +395,14 @@ func TestKubernetesStuckUpgradeTakesFewerWorkers(t *testing.T) {
 
 func TestKubernetesSubnetHasRoom(t *testing.T) {
 	f := newKubernetesFixture(t)
-	// All but some of the subnet's addresses are taken.
-	free := func(n int) {
+	// All but some of the subnet's addresses are taken, some of them by these.
+	free := func(n int, holders ...string) {
 		t.Helper()
 		subnet, err := f.deps.Store.GetSubnet(context.Background(), "platform", "platform-app-a")
 		if err != nil {
 			t.Fatal(err)
 		}
-		f.reader.used = map[string]bool{}
+		f.reader.used = map[string]string{}
 		all := map[string]bool{}
 		for {
 			ip, err := kubevirt.PickSubnetIP(subnet, all)
@@ -409,34 +410,87 @@ func TestKubernetesSubnetHasRoom(t *testing.T) {
 				break
 			}
 			all[ip] = true
-			if len(all) > n {
-				f.reader.used[ip] = true
+			if len(all) <= n {
+				continue
+			}
+			f.reader.used[ip] = "another"
+			if len(holders) > 0 {
+				f.reader.used[ip], holders = holders[0], holders[1:]
 			}
 		}
 	}
+	const small = "KUBERNETES_SUBNET_TOO_SMALL"
 	body := strings.Replace(clusterBody, `"workerCount":0`, `"workerCount":3`, 1)
-	if body == clusterBody {
-		t.Fatal("the body has another count")
-	}
+	next := strings.Replace(body, "prod", "next", 1)
 	free(3)
-	f.expect("POST", "/kubernetes-clusters", body, 409, "KUBERNETES_SUBNET_TOO_SMALL")
+	f.expect("POST", "/kubernetes-clusters", body, 409, small)
 	if len(f.k.clusters) != 0 {
 		t.Error("it is there all the same")
 	}
 	free(4) // three workers and the API
 	f.expect("POST", "/kubernetes-clusters", body, 201, "")
 	free(6) // its workers are still to come
-	f.expect("POST", "/kubernetes-clusters", strings.Replace(body, "prod", "next", 1), 409, "KUBERNETES_SUBNET_TOO_SMALL")
+	f.expect("POST", "/kubernetes-clusters", next, 409, small)
 	f.k.states["k8s-prod"] = &domain.KubernetesControlPlaneState{Ready: true, Version: "v1.36.0"}
 	for _, id := range []string{"w1", "w2", "w3"} {
 		f.k.clusters[0].Workers = append(f.k.clusters[0].Workers, domain.KubernetesWorker{ID: id, Version: "v1.36.0"})
 	}
-	free(0)
-	f.expect("PUT", clusterPath+"/worker-count", `{"workerCount":4}`, 409, "KUBERNETES_SUBNET_TOO_SMALL")
-	f.expect("PUT", clusterPath+"/version", `{"version":"v1.37.0"}`, 409, "KUBERNETES_SUBNET_TOO_SMALL")
+	free(5, "w1") // two of them have only a record yet
+	f.expect("POST", "/kubernetes-clusters", next, 409, small)
+	free(2, "w1", "w2")
+	f.expect("PUT", clusterPath+"/worker-count", `{"workerCount":5}`, 409, small)
+	free(0, "w1", "w2", "w3")
+	f.expect("PUT", clusterPath+"/worker-count", `{"workerCount":4}`, 409, small)
+	f.expect("PUT", clusterPath+"/version", `{"version":"v1.37.0"}`, 409, small)
 	f.expect("PUT", clusterPath+"/worker-count", `{"workerCount":2}`, 202, "")
-	free(1)
+	f.expect("PUT", clusterPath+"/worker-count", `{"workerCount":3}`, 202, "")
+	free(1, "w1", "virt-launcher-w2-abcde", "w3")
 	f.expect("PUT", clusterPath+"/version", `{"version":"v1.37.0"}`, 202, "")
+	free(4, "w1", "w2", "w3") // the upgrade takes one of them
+	f.expect("POST", "/kubernetes-clusters", next, 409, small)
+	free(5, "w1", "w2", "w3")
+	f.expect("POST", "/kubernetes-clusters", next, 201, "")
+}
+
+// Two clusters that grow at once must not be promised the same addresses.
+func TestKubernetesRoomIsCheckedUnderTheLock(t *testing.T) {
+	for path, body := range map[string]string{"/worker-count": `{"workerCount":2}`, "/version": `{"version":"v1.37.0"}`} {
+		f := newKubernetesFixture(t).up()
+		unlock, err := f.loop.locks.lock(context.Background(), "platform-app")
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			f.expect("PUT", clusterPath+path, body, 202, "")
+		}()
+		select {
+		case <-done:
+			t.Errorf("%s did not wait for the vpc", path)
+		case <-time.After(100 * time.Millisecond):
+		}
+		unlock()
+		<-done
+	}
+}
+
+func TestKubernetesSaysWhyNoWorkerIsMade(t *testing.T) {
+	ctx := context.Background()
+	f := newKubernetesFixture(t).up()
+	f.k.noImage = true
+	f.expect("PUT", clusterPath+"/worker-count", `{"workerCount":1}`, 202, "")
+	f.loop.round(ctx)
+	f.answers("GET", clusterPath, "", 200, `"workersWait":"IMAGE"`)
+	f.k.imageErr = kubevirt.ErrWorkerImageLate
+	f.loop.round(ctx)
+	f.answers("GET", "/kubernetes-clusters", "", 200, `"workersWait":"IMAGE_FAILED"`)
+	f.k.imageErr = errors.New("away") // says nothing about the image
+	f.loop.round(ctx)
+	f.answers("GET", clusterPath, "", 200, `"workersWait":"IMAGE_FAILED"`)
+	f.k.noImage, f.k.imageErr = false, nil
+	f.loop.round(ctx)
+	f.answers("GET", clusterPath, "", 200, `"workersWait":""`)
 }
 
 func TestKubernetesRequestsWakeTheLoop(t *testing.T) {

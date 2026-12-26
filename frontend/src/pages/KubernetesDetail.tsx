@@ -101,6 +101,16 @@ function ClusterPage({ id }: { id: string }) {
           {problem.body}
         </Alert>
       )}
+      {k.workersWait === "IMAGE" && (
+        <Alert tone="info" title={t.k8sImage}>
+          {t.k8sImageBody}
+        </Alert>
+      )}
+      {k.workersWait === "IMAGE_FAILED" && (
+        <Alert tone="warning" title={t.k8sImageFailed}>
+          {t.k8sImageFailedBody}
+        </Alert>
+      )}
       {waitsForRoom(k) && !deleting && (
         <Alert tone="warning" title={t.k8sNoCapacity}>
           {t.k8sNoCapacityBody}

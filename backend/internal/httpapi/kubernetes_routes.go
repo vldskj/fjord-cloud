@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -226,6 +227,9 @@ func (s kubernetesRoutes) setState(k *domain.KubernetesCluster, state *domain.Ku
 	if (k.Status == domain.KubernetesCreating || k.Status == domain.KubernetesUpgrading) && s.sync.isRefused(k.ID) {
 		k.Status, k.Message = domain.KubernetesError, "the control plane could not be created or upgraded; it is tried again"
 	}
+	if k.Status == domain.KubernetesUpgrading || k.Status == domain.KubernetesRunning && len(k.Workers) < k.WorkerCount {
+		k.WorkersWait = s.sync.imageWait()
+	}
 }
 
 func (s kubernetesRoutes) list(w http.ResponseWriter, r *http.Request) {
@@ -341,7 +345,7 @@ func (s kubernetesRoutes) createLocked(r *http.Request, request domain.Kubernete
 		return none, kubernetesError("pick an address in "+subnet.ID, err)
 	}
 	// Next to the workers there is the address of the API.
-	if apiErr := s.checkAddresses(ctx, subnet, "", request.WorkerCount+1); apiErr != nil {
+	if apiErr := s.checkAddresses(ctx, subnet, domain.KubernetesCluster{SubnetID: subnet.ID, WorkerCount: request.WorkerCount}, 1); apiErr != nil {
 		return none, apiErr
 	}
 	k, err := s.k.Store.CreateKubernetesCluster(ctx, projectID, privateIP, s.k.MaxClusters, request)
@@ -365,13 +369,11 @@ func (s kubernetesRoutes) createLocked(r *http.Request, request domain.Kubernete
 	return k, nil
 }
 
-// checkAddresses says whether a subnet has n free addresses besides those that workers of clusters other than id will
-// take: a cluster gets its workers only once its control plane runs.
-func (s kubernetesRoutes) checkAddresses(ctx context.Context, subnet domain.Subnet, id string, n int) *apiError {
-	if n <= 0 {
-		return nil
-	}
-	used, err := usedAddresses(ctx, s.deps, s.store, subnet)
+// checkAddresses says whether a subnet has the addresses that the workers of its clusters will still take, with one of
+// the clusters as it is to be, and some more. The VPC must be locked until that cluster is saved, or two of them could
+// be promised the same addresses.
+func (s kubernetesRoutes) checkAddresses(ctx context.Context, subnet domain.Subnet, changed domain.KubernetesCluster, more int) *apiError {
+	used, holders, err := addressesAndHolders(ctx, s.deps, s.store, subnet)
 	if err != nil {
 		log.Printf("look for addresses in %s: %v", subnet.ID, err)
 		return errKubernetesStatus
@@ -380,9 +382,14 @@ func (s kubernetesRoutes) checkAddresses(ctx context.Context, subnet domain.Subn
 	if err != nil {
 		return kubernetesError("list kubernetes clusters", err)
 	}
+	// kube-ovn knows a VM by its own name, or by its pod's when it is told not to keep the addresses of VMs.
+	hasAddress := func(worker string) bool {
+		return slices.ContainsFunc(holders, func(h string) bool { return h == worker || strings.HasPrefix(h, "virt-launcher-"+worker+"-") })
+	}
+	n := more + changed.AddressesToCome(hasAddress)
 	for _, k := range clusters {
-		if k.SubnetID == subnet.ID && k.ID != id && !k.Deleting {
-			n += max(0, k.WorkerCount-len(k.Workers))
+		if k.SubnetID == subnet.ID && k.ID != changed.ID && !k.Deleting {
+			n += k.AddressesToCome(hasAddress)
 		}
 	}
 	if err := kubevirt.CheckSubnetIPs(subnet, used, n); errors.Is(err, kubevirt.ErrNoSubnetAddress) {
@@ -394,16 +401,24 @@ func (s kubernetesRoutes) checkAddresses(ctx context.Context, subnet domain.Subn
 	return nil
 }
 
-// checkRoom says whether a cluster that there is can have this many workers.
-func (s kubernetesRoutes) checkRoom(r *http.Request, k domain.KubernetesCluster, workers int) *apiError {
+// lockWithRoom locks the VPC of a cluster when its subnet has room for the cluster as it is to be.
+func (s kubernetesRoutes) lockWithRoom(r *http.Request, changed domain.KubernetesCluster) (func(), *apiError) {
+	unlock, err := s.locks.lock(r.Context(), changed.NetworkID)
+	if err != nil {
+		return nil, errNetworkBusy
+	}
 	ctx, cancel := changeContext(r)
 	defer cancel()
-	subnet, err := s.store.GetSubnet(ctx, k.ProjectID, k.SubnetID)
+	subnet, err := s.store.GetSubnet(ctx, changed.ProjectID, changed.SubnetID)
 	if err != nil {
-		log.Printf("read subnet %s: %v", k.SubnetID, err)
-		return errKubernetesStatus
+		unlock()
+		return nil, kubernetesError("read subnet "+changed.SubnetID, err)
 	}
-	return s.checkAddresses(ctx, subnet, k.ID, workers-len(k.Workers))
+	if apiErr := s.checkAddresses(ctx, subnet, changed, 0); apiErr != nil {
+		unlock()
+		return nil, apiErr
+	}
+	return unlock, nil
 }
 
 func (s kubernetesRoutes) setVersion(w http.ResponseWriter, r *http.Request) {
@@ -433,15 +448,15 @@ func (s kubernetesRoutes) setVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !k.Deleting {
-		// One more for a while: without it the upgrade would wait for ever, and it cannot be stopped.
-		workers := k.WorkerCount
-		if workers > 0 {
-			workers++
-		}
-		if apiErr := s.checkRoom(r, k, workers); apiErr != nil {
+		// One more worker for a while: without room for it the upgrade would wait for ever, and it cannot be stopped.
+		upgraded := k
+		upgraded.Version = request.Version
+		unlock, apiErr := s.lockWithRoom(r, upgraded)
+		if apiErr != nil {
 			apiErr.write(w)
 			return
 		}
+		defer unlock()
 	}
 	k, err = s.k.Store.UpgradeKubernetesCluster(r.Context(), k.ProjectID, k.ID, k.Version, k.WorkerCount, request.Version, s.k.Versions)
 	if err == nil {
@@ -483,10 +498,14 @@ func (s kubernetesRoutes) setWorkerCount(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if !k.Deleting && *request.WorkerCount > k.WorkerCount && *request.WorkerCount <= domain.MaxKubernetesWorkers {
-		if apiErr := s.checkRoom(r, k, *request.WorkerCount); apiErr != nil {
+		grown := k
+		grown.WorkerCount = *request.WorkerCount
+		unlock, apiErr := s.lockWithRoom(r, grown)
+		if apiErr != nil {
 			apiErr.write(w)
 			return
 		}
+		defer unlock()
 	}
 	k, err = s.k.Store.SetKubernetesWorkerCount(r.Context(), k.ProjectID, k.ID, k.Version, k.WorkerCount, *request.WorkerCount)
 	s.changed(w, r, "change the workers of", k, err)
@@ -551,6 +570,8 @@ type KubernetesSync struct {
 	linked map[string]string
 	// refused has the clusters whose control plane could not be written the last time.
 	refused map[string]bool
+	// image is what all workers wait for; see WorkersWait.
+	image string
 	// stuck says until when a deleted cluster is left alone, as its pod did not go in time. Only the loop uses it.
 	stuck      map[string]time.Time
 	stuckPause time.Duration
@@ -694,6 +715,25 @@ func (s *KubernetesSync) setRefused(id string, refused bool) {
 	} else {
 		delete(s.refused, id)
 	}
+}
+
+func (s *KubernetesSync) setImage(ready bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case ready:
+		s.image = ""
+	case errors.Is(err, kubevirt.ErrWorkerImageLate):
+		s.image = domain.KubernetesWaitImageFailed
+	case err == nil:
+		s.image = domain.KubernetesWaitImage
+	}
+}
+
+func (s *KubernetesSync) imageWait() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.image
 }
 
 func (s *KubernetesSync) linkedTo(id string) string {

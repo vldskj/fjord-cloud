@@ -15,6 +15,12 @@ const (
 	KubernetesWorkerNoCapacity = "NO_CAPACITY"
 )
 
+// Why no worker is made.
+const (
+	KubernetesWaitImage       = "IMAGE"
+	KubernetesWaitImageFailed = "IMAGE_FAILED"
+)
+
 // How the number of workers can change now.
 const (
 	KubernetesCountAny   = "any"
@@ -74,6 +80,21 @@ func (w *KubernetesWorker) SetStatus() {
 // healthy says whether a worker runs pods, as far as is known.
 func (w KubernetesWorker) healthy() bool { return w.Joined && w.Ready }
 
+// AddressesToCome says how many more addresses the cluster's workers will take in its subnet, also the one that an
+// upgrade adds for a while. A worker has its address only some time after its record.
+func (c *KubernetesCluster) AddressesToCome(hasAddress func(worker string) bool) int {
+	want, have := c.WorkerCount, 0
+	if want > 0 && slices.ContainsFunc(c.Workers, func(w KubernetesWorker) bool { return w.DeletingAt.IsZero() && w.Version != c.Version }) {
+		want++
+	}
+	for _, w := range c.Workers {
+		if hasAddress(w.ID) {
+			have++
+		}
+	}
+	return max(0, want-have)
+}
+
 // PlanKubernetesWorkers says how many workers to add and which ones to remove next. An upgrade adds one worker of the
 // new version, waits until it is ready, and only then removes an old one, so a version that does not work stops there
 // with the old workers in place.
@@ -111,8 +132,9 @@ func PlanKubernetesWorkers(c KubernetesCluster, now time.Time) (add int, remove 
 			add = 1
 		}
 		// Those that go still take their room, so that replacing workers whose VMs cannot go does not end in ever more
-		// VMs. A few that are stuck must not keep a small cluster short.
-		return max(0, min(add, max(c.WorkerCount, kubernetesWorkerRoom)+1-len(c.Workers))), remove
+		// VMs. But some that are stuck must not keep the cluster short: there may be half as many again.
+		room := max(c.WorkerCount+c.WorkerCount/2, kubernetesWorkerRoom) + 1
+		return max(0, min(add, room-len(c.Workers), MaxKubernetesWorkers+1-len(c.Workers))), remove
 	}
 	if hasOld && pending >= 0 {
 		stay = slices.Delete(stay, pending, pending+1)
