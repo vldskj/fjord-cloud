@@ -2,6 +2,7 @@ package kubevirt
 
 import (
 	"encoding/base64"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -130,68 +131,138 @@ func TestEtcdBackupForReal(t *testing.T) {
 		t.Errorf("a changed snapshot passes the check: %v: %s", err, out)
 	}
 
-	raw, err := os.ReadFile("../../../deploy/dev/kamaji/restore-cluster.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var job map[string]any
-	if err := yaml.Unmarshal(raw, &job); err != nil {
-		t.Fatal(err)
-	}
-	restore := func(file string) error {
+	// The jobs of the script. Its one volume of data is the one that the claim names.
+	scripted := func(job map[string]any) error {
 		t.Helper()
+		claims, _, _ := unstructured.NestedSlice(job, "spec", "template", "spec", "volumes")
+		data := volumes["data"]
+		defer func() { volumes["data"] = data }()
+		if len(claims) == 1 && strings.Contains(fmt.Sprint(claims), "claimName:k8s-1-etcd-backup") {
+			volumes["data"] = volumes["backup"]
+		}
+		return pod(job, as, "spec", "template", "spec")
+	}
+	restore := func(file string) (check, restore error) {
+		t.Helper()
+		_, jobs, printed, err := restoreScript(t, "", "k8s-1", "k8s-1", file)
+		if err != nil || len(jobs) != 2 {
+			t.Fatalf("%v: %d jobs\n%s", err, len(jobs), printed)
+		}
+		if left := fmt.Sprint(jobs); strings.Contains(left, "CLUSTER_ID") || strings.Contains(left, "BACKUP_FILE") {
+			t.Errorf("the job is not filled in: %s", left)
+		}
+		check = scripted(jobs[0])
 		run("rm", "-f", etcd)
-		err := pod(job, strings.NewReplacer("BACKUP_FILE", file), "spec", "template", "spec")
+		restore = scripted(jobs[1])
+		start()
+		return check, restore
+	}
+	undo := func() error {
+		t.Helper()
+		_, jobs, printed, err := restoreScript(t, "", "", "--undo", "k8s-1")
+		if err != nil || len(jobs) != 1 {
+			t.Fatalf("%v: %d jobs\n%s", err, len(jobs), printed)
+		}
+		run("rm", "-f", etcd)
+		err = scripted(jobs[0])
 		start()
 		return err
 	}
-	if err := restore("etcd-none.db.gz"); err == nil || value() != "changed" {
-		t.Errorf("without the file: %v, %s", err, value())
+	newest := files[len(files)-1]
+	if check, err := restore("etcd-20200101T000000Z.db.gz"); check == nil || err == nil || value() != "changed" {
+		t.Errorf("without the file: %v, %v, %s", check, err, value())
 	}
-	if err := restore(files[0]); err == nil || value() != "changed" {
-		t.Errorf("a broken file: %v, %s", err, value())
+	if check, err := restore(files[0]); check == nil || err == nil || value() != "changed" {
+		t.Errorf("a broken file: %v, %v, %s", check, err, value())
 	}
-	if err := restore(files[len(files)-1]); err != nil || value() != "saved" {
-		t.Errorf("restored: %v, %s", err, value())
+	if err := undo(); err != nil || value() != "changed" {
+		t.Errorf("undone after a failure: %v, %s", err, value())
+	}
+	if check, err := restore(newest); check != nil || err != nil || value() != "saved" {
+		t.Errorf("restored: %v, %v, %s", check, err, value())
 	}
 	run(append(ctl, "put", "/a", "later")...)
-	if err := restore(files[len(files)-1]); err == nil || value() != "later" {
+	if _, err := restore(newest); err == nil || value() != "later" {
 		t.Errorf("a second time, over what the first replaced: %v, %s", err, value())
+	}
+	if err := undo(); err != nil || value() != "changed" {
+		t.Errorf("undone: %v, %s", err, value())
+	}
+	if _, err := restore(newest); err != nil || value() != "saved" {
+		t.Errorf("restored after undoing: %v, %s", err, value())
 	}
 }
 
-// TestRestoreScript runs deploy/dev/kamaji/restore-cluster.sh with a kubectl that only writes down what it is asked.
+// restoreScript runs deploy/dev/kamaji/restore-cluster.sh with a kubectl that only writes down what it is asked. Jobs whose
+// names end in one of failing do not complete. It returns what was asked, the jobs that were made and what was printed.
+func restoreScript(t *testing.T, failing, answer string, args ...string) (asked string, jobs []map[string]any, printed string, err error) {
+	t.Helper()
+	dir := t.TempDir()
+	kubectl := `#!/bin/sh
+cd "$(dirname "$0")"
+echo "$*" >> asked
+case "$*" in
+*' create -f -') echo --- >> jobs; cat >> jobs ;;
+*conditions*) case " $FAILING " in *" ${5##*-} "*) echo FailureTarget Failed ;; *) echo SuccessCriteriaMet Complete ;; esac ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(kubectl), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command("bash", append([]string{"../../../deploy/dev/kamaji/restore-cluster.sh"}, args...)...)
+	command.Env = append(os.Environ(), "FJORD_KUBECTL="+filepath.Join(dir, "kubectl"), "POLLS=1", "FAILING="+failing)
+	command.Stdin = strings.NewReader(answer + "\n")
+	out, err := command.CombinedOutput()
+	raw, _ := os.ReadFile(filepath.Join(dir, "asked"))
+	made, _ := os.ReadFile(filepath.Join(dir, "jobs"))
+	for _, one := range strings.Split(string(made), "---\n") {
+		if one == "" {
+			continue
+		}
+		var job map[string]any
+		if err := yaml.Unmarshal([]byte(one), &job); err != nil {
+			t.Fatalf("%v:\n%s", err, one)
+		}
+		jobs = append(jobs, job)
+	}
+	return string(raw), jobs, string(out), err
+}
+
 func TestRestoreScript(t *testing.T) {
-	const script = "../../../deploy/dev/kamaji/restore-cluster.sh"
-	run := func(condition string, args ...string) (asked string, err error) {
-		t.Helper()
-		dir := t.TempDir()
-		kubectl := "#!/bin/sh\necho \"$*\" >> " + dir + "/asked\ncase \"$*\" in *' create -f -') cat >> " + dir + "/asked;; *jsonpath*) echo '" + condition + "';; esac\n"
-		if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(kubectl), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		command := exec.Command("bash", append([]string{script}, args...)...)
-		command.Env = append(os.Environ(), "FJORD_KUBECTL="+filepath.Join(dir, "kubectl"), "POLLS=1")
-		out, err := command.CombinedOutput()
-		t.Logf("%s: %v\n%s", condition, err, out)
-		raw, _ := os.ReadFile(filepath.Join(dir, "asked"))
-		return string(raw), err
+	const file, stop, start = "etcd-20261227T063000Z.db.gz", "scale sts/k8s-1-etcd --replicas=0", "scale sts/k8s-1-etcd --replicas=1"
+	const deleteJobs = "delete job k8s-1-etcd-restore k8s-1-etcd-undo k8s-1-etcd-check --ignore-not-found --cascade=foreground"
+	restore := []string{"k8s-1", file}
+	for _, test := range []struct {
+		name, failing, answer string
+		args                  []string
+		stops, starts, works  bool
+		says                  string
+	}{
+		{"works", "", "k8s-1", restore, true, true, true, "Back to:  2026-12-27 06:30:00 UTC"},
+		{"no such file", "check", "k8s-1", restore, false, false, false, "Nothing was changed."},
+		{"another ID typed", "", "k8s-2", restore, false, false, false, "Nothing was changed."},
+		{"nothing typed", "", "", restore, false, false, false, "Nothing was changed."},
+		{"the job fails", "restore", "k8s-1", restore, true, false, false, "--undo k8s-1"},
+		{"undo", "", "", []string{"--undo", "k8s-1"}, true, true, true, "has the data from before"},
+		{"undo fails", "undo", "", []string{"--undo", "k8s-1"}, true, false, false, "--undo k8s-1"},
+		{"finish", "", "", []string{"--finish", "k8s-1"}, false, true, true, "Restored k8s-1"},
+		{"finish what failed", "restore", "", []string{"--finish", "k8s-1"}, false, false, false, "--undo k8s-1"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			asked, _, printed, err := restoreScript(t, test.failing, test.answer, test.args...)
+			if (err == nil) != test.works || strings.Contains(asked, stop) != test.stops || strings.Contains(asked, start) != test.starts || !strings.Contains(printed, test.says) {
+				t.Errorf("%v\n%s\n%s", err, asked, printed)
+			}
+			if test.args[0] != "--finish" && !strings.Contains(asked[:max(strings.Index(asked, stop), strings.Index(asked, "create"))], deleteJobs) {
+				t.Errorf("a job from before may still run:\n%s", asked)
+			}
+			if test.starts && strings.LastIndex(asked, "conditions") > strings.Index(asked, start) {
+				t.Errorf("etcd is started before the job is done:\n%s", asked)
+			}
+		})
 	}
-	const file, again = "etcd-20261227T063000Z.db.gz", "scale sts/k8s-1-etcd --replicas=1"
-	asked, err := run("SuccessCriteriaMet Complete", "k8s-1", file)
-	if err != nil || strings.Index(asked, again) < strings.Index(asked, "jsonpath") || !strings.Contains(asked, `{"suspend":false}`) {
-		t.Errorf("%v:\n%s", err, asked)
-	}
-	if strings.Contains(asked, "CLUSTER_ID") || strings.Contains(asked, "BACKUP_FILE") || !strings.Contains(asked, "claimName: data-k8s-1-etcd-0") || !strings.Contains(asked, "/backup/"+file) {
-		t.Errorf("the job is not filled in:\n%s", asked)
-	}
-	for _, condition := range []string{"FailureTarget Failed", ""} {
-		if asked, err := run(condition, "k8s-1", file); err == nil || strings.Contains(asked, again) {
-			t.Errorf("%q: etcd is started: %v:\n%s", condition, err, asked)
-		}
-	}
-	for _, args := range [][]string{{"k8s-1"}, {"k8s-1", "../x"}, {"", file}} {
-		if asked, err := run("Complete", args...); err == nil || asked != "" {
+	for _, args := range [][]string{{}, {"k8s-1"}, {"k8s-1", "../x"}, {"", file}, {"--undo"}, {"--undo", "k8s-1", file}, {"--other", "k8s-1"}} {
+		if asked, _, _, err := restoreScript(t, "", "k8s-1", args...); err == nil || asked != "" {
 			t.Errorf("%q: %v: %s", args, err, asked)
 		}
 	}

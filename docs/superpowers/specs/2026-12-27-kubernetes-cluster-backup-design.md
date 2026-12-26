@@ -47,7 +47,7 @@
 
 ## 5. 되돌리기
 
-절차는 `deploy/dev/kamaji/README.md`, 실행은 `restore-cluster.sh`, Job은 `restore-cluster.yaml`이다. 스크립트는 Job이 끝났을 때만 etcd를 다시 켠다. 그 클러스터의 etcd만 멈추고, 같은 볼륨의 다른 폴더에 복구한 뒤 바꿔 넣는다.
+절차는 `deploy/dev/kamaji/README.md`, 실행은 `restore-cluster.sh`, Job은 `restore-cluster.yaml`이다. 스크립트는 멈추기 전에 백업 파일을 확인하고 클러스터 ID를 다시 묻는다. Job이 끝났을 때만 etcd를 다시 켜고, `--undo`로 원래 데이터로 돌아간다. 그 클러스터의 etcd만 멈추고, 같은 볼륨의 다른 폴더에 복구한 뒤 바꿔 넣는다.
 원래 데이터는 `data.lost`로 남긴다. 복구할 때 `--bump-revision`과 `--mark-compacted`를 쓴다
 ([etcd 재해 복구 문서](https://github.com/etcd-io/website/blob/main/content/en/docs/v3.6/op-guide/recovery.md)). Kamaji와 다른 클러스터는 멈추지 않는다.
 
