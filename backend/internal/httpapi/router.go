@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"net/netip"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
@@ -1517,7 +1518,13 @@ var linuxUsername = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
 
 const maxVMPassword = 128
 
+// writeJSON answers with value. A list in its "data" that is nil goes out as [], not as null.
 func writeJSON(w http.ResponseWriter, status int, value any) {
+	if body, ok := value.(map[string]any); ok {
+		if data := reflect.ValueOf(body["data"]); data.Kind() == reflect.Slice && data.IsNil() {
+			body["data"] = []any{}
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(value)
