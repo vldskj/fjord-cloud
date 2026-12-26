@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -560,5 +561,25 @@ func TestVolumeChangesWaitForTheClusterToAnswer(t *testing.T) {
 	}
 	if code, _ := e.do(t, http.MethodGet, "/volumes", ""); code != http.StatusOK {
 		t.Errorf("list: %d", code)
+	}
+}
+
+// A volume recorded on a VM may be missing from the VM itself, as after a failed undo. Attaching it to that VM again
+// puts it in the VM again; the cluster leaves a volume it has as it is.
+func TestAttachingAgainPutsTheVolumeInTheVM(t *testing.T) {
+	e := newVolumeEnv()
+	_, body := e.do(t, http.MethodPost, "/volumes", `{"name":"data-01","sizeGiB":1}`)
+	id := body["data"].(map[string]any)["id"].(string)
+	e.store.volumes[0].VMID = "platform-web-01"
+	e.states[id] = kubevirt.VolumeState{Status: kubevirt.VolumeInUse}
+	if code, _ := e.do(t, http.MethodPost, "/volumes/"+id+"/attach", `{"vmId":"platform-web-01"}`); code != http.StatusNoContent {
+		t.Fatalf("attach again: %d", code)
+	}
+	if want := []string{"platform-web-01/" + id}; !reflect.DeepEqual(e.prov.volumes.attached, want) {
+		t.Fatalf("attached %v, want %v", e.prov.volumes.attached, want)
+	}
+	e.prov.volumes.attachErr = errors.New("cluster down")
+	if code, _ := e.do(t, http.MethodPost, "/volumes/"+id+"/attach", `{"vmId":"platform-web-01"}`); code != http.StatusBadGateway || e.store.volumes[0].VMID != "platform-web-01" {
+		t.Fatalf("attach again failing: %d, recorded on %q", code, e.store.volumes[0].VMID)
 	}
 }

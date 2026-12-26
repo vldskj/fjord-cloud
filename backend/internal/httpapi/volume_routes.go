@@ -205,6 +205,13 @@ func writeVolumeError(w http.ResponseWriter, code int, err error) {
 // refuses, the store goes back to detached.
 func attachVolume(ctx context.Context, w http.ResponseWriter, store Store, provisioner Provisioner, reader VolumeStateReader, v domain.Volume, vmID string) bool {
 	if v.VMID == vmID {
+		// Recorded on this VM, it may still be missing from the VM itself, as after an undo that failed. The cluster
+		// leaves a volume the VM has as it is.
+		if err := provisioner.AttachVolume(ctx, vmID, v); err != nil {
+			log.Printf("attach volume %s to %s again: %v", v.ID, vmID, err)
+			writeError(w, http.StatusBadGateway, "VOLUME_ATTACH_FAILED", "failed to attach the volume in the cluster")
+			return false
+		}
 		return true
 	}
 	state, ok := volumeStateToChange(ctx, w, reader, v)
