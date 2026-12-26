@@ -56,33 +56,7 @@ func TestISOInstallWithUEFIState(t *testing.T) {
 		t.Fatal("KubeVirt has no vmStateStorageClass; set it with KUBEVIRT_VM_STATE_STORAGE_CLASS=kvirt ./scripts/install-kubevirt.sh")
 	}
 
-	var created struct {
-		Data struct {
-			ID string `json:"id"`
-		} `json:"data"`
-	}
-	e.mustCall(t, http.MethodPost, "/projects/"+project+"/images", map[string]string{
-		"name": "e2e-alpine-" + suffix, "osType": "linux", "sourceUrl": alpineISO, "format": "iso",
-	}, http.StatusCreated, &created)
-	isoID := created.Data.ID
-	t.Cleanup(func() { e.deleteUntilGone(t, "/projects/"+project+"/images/"+isoID) })
-	eventually(t, 10*time.Minute, "the ISO to be imported", func() (bool, string) {
-		var resp struct {
-			Data []struct {
-				ID, Status, CacheStatus, StatusMessage string
-			} `json:"data"`
-		}
-		e.mustCall(t, http.MethodGet, "/projects/"+project+"/images", nil, http.StatusOK, &resp)
-		for _, img := range resp.Data {
-			if img.ID == isoID {
-				if img.Status == "Failed" {
-					t.Fatalf("ISO import failed: %s", img.StatusMessage)
-				}
-				return img.Status == "Ready" && img.CacheStatus == "Ready", img.Status + "/" + img.CacheStatus
-			}
-		}
-		return false, "image not listed"
-	})
+	isoID := e.importAlpineISO(t, project, suffix)
 
 	var vm struct {
 		Data struct {
@@ -143,4 +117,84 @@ func (e *env) endLauncher(t *testing.T, vmID string) {
 			}
 		}
 	}
+}
+
+// importAlpineISO registers the Alpine ISO as an image of project and waits until VMs can boot from it. The image
+// is deleted when the test ends.
+func (e *env) importAlpineISO(t *testing.T, project, suffix string) string {
+	t.Helper()
+	var created struct {
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	e.mustCall(t, http.MethodPost, "/projects/"+project+"/images", map[string]string{
+		"name": "e2e-alpine-" + suffix, "osType": "linux", "sourceUrl": alpineISO, "format": "iso",
+	}, http.StatusCreated, &created)
+	isoID := created.Data.ID
+	t.Cleanup(func() { e.deleteUntilGone(t, "/projects/"+project+"/images/"+isoID) })
+	eventually(t, 10*time.Minute, "the ISO to be imported", func() (bool, string) {
+		var resp struct {
+			Data []struct {
+				ID, Status, CacheStatus, StatusMessage string
+			} `json:"data"`
+		}
+		e.mustCall(t, http.MethodGet, "/projects/"+project+"/images", nil, http.StatusOK, &resp)
+		for _, img := range resp.Data {
+			if img.ID == isoID {
+				if img.Status == "Failed" {
+					t.Fatalf("ISO import failed: %s", img.StatusMessage)
+				}
+				return img.Status == "Ready" && img.CacheStatus == "Ready", img.Status + "/" + img.CacheStatus
+			}
+		}
+		return false, "image not listed"
+	})
+	return isoID
+}
+
+// TestForceStopEndsAGuestThatDoesNotShutDown boots the Alpine ISO as a Windows VM, which KubeVirt gives an hour to
+// shut down, and whose installer does not answer the ACPI power button: a stop leaves it running, and a force stop
+// ends it at once.
+func TestForceStopEndsAGuestThatDoesNotShutDown(t *testing.T) {
+	e := newEnv(t)
+	const project = "platform"
+	suffix := fmt.Sprintf("%d", time.Now().Unix()%100000)
+	isoID := e.importAlpineISO(t, project, suffix)
+
+	var vm struct {
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	e.mustCall(t, http.MethodPost, "/projects/"+project+"/vms", map[string]any{
+		"name": "force-" + suffix, "machineTypeId": "small", "boot": map[string]string{"iso": isoID, "osType": "windows"},
+	}, http.StatusCreated, &vm)
+	vmID := vm.Data.ID
+	t.Cleanup(func() {
+		e.deleteUntilGone(t, "/projects/"+project+"/vms/"+vmID)
+		e.endLauncher(t, vmID)
+	})
+	e.waitRunning(t, project, vmID)
+	// Let the installer boot past the firmware, which would answer the power button itself.
+	time.Sleep(45 * time.Second)
+
+	e.mustCall(t, http.MethodPost, "/projects/"+project+"/vms/"+vmID+"/stop", nil, http.StatusAccepted, nil)
+	time.Sleep(45 * time.Second)
+	if _, err := e.get(t, gvrVMI, vmNamespace, vmID); err != nil {
+		t.Fatalf("expected the guest to ignore the stop and run on, got %v", err)
+	}
+
+	asked := time.Now()
+	e.mustCall(t, http.MethodPost, "/projects/"+project+"/vms/"+vmID+"/force-stop", nil, http.StatusAccepted, nil)
+	eventually(t, 2*time.Minute, "the instance to end after a force stop", func() (bool, string) {
+		_, err := e.get(t, gvrVMI, vmNamespace, vmID)
+		if apierrors.IsNotFound(err) {
+			return true, ""
+		}
+		return false, fmt.Sprintf("still there (%v)", err)
+	})
+	t.Logf("the instance ended %s after the force stop", time.Since(asked).Round(time.Second))
+	// A second force stop of a VM already off is not an error.
+	e.mustCall(t, http.MethodPost, "/projects/"+project+"/vms/"+vmID+"/force-stop", nil, http.StatusAccepted, nil)
 }
