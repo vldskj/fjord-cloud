@@ -108,7 +108,7 @@ func Load() Config {
 		KubernetesVersions:         env("FJORD_KUBERNETES_VERSIONS", ""),
 		KubernetesMaxClusters:      env("FJORD_KUBERNETES_MAX_CLUSTERS", "5"),
 		KubernetesWorkerImage:      env("FJORD_KUBERNETES_WORKER_IMAGE", "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img"),
-		VPCDNSImage:                env("FJORD_VPC_DNS_IMAGE", "registry.k8s.io/coredns/coredns:v1.12.1"),
+		VPCDNSImage:                env("FJORD_VPC_DNS_IMAGE", "registry.k8s.io/coredns/coredns:v1.15.0@sha256:0a9d8c8ddf34347eb59aad9a8784f0710de88d6d112726d11d271f9bc6daca26"),
 		VPCDNSAddress:              env("FJORD_VPC_DNS_ADDRESS", "198.18.0.53"),
 		EgressBlockedCIDRs:         env("FJORD_EGRESS_BLOCKED_CIDRS", "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10"),
 		FloatingIPRange:            env("FJORD_FLOATING_IP_RANGE", ""),
