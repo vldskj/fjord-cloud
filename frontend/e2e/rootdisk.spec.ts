@@ -1,5 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { APIRequestContext } from "@playwright/test";
+import { deleteSubnet, makeSubnet } from "./subnet";
+import type { TestSubnet } from "./subnet";
 
 // Snapshots of a VM's root disk: the VM is made and stopped through the API, the snapshot and the revert run
 // from the VM's snapshots tab, and a volume is made from the snapshot on the snapshot's page.
@@ -9,6 +11,7 @@ const vmName = `e2e-root-${suffix}`;
 const snapName = `e2e-rootsnap-${suffix}`;
 const restoreName = `e2e-rootvol-${suffix}`;
 let vmId = "";
+let subnet: TestSubnet | undefined;
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
@@ -32,6 +35,7 @@ test.afterAll(async ({ request }) => {
   for (const s of snapshots.filter((s: { name: string }) => s.name === snapName)) {
     await request.delete(`/api/v1/projects/${project}/snapshots/${s.id}`);
   }
+  await deleteSubnet(request, subnet);
 });
 
 // stopped waits until the VM is stopped and its VMI is gone: the list says Stopped a moment before, and a
@@ -52,8 +56,9 @@ test("snapshot a VM's root disk, revert to it and make a volume from it", async 
   const health = await (await request.get("/api/v1/health")).json();
   test.skip(health.snapshots !== true, "the cluster does not serve snapshots");
 
+  subnet = await makeSubnet(request, `e2eroot${suffix}`);
   const created = await request.post(`/api/v1/projects/${project}/vms`, {
-    data: { name: vmName, imageId: "platform-cirros", machineTypeId: "small", cloudInit: { username: "cirros", password: "gocubsgo" } },
+    data: { name: vmName, imageId: "platform-cirros", machineTypeId: "small", subnetId: subnet?.subnetId, cloudInit: { username: "cirros", password: "gocubsgo" } },
   });
   expect(created.ok()).toBeTruthy();
   vmId = (await created.json()).data.id;

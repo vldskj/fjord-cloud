@@ -1,5 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { deleteSubnet, makeSubnet } from "./subnet";
+import type { TestSubnet } from "./subnet";
 
 // Volumes end to end: create one from the list, attach it to a running VM, read its device path on the
 // VM's Volumes tab, detach it and delete it. The VM is made through the API to keep the test short.
@@ -8,6 +10,7 @@ const suffix = String(Date.now() % 100000);
 const vmName = `e2e-volvm-${suffix}`;
 const volumeName = `e2e-vol-${suffix}`;
 let vmId = "";
+let subnet: TestSubnet | undefined;
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
@@ -26,6 +29,7 @@ test.afterAll(async ({ request }) => {
   if (vmId) {
     await request.delete(`/api/v1/projects/${project}/vms/${vmId}`);
   }
+  await deleteSubnet(request, subnet);
 });
 
 async function openVolume(page: Page) {
@@ -35,8 +39,9 @@ async function openVolume(page: Page) {
 }
 
 test("create, attach, detach and delete a volume", async ({ page, request }) => {
+  subnet = await makeSubnet(request, `e2evol${suffix}`);
   const created = await request.post(`/api/v1/projects/${project}/vms`, {
-    data: { name: vmName, imageId: "platform-cirros", machineTypeId: "small" },
+    data: { name: vmName, imageId: "platform-cirros", machineTypeId: "small", subnetId: subnet?.subnetId },
   });
   expect(created.ok()).toBeTruthy();
   vmId = (await created.json()).data.id;

@@ -97,7 +97,7 @@ func TestDeleteWaitsForTheCreation(t *testing.T) {
 	for _, c := range []struct{ name, create, body, item string }{
 		{"volume", "/volumes", `{"name":"new","sizeGiB":1}`, "/volumes/platform-new-x"},
 		{"snapshot", "/snapshots", `{"name":"new","volumeId":"VOL"}`, "/snapshots/platform-new-s"},
-		{"vm", "/vms", `{"name":"new","imageId":"platform-cirros","machineTypeId":"small"}`, "/vms/platform-new"},
+		{"vm", "/vms", `{"name":"new","imageId":"platform-cirros","machineTypeId":"small","subnetId":"test-subnet"}`, "/vms/platform-new"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newSnapEnv()

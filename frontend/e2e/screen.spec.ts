@@ -1,5 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { APIRequestContext, Page } from "@playwright/test";
+import { deleteSubnet, makeSubnet } from "./subnet";
+import type { TestSubnet } from "./subnet";
 
 // The screen console: a running CirrOS VM's screen shows in the console tab, takes Ctrl+Alt+Del, fits the card,
 // and a second page that opens it takes it over.
@@ -7,6 +9,7 @@ const project = "platform";
 const suffix = String(Date.now() % 100000);
 const name = `e2e-screen-${suffix}`;
 let vmId = "";
+let subnet: TestSubnet | undefined;
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
@@ -19,6 +22,7 @@ test.afterAll(async ({ request }) => {
   if (vmId) {
     await request.delete(`/api/v1/projects/${project}/vms/${vmId}`);
   }
+  await deleteSubnet(request, subnet);
 });
 
 async function consoleStatus(request: APIRequestContext) {
@@ -33,8 +37,9 @@ async function openScreen(page: Page) {
 
 test("show a running VM's screen and send Ctrl+Alt+Del", async ({ page, browser, request }) => {
   test.setTimeout(15 * 60 * 1000);
+  subnet = await makeSubnet(request, `e2escr${suffix}`);
   const created = await request.post(`/api/v1/projects/${project}/vms`, {
-    data: { name, imageId: "platform-cirros", machineTypeId: "small", cloudInit: { username: "cirros", password: "gocubsgo" } },
+    data: { name, imageId: "platform-cirros", machineTypeId: "small", subnetId: subnet?.subnetId, cloudInit: { username: "cirros", password: "gocubsgo" } },
   });
   expect(created.status()).toBe(201);
   vmId = (await created.json()).data.id;

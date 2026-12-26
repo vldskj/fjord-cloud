@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { APIRequestContext, Page } from "@playwright/test";
+import { deleteSubnet, makeSubnet, pickSubnet } from "./subnet";
 
 // These tests drive the deployed console the way an operator does. They create their own resources with
 // a unique suffix and remove them through the UI; API calls are used only to clean up after a failure.
@@ -306,10 +307,12 @@ test("VM lifecycle with console and boot log", async ({ page, browser, request }
   test.setTimeout(20 * 60 * 1000);
   const name = `ui-${suffix}`;
   const vmId = `${project}-${name}`;
+  const subnet = await makeSubnet(request, `e2evm${suffix}`);
   await page.goto(`/projects/${project}/vms/new`);
   await page.getByLabel("가상 머신 이름").fill(name);
   await page.getByRole("radiogroup", { name: /공용 이미지/ }).getByText("CirrOS", { exact: false }).first().click();
   await page.getByRole("radiogroup", { name: "머신 타입" }).getByRole("radio", { name: "Small" }).check();
+  await pickSubnet(page, subnet);
   await page.getByLabel("사용자 이름").fill("cirros");
   await page.getByLabel("비밀번호").fill("gocubsgo");
   await page.getByRole("button", { name: "가상 머신 만들기" }).click();
@@ -383,6 +386,7 @@ test("VM lifecycle with console and boot log", async ({ page, browser, request }
     await expect(page).toHaveURL(new RegExp(`/projects/${project}/vms$`));
   } finally {
     await request.delete(`/api/v1/projects/${project}/vms/${vmId}`);
+    await deleteSubnet(request, subnet);
   }
 });
 

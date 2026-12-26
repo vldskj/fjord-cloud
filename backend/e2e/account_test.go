@@ -46,7 +46,7 @@ func TestAccounts(t *testing.T) {
 	(&env{api: e.api, session: &http.Cookie{Name: "fjord_session", Value: "made-up"}}).
 		mustCall(t, http.MethodGet, "/projects", nil, http.StatusUnauthorized, nil)
 
-	vm := e.createVM(t, project, fmt.Sprintf("acc%d", time.Now().Unix()%100000), "")
+	vm := e.createVM(t, project, fmt.Sprintf("acc%d", time.Now().Unix()%100000), e.someSubnet(t, project, "private"))
 	e.waitRunning(t, project, vm)
 	// Both kinds of console: the serial one and the screen.
 	open := map[string]*console{

@@ -23,17 +23,24 @@ var (
 	gvrService = schema.GroupVersionResource{Version: "v1", Resource: "services"}
 )
 
-// TestVMWithoutSubnet is about a VM on the cluster's own network: what it reaches, and how it gets its password.
+// TestVMPasswordAndReach is about how a VM gets its password, and that it reaches the outside but not the services
+// of the platform. The VM is in a public subnet, or on the default network of a cluster without VPC networking.
 // It takes Ubuntu, as CirrOS lets anybody in with its own password.
-func TestVMWithoutSubnet(t *testing.T) {
+func TestVMPasswordAndReach(t *testing.T) {
 	e := newEnv(t)
 	const project, image = "data", "data-ubuntu-22"
-	name := fmt.Sprintf("e2e-nosubnet-%d", time.Now().Unix()%100000)
+	name := fmt.Sprintf("e2e-password-%d", time.Now().Unix()%100000)
 	id, vmPath := project+"-"+name, "/projects/"+project+"/vms/"+project+"-"+name
 	password := fmt.Sprintf("e2e-%d", time.Now().UnixNano())
+	subnet := e.someSubnet(t, project, "public")
+	if subnet != "" {
+		if code := e.call(t, http.MethodPost, "/projects/"+project+"/vms", map[string]any{"name": name, "imageId": image, "machineTypeId": "medium"}, nil); code != http.StatusBadRequest {
+			t.Errorf("a VM without a subnet: %d, want 400", code)
+		}
+	}
 	t.Cleanup(func() { e.deleteVM(t, project, id) })
 	e.mustCall(t, http.MethodPost, "/projects/"+project+"/vms", map[string]any{
-		"name": name, "imageId": image, "machineTypeId": "medium", "cloudInit": map[string]string{"username": "ops", "password": password},
+		"name": name, "imageId": image, "machineTypeId": "medium", "subnetId": subnet, "cloudInit": map[string]string{"username": "ops", "password": password},
 	}, http.StatusCreated, nil)
 
 	secrets := func() []unstructured.Unstructured {
@@ -89,7 +96,9 @@ func TestVMWithoutSubnet(t *testing.T) {
 			t.Errorf("the VM reaches %s", service)
 		}
 	}
-	if api, err := url.Parse(e.api); err == nil {
+	// The address people open the console at is no secret to a VPC, which reaches the outside. The default network
+	// keeps to public addresses.
+	if api, err := url.Parse(e.api); err == nil && subnet == "" {
 		if address, err := netip.ParseAddr(api.Hostname()); err == nil && address.IsPrivate() && reaches(address.String(), 80) {
 			t.Errorf("the VM reaches %s", address)
 		}

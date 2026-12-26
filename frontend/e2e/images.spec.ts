@@ -1,5 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { APIRequestContext } from "@playwright/test";
+import { deleteSubnet, makeSubnet } from "./subnet";
+import type { TestSubnet } from "./subnet";
 
 // Making an image from a VM: a CirrOS VM is made and stopped through the API, the image is made from the VM's
 // page, and a new VM made from the image boots.
@@ -9,6 +11,7 @@ const vmName = `e2e-imgsrc-${suffix}`;
 const imageName = `e2e-image-${suffix}`;
 const copyName = `e2e-imgcopy-${suffix}`;
 const vmIds: string[] = [];
+let subnet: TestSubnet | undefined;
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
@@ -37,6 +40,7 @@ test.afterAll(async ({ request }) => {
   for (const s of snapshots.filter((s: { name: string }) => s.name.startsWith(`${imageName}-`) || (image && s.id === image.sourceSnapshotId))) {
     await request.delete(`/api/v1/projects/${project}/snapshots/${s.id}`);
   }
+  await deleteSubnet(request, subnet);
 });
 
 async function vmStatus(request: APIRequestContext, id: string) {
@@ -56,8 +60,9 @@ test("make an image from a stopped VM and boot a VM from it", async ({ page, req
   const health = await (await request.get("/api/v1/health")).json();
   test.skip(health.snapshots !== true, "the cluster does not serve snapshots");
 
+  subnet = await makeSubnet(request, `e2eimg${suffix}`);
   const created = await request.post(`/api/v1/projects/${project}/vms`, {
-    data: { name: vmName, imageId: "platform-cirros", machineTypeId: "small", cloudInit: { username: "cirros", password: "gocubsgo" } },
+    data: { name: vmName, imageId: "platform-cirros", machineTypeId: "small", subnetId: subnet?.subnetId, cloudInit: { username: "cirros", password: "gocubsgo" } },
   });
   expect(created.ok()).toBeTruthy();
   const vmId = (await created.json()).data.id;
@@ -102,7 +107,7 @@ test("make an image from a stopped VM and boot a VM from it", async ({ page, req
 
   // A VM made from the image boots to a login prompt.
   const copy = await request.post(`/api/v1/projects/${project}/vms`, {
-    data: { name: copyName, imageId: image.id, machineTypeId: "small", cloudInit: { username: "cirros", password: "gocubsgo" } },
+    data: { name: copyName, imageId: image.id, machineTypeId: "small", subnetId: subnet?.subnetId, cloudInit: { username: "cirros", password: "gocubsgo" } },
   });
   expect(copy.ok(), await copy.text()).toBeTruthy();
   const copyId = (await copy.json()).data.id;

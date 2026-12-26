@@ -301,6 +301,9 @@ func (s *fakeCatalogStore) GetSubnet(_ context.Context, projectID string, subnet
 			return sn, nil
 		}
 	}
+	if subnetID == "test-subnet" { // for VMs of tests that are not about their network
+		return domain.Subnet{ID: subnetID, ProjectID: projectID, NetworkID: "test-network"}, nil
+	}
 	return domain.Subnet{}, storepkg.ErrNotFound
 }
 

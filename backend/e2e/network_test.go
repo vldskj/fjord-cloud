@@ -143,6 +143,24 @@ func (e *env) deleteNetwork(t *testing.T, path string) {
 	e.deleteUntilGone(t, path)
 }
 
+// someSubnet makes a VPC with a subnet for the VMs of a test that is not about networks, and deletes it after them.
+// It is empty on a cluster without VPC networking, where VMs go on the default network.
+func (e *env) someSubnet(t *testing.T, project, kind string) string {
+	t.Helper()
+	if !e.vpcNetworking(t) {
+		return ""
+	}
+	name, octet := fmt.Sprintf("e2evm%d", time.Now().UnixNano()%1000000), 90+rand.Intn(6) // before the service range
+	network := "/projects/" + project + "/networks/" + project + "-" + name
+	t.Cleanup(func() { e.deleteNetwork(t, network) })
+	t.Cleanup(func() { e.deleteSubnets(t, network+"/subnets") })
+	e.mustCall(t, http.MethodPost, "/projects/"+project+"/networks", map[string]any{
+		"name": name, "cidr": fmt.Sprintf("10.%d.0.0/16", octet),
+		"subnets": []map[string]string{{"name": "a", "cidr": fmt.Sprintf("10.%d.1.0/24", octet), "type": kind}},
+	}, http.StatusCreated, nil)
+	return project + "-" + name + "-a"
+}
+
 // deleteSubnets deletes every subnet of a VPC. The public subnet hosting the NAT gateway can only go last,
 // and which one that is depends on creation order, so it retries until none are left. None of their addresses may
 // stay behind in kube-ovn.
