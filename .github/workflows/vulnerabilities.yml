@@ -67,3 +67,14 @@ jobs:
             docker run --rm aquasec/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
             image --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
             "ghcr.io/vldskj/$IMAGE:$commit" # trivy 0.77.0
+
+  # Images from others. Only what is critical fails, as we can do no more than wait for a newer one.
+  outside-images:
+    if: github.event_name != 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./scripts/scan-outside-images.sh aquasec/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 # trivy 0.77.0

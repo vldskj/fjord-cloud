@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -233,5 +235,21 @@ func TestReadOnlyIsOffUnlessOn(t *testing.T) {
 	t.Setenv("FJORD_READ_ONLY", "true")
 	if _, err := Load().ReadOnly(); err == nil {
 		t.Error("a value that is neither on nor off is taken")
+	}
+}
+
+func TestOutsideImagesAreScanned(t *testing.T) {
+	raw, err := os.ReadFile("../../../.github/outside-images.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"FJORD_EGRESS_GATEWAY_IMAGE", "FJORD_LOAD_BALANCER_IMAGE", "FJORD_VPC_DNS_IMAGE"} {
+		t.Setenv(name, "")
+	}
+	cfg := Load()
+	for _, image := range []string{cfg.EgressGatewayImage, cfg.LoadBalancerImage, cfg.VPCDNSImage} {
+		if !slices.Contains(strings.Split(string(raw), "\n"), image) {
+			t.Errorf("%s is not in .github/outside-images.txt", image)
+		}
 	}
 }
