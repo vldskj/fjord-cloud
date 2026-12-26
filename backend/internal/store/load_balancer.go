@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -358,6 +359,32 @@ ORDER BY t.id FOR SHARE OF t`},
 		if len(locked) != len(wanted) {
 			return ErrLoadBalancerTarget
 		}
+	}
+	return refuseRecreatedTargets(ctx, tx, listeners)
+}
+
+// refuseRecreatedTargets checks that the VMs, which are locked, are those the listeners mean.
+func refuseRecreatedTargets(ctx context.Context, tx pgx.Tx, listeners []domain.LoadBalancerListenerInput) error {
+	var ids []string
+	var times []time.Time
+	for _, l := range listeners {
+		for _, id := range l.VMIDs {
+			if createdAt, ok := l.VMCreatedAt[id]; ok {
+				ids, times = append(ids, id), append(times, createdAt)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	var recreated bool
+	if err := tx.QueryRow(ctx, `
+SELECT EXISTS (SELECT 1 FROM virtual_machines v JOIN unnest($1::text[], $2::timestamptz[]) AS meant (id, created_at) ON meant.id = v.id
+WHERE v.created_at <> meant.created_at)`, ids, times).Scan(&recreated); err != nil {
+		return err
+	}
+	if recreated {
+		return ErrRecreated
 	}
 	return nil
 }

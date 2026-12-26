@@ -10,7 +10,8 @@ import (
 
 // VMs, images, VPCs and subnets have IDs made from their names, so one that is deleted and made again has the ID of
 // the one before. A delete can therefore say which it means with ?createdAt=, as it was read, and so can starting,
-// stopping and restarting a VM. Other changes to a VM say it so too, or with ?vmCreatedAt= where the body names the VM.
+// stopping and restarting a VM. Other changes to a VM say it so too, or with ?vmCreatedAt= where the body names the VM,
+// and the listeners of a load balancer in vmCreatedAt by VM ID.
 // A request that does not say means whichever there is.
 
 // createdAtParam reads which one a request means; zero is any. When it reports false, it has answered.

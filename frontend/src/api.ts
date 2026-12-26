@@ -323,7 +323,11 @@ export type LoadBalancerListener = {
   targets: LoadBalancerTarget[];
 };
 
-export type LoadBalancerListenerInput = Omit<LoadBalancerListener, "targets"> & { vmIds: string[]; containerIds: string[] };
+export type LoadBalancerListenerInput = Omit<LoadBalancerListener, "targets"> & {
+  vmIds: string[];
+  containerIds: string[];
+  vmCreatedAt?: Record<string, string>; // which VMs are meant, by ID
+};
 
 export type LoadBalancer = {
   id: string;

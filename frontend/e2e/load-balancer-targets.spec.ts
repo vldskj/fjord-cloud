@@ -3,7 +3,7 @@ import type { Page } from "@playwright/test";
 
 // What the load balancer pages send to the API, with the API answered here: that saving one listener keeps the
 // targets of all, and what happens when things change under an open page.
-type Listener = { port: number; targetPort: number; algorithm: string; allowedCidrs: string[]; vmIds: string[]; containerIds: string[] };
+type Listener = { port: number; targetPort: number; algorithm: string; allowedCidrs: string[]; vmIds: string[]; containerIds: string[]; vmCreatedAt?: Record<string, string> };
 
 const createdAt = "2026-12-24T00:00:00Z";
 const listener = (port: number, vmIds: string[], containerIds: string[] = []): Listener => ({
@@ -21,6 +21,7 @@ async function serve(page: Page) {
   const state = {
     listeners: [listener(80, ["vm-a", "vm-b"]), listener(443, ["vm-a", "vm-b"])],
     vms: ["vm-a", "vm-b"],
+    vmCreatedAt: createdAt,
     containers: [] as string[],
     networks: ["net-1"],
     ips: [{ id: "ip-1", address: "203.0.113.9" }],
@@ -58,7 +59,7 @@ async function serve(page: Page) {
       return reply([{ id: "p", name: "p" }]);
     }
     if (path === "vms") {
-      return reply(state.vms.map(vm));
+      return reply(state.vms.map((id) => ({ ...vm(id), createdAt: state.vmCreatedAt })));
     }
     if (path === "containers") {
       return reply(state.containers.map((id) => ({ id, name: id, networkId: "net-1", subnetId: "s1", privateIp: "10.0.1.9", status: "Running" })));
@@ -89,7 +90,7 @@ async function serve(page: Page) {
     }
     if (path === "load-balancers/lb-1/listeners") {
       state.puts.push(request.postDataJSON().listeners);
-      state.listeners = request.postDataJSON().listeners;
+      state.listeners = request.postDataJSON().listeners.map(({ vmCreatedAt: _, ...rest }: Listener) => rest);
       return reply(loadBalancer());
     }
     if (path === "load-balancers/lb-1") {
@@ -120,8 +121,8 @@ test("editing one listener keeps the targets of both, and a second edit starts f
   await save(page).click();
   await expect(page.getByRole("row", { name: /TCP 80/ })).toContainText("소스 IP");
   expect(state.puts).toEqual([
-    [{ ...listener(80, ["vm-a", "vm-b"]), targetPort: 9090 }, listener(443, ["vm-a", "vm-b"])],
-    [{ ...listener(80, ["vm-a", "vm-b"]), targetPort: 9090, algorithm: "source_ip" }, listener(443, ["vm-a", "vm-b"])],
+    [{ ...listener(80, ["vm-a", "vm-b"]), vmCreatedAt: {}, targetPort: 9090 }, listener(443, ["vm-a", "vm-b"])],
+    [{ ...listener(80, ["vm-a", "vm-b"]), vmCreatedAt: {}, targetPort: 9090, algorithm: "source_ip" }, listener(443, ["vm-a", "vm-b"])],
   ]);
 });
 
@@ -217,6 +218,21 @@ test("containers are targets next to VMs, and one that is refused leads to its o
   await expect(page.getByRole("heading", { name: "web", exact: true })).toBeVisible();
   expect(state.puts[0][0].vmIds).toEqual([]);
   expect([...state.puts[0][0].containerIds].sort()).toEqual(["ctr-a", "ctr-blocked"]);
+});
+
+test("a target means the VM that was in the list when it was picked", async ({ page }) => {
+  const state = await serve(page);
+  state.listeners = [listener(80, ["vm-a"])];
+  await page.goto("/projects/p/load-balancers/lb-1/listeners/80");
+  const choice = page.getByRole("checkbox", { name: "리스너 vm-b" });
+  await choice.check();
+  // It is made again behind the page, whose list gets the new one.
+  state.vmCreatedAt = "2026-12-25T00:00:00Z";
+  state.vms = ["vm-a", "vm-b", "vm-c"];
+  await page.getByRole("checkbox", { name: "리스너 vm-c" }).check();
+  await save(page).click();
+  await expect.poll(() => state.puts.length).toBe(1);
+  expect(state.puts[0][0].vmCreatedAt).toEqual({ "vm-b": createdAt, "vm-c": state.vmCreatedAt });
 });
 
 test("a floating IP that is not in place yet is said to be", async ({ page }) => {

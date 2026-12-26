@@ -55,6 +55,7 @@ export type ListenerDraft = {
   algorithm: BalancingAlgorithm;
   cidrs: string;
   vmIds: string[];
+  vmCreatedAt: Record<string, string>; // of the VMs picked here, as they were in the list then
   containerIds: string[];
 };
 
@@ -65,11 +66,12 @@ export type TargetChoice = {
   name: string;
   subnetId?: string;
   privateIp?: string;
+  createdAt?: string;
   status: string; // empty when it is not in the list
 };
 
 export function emptyListener(key: number): ListenerDraft {
-  return { key, port: "", targetPort: "", algorithm: "round_robin", cidrs: "0.0.0.0/0", vmIds: [], containerIds: [] };
+  return { key, port: "", targetPort: "", algorithm: "round_robin", cidrs: "0.0.0.0/0", vmIds: [], vmCreatedAt: {}, containerIds: [] };
 }
 
 export function listenerDraft(listener: LoadBalancerListener): ListenerDraft {
@@ -80,6 +82,7 @@ export function listenerDraft(listener: LoadBalancerListener): ListenerDraft {
     algorithm: listener.algorithm,
     cidrs: listener.allowedCidrs.join(", "),
     ...targetIds(listener.targets),
+    vmCreatedAt: {},
   };
 }
 
@@ -127,7 +130,7 @@ export function checkListener(draft: ListenerDraft, takenPorts: (number | undefi
   const port = readPort(draft.port);
   const targetPort = readPort(draft.targetPort);
   const allowedCidrs = readCidrs(draft.cidrs);
-  const { vmIds, containerIds } = draft;
+  const { vmIds, vmCreatedAt, containerIds } = draft;
   const errors = {
     port: draft.port.trim() === "" ? "" : !port ? t.lbCheckPort : takenPorts.includes(port) ? t.lbCheckPortTaken : "",
     targetPort: draft.targetPort.trim() === "" || targetPort ? "" : t.lbCheckPort,
@@ -136,7 +139,7 @@ export function checkListener(draft: ListenerDraft, takenPorts: (number | undefi
   };
   const input: LoadBalancerListenerInput | undefined =
     port && targetPort && allowedCidrs && !Object.values(errors).some(Boolean)
-      ? { port, targetPort, algorithm: draft.algorithm, allowedCidrs, vmIds, containerIds }
+      ? { port, targetPort, algorithm: draft.algorithm, allowedCidrs, vmIds, vmCreatedAt, containerIds }
       : undefined;
   return { errors, input };
 }
@@ -200,11 +203,20 @@ export function ListenerEditor({
     ids.filter((id) => !targets.some((target) => target.id === id)).map((id): TargetChoice => ({ id, container, name: id, status: "" }));
   const rows = [...targets, ...missing(draft.vmIds, false), ...missing(draft.containerIds, true)];
   const pickedCount = draft.vmIds.length + draft.containerIds.length;
-  const pick = (picked: TargetChoice[]) =>
+  const pick = (picked: TargetChoice[]) => {
+    const vms = picked.filter((target) => !target.container);
     onChange({
-      vmIds: picked.filter((target) => !target.container).map((target) => target.id),
+      vmIds: vms.map((target) => target.id),
+      vmCreatedAt: Object.fromEntries(
+        vms.flatMap(({ id, createdAt }) => {
+          // The list goes on being refreshed: what was picked before stays what it was then.
+          const seenAt = draft.vmIds.includes(id) ? draft.vmCreatedAt[id] : createdAt;
+          return seenAt ? [[id, seenAt]] : [];
+        }),
+      ),
       containerIds: picked.filter((target) => target.container).map((target) => target.id),
     });
+  };
   const isPicked = (target: TargetChoice) => (target.container ? draft.containerIds : draft.vmIds).includes(target.id);
   const allPicked = rows.length > 0 && pickedCount === rows.length;
   return (
