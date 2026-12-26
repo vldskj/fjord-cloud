@@ -359,7 +359,10 @@ data:
     trap 'rm -f "$file.part"' EXIT
     find /backup -name '*.part' -mmin +60 -exec rm -f {} +
     ls -1 /backup | grep "^$1-.*\.sql\.gz\$" | sort -r | tail -n +30 | sed 's|^|/backup/|' | xargs -r rm -f --
-    pg_dump --no-password > /tmp/dump.sql
+    # The audit log grows without end and an API start does not change what is in it. The daily backup has it.
+    without=
+    [ "$1" != before-start ] || without=--exclude-table-data=audit_logs
+    pg_dump --no-password $without > /tmp/dump.sql
     gzip -c /tmp/dump.sql > "$file.part"
     mv "$file.part" "$file"
     echo "wrote $file"
@@ -483,7 +486,7 @@ spec:
           value: "true"
         - name: FJORD_OVN_EXTERNAL_NETWORK
           value: ovn-vpc-external-network
-        image: ghcr.io/vldskj/fjord-api:fdeaaa87c37325932025dc08a16a68298ba96535
+        image: ghcr.io/vldskj/fjord-api:1c21e22babf6b0f14998e17776479b3087f227e1
         imagePullPolicy: IfNotPresent
         name: api
         ports:
@@ -555,7 +558,7 @@ spec:
                 operator: DoesNotExist
             weight: 100
       containers:
-      - image: ghcr.io/vldskj/fjord-web:fdeaaa87c37325932025dc08a16a68298ba96535
+      - image: ghcr.io/vldskj/fjord-web:1c21e22babf6b0f14998e17776479b3087f227e1
         imagePullPolicy: IfNotPresent
         name: web
         ports:
