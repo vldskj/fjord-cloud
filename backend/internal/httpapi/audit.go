@@ -68,6 +68,7 @@ func (a *accounts) audited(w http.ResponseWriter, r *http.Request, user domain.U
 		return
 	}
 	made, code := answer.read()
+	made = cmp.Or(made, answer.target)
 	if entry.TargetID == "" {
 		entry.TargetID = made
 	} else if answer.status == http.StatusCreated && made != "" {
@@ -172,6 +173,15 @@ type auditedWriter struct {
 	http.ResponseWriter
 	status int
 	start  []byte
+	target string
+}
+
+// auditTarget says what a request was about when neither its path nor its answer does. It must be known to exist, as
+// anything can be written in a body.
+func auditTarget(w http.ResponseWriter, id string) {
+	if audited, ok := w.(*auditedWriter); ok {
+		audited.target = id
+	}
 }
 
 func (w *auditedWriter) WriteHeader(status int) {

@@ -163,6 +163,20 @@ func TestAuditHoldsNoTemporaryPassword(t *testing.T) {
 	}
 }
 
+func TestAuditSaysWhoWasLetIntoAProject(t *testing.T) {
+	a, audit := newAuditTest(t, reached)
+	for body, want := range map[string]string{
+		`{"userIds":["outsider"]}`:           "outsider",
+		`{"userIds":["outsider","member"]}`:  "outsider,member",
+		`{"userIds":["hunter2-not-a-user"]}`: "",
+	} {
+		w := a.send("root", "POST", "/api/v1/admin/projects/mine/members", body)
+		if got := audit.take(); len(got) != 1 || got[0].ProjectID != "mine" || got[0].TargetID != want || (w.Code == 204) != (want != "") {
+			t.Errorf("%s: %d %+v, want %q", body, w.Code, got, want)
+		}
+	}
+}
+
 // The browser is gone before the change ends, and a console is taken over from the server.
 func TestAuditEndsAfterTheRequest(t *testing.T) {
 	inner := chi.NewRouter()
