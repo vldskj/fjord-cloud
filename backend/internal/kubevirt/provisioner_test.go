@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,6 +41,34 @@ type recordingApplier struct {
 	calls            []string         // every Apply, Patch, PatchPods, Delete and DeleteAndWait, in order
 	// vm is the VirtualMachine MutateVirtualMachine edits; nil means the VM does not exist.
 	vm map[string]any
+	// existing are the objects List finds, and Create finds in its way.
+	existing []map[string]any
+	listErr  error // fails List
+}
+
+// List finds the existing objects of a kind whose labels match selector, given as key=value pairs.
+func (a *recordingApplier) List(_ context.Context, apiVersion, kind, _ string, selector string) ([]map[string]any, error) {
+	if a.listErr != nil {
+		return nil, a.listErr
+	}
+	var out []map[string]any
+	for _, obj := range a.existing {
+		if obj["apiVersion"] != apiVersion || obj["kind"] != kind {
+			continue
+		}
+		labels, _ := obj["metadata"].(map[string]any)["labels"].(map[string]any)
+		match := true
+		for _, pair := range strings.Split(selector, ",") {
+			key, value, _ := strings.Cut(pair, "=")
+			if labels[key] != value {
+				match = false
+			}
+		}
+		if match {
+			out = append(out, obj)
+		}
+	}
+	return out, nil
 }
 
 func (a *recordingApplier) MutateVirtualMachine(_ context.Context, _ string, _ string, mutate func(map[string]any) bool) error {

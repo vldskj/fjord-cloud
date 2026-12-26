@@ -54,6 +54,8 @@ type Applier interface {
 	// a change, retrying from a fresh read when another writer got there first. It returns
 	// ErrVirtualMachineNotFound when the VM does not exist.
 	MutateVirtualMachine(ctx context.Context, namespace string, name string, mutate func(vm map[string]any) bool) error
+	// List returns the objects of a kind in namespace whose labels match selector.
+	List(ctx context.Context, apiVersion string, kind string, namespace string, selector string) ([]map[string]any, error)
 }
 
 type Provisioner struct {
@@ -129,8 +131,10 @@ func (p *Provisioner) DeleteVirtualMachine(ctx context.Context, vm domain.Virtua
 	if err := p.applier.Delete(ctx, resources.VirtualMachine); err != nil {
 		return err
 	}
-	var errs []error
-	for _, name := range vmDiskNames(vm) {
+	// And any root disk numbered past what the database knows, as after a restored backup.
+	listed, err := p.listDisks(ctx, managedSelector)
+	errs := []error{err}
+	for _, name := range withNames(vmDiskNames(vm), rootDisksIn(vm, listed)) {
 		errs = append(errs, p.deleteDisk(ctx, name))
 	}
 	if err := errors.Join(errs...); err != nil {

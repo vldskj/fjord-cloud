@@ -266,6 +266,25 @@ func (a *DynamicApplier) ListFloatingIPs(ctx context.Context) ([]string, error) 
 	return names, nil
 }
 
+func (a *DynamicApplier) List(ctx context.Context, apiVersion string, kind string, namespace string, selector string) ([]map[string]any, error) {
+	if a == nil || a.client == nil {
+		return nil, fmt.Errorf("dynamic client is not configured")
+	}
+	gvr, _, err := resourceMapping(map[string]any{"apiVersion": apiVersion, "kind": kind})
+	if err != nil {
+		return nil, err
+	}
+	list, err := a.client.Resource(gvr).Namespace(namespace).List(ctx, v1.ListOptions{LabelSelector: selector})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]map[string]any, len(list.Items))
+	for i := range list.Items {
+		out[i] = list.Items[i].Object
+	}
+	return out, nil
+}
+
 func (a *DynamicApplier) Delete(ctx context.Context, resource map[string]any) error {
 	if a == nil || a.client == nil {
 		return fmt.Errorf("dynamic client is not configured")
