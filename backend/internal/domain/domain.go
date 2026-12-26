@@ -249,8 +249,9 @@ type CustomMachineTypeSettings struct {
 }
 
 type CloudInitConfig struct {
-	Username     string `json:"username"`
-	Password     string `json:"password"`
+	Username string `json:"username"`
+	Password string `json:"password"`
+	// SSHPublicKey may hold several, one per line. See ParseSSHPublicKeys.
 	SSHPublicKey string `json:"sshPublicKey"`
 }
 

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -270,7 +269,7 @@ func buildCloudInitUserData(cloudInit domain.CloudInitConfig, commands ...[]stri
 		username = "cirros"
 	}
 	password := sanitizeCloudInitLine(cloudInit.Password)
-	sshKeys := sshPublicKeys(cloudInit.SSHPublicKey)
+	sshKeys := strings.FieldsFunc(cloudInit.SSHPublicKey, func(r rune) bool { return r == '\n' || r == '\r' })
 	var b strings.Builder
 	b.WriteString("#cloud-config\n")
 	var runcmd []string
@@ -345,26 +344,6 @@ func passwordHash(password string) string {
 		panic(err) // only for a salt that is none
 	}
 	return hash
-}
-
-// sshKeyStart finds the type and the beginning of an SSH public key. Options may come before it.
-var sshKeyStart = regexp.MustCompile(`(^|\s)(ssh-|ecdsa-|sk-)\S+\s+AAAA`)
-
-// sshPublicKeys are the keys in what was typed, one per line. A line in which no key begins goes on with the one
-// before: a terminal wraps a long key, and copying it from there breaks it into lines.
-func sshPublicKeys(typed string) []string {
-	var keys []string
-	for _, line := range strings.FieldsFunc(typed, func(r rune) bool { return r == '\n' || r == '\r' }) {
-		line = strings.TrimSpace(line)
-		switch {
-		case line == "":
-		case len(keys) == 0 || sshKeyStart.MatchString(line):
-			keys = append(keys, line)
-		default:
-			keys[len(keys)-1] += line
-		}
-	}
-	return keys
 }
 
 func sanitizeCloudInitLine(value string) string {

@@ -1010,6 +1010,7 @@ const ko = {
   errorINVALID_VM_REQUEST: "가상 머신 이름, 이미지, 머신 타입을 확인하세요",
   errorINVALID_USERNAME: "사용자 이름은 영문 소문자·숫자·_·- 로 32자 이내, 첫 글자는 소문자나 _ 여야 합니다",
   errorVM_PASSWORD_TOO_LONG: "비밀번호는 128바이트까지 쓸 수 있습니다",
+  errorINVALID_SSH_KEY: "{line}번째 줄을 SSH 공개 키로 읽을 수 없습니다",
   errorSUBNET_REQUIRED: "서브넷을 고르세요",
   errorAPI_STOPPING: "서버를 다시 시작하는 중입니다. 잠시 후 다시 시도하세요",
   errorVPC_NETWORKING_UNAVAILABLE: "이 클러스터는 VPC 네트워크가 꺼져 있습니다",
@@ -2238,6 +2239,7 @@ const en: Messages = {
   errorINVALID_VM_REQUEST: "Check the VM name, image and machine type",
   errorINVALID_USERNAME: "The user name must be up to 32 lowercase letters, digits, _ or -, starting with a lowercase letter or _",
   errorVM_PASSWORD_TOO_LONG: "The password can be up to 128 bytes",
+  errorINVALID_SSH_KEY: "Line {line} cannot be read as an SSH public key",
   errorSUBNET_REQUIRED: "Pick a subnet",
   errorAPI_STOPPING: "The server is restarting. Try again in a moment",
   errorVPC_NETWORKING_UNAVAILABLE: "VPC networking is off on this cluster",
@@ -2566,6 +2568,9 @@ export function errorText(t: Messages, error: unknown): string {
       const leftovers = "leftovers" in error && Array.isArray(error.leftovers) ? error.leftovers : [];
       if ("retryAfter" in error && typeof error.retryAfter === "number" && error.retryAfter > 0) {
         return fill(t[key], { seconds: error.retryAfter });
+      }
+      if ("line" in error && typeof error.line === "number" && error.line > 0) {
+        return fill(t[key], { line: error.line });
       }
       return leftovers.length > 0 ? `${t[key]}: ${leftovers.join(", ")}` : t[key];
     }

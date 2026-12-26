@@ -1,9 +1,9 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Plus, Rocket, X } from "lucide-react";
 import type { FormEvent, ReactNode } from "react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import type { Image, MachineSize, MachineType } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { isHostOf, parseCidr } from "../cidr";
@@ -166,6 +166,15 @@ export function VMCreate() {
       navigate(projectPath(projectId, `vms/${vm.id}`));
     },
   });
+
+  const sshKeyRefused = create.error instanceof ApiError && create.error.code === "INVALID_SSH_KEY";
+  const sshKeyField = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (sshKeyRefused) {
+      sshKeyField.current?.scrollIntoView({ block: "center" });
+      sshKeyField.current?.querySelector("textarea")?.focus({ preventScroll: true });
+    }
+  }, [sshKeyRefused]);
 
   const subnetMissing = networking && !subnet;
   const privateIpInvalid =
@@ -553,13 +562,18 @@ export function VMCreate() {
                 )}
               </Field>
             </div>
-            <div style={{ marginTop: 14 }}>
-              <Field label={t.createSshKey}>
+            <div style={{ marginTop: 14 }} ref={sshKeyField}>
+              <Field label={t.createSshKey} error={sshKeyRefused && errorText(create.error)}>
                 {(id) => (
                   <Textarea
                     id={id}
                     value={sshKey}
-                    onChange={(event) => setSshKey(event.target.value)}
+                    onChange={(event) => {
+                      setSshKey(event.target.value);
+                      if (sshKeyRefused) {
+                        create.reset();
+                      }
+                    }}
                     placeholder="ssh-ed25519 AAAA..."
                     rows={2}
                   />
@@ -627,7 +641,7 @@ export function VMCreate() {
                 />
               )}
               {subnetMissing && vpcSubnets.length > 0 && <Alert tone="warning">{t.createSubnetRequired}</Alert>}
-              {create.isError && <Alert tone="error">{errorText(create.error)}</Alert>}
+              {create.isError && !sshKeyRefused && <Alert tone="error">{errorText(create.error)}</Alert>}
               <Button type="submit" variant="primary" icon={Rocket} disabled={!canCreate} loading={create.isPending}>
                 {create.isPending ? t.creating : t.createSubmit}
               </Button>
