@@ -26,6 +26,7 @@ var gvrControlPlane = schema.GroupVersionResource{Group: "kamaji.clastix.io", Ve
 
 var (
 	gvrDataStore   = schema.GroupVersionResource{Group: "kamaji.clastix.io", Version: "v1alpha1", Resource: "datastores"}
+	gvrCronJob     = schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "cronjobs"}
 	gvrStatefulSet = schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "statefulsets"}
 )
 
@@ -63,7 +64,7 @@ func (c lbCluster) kubernetesTraces(t *testing.T, id string) []string {
 		namespace string
 		gvr       schema.GroupVersionResource
 	}{
-		{"", gvrDataStore}, {kubernetesNamespace, gvrStatefulSet}, {kubernetesNamespace, gvrControlPlane}, {kubernetesNamespace, gvrDeployment}, {vmNamespace, gvrDeployment}, {vmNamespace, gvrConfigMap},
+		{"", gvrDataStore}, {kubernetesNamespace, gvrStatefulSet}, {kubernetesNamespace, gvrCronJob}, {kubernetesNamespace, gvrPVC}, {kubernetesNamespace, gvrControlPlane}, {kubernetesNamespace, gvrDeployment}, {vmNamespace, gvrDeployment}, {vmNamespace, gvrConfigMap},
 		{vmNamespace, gvrVM}, {vmNamespace, gvrVMI}, {vmNamespace, gvrDV},
 	} {
 		list, err := c.kube.Resource(o.gvr).Namespace(o.namespace).List(ctx, metav1.ListOptions{})

@@ -67,8 +67,8 @@ func (c *ControlPlanes) etcdHost(id string) string {
 	return etcdName(id) + "." + c.namespace + ".svc"
 }
 
-// applyStorage makes the etcd of a new control plane and says whether it is up. All but the DataStore belong to
-// the StatefulSet and go with it.
+// applyStorage makes the etcd of a new control plane and says whether it is up. The
+// certificates and the address belong to the StatefulSet and go with it.
 func (c *ControlPlanes) applyStorage(ctx context.Context, cp domain.KubernetesControlPlane) (bool, error) {
 	set, err := c.ensure(ctx, statefulSets, c.namespace, etcdName(cp.ID), func() (map[string]any, error) {
 		return c.buildEtcd(cp), nil
@@ -114,6 +114,12 @@ func (c *ControlPlanes) applyStorage(ctx context.Context, cp domain.KubernetesCo
 	if _, err := c.ensure(ctx, dataStores, "", cp.ID, func() (map[string]any, error) { return c.buildDataStore(cp), nil }); err != nil {
 		return false, err
 	}
+	if _, err := c.ensure(ctx, k8sClaims, c.namespace, etcdBackupName(cp.ID), func() (map[string]any, error) { return c.buildEtcdBackupClaim(cp), nil }); err != nil {
+		return false, err
+	}
+	if _, err := c.ensure(ctx, cronJobs, c.namespace, etcdBackupName(cp.ID), func() (map[string]any, error) { return c.buildEtcdBackup(cp), nil }); err != nil {
+		return false, err
+	}
 	ready, _, _ := unstructured.NestedInt64(set.Object, "status", "readyReplicas")
 	if ready > 0 {
 		return true, nil
@@ -150,7 +156,8 @@ func (c *ControlPlanes) deleteStorage(ctx context.Context, id string) (bool, err
 	return c.deleteStorageObjects(ctx, id, true)
 }
 
-func (c *ControlPlanes) deleteStorageObjects(ctx context.Context, id string, dataStore bool) (bool, error) {
+// deleteStorageObjects leaves what Kamaji knows it by and the backups when it is not to delete all.
+func (c *ControlPlanes) deleteStorageObjects(ctx context.Context, id string, all bool) (bool, error) {
 	gone := true
 	background := metav1.DeletePropagationBackground
 	for _, o := range []struct {
@@ -158,16 +165,19 @@ func (c *ControlPlanes) deleteStorageObjects(ctx context.Context, id string, dat
 		namespace string
 		name      string
 		delete    bool
+		last      bool
 	}{
-		{dataStores, "", id, true},
-		{statefulSets, c.namespace, etcdName(id), true},
+		{dataStores, "", id, true, true},
+		{cronJobs, c.namespace, etcdBackupName(id), true, true},
+		{k8sClaims, c.namespace, etcdBackupName(id), true, true},
+		{statefulSets, c.namespace, etcdName(id), true, false},
 		// It goes with the StatefulSet too, but not when that was deleted before Kubernetes made it the owner.
-		{k8sClaims, c.namespace, "data-" + etcdName(id) + "-0", true},
+		{k8sClaims, c.namespace, "data-" + etcdName(id) + "-0", true, false},
 		// These go by themselves.
-		{secrets, c.namespace, etcdName(id), false},
-		{k8sServices, c.namespace, etcdName(id), false},
+		{secrets, c.namespace, etcdName(id), false, false},
+		{k8sServices, c.namespace, etcdName(id), false, false},
 	} {
-		if o.gvr == dataStores && !dataStore {
+		if o.last && !all {
 			continue
 		}
 		resources := c.client.Resource(o.gvr).Namespace(o.namespace)
@@ -303,18 +313,22 @@ func (c *ControlPlanes) buildEtcd(cp domain.KubernetesControlPlane) map[string]a
 							map[string]any{"name": "pki", "mountPath": "/pki", "readOnly": true},
 						},
 					}},
-					"volumes": []any{map[string]any{"name": "pki", "secret": map[string]any{
-						"secretName": etcdName(cp.ID),
-						"items": []any{ // not the CA's key
-							map[string]any{"key": "ca.crt", "path": "ca.crt"},
-							map[string]any{"key": "tls.crt", "path": "tls.crt"},
-							map[string]any{"key": "tls.key", "path": "tls.key"},
-						},
-					}}},
+					"volumes": []any{etcdCertificateVolume(cp.ID)},
 				},
 			},
 		},
 	}
+}
+
+func etcdCertificateVolume(id string) map[string]any {
+	return map[string]any{"name": "pki", "secret": map[string]any{
+		"secretName": etcdName(id),
+		"items": []any{ // not the CA's key
+			map[string]any{"key": "ca.crt", "path": "ca.crt"},
+			map[string]any{"key": "tls.crt", "path": "tls.crt"},
+			map[string]any{"key": "tls.key", "path": "tls.key"},
+		},
+	}}
 }
 
 // spreadOverNodes keeps the pods of all clusters that do the same from ending up on one node, as far as there are others

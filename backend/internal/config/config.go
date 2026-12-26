@@ -36,7 +36,8 @@ type Config struct {
 	// egress gateway, on top of ReservedCIDRs and link-local. The default is every private and shared range,
 	// which covers the node network and anything else the nodes can reach privately.
 	EgressBlockedCIDRs string
-	// LoadBalancerImage is the HAProxy image load balancers run; it needs sh, nc and awk.
+	// LoadBalancerImage is the HAProxy image load balancers run; it needs sh, nc and awk, and
+	// gzip for the backups of user clusters.
 	LoadBalancerImage string
 	// ContainerNamespace is where containers' pods run, apart from the VMs, as the API may open a shell in them.
 	ContainerNamespace string

@@ -136,6 +136,19 @@ func TestDeadStorageOfADeletedClusterIsReplaced(t *testing.T) {
 	if _, err := c.client.Resource(dataStores).Get(ctx, "k8s-1", metav1.GetOptions{}); err != nil {
 		t.Errorf("Kamaji lost its data store: %v", err)
 	}
+	backup := func() error {
+		_, err := c.client.Resource(cronJobs).Namespace(c.namespace).Get(ctx, "k8s-1-etcd-backup", metav1.GetOptions{})
+		return err
+	}
+	if err := backup(); err != nil {
+		t.Errorf("the backups went with the dead storage: %v", err)
+	}
+	if _, err := c.deleteStorage(ctx, "k8s-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.client.Resource(k8sClaims).Namespace(c.namespace).Get(ctx, "k8s-1-etcd-backup", metav1.GetOptions{}); err == nil || backup() == nil {
+		t.Error("the backups of a deleted cluster stay")
+	}
 }
 
 func TestStorageThatDoesNotStartIsAFailure(t *testing.T) {

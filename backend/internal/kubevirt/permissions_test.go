@@ -44,9 +44,10 @@ var apiNeeds = map[string][]string{
 	"fjord-kubernetes": {
 		"kamaji.clastix.io/tenantcontrolplanes: get list create update delete",
 		"apps/statefulsets: get create delete",
+		"batch/cronjobs: get create delete",
 		"/services: get create",
 		"/secrets: get create",
-		"/persistentvolumeclaims: get delete",
+		"/persistentvolumeclaims: get create delete",
 	},
 	"cdi": {"/configmaps: get"},
 	"": {

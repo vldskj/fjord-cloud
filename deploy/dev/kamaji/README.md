@@ -40,7 +40,41 @@ These are the versions installed on the kvirt cluster (`helm get values` on 2026
 Before opening it to users:
 
 - Kamaji's free releases are `edge` ones, meant for testing and evaluation.
-- There is no backup of etcd yet.
+- The backups of user clusters are on the same storage as their etcd, and restoring one was not tried on a cluster yet.
 - Every cluster made since has an etcd of its own in `fjord-kubernetes` (128 MiB of data, a 2 GiB volume), so one that
   fills it up stops only itself. The `kamaji-etcd` of this chart is for the clusters from before, if any.
 - `helm uninstall kamaji` deletes etcd's volume with these values, and with it every user cluster.
+
+## Backups of user clusters
+
+Fjord makes a CronJob `<cluster ID>-etcd-backup` in `fjord-kubernetes` with every cluster. It saves that cluster's etcd every
+six hours, keeps 20, and goes with the cluster. The files hold the cluster's secrets. To make one now, and to see them:
+
+```bash
+id=k8s-...   # the cluster's ID in the console's address
+kubectl -n fjord-kubernetes create job --from=cronjob/$id-etcd-backup $id-etcd-backup-now
+kubectl -n fjord-kubernetes logs job/$id-etcd-backup-now   # "wrote /backup/etcd-....db.gz"
+```
+
+### Restore
+
+This takes one cluster back to the time of the backup. Its API is down meanwhile; other clusters go on. Its etcd keeps what
+it had as `data.lost` in the same volume. The job changes nothing when the file is missing or broken, or when there is
+a `data.lost` from before.
+
+```bash
+backup=etcd-20261227T063000Z.db.gz
+kubectl -n fjord-kubernetes patch cronjob $id-etcd-backup -p '{"spec":{"suspend":true}}'
+kubectl -n fjord-kubernetes scale sts/$id-etcd --replicas=0
+kubectl -n fjord-kubernetes wait --for=delete pod/$id-etcd-0 --timeout=2m
+sed "s/CLUSTER_ID/$id/; s/BACKUP_FILE/$backup/" restore-cluster.yaml | kubectl create -f -
+kubectl -n fjord-kubernetes wait --for=condition=complete job/$id-etcd-restore --timeout=10m
+kubectl -n fjord-kubernetes scale sts/$id-etcd --replicas=1
+kubectl -n fjord-kubernetes rollout status sts/$id-etcd
+kubectl -n fjord-kubernetes delete pod -l kamaji.clastix.io/name=$id   # the control plane starts afresh
+kubectl -n fjord-kubernetes delete job $id-etcd-restore
+kubectl -n fjord-kubernetes patch cronjob $id-etcd-backup -p '{"spec":{"suspend":false}}'
+```
+
+To undo it, stop etcd again and, in a pod that has the volume `data-$id-etcd-0`, move `data` away and `data.lost` to `data`.
+Delete `data.lost` once all is well: another restore needs it gone.

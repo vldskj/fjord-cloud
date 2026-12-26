@@ -98,7 +98,7 @@ func TestControlPlaneLife(t *testing.T) {
 			deleted = append(deleted, a.GetResource().Resource)
 		}
 	}
-	if want := []string{"tenantcontrolplanes", "datastores", "statefulsets"}; !slices.Equal(deleted, want) {
+	if want := []string{"tenantcontrolplanes", "datastores", "cronjobs", "persistentvolumeclaims", "statefulsets"}; !slices.Equal(deleted, want) {
 		t.Errorf("deleted %v, want %v", deleted, want)
 	}
 	for _, gvr := range []schema.GroupVersionResource{secrets, k8sServices} { // Kubernetes does this
