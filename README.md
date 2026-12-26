@@ -186,6 +186,8 @@ FJORD_E2E_USER=<admin> FJORD_E2E_PASSWORD=<password> \
   whose password is only in the cluster. `frontend/test-results` holds its session and, after a failure, traces with
   it: do not pass that folder on.
 - `FJORD_E2E_DISK_ACCESS_MODE`: the access mode root disks must have. Empty skips that check.
+- `TestProjectQuotas`, `TestKubernetesWorkerQuota` and `TestRequestsMeanWhatWasSeen` make a project each and delete it.
+  The ID of a deleted project is not given out again, so they take a new one each time.
 - `TestLoadBalancer` starts three small VMs. It and `TestFloatingIPs` are skipped when the cluster has no
   floating IP range.
 
