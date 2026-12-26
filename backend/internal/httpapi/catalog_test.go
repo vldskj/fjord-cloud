@@ -73,8 +73,11 @@ type fakeStatusReader struct {
 	held     map[string]bool // deleted VMs the cluster still holds
 }
 
-func (r fakeStatusReader) VirtualMachineGone(_ context.Context, vm domain.VirtualMachine) (bool, error) {
-	return !r.held[vm.ID], nil
+func (r fakeStatusReader) VirtualMachineLeft(_ context.Context, vm domain.VirtualMachine) ([]string, error) {
+	if r.held[vm.ID] {
+		return []string{"VirtualMachine " + vm.ID}, nil
+	}
+	return nil, nil
 }
 
 type recordingConsoleStreamer struct {

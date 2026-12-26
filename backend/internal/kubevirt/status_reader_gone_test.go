@@ -31,7 +31,8 @@ func TestVirtualMachineGoneWaitsForTheVMAndItsInstance(t *testing.T) {
 		{"none", nil, true},
 	} {
 		reader := &StatusReader{namespace: "fjord-vms", client: dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), c.objects...)}
-		gone, err := reader.VirtualMachineGone(context.Background(), vm)
+		left, err := reader.VirtualMachineLeft(context.Background(), vm)
+		gone := len(left) == 0
 		if err != nil || gone != c.gone {
 			t.Errorf("%s: gone %v, %v; want %v", c.name, gone, err, c.gone)
 		}
@@ -70,7 +71,8 @@ func TestVirtualMachineGoneWaitsForItsDisks(t *testing.T) {
 			{Group: "cdi.kubevirt.io", Version: "v1beta1", Resource: "datavolumes"}:    "DataVolumeList",
 			{Group: "", Version: "v1", Resource: "persistentvolumeclaims"}:             "PersistentVolumeClaimList",
 		}, c.objects...)}
-		gone, err := reader.VirtualMachineGone(context.Background(), vm)
+		left, err := reader.VirtualMachineLeft(context.Background(), vm)
+		gone := len(left) == 0
 		if err != nil || gone != c.gone {
 			t.Errorf("%s: gone %v, %v; want %v", c.name, gone, err, c.gone)
 		}

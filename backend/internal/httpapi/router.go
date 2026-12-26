@@ -201,8 +201,8 @@ type StatusReader interface {
 	GetVirtualMachineStatus(ctx context.Context, vm domain.VirtualMachine) (string, error)
 	GetVirtualMachineDetail(ctx context.Context, vm domain.VirtualMachine) (domain.VirtualMachineDetail, error)
 	GetPreflight(ctx context.Context) (domain.PreflightResult, error)
-	// VirtualMachineGone tells whether the cluster has let a deleted VM go: neither it nor its instance is left.
-	VirtualMachineGone(ctx context.Context, vm domain.VirtualMachine) (bool, error)
+	// VirtualMachineLeft tells what the cluster still holds of a deleted VM, as "kind name": nothing once it has let it go.
+	VirtualMachineLeft(ctx context.Context, vm domain.VirtualMachine) ([]string, error)
 }
 
 // NetworkStatusReader reads how far the cluster has got with a VPC or subnet: Ready, Provisioning, Failed
@@ -289,8 +289,8 @@ func (noopStatusReader) GetVirtualMachineDetail(_ context.Context, vm domain.Vir
 	return domain.VirtualMachineDetail{VirtualMachine: vm, RuntimeStatus: vm.Status}, nil
 }
 
-func (noopStatusReader) VirtualMachineGone(context.Context, domain.VirtualMachine) (bool, error) {
-	return true, nil
+func (noopStatusReader) VirtualMachineLeft(context.Context, domain.VirtualMachine) ([]string, error) {
+	return nil, nil
 }
 
 func (noopStatusReader) GetPreflight(context.Context) (domain.PreflightResult, error) {
@@ -1052,7 +1052,8 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			w.WriteHeader(http.StatusAccepted)
 			return
 		}
-		gone, err := finishVMDelete(ctx, store, statusReader, networkProvisioner, vm)
+		left, err := finishVMDelete(ctx, store, statusReader, networkProvisioner, vm)
+		gone := err == nil && len(left) == 0
 		if err != nil {
 			log.Printf("vm %s: finish delete: %v", vm.ID, err) // the loop tries again
 		}
@@ -1601,7 +1602,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		&VPCDNSSync{dns: dns, vms: provisioner, failures: failureLog{"dns sync", map[string]time.Time{}}},
 		containers,
 		kubernetes,
-		&VMDeleteSync{store: store, provisioner: provisioner, reader: statusReader, network: networkProvisioner, vmLocks: vmLocks, locks: locks,
+		&VMDeleteSync{leftovers: leftoverLog{now: time.Now, printf: log.Printf}, store: store, provisioner: provisioner, reader: statusReader, network: networkProvisioner, vmLocks: vmLocks, locks: locks,
 			failures: failureLog{"vm delete sync", map[string]time.Time{}}},
 		&SubnetGuardSync{store: store, provisioner: networkProvisioner, locks: locks, failures: failureLog{"subnet guard sync", map[string]time.Time{}}},
 		&FloatingIPSync{list: deps.FloatingIPNetworks, ready: deps.NetworkStatusReader, network: networkProvisioner, locks: locks}

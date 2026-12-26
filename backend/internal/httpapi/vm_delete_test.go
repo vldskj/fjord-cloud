@@ -171,3 +171,37 @@ func TestDeleteVirtualMachineMarksWithTimeOfItsOwn(t *testing.T) {
 		t.Fatalf("marked under the delete's deadline: delete %v, mark %v", provisioner.deleted, store.marked)
 	}
 }
+
+// A VM whose disks do not go stays Deleting; after ten minutes the log says what is left, and every ten minutes
+// after that, not at every round.
+func TestVMDeleteSyncTellsWhatIsLeftAfterAWhile(t *testing.T) {
+	start := time.Date(2026, 12, 27, 4, 0, 0, 0, time.UTC)
+	now := start
+	var lines []string
+	l := leftoverLog{now: func() time.Time { return now }, printf: func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }}
+	left := []string{"PersistentVolumeClaim platform-web-rootdisk"}
+	at := func(d time.Duration, left []string) int {
+		now = start.Add(d)
+		l.note("platform-web", left)
+		return len(lines)
+	}
+	if n := at(0, left) + at(9*time.Minute, left); n != 0 {
+		t.Fatalf("logged before ten minutes: %v", lines)
+	}
+	if at(10*time.Minute, left) != 1 || !strings.Contains(lines[0], "platform-web-rootdisk") || !strings.Contains(lines[0], "platform-web") {
+		t.Fatalf("at ten minutes: %v", lines)
+	}
+	if at(10*time.Minute+5*time.Second, left) != 1 || at(19*time.Minute, left) != 1 || at(20*time.Minute, left) != 2 {
+		t.Fatalf("not every ten minutes: %v", lines)
+	}
+	// Gone, it is forgotten: the same VM left again starts over.
+	at(21*time.Minute, nil)
+	if at(22*time.Minute, left) != 2 || at(31*time.Minute, left) != 2 || at(32*time.Minute, left) != 3 {
+		t.Fatalf("after it went: %v", lines)
+	}
+	// VMs no longer being deleted are forgotten too.
+	l.keepOnly(map[string]bool{})
+	if len(l.since) != 0 {
+		t.Fatalf("kept %v", l.since)
+	}
+}

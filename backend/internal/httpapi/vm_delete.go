@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
@@ -21,6 +22,7 @@ type VMDeleteSync struct {
 	vmLocks     *vpcLocks
 	locks       *vpcLocks // of VPCs
 	failures    failureLog
+	leftovers   leftoverLog
 }
 
 func (s *VMDeleteSync) Run(ctx context.Context, every time.Duration) {
@@ -42,12 +44,61 @@ func (s *VMDeleteSync) round(ctx context.Context) {
 	if err != nil {
 		failures["list"] = err
 	}
+	deleting := map[string]bool{}
 	for _, vm := range vms {
+		deleting[vm.ID] = true
 		if err := s.finish(ctx, vm); err != nil {
 			failures["vm "+vm.ID] = err
 		}
 	}
 	s.failures.log(failures)
+	if err == nil {
+		s.leftovers.keepOnly(deleting)
+	}
+}
+
+// leftoverLog tells, for a VM the cluster holds on to, what of it is left: once it has been left for leftoverAfter,
+// and again every leftoverAfter while it is. A disk that does not go keeps its VM Deleting with nothing else to say so.
+type leftoverLog struct {
+	now    func() time.Time
+	printf func(format string, args ...any)
+	// since is when each VM was first seen left, by this API; told is when that was last logged.
+	since, told map[string]time.Time
+}
+
+const leftoverAfter = 10 * time.Minute
+
+// note takes what is left of a VM; nothing means it is gone.
+func (l *leftoverLog) note(vmID string, left []string) {
+	if len(left) == 0 {
+		delete(l.since, vmID)
+		delete(l.told, vmID)
+		return
+	}
+	if l.since == nil {
+		l.since, l.told = map[string]time.Time{}, map[string]time.Time{}
+	}
+	now := l.now()
+	since, ok := l.since[vmID]
+	if !ok {
+		l.since[vmID] = now
+		return
+	}
+	if now.Sub(since) < leftoverAfter || now.Sub(l.told[vmID]) < leftoverAfter {
+		return
+	}
+	l.told[vmID] = now
+	l.printf("vm delete: %s is still held after %s: %s", vmID, now.Sub(since).Round(time.Minute), strings.Join(left, ", "))
+}
+
+// keepOnly forgets the VMs no longer being deleted.
+func (l *leftoverLog) keepOnly(deleting map[string]bool) {
+	for id := range l.since {
+		if !deleting[id] {
+			delete(l.since, id)
+			delete(l.told, id)
+		}
+	}
 }
 
 func (s *VMDeleteSync) finish(ctx context.Context, vm domain.VirtualMachine) error {
@@ -81,23 +132,26 @@ func (s *VMDeleteSync) finish(ctx context.Context, vm domain.VirtualMachine) err
 	if err := s.provisioner.DeleteVirtualMachine(ctx, vm); err != nil {
 		return err
 	}
-	_, err = finishVMDelete(ctx, s.store, s.reader, s.network, vm)
+	left, err := finishVMDelete(ctx, s.store, s.reader, s.network, vm)
+	if err == nil {
+		s.leftovers.note(vm.ID, left)
+	}
 	return err
 }
 
 // finishVMDelete deletes a VM's row and gives its chosen address back once the cluster has let the VM go, and tells
-// whether it had.
-func finishVMDelete(ctx context.Context, store Store, reader StatusReader, network NetworkProvisioner, vm domain.VirtualMachine) (bool, error) {
-	gone, err := reader.VirtualMachineGone(ctx, vm)
-	if err != nil || !gone {
-		return false, err
+// what of it the cluster still holds: nothing once it has gone.
+func finishVMDelete(ctx context.Context, store Store, reader StatusReader, network NetworkProvisioner, vm domain.VirtualMachine) ([]string, error) {
+	left, err := reader.VirtualMachineLeft(ctx, vm)
+	if err != nil || len(left) > 0 {
+		return left, err
 	}
 	release := chosenAddressRelease(ctx, store, network, vm)
 	if err := store.DeleteVirtualMachine(ctx, vm.ProjectID, vm.ID); err != nil {
-		return false, err
+		return nil, err
 	}
 	release()
-	return true, nil
+	return nil, nil
 }
 
 // refuseWhileVMDeleting answers 409 for a change to a VM being deleted, and tells whether it may go on.

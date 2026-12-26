@@ -438,34 +438,35 @@ func stringField(obj *unstructured.Unstructured, field string) string {
 	return value
 }
 
-// VirtualMachineGone tells whether the cluster has let a deleted VM go: neither the VirtualMachine nor its instance
-// is left, nor any of its disks, as a DataVolume or a claim. Until then the VM may still be running, and can be forced
+// VirtualMachineLeft tells what the cluster still holds of a deleted VM, as "kind name": the VirtualMachine, its
+// instance, and its disks, as DataVolumes or claims. Nothing means it has let the VM go. Until then the VM may still be running, and can be forced
 // off, and its disks still take their room, which its project's quota counts until the row goes.
-func (r *StatusReader) VirtualMachineGone(ctx context.Context, vm domain.VirtualMachine) (bool, error) {
+func (r *StatusReader) VirtualMachineLeft(ctx context.Context, vm domain.VirtualMachine) ([]string, error) {
 	if r == nil || r.client == nil {
-		return true, nil
+		return nil, nil
 	}
 	type object struct {
+		kind     string
 		resource schema.GroupVersionResource
 		name     string
 	}
-	left := []object{
-		{schema.GroupVersionResource{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachines"}, vm.ID},
-		{schema.GroupVersionResource{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachineinstances"}, vm.ID},
+	objects := []object{
+		{"VirtualMachine", schema.GroupVersionResource{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachines"}, vm.ID},
+		{"VirtualMachineInstance", schema.GroupVersionResource{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachineinstances"}, vm.ID},
 	}
 	for _, name := range vmDiskNames(vm) {
-		left = append(left,
-			object{schema.GroupVersionResource{Group: "cdi.kubevirt.io", Version: "v1beta1", Resource: "datavolumes"}, name},
-			object{schema.GroupVersionResource{Version: "v1", Resource: "persistentvolumeclaims"}, name})
+		objects = append(objects,
+			object{"DataVolume", schema.GroupVersionResource{Group: "cdi.kubevirt.io", Version: "v1beta1", Resource: "datavolumes"}, name},
+			object{"PersistentVolumeClaim", schema.GroupVersionResource{Version: "v1", Resource: "persistentvolumeclaims"}, name})
 	}
-	for _, o := range left {
+	var left []string
+	for _, o := range objects {
 		_, err := r.get(ctx, o.resource, o.name)
 		if err == nil {
-			return false, nil
-		}
-		if !apierrors.IsNotFound(err) {
-			return false, err
+			left = append(left, o.kind+" "+o.name)
+		} else if !apierrors.IsNotFound(err) {
+			return nil, err
 		}
 	}
-	return true, nil
+	return left, nil
 }
