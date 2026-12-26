@@ -237,6 +237,7 @@ function RemoveMembers({ project, picks: initialPicks, onClose }: { project: Pro
             </li>
           ))}
         </ul>
+        {project.contents?.kubernetesClusters !== 0 && <Alert tone="warning">{t.prjRemoveKubeconfig}</Alert>}
         {remove.isError && <Alert tone="error">{errorText(remove.error)}</Alert>}
       </div>
     </Modal>

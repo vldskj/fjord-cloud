@@ -326,6 +326,23 @@ test("projects: create, and members of one", async ({ page }) => {
   expect(state.calls.at(-1)?.call).toBe("DELETE /admin/projects/platform/members/minji");
 });
 
+test("removing a member tells that a downloaded kubeconfig stays valid, where there are clusters", async ({ page }) => {
+  let clusters = 1;
+  await serve(page, admin, {
+    "GET /admin/projects/platform": () => ({ status: 200, data: { ...platform, contents: { ...platform.contents, kubernetesClusters: clusters } } }),
+  });
+  const warning = page.getByRole("dialog").getByText("이미 받은 kubeconfig로는 계속 클러스터에 접속할 수 있습니다");
+  for (const shown of [1, 0]) {
+    clusters = shown;
+    await page.goto("/admin/projects/platform");
+    await page.getByLabel("김민지 선택").check();
+    await page.getByRole("button", { name: "제거" }).click();
+    await expect(page.getByRole("dialog").getByText("김민지")).toBeVisible();
+    await expect(warning).toHaveCount(shown);
+    await shot(page, `members-remove-${shown}`);
+  }
+});
+
 test("too many changes: the screen says when to try again", async ({ page }) => {
   await serve(page, admin, {
     "DELETE /admin/projects/platform/members/minji": () => ({ status: 429, code: "TOO_MANY_CHANGES", retryAfter: 37 }),
