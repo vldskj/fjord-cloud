@@ -202,16 +202,14 @@ export function MyKubeconfig({ cluster, onRenew }: { cluster: KubernetesCluster;
   );
 }
 
-// StuckAccess warns of kubeconfigs that should have ended. It names the cluster where the screen is not about one.
+// StuckAccess warns of kubeconfigs that should have ended, and of accounts that were not a member's. It names the cluster where the screen is not about one.
 export function StuckAccess({ clusters, named = false }: { clusters: KubernetesCluster[]; named?: boolean }) {
   const { t } = useI18n();
   const stuck = clusters.flatMap((k) => (k.access?.stuck ?? []).map((item) => ({ ...item, cluster: k.name })));
   const unchecked = clusters.filter((k) => k.access?.unchecked);
   const reasons = { UNREACHABLE: t.k8sStuckUnreachable, RESTORED: t.k8sStuckRestored, PENDING: t.k8sStuckPending };
-  if (stuck.length === 0 && unchecked.length === 0) {
-    return null;
-  }
-  return (
+  const removed = clusters.filter((k) => (k.access?.removed ?? []).length > 0);
+  const warning = (stuck.length > 0 || unchecked.length > 0) && (
     <Alert tone="warning" title={stuck.length > 0 ? t.k8sStuck : t.k8sUnchecked}>
       {stuck.map((item) => {
         const whose = item.userId === "" ? t.k8sStuckCertificate : fill(t.k8sStuckOf, { name: item.displayName || item.userId });
@@ -231,5 +229,52 @@ export function StuckAccess({ clusters, named = false }: { clusters: KubernetesC
           </div>
         ))}
     </Alert>
+  );
+  return (
+    <>
+      {warning}
+      {removed.length > 0 && (
+        <Alert tone="warning" title={t.k8sRemoved}>
+          {removed.map((k) => (
+            <div key={k.id}>
+              {named && `${k.name}: `}
+              <span className="mono">{k.access?.removed.join(", ")}</span>
+            </div>
+          ))}
+        </Alert>
+      )}
+    </>
+  );
+}
+
+// RevokeAllDialog ends every kubeconfig of a cluster. Only admins get to it.
+export function RevokeAllDialog({ projectId, cluster, onClose }: { projectId: string; cluster: KubernetesCluster; onClose: () => void }) {
+  const { t, errorText } = useI18n();
+  const refresh = useRefreshClusters(projectId);
+  const revoke = useMutation({
+    mutationFn: () => api.revokeKubeconfigs(projectId, cluster.id),
+    onSuccess: onClose,
+    onSettled: refresh,
+  });
+  return (
+    <Modal
+      title={t.k8sRevokeAll}
+      onClose={() => !revoke.isPending && onClose()}
+      footer={
+        <>
+          <Button onClick={onClose} disabled={revoke.isPending}>
+            {t.cancel}
+          </Button>
+          <Button variant="danger" loading={revoke.isPending} onClick={() => revoke.mutate()}>
+            {t.k8sRevoke}
+          </Button>
+        </>
+      }
+    >
+      <div className="stack">
+        <Alert tone="warning">{t.k8sRevokeAllWarning}</Alert>
+        {revoke.isError && <Alert tone="error">{errorText(revoke.error)}</Alert>}
+      </div>
+    </Modal>
   );
 }

@@ -283,6 +283,9 @@ func (c *ControlPlanes) KeepAccess(ctx context.Context, id string, known map[str
 	})
 	for _, user := range strays[:min(len(strays), accessStrays)] {
 		withdraw(user)
+		if slices.Contains(state.Removed, user) {
+			state.Strays = append(state.Strays, accessAccount(user))
+		}
 	}
 	state.AccountsUnknown = accountsErr != nil || bindingsErr != nil || len(strays) > accessStrays // the rest comes the next time
 	// In a namespace too, a binding of the administrator's certificate would keep it of use.
@@ -313,11 +316,22 @@ func closeAdminGroup(ctx context.Context, client dynamic.Interface) (open bool, 
 	return true, emptyBinding(ctx, client, kubernetesAdminGroup)
 }
 
-// otherAdmins are whom a binding makes an administrator, if Fjord did not make it.
+// otherAdmins are whom a binding makes an administrator, other than the account that Fjord made it for.
 func otherAdmins(binding *unstructured.Unstructured) []string {
 	name := binding.GetName()
-	if _, ours := accessUser(name); ours || name == kubernetesAdminGroup {
+	if name == kubernetesAdminGroup {
 		return nil
+	}
+	if _, ours := accessUser(name); ours {
+		binding = binding.DeepCopy()
+		subjects, _, _ := unstructured.NestedSlice(binding.Object, "subjects")
+		subjects = slices.DeleteFunc(subjects, func(item any) bool {
+			subject, _ := item.(map[string]any)
+			return subject["kind"] == "ServiceAccount" && subject["namespace"] == kubeSystem && subject["name"] == name
+		})
+		if unstructured.SetNestedSlice(binding.Object, subjects, "subjects") != nil {
+			return nil
+		}
 	}
 	subjects := subjectNames(binding, !givesClusterAdmin(binding))
 	// Kubernetes makes the one called cluster-admin itself, for a group that nobody can be put in.
@@ -349,9 +363,13 @@ func subjectNames(binding *unstructured.Unstructured, onlyAdmin bool) []string {
 
 // eachOf goes through all there are, however many. Only ctx ends it early, with an error.
 func eachOf(ctx context.Context, resource dynamic.ResourceInterface, do func(*unstructured.Unstructured)) error {
-	next := ""
+	next, page := "", int64(accessPage)
 	for {
-		list, err := resource.List(ctx, metav1.ListOptions{Limit: accessPage, Continue: next})
+		list, err := resource.List(ctx, metav1.ListOptions{Limit: page, Continue: next})
+		if errors.Is(err, errAnswerTooLong) && page > 1 {
+			page /= 2
+			continue
+		}
 		if err != nil {
 			return fmt.Errorf("list accounts and bindings: %w", err)
 		}

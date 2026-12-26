@@ -6,6 +6,7 @@ import { Link, useNavigate, useParams } from "react-router";
 import { api } from "../api";
 import type { KubernetesCluster } from "../api";
 import { projectPath, useProject } from "../app/Layout";
+import { useSession } from "../app/session";
 import { machineTypeMap, useAllMachineTypes, useKubernetesCluster, useKubernetesVersions } from "../app/queries";
 import { fill, formatBytes, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
@@ -17,6 +18,7 @@ import {
   isApiDown,
   KubeconfigDialog,
   MyKubeconfig,
+  RevokeAllDialog,
   StuckAccess,
   upgradesOf,
   useRefreshClusters,
@@ -41,13 +43,14 @@ export function KubernetesDetail() {
 function ClusterPage({ id }: { id: string }) {
   const { t, language, errorText } = useI18n();
   const { projectId, projectName } = useProject();
+  const { role } = useSession();
   const navigate = useNavigate();
   const detail = useKubernetesCluster(projectId, id);
   const versions = useKubernetesVersions();
   const machineTypes = machineTypeMap(useAllMachineTypes().data);
   const refresh = useRefreshClusters(projectId);
   const failureText = useDeleteFailureText();
-  const [dialog, setDialog] = useState<"upgrade" | "count" | "kubeconfig" | "renew" | "delete">();
+  const [dialog, setDialog] = useState<"upgrade" | "count" | "kubeconfig" | "renew" | "revoke" | "delete">();
   const [failure, setFailure] = useState("");
   const k = detail.data;
   const close = () => setDialog(undefined);
@@ -83,6 +86,11 @@ function ClusterPage({ id }: { id: string }) {
             <Button icon={Download} disabled={deleting || k.runningVersion === ""} onClick={() => setDialog("kubeconfig")}>
               {t.k8sKubeconfig}
             </Button>
+            {role === "admin" && (
+              <Button disabled={deleting} onClick={() => setDialog("revoke")}>
+                {t.k8sRevokeAll}
+              </Button>
+            )}
             <Button
               variant="danger"
               icon={Trash2}
@@ -216,6 +224,7 @@ function ClusterPage({ id }: { id: string }) {
       {dialog === "upgrade" && <UpgradeDialog projectId={projectId} k={k} upgrades={upgrades} onClose={close} />}
       {dialog === "count" && <WorkerCountDialog projectId={projectId} k={k} onClose={close} />}
       {(dialog === "kubeconfig" || dialog === "renew") && <KubeconfigDialog projectId={projectId} cluster={k} renew={dialog === "renew"} onClose={close} />}
+      {dialog === "revoke" && <RevokeAllDialog projectId={projectId} cluster={k} onClose={close} />}
       {dialog === "delete" && (
         <DeleteClustersDialog
           projectId={projectId}

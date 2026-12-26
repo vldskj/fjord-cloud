@@ -234,7 +234,7 @@ function RemoveMembers({ project, picks: initialPicks, onClose }: { project: Pro
   // The list behind the dialog refreshes; what the user confirms does not change.
   const [picks] = useState(initialPicks);
   const [everybody, setEverybody] = useState(false);
-  const [notRevoked, setNotRevoked] = useState<string[]>([]);
+  const [notRevoked, setNotRevoked] = useState<{ id: string; name: string; why: string }[]>([]);
   const hasClusters = project.contents?.kubernetesClusters !== 0; // or it is not known
   const clusters = useKubernetesClusters(project.id, hasClusters);
   const admins = (clusters.data ?? []).flatMap((k) => (k.access?.admins ?? []).map((admin) => ({ ...admin, cluster: k.name })));
@@ -246,15 +246,22 @@ function RemoveMembers({ project, picks: initialPicks, onClose }: { project: Pro
   const revoke = useMutation({
     mutationFn: async () => {
       // Those there are now, and not those of when the dialog opened.
-      const all = (await api.kubernetesClusters(project.id)).filter((k) => k.status !== "Deleting");
+      const now = (await api.kubernetesClusters(project.id)).filter((k) => k.status !== "Deleting");
+      // A second try leaves those alone where it worked: members may have got new ones there.
+      const again = notRevoked.filter((item) => item.id !== "");
+      const all = again.length > 0 ? now.filter((k) => again.some((item) => item.id === k.id)) : now;
       const results = await Promise.allSettled(all.map((k) => api.revokeKubeconfigs(project.id, k.id)));
-      const failures = results.flatMap((result, i) => (result.status === "rejected" ? [`${all[i].name}: ${errorText(result.reason)}`] : []));
+      const failures = results.flatMap((result, i) =>
+        result.status === "rejected" ? [{ id: all[i].id, name: all[i].name, why: errorText(result.reason) }] : [],
+      );
       setNotRevoked(failures);
       if (failures.length === 0) {
         onClose();
       }
     },
-    onError: (error) => setNotRevoked([errorText(error)]),
+    // The list could not be read. What is known from a first try stays.
+    onError: (error) =>
+      setNotRevoked((before) => (before.length > 0 ? before : [{ id: "", name: "", why: "" }]).map((item) => ({ ...item, why: errorText(error) }))),
     onSettled: settled,
   });
   const remove = useMutation({
@@ -342,8 +349,11 @@ function RemoveMembers({ project, picks: initialPicks, onClose }: { project: Pro
         {remove.isError && <Alert tone="error">{errorText(remove.error)}</Alert>}
         {notRevoked.length > 0 && (
           <Alert tone="error" title={t.prjRemovedOnly}>
-            {notRevoked.map((line) => (
-              <div key={line}>{line}</div>
+            {notRevoked.map((item) => (
+              <div key={item.id}>
+                {item.name && `${item.name}: `}
+                {item.why}
+              </div>
             ))}
           </Alert>
         )}

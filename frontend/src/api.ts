@@ -388,6 +388,7 @@ export type KubernetesAccess = {
   // was made with. by names the policy that refuses.
   stuck: { userId: string; displayName: string; reason: "REFUSED" | "UNREACHABLE" | "RESTORED" | "PENDING"; by: string }[];
   unchecked: boolean; // there may be more of them
+  removed: string[]; // accounts that no member had and that went a short time ago
   admins: { name: string; subjects: string[] }[]; // administrators that Fjord did not make
   adminsUnknown: boolean; // admins may lack some
 };

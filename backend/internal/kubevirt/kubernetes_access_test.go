@@ -4,8 +4,12 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/clientcmd"
 
@@ -173,6 +178,55 @@ func TestKeepAccessWhenChangesAreUndone(t *testing.T) {
 		if err == nil || state.AdminClosed || state.Failures[""].Reason != domain.KubernetesAccessRestored {
 			t.Errorf("%s: %+v %v", verb, state, err)
 		}
+	}
+}
+
+// What is named like Fjord's own and is for somebody else is told, and what goes is named.
+func TestKeepAccessTellsOfStrays(t *testing.T) {
+	eve := map[string]any{"kind": "User", "name": "eve"}
+	c, _ := testTenant(adminBinding(kubernetesAdminGroup), account("stays", "u1"), adminBinding(accessAccount("stays"), subjectOf("stays"), eve),
+		adminBinding(accessAccount("ghost"), eve), adminBinding(accessAccount("old"), subjectOf("old")))
+	state, err := c.KeepAccess(context.Background(), "k8s-1", map[string]string{"stays": "u1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var others []string
+	for _, grant := range state.Others {
+		others = append(others, grant.Name+"="+strings.Join(grant.Subjects, ","))
+	}
+	slices.Sort(others)
+	slices.Sort(state.Strays)
+	if !slices.Equal(others, []string{"fjord-ghost-user=eve", "fjord-stays-user=eve"}) || !slices.Equal(state.Strays, []string{"fjord-ghost-user", "fjord-old-user"}) {
+		t.Errorf("others %v, strays %v", others, state.Strays)
+	}
+}
+
+// Big objects make a page longer than what is read of an answer.
+func TestKeepAccessReadsSmallerPages(t *testing.T) {
+	var asked []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		asked = append(asked, q.Get("limit")+q.Get("continue"))
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		w.Header().Set("Content-Type", "application/json")
+		next := "+"
+		if q.Get("continue") != "" {
+			next = ""
+		}
+		_, _ = fmt.Fprintf(w, `{"apiVersion":"v1","kind":"ServiceAccountList","metadata":{"continue":%q},"items":[{"apiVersion":"v1","kind":"ServiceAccount","metadata":{"name":"x","annotations":{"a":%q}}}]}`,
+			next, strings.Repeat("a", limit*20000))
+	}))
+	defer server.Close()
+	client, err := dynamic.NewForConfig(&rest.Config{Host: server.URL, WrapTransport: func(next http.RoundTripper) http.RoundTripper { return tenantTransport{next} }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	if err := eachOf(context.Background(), client.Resource(serviceAccounts), func(*unstructured.Unstructured) { found++ }); err != nil || found != 2 {
+		t.Errorf("%d found: %v", found, err)
+	}
+	if !slices.Equal(asked, []string{"500", "250", "125", "125+"}) {
+		t.Errorf("asked %v", asked)
 	}
 }
 

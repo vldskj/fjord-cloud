@@ -333,10 +333,11 @@ test("projects: create, and members of one", async ({ page }) => {
 test("removing a member tells what becomes of their kubeconfig, where there are clusters", async ({ page }) => {
   let clusters = 1;
   let refuse = false;
-  const access = { mine: null, stuck: [] as object[], admins: [{ name: "ci-admin", subjects: ["default/ci"] }], adminsUnknown: false, unchecked: false };
+  const access = { mine: null, stuck: [] as object[], admins: [{ name: "ci-admin", subjects: ["default/ci"] }], adminsUnknown: false, unchecked: false, removed: [] };
   const state = await serve(page, admin, {
     "GET /admin/projects/platform": () => ({ status: 200, data: { ...platform, contents: { ...platform.contents, kubernetesClusters: clusters } } }),
-    "GET /projects/platform/kubernetes-clusters": () => ({ status: 200, data: [{ id: "k8s-shop", name: "shop", status: "Running", workers: [], access }] }),
+    "GET /projects/platform/kubernetes-clusters": () => ({ status: 200, data: ["shop", "blog"].map((name) => ({ id: `k8s-${name}`, name, status: "Running", workers: [], access: name === "shop" ? access : { ...access, stuck: [], admins: [] } })) }),
+    "DELETE /projects/platform/kubernetes-clusters/k8s-blog/kubeconfigs": () => ({ status: 202 }),
     "DELETE /projects/platform/kubernetes-clusters/k8s-shop/kubeconfigs": () => (refuse ? { status: 503, code: "DATABASE_UNAVAILABLE" } : { status: 202 }),
   });
   const dialog = page.getByRole("dialog");
@@ -349,6 +350,7 @@ test("removing a member tells what becomes of their kubeconfig, where there are 
   const calls = () => state.calls.map((item) => item.call);
   const revoke = "DELETE /projects/platform/kubernetes-clusters/k8s-shop/kubeconfigs";
   const remove = "DELETE /admin/projects/platform/members/minji";
+  const other = revoke.replace("shop", "blog");
 
   clusters = 0;
   await open();
@@ -367,12 +369,12 @@ test("removing a member tells what becomes of their kubeconfig, where there are 
   await dialog.getByRole("button", { name: "제거" }).click();
   await expect(dialog.getByText("제거했습니다. 남은 멤버의 kubeconfig는 끊지 못했습니다")).toBeVisible();
   await expect(dialog.getByText("shop: ")).toBeVisible();
-  expect(calls()).toEqual([remove, revoke]);
+  expect(calls()).toEqual([remove, revoke, other]);
   await shot(page, "members-not-revoked");
   refuse = false;
   await dialog.getByRole("button", { name: "다시 끊기" }).click();
   await expect(dialog).toHaveCount(0);
-  expect(calls()).toEqual([remove, revoke, revoke]);
+  expect(calls()).toEqual([remove, revoke, other, revoke]); // the one where it worked is left alone
 
   access.stuck = [{ userId: "minji", displayName: "김민지", reason: "UNREACHABLE", by: "" }];
   await open();
@@ -380,7 +382,7 @@ test("removing a member tells what becomes of their kubeconfig, where there are 
   await dialog.getByText("남은 멤버의 kubeconfig도 끊기").click();
   await dialog.getByRole("button", { name: "제거" }).click();
   await expect(dialog).toHaveCount(0);
-  expect(calls()).toEqual([remove, revoke, revoke, remove, revoke]);
+  expect(calls()).toEqual([remove, revoke, other, revoke, remove, revoke, other]);
   await shot(page, "members-stuck");
 });
 

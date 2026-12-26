@@ -38,12 +38,27 @@ type kubernetesAccess struct {
 	running  map[string]bool
 	// again has the clusters that are to be looked at once more, as something changed during a look.
 	again  map[string]bool
-	states map[string]domain.KubernetesAccessState
+	states map[string]lookedAt
+	now    func() time.Time
+}
+
+// accessWarningTime is how long something that was put right stays in sight. What undoes it may take a while each time.
+const (
+	accessWarningTime = time.Hour
+	accessStraysShown = 20
+)
+
+// lookedAt is what is known of a cluster. A restart forgets it.
+type lookedAt struct {
+	domain.KubernetesAccessState
+	// reopened is when the administrator's certificate last had its rights back, or could have had.
+	reopened time.Time
+	strays   map[string]time.Time
 }
 
 func newKubernetesAccess(k *Kubernetes, locks *vpcLocks) *kubernetesAccess {
 	return &kubernetesAccess{k: k, locks: locks, woken: make(chan struct{}, 1), failures: failureLog{"kubernetes access", map[string]time.Time{}},
-		failed: map[string]error{}, running: map[string]bool{}, again: map[string]bool{}, states: map[string]domain.KubernetesAccessState{}}
+		failed: map[string]error{}, running: map[string]bool{}, again: map[string]bool{}, states: map[string]lookedAt{}, now: time.Now}
 }
 
 // AccessChanged is to be called when somebody may have lost a project.
@@ -85,7 +100,7 @@ func (a *kubernetesAccess) round(ctx context.Context) *sync.WaitGroup {
 	there := func(id string) bool {
 		return slices.ContainsFunc(clusters, func(k domain.KubernetesCluster) bool { return k.ID == id && !k.Deleting })
 	}
-	maps.DeleteFunc(a.states, func(id string, _ domain.KubernetesAccessState) bool { return !there(id) })
+	maps.DeleteFunc(a.states, func(id string, _ lookedAt) bool { return !there(id) })
 	maps.DeleteFunc(a.failed, func(what string, _ error) bool {
 		id, ok := strings.CutPrefix(what, "cluster ")
 		return ok && !there(id)
@@ -173,23 +188,41 @@ func (a *kubernetesAccess) look(ctx context.Context, id string) error {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	before := a.states[id]
-	if state.AdminWasOpen && before.AdminClosed {
-		// Something in the cluster undoes it after a while. The next look that finds it closed ends the warning.
-		state.Failures[""] = domain.KubernetesAccessFailure{Reason: domain.KubernetesAccessRestored}
+	a.states[id] = a.states[id].next(state, err, a.now())
+	return err
+}
+
+// next is what is known after another look, which may have failed in part.
+func (before lookedAt) next(state domain.KubernetesAccessState, err error, now time.Time) lookedAt {
+	after := lookedAt{KubernetesAccessState: state, reopened: before.reopened, strays: map[string]time.Time{}}
+	restored := domain.KubernetesAccessFailure{Reason: domain.KubernetesAccessRestored}
+	if state.AdminWasOpen && before.AdminClosed || state.Failures[""] == restored || !after.reopened.IsZero() && (state.AdminWasOpen || !state.AdminClosed) {
+		after.reopened = now
+	}
+	if state.Failures[""].Reason == "" && !after.reopened.IsZero() && now.Sub(after.reopened) < accessWarningTime {
+		state.Failures[""] = restored
 	}
 	if err != nil {
 		// A cluster that does not answer changes nothing about what is known of it.
 		if failure, ok := before.Failures[""]; ok && !state.AdminClosed && state.Failures[""].Reason == "" {
 			state.Failures[""] = failure
 		}
-		state.AdminClosed = state.AdminClosed || before.AdminClosed
+		after.AdminClosed = state.AdminClosed || before.AdminClosed
 		if state.OthersUnknown && len(state.Others) == 0 {
-			state.Others = before.Others
+			after.Others = before.Others
 		}
 	}
-	a.states[id] = state
-	return err
+	for name, at := range before.strays {
+		if now.Sub(at) < accessWarningTime {
+			after.strays[name] = at
+		}
+	}
+	for _, name := range state.Strays {
+		if _, there := after.strays[name]; there || len(after.strays) < accessStraysShown {
+			after.strays[name] = now
+		}
+	}
+	return after
 }
 
 // hasToGo says whether somebody may still have an account that has to go. One that is only being made is none.
@@ -211,7 +244,8 @@ func (s kubernetesRoutes) setAccess(r *http.Request, k *domain.KubernetesCluster
 	state, looked := a.states[k.ID]
 	a.mu.Unlock()
 	out := domain.KubernetesClusterAccess{Stuck: []domain.KubernetesStuckAccess{}, Admins: append([]domain.KubernetesAdminGrant{}, state.Others...),
-		AdminsUnknown: !looked || state.OthersUnknown, Unchecked: looked && state.AccountsUnknown}
+		AdminsUnknown: !looked || state.OthersUnknown, Unchecked: looked && state.AccountsUnknown, Removed: slices.AppendSeq([]string{}, maps.Keys(state.strays))}
+	slices.Sort(out.Removed)
 	user, _ := CurrentUser(r.Context())
 	names := map[string]string{}
 	for _, row := range rows {
@@ -338,6 +372,10 @@ func issueError(id string, err error) *apiError {
 // resetKubeconfigs ends every kubeconfig of a cluster; each member has to get a new one. It only says so in the database,
 // as a cluster can take long to answer. Its page tells which still work.
 func (s kubernetesRoutes) resetKubeconfigs(w http.ResponseWriter, r *http.Request) {
+	if user, ok := CurrentUser(r.Context()); !ok || !user.IsAdmin() {
+		writeError(w, http.StatusForbidden, "ADMIN_REQUIRED", "only admins may do this")
+		return
+	}
 	k, apiErr := s.read(r)
 	if apiErr != nil {
 		apiErr.write(w)

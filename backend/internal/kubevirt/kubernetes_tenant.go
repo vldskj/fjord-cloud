@@ -78,6 +78,8 @@ func (t tenantTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return response, nil
 }
 
+var errAnswerTooLong = errors.New("the cluster's answer is too long")
+
 type limitedBody struct {
 	io.ReadCloser
 	left int
@@ -85,7 +87,7 @@ type limitedBody struct {
 
 func (b *limitedBody) Read(p []byte) (int, error) {
 	if b.left <= 0 {
-		return 0, errors.New("the cluster's answer is too long")
+		return 0, errAnswerTooLong
 	}
 	n, err := b.ReadCloser.Read(p[:min(len(p), b.left)])
 	b.left -= n

@@ -40,6 +40,8 @@ type KubernetesAccessState struct {
 	// Failures are by member; "" is the administrator's certificate, which nobody should have.
 	Failures map[string]KubernetesAccessFailure
 	Removed  []string
+	// Strays are the names of accounts that went and that no member had.
+	Strays []string
 	// AdminClosed is set when the administrator's certificate has no rights now, and AdminWasOpen when it had until then.
 	AdminClosed, AdminWasOpen bool
 	// AccountsUnknown is set when there may be accounts that nobody should have.
@@ -55,7 +57,9 @@ type KubernetesClusterAccess struct {
 	// Stuck are those who should not be able to use the cluster any more and still can.
 	Stuck []KubernetesStuckAccess `json:"stuck"`
 	// Unchecked is set when not all accounts could be looked through for ones that nobody should have.
-	Unchecked     bool                   `json:"unchecked"`
+	Unchecked bool `json:"unchecked"`
+	// Removed are the names of accounts that no member had and that went a short time ago.
+	Removed       []string               `json:"removed"`
 	Admins        []KubernetesAdminGrant `json:"admins"`
 	AdminsUnknown bool                   `json:"adminsUnknown"`
 }

@@ -142,6 +142,9 @@ func (f *fakeKubernetes) KeepAccess(_ context.Context, id string, known map[stri
 					continue
 				}
 				delete(f.accounts, key)
+				if _, ok := known[user]; !ok {
+					state.Strays = append(state.Strays, "fjord-"+user+"-user")
+				}
 			}
 		}
 		for user := range known {
@@ -161,7 +164,7 @@ func (f kubernetesFixture) kubeconfig(user, body string) (int, *httptest.Respons
 func (f kubernetesFixture) as(user, method, path, body string) (int, *httptest.ResponseRecorder) {
 	r := httptest.NewRequest(method, "/api/v1/projects/platform"+path, strings.NewReader(body))
 	if user != "" {
-		r = r.WithContext(context.WithValue(r.Context(), accountKey{}, currentAccount{user: domain.User{ID: user}}))
+		r = r.WithContext(context.WithValue(r.Context(), accountKey{}, currentAccount{user: domain.User{ID: user, Role: map[string]string{"root": domain.RoleAdmin}[user]}}))
 	}
 	w := httptest.NewRecorder()
 	f.router.ServeHTTP(w, r)
@@ -196,7 +199,7 @@ func TestKubeconfigOfEachMember(t *testing.T) {
 	}
 	f.kubeconfig("jisu", "{}")
 	f.look()
-	for user, want := range map[string]string{"minji": `"mine":{"expiresAt":"2027-03-27T00:00:00Z"},"stuck":[],"unchecked":false,"admins":[{"name":"ci"`, "someone": `"mine":null`} {
+	for user, want := range map[string]string{"minji": `"mine":{"expiresAt":"2027-03-27T00:00:00Z"},"stuck":[],"unchecked":false,"removed":[],"admins":[{"name":"ci"`, "someone": `"mine":null`} {
 		for _, path := range []string{clusterPath, "/kubernetes-clusters"} {
 			if _, w := f.as(user, "GET", path, ""); !strings.Contains(w.Body.String(), want) || !strings.Contains(w.Body.String(), `"adminsUnknown":false`) {
 				t.Errorf("%s %s: %s", user, path, w.Body)
@@ -225,7 +228,7 @@ func TestLostProjectEndsAccess(t *testing.T) {
 	stuck(`"stuck":[{"userId":"minji","displayName":"name of minji","reason":"REFUSED","by":"keep-rbac"}]`)
 	f.k.refuses, f.k.accessErr = "", map[string]error{"k8s-prod": errors.New("no answer")}
 	f.look()
-	stuck(`"stuck":[{"userId":"minji","displayName":"name of minji","reason":"UNREACHABLE","by":""}],"unchecked":true,"admins":[{"name":"ci","subjects":["default/ci"]}],"adminsUnknown":true`)
+	stuck(`"stuck":[{"userId":"minji","displayName":"name of minji","reason":"UNREACHABLE","by":""}],"unchecked":true,"removed":[],"admins":[{"name":"ci","subjects":["default/ci"]}],"adminsUnknown":true`)
 	f.k.accessErr = nil
 	f.look()
 	stuck(`"stuck":[]`)
@@ -270,6 +273,9 @@ func TestResetKubeconfigs(t *testing.T) {
 	f := newKubernetesFixture(t).up()
 	f.kubeconfig("minji", "{}")
 	f.kubeconfig("jisu", "{}")
+	if code, _ := f.as("minji", "DELETE", clusterPath+"/kubeconfigs", ""); code != 403 {
+		t.Errorf("reset by a member: %d", code)
+	}
 	if code, _ := f.as("root", "DELETE", clusterPath+"/kubeconfigs", ""); code != 202 {
 		t.Errorf("reset: %d", code)
 	}
@@ -340,8 +346,31 @@ func TestAdminComesBack(t *testing.T) {
 	f.look()
 	said("open once more", true)
 	f.k.adminOpen = false
+	now := time.Now()
+	f.loop.access.now = func() time.Time { return now }
+	now = now.Add(59 * time.Minute)
+	f.look()
+	said("closed for a while", true)
+	now = now.Add(2 * time.Minute)
 	f.look()
 	said("stays closed", false)
+
+	// An account that no member had is named as long, also when it does not come back.
+	f.k.access(func() { f.k.accounts["k8s-prod/ghost"] = "g" })
+	f.look()
+	f.look()
+	named := func() bool {
+		_, w := f.as("minji", "GET", clusterPath, "")
+		return strings.Contains(w.Body.String(), `"removed":["fjord-ghost-user"]`)
+	}
+	if !named() {
+		t.Error("the account that went is not named")
+	}
+	now = now.Add(61 * time.Minute)
+	f.look()
+	if named() {
+		t.Error("the account is named for ever")
+	}
 }
 
 // A cluster whose users keep it from answering does not hold up the others, nor later looks at them.
