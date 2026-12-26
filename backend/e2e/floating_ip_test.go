@@ -276,13 +276,16 @@ func TestFloatingIPs(t *testing.T) {
 		t.Errorf("the gateway's mac: %s", out)
 	} else {
 		for _, mac := range []string{"ff:ff:ff:ff:ff:ff", "01:00:5e:00:00:01"} {
-			if rc, out := guest.run("sudo ip neigh replace $GW lladdr "+mac+" dev $IF nud permanent", 10*time.Second); rc != 0 {
+			if rc, out := guest.run("sudo arp -i $IF -s $GW "+mac+" && ip neigh show $GW | grep -qi "+mac, 10*time.Second); rc != 0 {
 				t.Errorf("send to %s: %s", mac, out)
 				continue
 			}
 			e.expectClosed(t, guest, "sending to "+mac)
+			if rc, out := guest.run("ip neigh show $GW | grep -qi "+mac, 10*time.Second); rc != 0 {
+				t.Errorf("the tries did not all go to %s: %s", mac, out)
+			}
 		}
-		if rc, out := guest.run("sudo ip neigh replace $GW lladdr $MAC dev $IF nud reachable", 10*time.Second); rc != 0 {
+		if rc, out := guest.run("sudo arp -i $IF -s $GW $MAC && ip neigh show $GW | grep -qi $MAC", 10*time.Second); rc != 0 {
 			t.Fatalf("send to the gateway again: %s", out)
 		}
 	}
