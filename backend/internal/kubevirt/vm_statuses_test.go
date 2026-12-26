@@ -238,3 +238,50 @@ func TestGivingUpOnAListing(t *testing.T) {
 		t.Errorf("the second got %q", got)
 	}
 }
+
+// Many VMs that are not in the cluster cost no request each, and one that is still being made is not called missing.
+func TestVMsThatAreNotThere(t *testing.T) {
+	client := statusesClient(inCluster("cdi.kubevirt.io/v1beta1", "DataVolume", RootDiskName("disk-only", 0), "", map[string]any{"phase": "ImportInProgress"}))
+	reader := NewStatusReader("fjord-vms", "", client)
+	now := time.Now()
+	vms := []domain.VirtualMachine{
+		{ID: "new", Status: "Provisioning", CreatedAt: now},
+		{ID: "slow", Status: "Provisioning", CreatedAt: now.Add(-vmListedAfter - time.Second)},
+		{ID: "disk-only", Status: "Provisioning", CreatedAt: now.Add(-vmListedAfter - time.Second)},
+	}
+	for i := range 60 {
+		vms = append(vms, domain.VirtualMachine{ID: fmt.Sprintf("gone-%d", i), Status: "Provisioning", CreatedAt: now.Add(-time.Hour)})
+	}
+	got, err := reader.VirtualMachineStatuses(context.Background(), "web", vms)
+	if err != nil || len(got) != len(vms) {
+		t.Fatalf("%d of %d, %v", len(got), len(vms), err)
+	}
+	for _, vm := range vms {
+		want := map[string]string{"new": "Provisioning", "slow": "Provisioning", "disk-only": "Importing"}[vm.ID]
+		if want == "" {
+			want = "Missing"
+		}
+		if got[vm.ID] != want {
+			t.Errorf("%s: %q, want %q", vm.ID, got[vm.ID], want)
+		}
+	}
+	if n := len(client.Actions()); n > 11 { // seven listings, and the new one alone
+		t.Errorf("%d requests", n)
+	}
+	// Not being able to list is not the same as not being there.
+	for _, resource := range []string{"virtualmachines", "virtualmachineinstances", "datavolumes"} {
+		client := statusesClient()
+		client.PrependReactor("list", resource, func(clienttesting.Action) (bool, runtime.Object, error) { return true, nil, errors.New("no") })
+		if got, err := NewStatusReader("fjord-vms", "", client).VirtualMachineStatuses(context.Background(), "web", vms); err == nil || len(got) != 0 {
+			t.Errorf("without a listing of %s: %v %v", resource, got, err)
+		}
+	}
+	// The same for the listing that does without the label.
+	client = statusesClient()
+	client.PrependReactor("list", "virtualmachines", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		return action.(clienttesting.ListAction).GetListRestrictions().Labels.Empty(), nil, errors.New("no")
+	})
+	if got, err := NewStatusReader("fjord-vms", "", client).VirtualMachineStatuses(context.Background(), "web", vms); err == nil || len(got) != 0 {
+		t.Errorf("without the second listing: %v %v", got, err)
+	}
+}

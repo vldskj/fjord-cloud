@@ -111,6 +111,7 @@ export function VMList() {
       <Breadcrumbs crumbs={[{ label: projectName, to: projectPath(projectId) }, { label: t.navVMs }]} />
       {bulkError && <Alert tone="error">{bulkError}</Alert>}
       <StaleAlert query={vms} />
+      {all.some((vm) => vm.status === "Unknown") && <Alert tone="warning">{t.vmStatusUnknown}</Alert>}
       <ListCard
         title={t.vmTitle}
         count={vms.data ? all.length : undefined}

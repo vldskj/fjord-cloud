@@ -7,8 +7,11 @@ import (
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
 
-// showVMStatuses puts on a project's VMs what the cluster says of them. One the cluster cannot tell of in time keeps
-// the status it has in the database.
+// vmUnknown is a VM whose status the cluster did not tell.
+const vmUnknown = "Unknown"
+
+// showVMStatuses puts on a project's VMs what the cluster says of them until ctx ends. One that it does not tell of
+// is vmUnknown: the status in the database is only that of when the VM was made.
 func showVMStatuses(ctx context.Context, reader StatusReader, projectID string, vms []domain.VirtualMachine) {
 	asked := make([]domain.VirtualMachine, 0, len(vms))
 	for i := range vms {
@@ -23,15 +26,17 @@ func showVMStatuses(ctx context.Context, reader StatusReader, projectID string, 
 	if len(asked) == 0 {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, statusReadTimeout)
-	defer cancel()
 	statuses, err := reader.VirtualMachineStatuses(ctx, projectID, asked)
 	if err != nil {
 		log.Printf("read VM statuses of %s: %v", projectID, err)
 	}
 	for i := range vms {
-		if status := statuses[vms[i].ID]; status != "" {
-			vms[i].Status = status
+		if vms[i].Status == domain.VirtualMachineDeleting || vms[i].RevertingTo != "" {
+			continue
+		}
+		vms[i].Status = statuses[vms[i].ID]
+		if vms[i].Status == "" {
+			vms[i].Status = vmUnknown
 		}
 	}
 }

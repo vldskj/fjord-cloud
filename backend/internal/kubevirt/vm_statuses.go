@@ -2,6 +2,7 @@ package kubevirt
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
 
@@ -16,6 +17,13 @@ import (
 const (
 	sharedListAge     = time.Second
 	sharedListTimeout = 10 * time.Second
+)
+
+// A VM is recorded before it is made in the cluster. For vmListedAfter a listing can still lack one that is there, and
+// for vmMadeWithin one that is not there is still being made.
+const (
+	vmListedAfter = 10 * time.Second
+	vmMadeWithin  = time.Minute
 )
 
 // sharedLists lets requests of the same moment share one listing. What it gives is up to sharedListAge old, so it is
@@ -79,8 +87,8 @@ func (r *StatusReader) list(ctx context.Context, key sharedListKey) (*sharedList
 }
 
 // VirtualMachineStatuses tells what GetVirtualMachineStatus does for each of a project's VMs, by VM ID, from a few
-// listings however many VMs there are. They can be a second old, so a change must not be decided on them. A VM whose
-// status could not be read is left out, with the error.
+// listings however many VMs there are. They can be a second old, so a change must not be decided on them. One that is
+// still being made keeps the status it has. A VM whose status could not be read is left out, with the error.
 func (r *StatusReader) VirtualMachineStatuses(ctx context.Context, projectID string, vms []domain.VirtualMachine) (map[string]string, error) {
 	statuses := make(map[string]string, len(vms))
 	if r == nil || r.client == nil {
@@ -106,21 +114,40 @@ func (r *StatusReader) VirtualMachineStatuses(ctx context.Context, projectID str
 	if err != nil {
 		return statuses, err
 	}
+	allMachines, allInstances := machines, instances
+	if slices.ContainsFunc(vms, func(vm domain.VirtualMachine) bool { return machines.byName[vm.ID] == nil }) {
+		// Not all have the label.
+		if allMachines, err = r.list(ctx, sharedListKey{resource: schema.GroupVersionResource{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachines"}}); err != nil {
+			return statuses, err
+		}
+		if allInstances, err = r.list(ctx, sharedListKey{resource: vmInstances}); err != nil {
+			return statuses, err
+		}
+	}
 	var importing []domain.VirtualMachine
 	var failed error
 	for _, vm := range vms {
-		machine := machines.byName[vm.ID]
+		machine, instance := machines.byName[vm.ID], instances.byName[vm.ID]
 		if machine == nil {
-			// Made after the listing, without the label, or gone: only reading it can tell.
+			machine, instance = allMachines.byName[vm.ID], allInstances.byName[vm.ID]
+		}
+		age := time.Since(vm.CreatedAt)
+		if machine == nil && age < vmListedAfter {
 			status, err := r.GetVirtualMachineStatus(ctx, vm)
 			if err != nil {
 				failed = err
 				continue
 			}
+			if status == "Missing" {
+				status = vm.Status
+			}
 			statuses[vm.ID] = status
 			continue
 		}
-		status := runtimeStatus(machine, instances.byName[vm.ID], disks.byName[RootDiskName(vm.ID, vm.RootDiskGeneration)])
+		status := runtimeStatus(machine, instance, disks.byName[RootDiskName(vm.ID, vm.RootDiskGeneration)])
+		if status == "Missing" && age < vmMadeWithin {
+			status = vm.Status
+		}
 		if status == "Importing" {
 			importing = append(importing, vm)
 			continue
