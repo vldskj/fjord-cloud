@@ -158,10 +158,10 @@ func (a *accounts) auditEntry(r *http.Request) (domain.AuditEntry, bool) {
 	return domain.AuditEntry{}, false
 }
 
-// letsIn says whether a request that only reads opens a machine or a cluster to who asks. TestEveryChangeIsAudited
+// letsIn says whether a request that only reads opens a machine to who asks. TestEveryChangeIsAudited
 // has the list too.
 func letsIn(action string) bool {
-	for _, end := range []string{"/console/stream", "/vnc", "/kubeconfig"} {
+	for _, end := range []string{"/console/stream", "/vnc"} {
 		if strings.HasSuffix(action, end) {
 			return true
 		}

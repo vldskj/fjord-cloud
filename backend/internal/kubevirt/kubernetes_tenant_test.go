@@ -28,9 +28,14 @@ import (
 	"k8s.io/klog/v2"
 )
 
+// adminConf is the administrator's kubeconfig that leads to the address in the VPC.
+const adminConf = `{"apiVersion":"v1","kind":"Config","current-context":"admin@shop","contexts":[{"name":"admin@shop","context":{"cluster":"shop","user":"admin"}}],
+	"clusters":[{"name":"shop","cluster":{"server":"https://10.20.1.50:6443","certificate-authority-data":"Y2E="}}],
+	"users":[{"name":"admin","user":{"client-certificate-data":"aHVzaA==","client-key-data":"aHVzaA=="}}]}`
+
 // testTenant is a user's cluster with these objects, behind control planes that lead to it.
 func testTenant(objects ...runtime.Object) (*ControlPlanes, *fake.FakeDynamicClient) {
-	kinds := map[schema.GroupVersionResource]string{nodes: "NodeList", pods: "PodList", secrets: "SecretList"}
+	kinds := map[schema.GroupVersionResource]string{nodes: "NodeList", pods: "PodList", secrets: "SecretList", roleBindings: "RoleBindingList"}
 	for kind, gvr := range flannelResources {
 		kinds[gvr] = kind + "List"
 	}
@@ -38,7 +43,8 @@ func testTenant(objects ...runtime.Object) (*ControlPlanes, *fake.FakeDynamicCli
 	c := testControlPlanes(&unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "v1", "kind": "Secret",
 		"metadata": map[string]any{"name": "k8s-1-admin-kubeconfig", "namespace": "fjord-kubernetes"},
-		"data":     map[string]any{"admin.svc": base64.StdEncoding.EncodeToString([]byte("inside"))},
+		"data": map[string]any{
+			"super-admin.svc": base64.StdEncoding.EncodeToString([]byte("inside")), "admin.conf": base64.StdEncoding.EncodeToString([]byte(adminConf))},
 	}})
 	c.dial = func(kubeconfig []byte) (dynamic.Interface, string, error) {
 		if string(kubeconfig) != "inside" {

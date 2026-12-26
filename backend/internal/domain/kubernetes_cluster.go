@@ -184,6 +184,8 @@ type KubernetesCluster struct {
 	WorkersWait string `json:"workersWait"`
 	// Storage says that what users keep in the cluster's API has nearly or fully used up its room: HIGH, FULL or empty.
 	Storage string `json:"storage"`
+	// Access is left out when it could not be read.
+	Access *KubernetesClusterAccess `json:"access"`
 	// Workers are those there are, also ones that come or go.
 	Workers []KubernetesWorker `json:"workers"`
 	Status  string             `json:"status"`

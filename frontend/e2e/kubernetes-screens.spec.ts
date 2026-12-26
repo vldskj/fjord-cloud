@@ -7,6 +7,8 @@ import type { Page } from "@playwright/test";
 const createdAt = "2026-12-26T11:14:00Z";
 const GB = 1024 ** 3;
 
+const inDays = (days: number) => new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
+
 type Worker = { id: string; version: string; status: string; reason: string; createdAt: string };
 type Cluster = Record<string, unknown> & { id: string; name: string; status: string; version: string; workerCount: number; workers: Worker[] };
 
@@ -16,7 +18,8 @@ const cluster = (name: string, fields: Partial<Cluster> = {}): Cluster => ({
   id: `k8s-${name}`, projectId: "p", networkId: "net-1", networkName: "app", subnetId: "pub", subnetName: "web", name,
   version: "v1.36.0", runningVersion: "v1.36.0", privateIp: "10.20.1.50", machineTypeId: "small",
   workerSize: { cpu: 2, memoryBytes: 4 * GB, rootDiskBytes: 40 * GB }, workerCount: 2, workers: [worker(`${name}-a`), worker(`${name}-b`)],
-  status: "Running", message: "", storage: "", workersWait: "", workerCountChange: "any", createdAt, ...fields,
+  status: "Running", message: "", storage: "", workersWait: "", workerCountChange: "any", createdAt,
+  access: { mine: null, stuck: [], admins: [], adminsUnknown: false, unchecked: false, removed: [] }, ...fields,
 });
 
 const shot = async (page: Page, name: string) => {
@@ -26,7 +29,7 @@ const shot = async (page: Page, name: string) => {
 };
 
 async function serve(page: Page, clusters: Cluster[], health: Record<string, unknown> = {}) {
-  const state = { clusters, calls: [] as { call: string; body?: unknown }[], refuse: "" };
+  const state = { clusters, calls: [] as { call: string; body?: unknown }[], refuse: "", role: "user" };
   await page.addInitScript(() => window.localStorage.setItem("fjord-language", "ko"));
   await page.route("**/api/v1/**", async (route) => {
     const request = route.request();
@@ -43,7 +46,7 @@ async function serve(page: Page, clusters: Cluster[], health: Record<string, unk
       return route.fulfill({ json: { status: "ok", vpcNetworking: true, publicSubnets: true, kubernetes: true, kubernetesVersions: ["v1.37.0", "v1.36.0"], ...health } });
     }
     if (path === "/auth/me") {
-      return reply({ id: "minji", displayName: "김민지", role: "user", mustChangePassword: false });
+      return reply({ id: "minji", displayName: "김민지", role: state.role, mustChangePassword: false });
     }
     if (path === "/projects") {
       return reply([{ id: "p", name: "Platform" }]);
@@ -78,6 +81,7 @@ async function serve(page: Page, clusters: Cluster[], health: Record<string, unk
       return route.fulfill({ status: 404, json: { error: { code: "KUBERNETES_CLUSTER_NOT_FOUND", message: "" } } });
     }
     if (found && action === "kubeconfig") {
+      found.access = { mine: { expiresAt: inDays(90) }, stuck: [], admins: [], adminsUnknown: false, unchecked: false, removed: [] };
       return route.fulfill({ contentType: "application/yaml", body: "kind: Config\n" });
     }
     if (found && method === "DELETE") {
@@ -173,6 +177,67 @@ test("a new cluster takes only what the API does", async ({ page }) => {
   await expect(page.getByRole("button", { name: "kubeconfig 받기" })).toBeDisabled();
 });
 
+test("a cluster's page tells how long the kubeconfig works, and whose could not be revoked", async ({ page }) => {
+  const access = (fields: object) => ({ access: { mine: null, stuck: [], admins: [], adminsUnknown: false, unchecked: false, removed: [], ...fields } });
+  await serve(page, [
+    cluster("none"),
+    cluster("fine", access({ mine: { expiresAt: inDays(60) } })),
+    cluster("soon", access({ mine: { expiresAt: inDays(10) } })),
+    cluster("over", access({ mine: { expiresAt: inDays(-1) } })),
+    cluster("unread", { access: null }),
+    cluster("stuck", access({ stuck: [
+      { userId: "", displayName: "", reason: "UNREACHABLE", by: "" },
+      { userId: "jisu", displayName: "박지수", reason: "REFUSED", by: "keep-rbac" },
+      { userId: "minji", displayName: "김민지", reason: "PENDING", by: "" },
+    ] })),
+    cluster("restored", access({ stuck: [{ userId: "", displayName: "", reason: "RESTORED", by: "" }], unchecked: true, removed: ["fjord-ghost-user"] })),
+    cluster("unchecked", access({ unchecked: true })),
+  ]);
+  const again = page.getByRole("button", { name: "다시 발급" });
+  const mine = page.locator("dl > div").filter({ hasText: "내 kubeconfig" });
+  for (const [name, text, can] of [["none", "받은 적 없음", 0], ["fine", "까지", 1], ["soon", "곧 만료", 1], ["over", "만료됨", 0], ["unread", "—", 0]] as const) {
+    await page.goto(`/projects/p/kubernetes/k8s-${name}`);
+    await expect(mine).toContainText(text);
+    await expect(again).toHaveCount(can);
+    await expect(page.getByText("아직 끊지 못한 kubeconfig")).toHaveCount(0);
+    await shot(page, `k8s-mine-${name}`);
+  }
+  await page.goto("/projects/p/kubernetes/k8s-stuck");
+  await expect(page.getByText("박지수의 것입니다. 클러스터의 정책 keep-rbac에 막혔습니다")).toBeVisible();
+  await expect(page.getByText("관리자 인증서입니다. 클러스터가 응답하지 않아")).toBeVisible();
+  await expect(page.getByText("김민지의 것입니다. 끊는 중입니다.")).toBeVisible();
+  await shot(page, "k8s-stuck");
+  await page.goto("/projects/p/kubernetes/k8s-restored");
+  await expect(page.getByText("관리자 인증서입니다. 클러스터가 관리자 권한을 되돌려 놓고 있습니다")).toBeVisible();
+  await expect(page.getByText("계정을 모두 확인하지는 못했습니다")).toBeVisible();
+  await expect(page.getByText("멤버의 것이 아닌 계정을 지웠습니다")).toBeVisible();
+  await expect(page.getByText("fjord-ghost-user")).toBeVisible();
+  await shot(page, "k8s-restored");
+  await page.goto("/projects/p/kubernetes/k8s-unchecked");
+  await expect(page.getByText("끊어야 할 kubeconfig가 더 있는지 확인하지 못했습니다")).toBeVisible();
+});
+
+test("an admin revokes every kubeconfig of a cluster", async ({ page }) => {
+  const state = await serve(page, [cluster("prod")]);
+  const open = page.getByRole("button", { name: "모든 kubeconfig 끊기" });
+  await page.goto("/projects/p/kubernetes/k8s-prod");
+  await expect(page.getByRole("button", { name: "kubeconfig 받기" })).toBeVisible();
+  await expect(open).toHaveCount(0);
+  state.role = "admin";
+  await page.reload();
+  await open.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText("멤버 모두가 kubeconfig를 새로 받아야 합니다")).toBeVisible();
+  await shot(page, "k8s-revoke-all");
+  state.refuse = "KUBERNETES_CLUSTER_DELETING";
+  await dialog.getByRole("button", { name: "끊기" }).click();
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  state.refuse = "";
+  await dialog.getByRole("button", { name: "끊기" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(state.calls.map((item) => item.call)).toEqual(Array(2).fill("DELETE kubernetes-clusters/k8s-prod/kubeconfigs"));
+});
+
 test("a cluster's page changes workers, upgrades and hands out the kubeconfig", async ({ page }) => {
   const state = await serve(page, [cluster("prod")], { kubernetesVersions: ["v1.38.0", "v1.37.0", "v1.36.0"] });
   await page.goto("/projects/p/kubernetes/k8s-prod");
@@ -189,6 +254,17 @@ test("a cluster's page changes workers, upgrades and hands out the kubeconfig", 
   expect(file.suggestedFilename()).toBe("prod.yaml");
   expect(await readFile(await file.path(), "utf8")).toBe("kind: Config\n");
   await expect(dialog).toBeHidden();
+  expect(state.calls.at(-1)).toEqual({ call: "POST kubernetes-clusters/k8s-prod/kubeconfig", body: { renew: false } });
+
+  // Reissuing ends the ones before.
+  await page.getByRole("button", { name: "다시 발급" }).click();
+  await expect(dialog.getByText("전에 받은 내 kubeconfig는 모두 쓸 수 없게 됩니다.")).toBeVisible();
+  await shot(page, "k8s-kubeconfig-again");
+  const again = page.waitForEvent("download");
+  await dialog.getByRole("button", { name: "다시 발급" }).click();
+  await again;
+  await expect(dialog).toBeHidden();
+  expect(state.calls.at(-1)).toEqual({ call: "POST kubernetes-clusters/k8s-prod/kubeconfig", body: { renew: true } });
 
   await page.getByRole("button", { name: "워커 수 변경" }).click();
   const change = dialog.getByRole("button", { name: "변경", exact: true });

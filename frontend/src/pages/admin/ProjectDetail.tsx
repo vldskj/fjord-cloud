@@ -4,14 +4,15 @@ import { useState } from "react";
 import { useParams } from "react-router";
 import { api } from "../../api";
 import type { ProjectMember, ProjectSummary } from "../../api";
-import { keys } from "../../app/queries";
+import { keys, useKubernetesClusters } from "../../app/queries";
 import { fill, formatDateTime } from "../../format";
 import { quotaText, useI18n } from "../../i18n";
-import { Alert, Badge, Button, Card, DescriptionList, Empty, Modal, PageHeader, Spinner, useSelection } from "../../ui";
+import { Alert, Badge, Button, Card, DescriptionList, Empty, Modal, PageHeader, Spinner, Switch, useSelection } from "../../ui";
 import { Limited } from "../quotaParts";
 import { CheckList, usageTexts } from "./accountParts";
 import { ProjectDialog } from "./Projects";
 import { QuotaDialog } from "./QuotaDialog";
+import { StuckAccess } from "../kubernetesParts";
 import { StaleAlert } from "../listParts";
 
 export function ProjectDetail() {
@@ -23,6 +24,7 @@ export function ProjectDetail() {
   const close = () => setDialog(undefined);
   const all = members.data ?? [];
   const selection = useSelection(all, (member) => member.id);
+  const clusters = useKubernetesClusters(projectId, !!project.data?.contents?.kubernetesClusters);
 
   if (project.isLoading) {
     return <Empty title={<Spinner label={t.loading} />} />;
@@ -99,6 +101,7 @@ export function ProjectDetail() {
           ))}
         </dl>
       </Card>
+      <StuckAccess clusters={clusters.data ?? []} named />
       <Card
         title={
           <>
@@ -226,9 +229,41 @@ function AddMembers({ project, members, onClose }: { project: ProjectSummary; me
 
 function RemoveMembers({ project, picks: initialPicks, onClose }: { project: ProjectSummary; picks: ProjectMember[]; onClose: () => void }) {
   const { t, errorText } = useI18n();
+  const queryClient = useQueryClient();
   const refresh = useRefreshMembers();
   // The list behind the dialog refreshes; what the user confirms does not change.
   const [picks] = useState(initialPicks);
+  const [everybody, setEverybody] = useState(false);
+  const [notRevoked, setNotRevoked] = useState<{ id: string; name: string; why: string }[]>([]);
+  const hasClusters = project.contents?.kubernetesClusters !== 0; // or it is not known
+  const clusters = useKubernetesClusters(project.id, hasClusters);
+  const admins = (clusters.data ?? []).flatMap((k) => (k.access?.admins ?? []).map((admin) => ({ ...admin, cluster: k.name })));
+  const unread = clusters.isError || (clusters.data ?? []).some((k) => k.access?.adminsUnknown !== false);
+  const settled = () => {
+    refresh();
+    void queryClient.invalidateQueries({ queryKey: keys.kubernetesClusters(project.id) });
+  };
+  const revoke = useMutation({
+    mutationFn: async () => {
+      // Those there are now, and not those of when the dialog opened.
+      const now = (await api.kubernetesClusters(project.id)).filter((k) => k.status !== "Deleting");
+      // A second try leaves those alone where it worked: members may have got new ones there.
+      const again = notRevoked.filter((item) => item.id !== "");
+      const all = again.length > 0 ? now.filter((k) => again.some((item) => item.id === k.id)) : now;
+      const results = await Promise.allSettled(all.map((k) => api.revokeKubeconfigs(project.id, k.id)));
+      const failures = results.flatMap((result, i) =>
+        result.status === "rejected" ? [{ id: all[i].id, name: all[i].name, why: errorText(result.reason) }] : [],
+      );
+      setNotRevoked(failures);
+      if (failures.length === 0) {
+        onClose();
+      }
+    },
+    // The list could not be read. What is known from a first try stays.
+    onError: (error) =>
+      setNotRevoked((before) => (before.length > 0 ? before : [{ id: "", name: "", why: "" }]).map((item) => ({ ...item, why: errorText(error) }))),
+    onSettled: settled,
+  });
   const remove = useMutation({
     mutationFn: async () => {
       const results = await Promise.allSettled(picks.map((member) => api.admin.removeMember(project.id, member.id)));
@@ -237,21 +272,29 @@ function RemoveMembers({ project, picks: initialPicks, onClose }: { project: Pro
         throw failed.reason;
       }
     },
-    onSuccess: onClose,
-    onSettled: refresh,
+    // Only then: removing them must not wait for anything a cluster does.
+    onSuccess: () => (everybody ? revoke.mutate() : onClose()),
+    onSettled: settled,
   });
+  const busy = remove.isPending || revoke.isPending;
   return (
     <Modal
       title={t.prjMemberRemove}
-      onClose={() => !remove.isPending && onClose()}
+      onClose={() => !busy && onClose()}
       footer={
         <>
-          <Button onClick={onClose} disabled={remove.isPending}>
-            {t.cancel}
+          <Button onClick={onClose} disabled={busy}>
+            {remove.isSuccess ? t.close : t.cancel}
           </Button>
-          <Button variant="danger" loading={remove.isPending} disabled={remove.isError} onClick={() => remove.mutate()}>
-            {t.prjRemove}
-          </Button>
+          {remove.isSuccess ? (
+            <Button variant="danger" loading={revoke.isPending} onClick={() => revoke.mutate()}>
+              {t.prjRevokeAgain}
+            </Button>
+          ) : (
+            <Button variant="danger" loading={remove.isPending} disabled={remove.isError} onClick={() => remove.mutate()}>
+              {t.prjRemove}
+            </Button>
+          )}
         </>
       }
     >
@@ -267,8 +310,53 @@ function RemoveMembers({ project, picks: initialPicks, onClose }: { project: Pro
             </li>
           ))}
         </ul>
-        {project.contents?.kubernetesClusters !== 0 && <Alert tone="warning">{t.prjRemoveKubeconfig}</Alert>}
+        {hasClusters && (
+          <>
+            <Alert tone="warning">{t.prjRemoveKubeconfig}</Alert>
+            <div>
+              <strong>{t.prjOtherAdmins}</strong>
+              {admins.length > 0 && (
+                <div className="table-wrap" style={{ marginTop: 8 }}>
+                  <table className="table">
+                    <thead>
+                      <tr>
+                        <th>{t.nounCluster}</th>
+                        <th>{t.name}</th>
+                        <th>{t.prjAdminSubjects}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {admins.map((admin) => (
+                        <tr key={`${admin.cluster}/${admin.name}`}>
+                          <td>{admin.cluster}</td>
+                          <td className="mono">{admin.name}</td>
+                          <td className="mono">{admin.subjects.join(", ")}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              <p className="muted small" style={{ margin: "8px 0 0" }}>
+                {clusters.isLoading ? t.loading : unread ? t.prjAdminsUnknown : admins.length === 0 ? t.prjAdminsNone : t.prjAdminsNotAll}
+              </p>
+            </div>
+            <fieldset className="plain-fieldset" disabled={busy || remove.isSuccess}>
+              <Switch checked={everybody} onChange={setEverybody} label={t.prjRevokeAll} />
+            </fieldset>
+          </>
+        )}
         {remove.isError && <Alert tone="error">{errorText(remove.error)}</Alert>}
+        {notRevoked.length > 0 && (
+          <Alert tone="error" title={t.prjRemovedOnly}>
+            {notRevoked.map((item) => (
+              <div key={item.id}>
+                {item.name && `${item.name}: `}
+                {item.why}
+              </div>
+            ))}
+          </Alert>
+        )}
       </div>
     </Modal>
   );

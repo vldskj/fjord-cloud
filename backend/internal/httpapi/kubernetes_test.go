@@ -1,14 +1,11 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"net/http/httptest"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -21,6 +18,7 @@ import (
 
 // fakeKubernetes is the store, the control planes and the links of a test. The loop does not run by itself.
 type fakeKubernetes struct {
+	fakeAccess
 	whileAsked func()   // runs once, while the nodes are read
 	noRoom     []string // workers that wait for room
 	imageErr   error
@@ -162,12 +160,6 @@ func (f *fakeKubernetes) Delete(_ context.Context, id string) (bool, error) {
 	return !f.keepPlane, f.call("delete " + id)
 }
 func (f *fakeKubernetes) KeepStorage(context.Context, string) (string, error) { return f.storage, nil }
-func (f *fakeKubernetes) Kubeconfig(_ context.Context, id string) ([]byte, error) {
-	if s := f.states[id]; s == nil || s.Version == "" {
-		return nil, kubevirt.ErrNoKubeconfig
-	}
-	return []byte("client-key-data: hush"), nil
-}
 
 func (f *fakeKubernetes) ReserveSubnetIP(_ context.Context, _ string, _ domain.Subnet, ip string) error {
 	return f.call("reserve " + ip)
@@ -261,7 +253,9 @@ func TestKubernetesClusterLife(t *testing.T) {
 
 	f.k.keepPlane = true
 	f.answers("DELETE", clusterPath, "", 202, `"status":"Deleting"`)
-	f.expect("GET", clusterPath+"/kubeconfig", "", 409, "KUBERNETES_DELETING")
+	if code, _ := f.kubeconfig("minji", "{}"); code != 409 {
+		t.Errorf("a kubeconfig of a cluster that goes: %d", code)
+	}
 	f.loop.round(ctx)
 	f.wantCalls("delete", "unlink "+ip, "delete k8s-prod")
 	f.k.keepPlane = false
@@ -623,21 +617,6 @@ func TestSubnetWithKubernetesCluster(t *testing.T) {
 	f := newKubernetesFixture(t)
 	f.store.deleteSubnetErr = storepkg.ErrSubnetHasKubernetes
 	f.expect("DELETE", "/networks/platform-app/subnets/platform-app-a", "", 409, "SUBNET_HAS_KUBERNETES_CLUSTERS")
-}
-
-func TestKubeconfigIsNotLogged(t *testing.T) {
-	f := newKubernetesFixture(t).up()
-	var logged bytes.Buffer
-	log.SetOutput(&logged)
-	defer log.SetOutput(os.Stderr)
-	w := httptest.NewRecorder()
-	f.router.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/projects/platform"+clusterPath+"/kubeconfig", nil))
-	if w.Code != 200 || !strings.Contains(w.Body.String(), "hush") || w.Header().Get("Cache-Control") != "no-store" {
-		t.Errorf("%d %v", w.Code, w.Header())
-	}
-	if !strings.Contains(logged.String(), "k8s-prod was handed out") || strings.Contains(logged.String(), "hush") {
-		t.Errorf("logged %q", logged.String())
-	}
 }
 
 func TestKubernetesUnavailable(t *testing.T) {
