@@ -24,7 +24,8 @@ var (
 	vmInstances       = schema.GroupVersionResource{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachineinstances"}
 )
 
-// VirtualMachineIPs returns the address kube-ovn gave each running VM of a project in its VPC, by VM ID. It is
+// VirtualMachineIPs returns the address kube-ovn gave each running VM of a project, or without one of all projects, in
+// its VPC, by VM ID. It is
 // empty for one whose address cannot be told. A VM that is off or still starting is left out.
 //
 // The address comes from the VM's pod, not from the instance's status, which the guest agent has a say in, and
@@ -33,11 +34,15 @@ func (r *StatusReader) VirtualMachineIPs(ctx context.Context, projectID string) 
 	if r == nil || r.client == nil {
 		return nil, nil
 	}
-	list, err := r.client.Resource(vmInstances).Namespace(r.namespace).List(ctx, metav1.ListOptions{LabelSelector: "fjord-cloud.io/project=" + projectID})
+	project := "fjord-cloud.io/project"
+	if projectID != "" {
+		project += "=" + projectID
+	}
+	list, err := r.client.Resource(vmInstances).Namespace(r.namespace).List(ctx, metav1.ListOptions{LabelSelector: project})
 	if err != nil {
 		return nil, err
 	}
-	pods, err := r.client.Resource(corePods).Namespace(r.namespace).List(ctx, metav1.ListOptions{LabelSelector: "kubevirt.io=virt-launcher,fjord-cloud.io/project=" + projectID})
+	pods, err := r.client.Resource(corePods).Namespace(r.namespace).List(ctx, metav1.ListOptions{LabelSelector: "kubevirt.io=virt-launcher," + project})
 	if err != nil {
 		return nil, err
 	}

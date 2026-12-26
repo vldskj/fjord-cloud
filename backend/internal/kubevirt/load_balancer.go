@@ -45,7 +45,7 @@ func (p *NetworkProvisioner) patchReservedIPs(ctx context.Context, ovnVPCName st
 	spec := BuildSubnetResource(p.namespace, ovnVPCName, subnet, reserved...)["spec"].(map[string]any)
 	patch := kubeOVNReference("Subnet", subnet.OVNSubnetName)
 	patch["spec"] = map[string]any{"excludeIps": spec["excludeIps"]}
-	return p.applier.Patch(ctx, patch)
+	return p.applier.PatchIfDifferent(ctx, patch)
 }
 
 // ReserveSubnetIP keeps kube-ovn from handing out an address, next to all that the database has reserved. The

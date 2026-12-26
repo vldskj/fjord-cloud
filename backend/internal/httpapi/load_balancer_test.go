@@ -265,6 +265,7 @@ func (fakeNetworkStatusReader) LoadBalancerState(context.Context, domain.LoadBal
 }
 
 type lbReader struct {
+	allReads int // of all projects at once
 	floatingIPReader
 	ips                        map[string]string
 	used                       map[string]string
@@ -272,7 +273,10 @@ type lbReader struct {
 	ipsErr, usedErr, statesErr error
 }
 
-func (r *lbReader) VirtualMachineIPs(context.Context, string) (map[string]string, error) {
+func (r *lbReader) VirtualMachineIPs(_ context.Context, projectID string) (map[string]string, error) {
+	if projectID == "" {
+		r.allReads++
+	}
 	return r.ips, r.ipsErr
 }
 
@@ -948,6 +952,11 @@ func TestReconcileGoesOnAfterAFailure(t *testing.T) {
 	}
 	const web = "apply web 80:off=,vm=10.20.1.9"
 	f.wantCalls(web, "apply api 80:vm=10.20.1.9,off=", web, web)
+	if f.reader.allReads != 3 {
+		t.Errorf("read the addresses %d times in 3 rounds", f.reader.allReads)
+	}
+	f.sync.round(context.Background())
+	f.wantCalls() // it pauses after three failures
 	if n := strings.Count(logged.String(), "broken"); n != 1 {
 		t.Errorf("logged %d times:\n%s", n, logged.String())
 	}
