@@ -216,7 +216,7 @@ func (a *accounts) listAudit(w http.ResponseWriter, r *http.Request) {
 		filter.Since, badSince = time.Parse(time.RFC3339, since)
 	}
 	if badBefore != nil || filter.Before < 0 || badSince != nil || !slices.Contains([]string{"", "ok", "refused", "failed", "cancelled"}, filter.Result) {
-		writeError(w, http.StatusBadRequest, "INVALID_AUDIT_FILTER", "before is an entry's id, since a time, and result ok, refused or failed")
+		writeError(w, http.StatusBadRequest, "INVALID_AUDIT_FILTER", "before is an entry's id, since a time, and result ok, refused, failed or cancelled")
 		return
 	}
 	// What the database cannot take is in no entry either.
