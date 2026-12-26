@@ -1,4 +1,6 @@
 import { expect, test } from "@playwright/test";
+import { deleteSubnet, makeSubnet, pickSubnet } from "./subnet";
+import type { TestSubnet } from "./subnet";
 
 // An ISO install: a small public Linux ISO (Alpine virt) is registered, a VM is made from it on the create page's
 // ISO tab, its console opens on the screen, and once stopped its CD-ROM is taken out. Commercial OS ISOs are
@@ -10,6 +12,7 @@ const vmName = `e2e-iso-${suffix}`;
 const alpine = "https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/x86_64/alpine-virt-3.21.3-x86_64.iso"; // 66,060,288 bytes
 let isoId = "";
 let vmId = "";
+let subnet: TestSubnet | undefined;
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
@@ -28,6 +31,7 @@ test.afterAll(async ({ request }) => {
   if (isoId) {
     await request.delete(`/api/v1/projects/${project}/images/${isoId}`);
   }
+  await deleteSubnet(request, subnet);
 });
 
 async function vm(request: import("@playwright/test").APIRequestContext) {
@@ -53,12 +57,14 @@ test("install a VM from an ISO, see its screen, and eject the ISO", async ({ pag
     .toBe("Ready/Ready");
 
   // The create page: the ISO tab lists the ISO and hides the access account.
+  subnet = await makeSubnet(request, `e2eiso${suffix}`);
   await page.goto(`/projects/${project}/vms/new`);
   await page.getByLabel("가상 머신 이름").fill(vmName);
   await page.getByRole("tab", { name: "ISO에서 설치" }).click();
   await page.getByRole("radio", { name: new RegExp(isoName) }).check();
   await expect(page.getByText("접속 계정 (cloud-init)")).toHaveCount(0);
   await page.getByRole("radio", { name: "small" }).check();
+  await pickSubnet(page, subnet);
   await page.getByRole("button", { name: "가상 머신 만들기" }).click();
   await page.waitForURL(/\/vms\/(?!new$)[^/]+$/);
   vmId = page.url().split("/").pop() ?? "";

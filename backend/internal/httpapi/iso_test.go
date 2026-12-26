@@ -32,7 +32,7 @@ func (p *recordingProvisioner) EjectCDROM(_ context.Context, vm domain.VirtualMa
 
 func TestCreateISOVirtualMachine(t *testing.T) {
 	e := newSnapEnv()
-	code, body := e.do(t, http.MethodPost, "/vms", `{"name":"inst","machineTypeId":"small","boot":{"iso":"alpine-virt","driverIso":"virtio","osType":"windows"}}`)
+	code, body := e.do(t, http.MethodPost, "/vms", `{"name":"inst","machineTypeId":"small","subnetId":"test-subnet","boot":{"iso":"alpine-virt","driverIso":"virtio","osType":"windows"}}`)
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, body)
 	}
@@ -45,12 +45,12 @@ func TestCreateISOVirtualMachine(t *testing.T) {
 func TestCreateVirtualMachineISOErrors(t *testing.T) {
 	e := newSnapEnv()
 	for body, want := range map[string]string{
-		`{"name":"a","machineTypeId":"small","boot":{"iso":"disk-image","osType":"linux"}}`:                              "IMAGE_NOT_ISO",
-		`{"name":"a","machineTypeId":"small"}`:                                                                           "INVALID_VM_REQUEST",
-		`{"name":"a","machineTypeId":"small","imageId":"platform-cirros","boot":{"iso":"alpine-virt","osType":"linux"}}`: "INVALID_VM_REQUEST",
-		`{"name":"a","machineTypeId":"small","imageId":"platform-cirros","boot":{"iso":"","osType":"linux"}}`:            "INVALID_VM_REQUEST",
-		`{"name":"a","machineTypeId":"small","boot":{"iso":"alpine-virt","driverIso":"alpine-virt","osType":"windows"}}`: "INVALID_VM_REQUEST",
-		`{"name":"a","machineTypeId":"small","boot":{"iso":"alpine-virt","osType":"macos"}}`:                             "IMAGE_OS_TYPE_INVALID",
+		`{"name":"a","machineTypeId":"small","subnetId":"test-subnet","boot":{"iso":"disk-image","osType":"linux"}}`:                              "IMAGE_NOT_ISO",
+		`{"name":"a","machineTypeId":"small","subnetId":"test-subnet"}`:                                                                           "INVALID_VM_REQUEST",
+		`{"name":"a","machineTypeId":"small","subnetId":"test-subnet","imageId":"platform-cirros","boot":{"iso":"alpine-virt","osType":"linux"}}`: "INVALID_VM_REQUEST",
+		`{"name":"a","machineTypeId":"small","subnetId":"test-subnet","imageId":"platform-cirros","boot":{"iso":"","osType":"linux"}}`:            "INVALID_VM_REQUEST",
+		`{"name":"a","machineTypeId":"small","subnetId":"test-subnet","boot":{"iso":"alpine-virt","driverIso":"alpine-virt","osType":"windows"}}`: "INVALID_VM_REQUEST",
+		`{"name":"a","machineTypeId":"small","subnetId":"test-subnet","boot":{"iso":"alpine-virt","osType":"macos"}}`:                             "IMAGE_OS_TYPE_INVALID",
 	} {
 		code, got := e.do(t, http.MethodPost, "/vms", body)
 		if code != http.StatusBadRequest || errCode(got) != want {

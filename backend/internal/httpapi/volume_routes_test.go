@@ -314,7 +314,7 @@ func TestDeleteMissingVolume(t *testing.T) {
 
 func TestCreateVMWithVolumes(t *testing.T) {
 	e := newVolumeEnv()
-	code, body := e.do(t, http.MethodPost, "/vms", `{"name":"db-01","imageId":"platform-cirros","machineTypeId":"small","volumes":[{"name":"db-data","sizeGiB":50},{"name":"db-wal","sizeGiB":10}]}`)
+	code, body := e.do(t, http.MethodPost, "/vms", `{"name":"db-01","imageId":"platform-cirros","machineTypeId":"small","subnetId":"test-subnet","volumes":[{"name":"db-data","sizeGiB":50},{"name":"db-wal","sizeGiB":10}]}`)
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, body)
 	}
@@ -330,7 +330,7 @@ func TestCreateVMWithVolumes(t *testing.T) {
 func TestCreateVMWithVolumesRollsBackOnProvisionFailure(t *testing.T) {
 	e := newVolumeEnv()
 	e.prov.createErr = errors.New("cluster down")
-	code, _ := e.do(t, http.MethodPost, "/vms", `{"name":"db-01","imageId":"platform-cirros","machineTypeId":"small","volumes":[{"name":"db-data","sizeGiB":50}]}`)
+	code, _ := e.do(t, http.MethodPost, "/vms", `{"name":"db-01","imageId":"platform-cirros","machineTypeId":"small","subnetId":"test-subnet","volumes":[{"name":"db-data","sizeGiB":50}]}`)
 	if code != http.StatusBadGateway {
 		t.Fatalf("expected 502, got %d", code)
 	}
@@ -338,7 +338,7 @@ func TestCreateVMWithVolumesRollsBackOnProvisionFailure(t *testing.T) {
 		t.Fatalf("volumes left behind: store %+v, cluster deletes %v", e.store.volumes, e.prov.volumes.deleted)
 	}
 	e.prov.createErr = nil
-	code, _ = e.do(t, http.MethodPost, "/vms", `{"name":"db-02","imageId":"missing","machineTypeId":"small","volumes":[{"name":"db2-data","sizeGiB":5}]}`)
+	code, _ = e.do(t, http.MethodPost, "/vms", `{"name":"db-02","imageId":"missing","machineTypeId":"small","subnetId":"test-subnet","volumes":[{"name":"db2-data","sizeGiB":5}]}`)
 	if code != http.StatusBadRequest || len(e.store.volumes) != 0 {
 		t.Fatalf("store refusal: %d, volumes %+v", code, e.store.volumes)
 	}
@@ -362,7 +362,7 @@ func TestCreateVMRejectsBadVolumeList(t *testing.T) {
 		// A new VM's volumes start blank: a snapshot source here would be dropped without a word.
 		"snapshot": `[{"name":"a","sizeGiB":1,"snapshotId":"platform-snap-01-s"}]`,
 	} {
-		code, body := e.do(t, http.MethodPost, "/vms", `{"name":"x","imageId":"platform-cirros","machineTypeId":"small","volumes":`+vols+`}`)
+		code, body := e.do(t, http.MethodPost, "/vms", `{"name":"x","imageId":"platform-cirros","machineTypeId":"small","subnetId":"test-subnet","volumes":`+vols+`}`)
 		if code != http.StatusBadRequest || errCode(body) != "INVALID_VOLUME_REQUEST" {
 			t.Fatalf("%s: %d %v", name, code, body)
 		}

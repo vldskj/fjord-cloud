@@ -125,7 +125,7 @@ func TestCustomMachineTypeRoutes(t *testing.T) {
 	}
 	createCustom := func(cpu int) *httptest.ResponseRecorder {
 		return do(http.MethodPost, "/api/v1/projects/platform/vms",
-			`{"name":"c1","imageId":"platform-cirros","custom":{"cpu":`+strconv.Itoa(cpu)+`,"memoryBytes":2147483648,"rootDiskBytes":10737418240}}`)
+			`{"name":"c1","imageId":"platform-cirros","subnetId":"test-subnet","custom":{"cpu":`+strconv.Itoa(cpu)+`,"memoryBytes":2147483648,"rootDiskBytes":10737418240}}`)
 	}
 
 	if rec := do(http.MethodGet, "/api/v1/machine-types/custom", ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"enabled":false`) {
@@ -153,9 +153,9 @@ func TestCustomMachineTypeRoutes(t *testing.T) {
 	}
 	// A machine type and a custom size together, or neither, is a bad request.
 	for _, body := range []string{
-		`{"name":"c2","imageId":"platform-cirros","machineTypeId":"small","custom":{"cpu":1,"memoryBytes":1073741824,"rootDiskBytes":2147483648}}`,
+		`{"name":"c2","imageId":"platform-cirros","machineTypeId":"small","subnetId":"test-subnet","custom":{"cpu":1,"memoryBytes":1073741824,"rootDiskBytes":2147483648}}`,
 		`{"name":"c3","imageId":"platform-cirros"}`,
-		`{"name":"c4","imageId":"platform-cirros","machineTypeId":" "}`,
+		`{"name":"c4","imageId":"platform-cirros","machineTypeId":" ","subnetId":"test-subnet"}`,
 	} {
 		if rec := do(http.MethodPost, "/api/v1/projects/platform/vms", body); rec.Code != http.StatusBadRequest || errorCode(t, rec) != "INVALID_VM_REQUEST" {
 			t.Fatalf("%s: %d %s", body, rec.Code, rec.Body.String())

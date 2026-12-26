@@ -47,7 +47,7 @@
 | VPC 안에서만 통신하는 서브넷 | 프라이빗 서브넷 | Private subnet | 비공개 서브넷 |
 | VPC 안에서 가상 머신을 찾는 이름(`web-01.vpc.internal`) | 내부 도메인 이름 | Internal domain name | 호스트명, 프라이빗 DNS |
 | 퍼블릭 서브넷의 외부 출구 | NAT 게이트웨이 | NAT gateway | |
-| VPC 를 고르지 않았을 때 붙는 네트워크 | 기본 파드 네트워크 | Default pod network | Pod 네트워크 |
+| VPC 네트워크가 꺼진 클러스터에서 가상 머신이 붙는 네트워크 | 기본 파드 네트워크 | Default pod network | Pod 네트워크 |
 | 방화벽 규칙 묶음 | 보안 그룹 | Security group | 보안그룹 |
 | 외부에서 들어오는 공인 주소 | 플로팅 IP | Floating IP | 공인 IP, EIP |
 | 로그인용 SSH 키 (예정) | 키 페어 | Key pair | 키페어 |

@@ -4,6 +4,8 @@ import { request as httpRequest } from "node:http";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { deleteSubnet, makeSubnet } from "./subnet";
+import type { TestSubnet } from "./subnet";
 
 // Image uploads: a CirrOS file uploaded from the register dialog becomes an image a VM boots from; an upload
 // that breaks off, and one whose file never comes, end Failed and their volume goes.
@@ -25,6 +27,7 @@ type Image = {
   statusMessage?: string;
   progress?: number;
 };
+let subnet: TestSubnet | undefined;
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
@@ -51,6 +54,7 @@ test.afterAll(async ({ request }) => {
       await request.delete(`/api/v1/projects/${project}/images/${image.id}`);
     }
   }
+  await deleteSubnet(request, subnet);
 });
 
 async function images(request: APIRequestContext): Promise<Image[]> {
@@ -116,11 +120,13 @@ test("upload a CirrOS file from the register dialog and boot a VM from it", asyn
   const uploaded = (await image(request, uploadName))!;
   expect(uploaded.cacheStatus).toBe("Ready");
 
+  subnet = await makeSubnet(request, `e2eup${suffix}`);
   const created = await request.post(`/api/v1/projects/${project}/vms`, {
     data: {
       name: vmName,
       imageId: uploaded.id,
       machineTypeId: "small",
+      subnetId: subnet?.subnetId,
       cloudInit: { username: "cirros", password: "gocubsgo" },
     },
   });

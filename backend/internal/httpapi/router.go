@@ -782,13 +782,24 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 				writeError(w, http.StatusBadRequest, "INVALID_USERNAME", "username must be lowercase letters, digits, _ or -, start with a letter or _, and be at most 32 characters")
 				return
 			}
+			// Hashing takes longer the longer it is.
+			if len(request.CloudInit.Password) > maxVMPassword {
+				writeError(w, http.StatusBadRequest, "VM_PASSWORD_TOO_LONG", "password must be at most 128 bytes")
+				return
+			}
 		}
 		if err := checkNewVolumes(request.Volumes); err != nil {
 			writeError(w, http.StatusBadRequest, "INVALID_VOLUME_REQUEST", err.Error())
 			return
 		}
+		request.SubnetID = strings.TrimSpace(request.SubnetID)
 		if request.SubnetID != "" && deps.VPCNetworkingUnavailable {
 			writeError(w, http.StatusConflict, "VPC_NETWORKING_UNAVAILABLE", "this cluster has no VPC networking; create the VM on the default network")
+			return
+		}
+		// The default network is only for clusters without VPC networking.
+		if request.SubnetID == "" && !deps.VPCNetworkingUnavailable {
+			writeError(w, http.StatusBadRequest, "SUBNET_REQUIRED", "subnetId is required")
 			return
 		}
 		request.PrivateIP = strings.TrimSpace(request.PrivateIP)
@@ -1458,6 +1469,8 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 }
 
 var linuxUsername = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+
+const maxVMPassword = 128
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
