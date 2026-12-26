@@ -103,7 +103,7 @@ function ClusterPage({ id }: { id: string }) {
       )}
       {waitsForRoom(k) && !deleting && (
         <Alert tone="warning" title={t.k8sNoCapacity}>
-          {t.ctrNoCapacityBody}
+          {t.k8sNoCapacityBody}
         </Alert>
       )}
       <Card title={t.vpcCreateBasics}>
