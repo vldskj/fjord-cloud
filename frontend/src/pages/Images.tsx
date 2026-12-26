@@ -47,11 +47,12 @@ export function Images() {
   // Public images are deleted in admin mode, so only project images can be picked here.
   const selection = useSelection(isPublic ? [] : visible, (image) => image.id);
   // VM counts in this project; the API only counts across projects for admins.
-  const used = (image: Image) => (vms.data ?? []).filter((vm) => vm.imageId === image.id).length;
+  const used = (image: Image) => vms.data?.filter((vm) => vm.imageId === image.id).length;
 
   return (
     <>
       <Breadcrumbs crumbs={[{ label: projectName, to: projectPath(projectId) }, { label: t.navImages }]} />
+      {images.isError && images.data && <Alert tone="error">{errorText(images.error)}</Alert>}
       {deleteError && <Alert tone="error">{deleteError}</Alert>}
       {uploads.length > 0 && <Alert tone="warning">{t.imgUploadKeepTab}</Alert>}
       <ListCard
@@ -94,8 +95,8 @@ export function Images() {
             value={scope}
             onChange={setScope}
             tabs={[
-              { value: "project", label: images.isSuccess ? `${t.imgProject} ${inScope("project").length}` : t.imgProject },
-              { value: "public", label: images.isSuccess ? `${t.imgPublic} ${inScope("public").length}` : t.imgPublic },
+              { value: "project", label: images.data ? `${t.imgProject} ${inScope("project").length}` : t.imgProject },
+              { value: "public", label: images.data ? `${t.imgPublic} ${inScope("public").length}` : t.imgPublic },
             ]}
           />
         }
@@ -109,10 +110,10 @@ export function Images() {
         <ImageTable
           images={visible}
           loading={images.isLoading}
-          failure={images.isError ? errorText(images.error) : undefined}
+          failure={images.isError && !images.data ? errorText(images.error) : undefined}
           empty={query ? t.noMatch : isPublic ? t.imgPublicEmpty : t.imgProjectEmpty}
           usageLabel={t.imgInUse}
-          usage={used}
+          usage={(image) => used(image) ?? "—"}
           selection={{ ...selection, locked: isPublic ? t.imgPublicReadOnly : undefined }}
         />
       </ListCard>
@@ -140,7 +141,7 @@ export function Images() {
           noun={t.nounImage}
           message={t.imgDeleteMessage}
           picks={selection.picked.map((image) => {
-            const n = used(image);
+            const n = used(image) ?? 0;
             return { id: image.id, name: image.name, detail: image.osType, skip: n > 0 ? fill(t.imgSkipVms, { n }) : undefined };
           })}
           skipTitle={t.imgSkipTitle}

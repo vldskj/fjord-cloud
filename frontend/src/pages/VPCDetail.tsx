@@ -64,6 +64,9 @@ export function VPCDetail() {
   const vmCount = (subnetId: string) => attached.filter((vm) => vm.subnetId === subnetId).length;
   const containers = (allContainers.data ?? []).filter((c) => c.networkId === networkId);
   const containerCount = (subnetId: string) => containers.filter((c) => c.subnetId === subnetId).length;
+  // What did not load is told once above, and is not shown as 0 or as an empty table.
+  const loadError = [subnets, vms, ...(containersOn ? [allContainers] : [])].find((query) => query.isError)?.error;
+  const missing = (loading: boolean) => (loading ? <Spinner label={t.loading} /> : t.loadFailed);
   const publicCount = subnetList.filter((subnet) => subnet.type === "public").length;
 
   async function removeVPC() {
@@ -103,6 +106,7 @@ export function VPCDetail() {
           </Button>
         }
       />
+      {loadError && <Alert tone="error">{errorText(loadError)}</Alert>}
       {deleteVPC.isError && <Alert tone="error">{errorText(deleteVPC.error)}</Alert>}
 
       <div className="resource-strip">
@@ -112,16 +116,16 @@ export function VPCDetail() {
         </div>
         <div>
           <span className="muted small">{t.subnetPublic}</span>
-          <strong>{publicCount}</strong>
+          <strong>{subnets.data ? publicCount : "—"}</strong>
         </div>
         <div>
           <span className="muted small">{t.vpcAttachedVms}</span>
-          <strong>{attached.length}</strong>
+          <strong>{subnets.data && vms.data ? attached.length : "—"}</strong>
         </div>
         {containersOn && (
           <div>
             <span className="muted small">{t.navContainers}</span>
-            <strong>{containers.length}</strong>
+            <strong>{allContainers.data ? containers.length : "—"}</strong>
           </div>
         )}
       </div>
@@ -164,6 +168,8 @@ export function VPCDetail() {
         )}
         {subnets.isLoading ? (
           <Empty title={<Spinner label={t.loading} />} />
+        ) : !subnets.data ? (
+          <Empty title={t.loadFailed} />
         ) : subnetList.length === 0 ? (
           <Empty title={t.subnetEmpty} />
         ) : (
@@ -226,7 +232,7 @@ export function VPCDetail() {
 
       <Card title={t.vpcAttachedVms} flush>
         {attached.length === 0 ? (
-          <Empty title={t.vpcNoVms} />
+          <Empty title={subnets.data && vms.data ? t.vpcNoVms : missing(subnets.isLoading || vms.isLoading)} />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -260,7 +266,7 @@ export function VPCDetail() {
       {containersOn && (
         <Card title={t.navContainers} flush>
           {containers.length === 0 ? (
-            <Empty title={t.vpcNoContainers} />
+            <Empty title={allContainers.data ? t.vpcNoContainers : missing(allContainers.isLoading)} />
           ) : (
             <div className="table-wrap">
               <table className="table">

@@ -23,7 +23,7 @@ test.beforeEach(async ({ page }) => {
 const failure = "불러오지 못했습니다. 잠시 뒤 다시 시도하세요";
 
 for (const [name, path, wrong] of [
-  ["the dashboard", "/projects/platform", "문제가 있는 리소스가 없습니다"],
+  ["the dashboard", "/projects/platform", "문제가 있는 자원이 없습니다"],
   ["VM creation", "/projects/platform/vms/new", "사용할 수 있는 이미지가 없습니다"],
   ["project images", "/projects/platform/images", "이 프로젝트에 등록한 이미지가 없습니다"],
   ["load balancer creation", "/projects/platform/load-balancers/new", "이 VPC에 가상 머신이나 컨테이너가 없습니다"],
@@ -43,4 +43,32 @@ test("the dashboard shows no numbers for lists that did not load", async ({ page
   await expect(page.getByRole("alert").first()).toBeVisible({ timeout: 20_000 });
   await expect(page.locator(".stat-value").first()).toHaveText("—");
   await expect(page.locator(".usage-value")).toHaveText(["—", "—", "—", "—", "—"]);
+});
+
+test("a VPC does not call what did not load empty", async ({ page }) => {
+  await page.route("**/api/v1/projects/platform/networks", (route) =>
+    route.fulfill({ json: { data: [{ id: "one", projectId: "platform", name: "one", cidr: "10.1.0.0/16", status: "Ready", createdAt: "2026-12-26T00:00:00Z" }] } }),
+  );
+  await page.goto("/projects/platform/vpcs/one");
+  await expect(page.getByRole("alert").filter({ hasText: failure })).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText("서브넷이 없습니다")).toHaveCount(0);
+  await expect(page.getByText("연결된 가상 머신이 없습니다")).toHaveCount(0);
+  await page.goto("/projects/platform/vpcs");
+  await expect(page.getByRole("row", { name: /one/ }).getByRole("cell", { name: "—" })).toHaveCount(2, { timeout: 20_000 });
+});
+
+test("machine types stay in sight when only a refresh fails", async ({ page }) => {
+  let asked = 0;
+  await page.route("**/api/v1/admin/machine-types", (route) =>
+    route.request().method() === "GET" && asked++ === 0
+      ? route.fulfill({ json: { data: [{ id: "small", name: "Small", cpu: 1, memoryBytes: 2 ** 30, rootDiskBytes: 2 ** 31, enabled: true, vmCount: 0 }] } })
+      : route.fulfill({ status: 500, json: { error: { code: "MACHINE_TYPES_UNAVAILABLE", message: "failed" } } }),
+  );
+  await page.goto("/admin/machine-types");
+  const row = page.getByRole("row", { name: /Small/ });
+  await expect(row).toBeVisible();
+  // Saving fails, and so does the refresh after it.
+  await row.locator(".switch").click();
+  await expect(page.getByRole("alert").filter({ hasText: failure }).first()).toBeVisible({ timeout: 20_000 });
+  await expect(row).toBeVisible();
 });

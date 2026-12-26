@@ -48,6 +48,7 @@ export function PublicImages() {
 
   return (
     <>
+      {images.isError && images.data && <Alert tone="error">{errorText(images.error)}</Alert>}
       {deleteError && <Alert tone="error">{deleteError}</Alert>}
       {uploads.length > 0 && <Alert tone="warning">{t.imgUploadKeepTab}</Alert>}
       <ListCard
@@ -88,7 +89,7 @@ export function PublicImages() {
         <ImageTable
           images={visible}
           loading={images.isLoading}
-          failure={images.isError ? errorText(images.error) : undefined}
+          failure={images.isError && !images.data ? errorText(images.error) : undefined}
           empty={query ? t.noMatch : t.imgPublicEmpty}
           usageLabel={t.adminPublicInUse}
           usage={(image) => image.vmCount ?? 0}

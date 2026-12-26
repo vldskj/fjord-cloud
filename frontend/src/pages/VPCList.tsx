@@ -33,8 +33,9 @@ export function VPCList() {
   const all = networks.data ?? [];
   const visible = all.filter((network) => !query || `${network.name} ${network.cidr}`.toLowerCase().includes(query));
   const selection = useSelection(visible, (network) => network.id);
+  // Undefined, not 0, for what did not load.
   const vmCount = (networkId: string) =>
-    (vms.data ?? []).filter((vm) => vm.subnetId && subnets.byId.get(vm.subnetId)?.networkId === networkId).length;
+    subnets.loading || subnets.error ? undefined : vms.data?.filter((vm) => vm.subnetId && subnets.byId.get(vm.subnetId)?.networkId === networkId).length;
 
   return (
     <>
@@ -124,9 +125,9 @@ export function VPCList() {
                       <NetworkStatus status={network.status} message={network.statusMessage} />
                     </td>
                     <td className="mono">{network.cidr || "—"}</td>
-                    <td className="num">{subnets.byNetwork.get(network.id)?.length ?? "–"}</td>
-                    <td className="num">{vmCount(network.id)}</td>
-                    {containersOn && <td className="num">{(containers.data ?? []).filter((c) => c.networkId === network.id).length}</td>}
+                    <td className="num">{subnets.loading || subnets.error ? "—" : subnets.byNetwork.get(network.id)?.length}</td>
+                    <td className="num">{vmCount(network.id) ?? "—"}</td>
+                    {containersOn && <td className="num">{containers.data?.filter((c) => c.networkId === network.id).length ?? "—"}</td>}
                     <td className="muted">{formatDateTime(network.createdAt, language)}</td>
                   </tr>
                 ))}

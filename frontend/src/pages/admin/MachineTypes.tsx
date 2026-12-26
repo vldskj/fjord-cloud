@@ -34,6 +34,7 @@ export function MachineTypes() {
 
   return (
     <>
+      {machineTypes.isError && machineTypes.data && <Alert tone="error">{errorText(machineTypes.error)}</Alert>}
       {toggle.isError && <Alert tone="error">{errorText(toggle.error)}</Alert>}
       {deleteError && <Alert tone="error">{deleteError}</Alert>}
       <ListCard
@@ -62,7 +63,7 @@ export function MachineTypes() {
       >
         {machineTypes.isLoading ? (
           <Empty title={<Spinner label={t.loading} />} />
-        ) : machineTypes.isError ? (
+        ) : !machineTypes.data ? (
           <div style={{ padding: 16 }}>
             <Alert tone="error">{errorText(machineTypes.error)}</Alert>
           </div>
