@@ -206,6 +206,9 @@ type BootLogReader interface {
 
 type StatusReader interface {
 	GetVirtualMachineStatus(ctx context.Context, vm domain.VirtualMachine) (string, error)
+	// VirtualMachineStatuses reads those of a project's VMs at once, for showing: they can be a second old. One it
+	// could not read is left out.
+	VirtualMachineStatuses(ctx context.Context, projectID string, vms []domain.VirtualMachine) (map[string]string, error)
 	GetVirtualMachineDetail(ctx context.Context, vm domain.VirtualMachine) (domain.VirtualMachineDetail, error)
 	GetPreflight(ctx context.Context) (domain.PreflightResult, error)
 	// VirtualMachineLeft tells what the cluster still holds of a deleted VM, as "kind name": nothing once it has let it go.
@@ -293,6 +296,10 @@ type noopStatusReader struct{}
 
 func (noopStatusReader) GetVirtualMachineStatus(_ context.Context, vm domain.VirtualMachine) (string, error) {
 	return vm.Status, nil
+}
+
+func (noopStatusReader) VirtualMachineStatuses(context.Context, string, []domain.VirtualMachine) (map[string]string, error) {
+	return nil, nil
 }
 
 func (noopStatusReader) GetVirtualMachineDetail(_ context.Context, vm domain.VirtualMachine) (domain.VirtualMachineDetail, error) {
@@ -763,23 +770,12 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			writeError(w, http.StatusInternalServerError, "VMS_UNAVAILABLE", "failed to list virtual machines")
 			return
 		}
-		vms = settleVMReverts(r.Context(), store, provisioner, deps.SnapshotStateReader, vmLocks, chi.URLParam(r, "projectID"), vms)
-		for i := range vms {
-			deleting := vms[i].Status == domain.VirtualMachineDeleting
-			status, err := statusReader.GetVirtualMachineStatus(r.Context(), vms[i])
-			if err == nil && status != "" {
-				vms[i].Status = status
-			}
-			if vms[i].RevertingTo != "" {
-				vms[i].Status = vmReverting
-			}
-			if deleting {
-				vms[i].Status = domain.VirtualMachineDeleting
-			}
-		}
+		// One limit for all that is read of the cluster here.
+		ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
+		defer cancel()
+		vms = settleVMReverts(r.Context(), ctx, store, provisioner, deps.SnapshotStateReader, vmLocks, chi.URLParam(r, "projectID"), vms)
+		showVMStatuses(ctx, statusReader, chi.URLParam(r, "projectID"), vms)
 		if len(vms) > 0 && deps.NetworkStatusReader != nil {
-			ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
-			defer cancel()
 			ips, err := deps.NetworkStatusReader.VirtualMachineIPs(ctx, chi.URLParam(r, "projectID"))
 			if err != nil { // the list is still useful without them
 				log.Printf("read VM addresses of %s: %v", chi.URLParam(r, "projectID"), err)
@@ -803,7 +799,9 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
 			return
 		}
-		if settled := settleVMReverts(r.Context(), store, provisioner, deps.SnapshotStateReader, vmLocks, vm.ProjectID, []domain.VirtualMachine{vm}); len(settled) == 1 {
+		readCtx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
+		defer cancel()
+		if settled := settleVMReverts(r.Context(), readCtx, store, provisioner, deps.SnapshotStateReader, vmLocks, vm.ProjectID, []domain.VirtualMachine{vm}); len(settled) == 1 {
 			vm = settled[0]
 		}
 		detail, err := statusReader.GetVirtualMachineDetail(r.Context(), vm)

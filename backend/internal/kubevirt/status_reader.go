@@ -25,6 +25,8 @@ type StatusReader struct {
 	pods kubernetes.Interface
 	// backups is the CronJob that backs up the database, as "namespace/name"; empty when there is none.
 	backups string
+	// shared are the listings that requests of the same moment share.
+	shared sharedLists
 }
 
 // UseBackups names the CronJob that backs up the database, as "namespace/name", for GetPreflight.
