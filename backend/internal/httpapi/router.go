@@ -1022,6 +1022,10 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 	})
 
 	router.Post("/api/v1/projects/{projectID}/vms/{vmID}/start", func(w http.ResponseWriter, r *http.Request) {
+		createdAt, ok := createdAtParam(w, r)
+		if !ok {
+			return
+		}
 		vm, err := store.GetVirtualMachine(r.Context(), chi.URLParam(r, "projectID"), chi.URLParam(r, "vmID"))
 		if err != nil {
 			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
@@ -1050,6 +1054,9 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
 			return
 		}
+		if refuseRecreated(w, createdAt, vm.CreatedAt) {
+			return
+		}
 		if !refuseWhileVMReverting(w, vm) || !refuseWhileRootSnapshotting(w, r, store, deps.SnapshotStateReader, vm) {
 			return
 		}
@@ -1061,9 +1068,16 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 	})
 
 	router.Post("/api/v1/projects/{projectID}/vms/{vmID}/stop", func(w http.ResponseWriter, r *http.Request) {
+		createdAt, ok := createdAtParam(w, r)
+		if !ok {
+			return
+		}
 		vm, err := store.GetVirtualMachine(r.Context(), chi.URLParam(r, "projectID"), chi.URLParam(r, "vmID"))
 		if err != nil {
 			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
+			return
+		}
+		if refuseRecreated(w, createdAt, vm.CreatedAt) {
 			return
 		}
 		if !refuseWhileVMDeleting(w, vm) {
@@ -1078,9 +1092,16 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 
 	// Stops a VM without waiting for its guest, as pulling the power: unsaved data in the guest is lost.
 	router.Post("/api/v1/projects/{projectID}/vms/{vmID}/force-stop", func(w http.ResponseWriter, r *http.Request) {
+		createdAt, ok := createdAtParam(w, r)
+		if !ok {
+			return
+		}
 		vm, err := store.GetVirtualMachine(r.Context(), chi.URLParam(r, "projectID"), chi.URLParam(r, "vmID"))
 		if err != nil {
 			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
+			return
+		}
+		if refuseRecreated(w, createdAt, vm.CreatedAt) {
 			return
 		}
 		if err := provisioner.ForceStopVirtualMachine(r.Context(), vm); err != nil {
@@ -1092,9 +1113,16 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 	})
 
 	router.Post("/api/v1/projects/{projectID}/vms/{vmID}/restart", func(w http.ResponseWriter, r *http.Request) {
+		createdAt, ok := createdAtParam(w, r)
+		if !ok {
+			return
+		}
 		vm, err := store.GetVirtualMachine(r.Context(), chi.URLParam(r, "projectID"), chi.URLParam(r, "vmID"))
 		if err != nil {
 			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
+			return
+		}
+		if refuseRecreated(w, createdAt, vm.CreatedAt) {
 			return
 		}
 		if !refuseWhileVMDeleting(w, vm) {

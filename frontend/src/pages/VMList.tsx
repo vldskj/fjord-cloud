@@ -80,7 +80,7 @@ export function VMList() {
     setBusy(true);
     setBulkError("");
     const call = { start: api.startVM, stop: api.stopVM, restart: api.restartVM }[action];
-    const results = await Promise.allSettled(targets.map((vm) => call(projectId, vm.id)));
+    const results = await Promise.allSettled(targets.map((vm) => call(projectId, vm.id, vm.createdAt)));
     const failures = results.filter((result): result is PromiseRejectedResult => result.status === "rejected");
     if (failures.length > 0) {
       setBulkError(fill(t.vmBulkFailed, { n: failures.length, reason: errorText(failures[0].reason) }));
