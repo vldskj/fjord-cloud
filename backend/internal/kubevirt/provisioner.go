@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -68,6 +69,8 @@ type Provisioner struct {
 	vpcDNSAddress    string
 	diskAccessMode   string
 	snapshotClass    string
+	// toldLarger holds the claims, with what they asked for, logged as larger than the database says.
+	toldLarger sync.Map
 }
 
 // SetDiskAccessMode sets the access mode of VM root disks. ReadWriteMany lets KubeVirt live-migrate a VM

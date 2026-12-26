@@ -4,6 +4,8 @@ import (
 	"context"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -21,6 +23,14 @@ type StatusReader struct {
 	client           dynamic.Interface
 	// pods reads load balancer pods and their logs, which the dynamic client cannot.
 	pods kubernetes.Interface
+
+	// What growthSettings read last, and when.
+	settingsMu   sync.Mutex
+	settingsRead time.Time
+	settingsErr  error
+	growable     bool
+	overhead     float64
+	overheadErr  error
 }
 
 func NewStatusReader(namespace string, storageClassName string, client dynamic.Interface) *StatusReader {

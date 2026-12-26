@@ -178,9 +178,10 @@ type Provisioner interface {
 	CreateVolume(ctx context.Context, v domain.Volume) error
 	DeleteVolume(ctx context.Context, v domain.Volume) error
 	// GrowVolumeDisks asks the cluster for the size of each volume whose disk asks for less; never for less.
-	GrowVolumeDisks(ctx context.Context, volumes []domain.Volume) error
+	// current reads a volume again just before its claim is asked.
+	GrowVolumeDisks(ctx context.Context, volumes []domain.Volume, current func(context.Context, domain.Volume) (domain.Volume, error)) error
 	// GrowRootDisks does the same for each VM's current root disk.
-	GrowRootDisks(ctx context.Context, vms []domain.VirtualMachine) error
+	GrowRootDisks(ctx context.Context, vms []domain.VirtualMachine, current func(context.Context, domain.VirtualMachine) (domain.VirtualMachine, error)) error
 	// VolumeDisksUnknown and RootDisksUnknown name and log the disks a delete leaves for not being known to the
 	// database, as after a restored backup. They never fail.
 	VolumeDisksUnknown(ctx context.Context, v domain.Volume) []string
@@ -278,9 +279,13 @@ func (noopProvisioner) SetVirtualMachineDNS(context.Context, domain.VirtualMachi
 	return nil
 }
 
-func (noopProvisioner) CreateVolume(context.Context, domain.Volume) error                 { return nil }
-func (noopProvisioner) GrowVolumeDisks(context.Context, []domain.Volume) error            { return nil }
-func (noopProvisioner) GrowRootDisks(context.Context, []domain.VirtualMachine) error      { return nil }
+func (noopProvisioner) CreateVolume(context.Context, domain.Volume) error { return nil }
+func (noopProvisioner) GrowVolumeDisks(context.Context, []domain.Volume, func(context.Context, domain.Volume) (domain.Volume, error)) error {
+	return nil
+}
+func (noopProvisioner) GrowRootDisks(context.Context, []domain.VirtualMachine, func(context.Context, domain.VirtualMachine) (domain.VirtualMachine, error)) error {
+	return nil
+}
 func (noopProvisioner) DeleteVolume(context.Context, domain.Volume) error                 { return nil }
 func (noopProvisioner) VolumeDisksUnknown(context.Context, domain.Volume) []string        { return nil }
 func (noopProvisioner) RootDisksUnknown(context.Context, domain.VirtualMachine) []string  { return nil }

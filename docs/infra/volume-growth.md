@@ -24,6 +24,9 @@ reclaim policy and binding mode as they were. The StorageClass needs a CSI drive
    CDI asked when it made the disk. For a volume that adds the file-system overhead from `CDIConfig`. A root disk
    asks for the size alone, as it was made. It never asks for less than the claim has.
 3. A request that fails, or that never went out because the API stopped, is sent again by a loop every 30 seconds.
+   Each claim gets 10 seconds, so one the cluster does not answer holds up no other. Just before a claim is asked,
+   the volume or VM is read from the database again. The patch carries the claim's uid, so a claim made again under
+   the same name is refused by the cluster.
 4. The volume or root disk shows as growing until the claim has been given its size. What the cluster says against it (a
    `ControllerResizeError` or `NodeResizeError` condition) is shown with it.
 5. KubeVirt grows the disk image:
@@ -42,3 +45,20 @@ reclaim policy and binding mode as they were. The StorageClass needs a CSI drive
 - **A root disk being made or reverted** cannot grow until it is done.
 - **Snapshots** keep the size they were taken at. Reverting to one gives the disk its size now, not then.
 - **Shrinking.** A disk never shrinks: the API refuses it, and Kubernetes refuses it as well.
+- **What the claim says on NFS.** csi-driver-nfs answers every resize with the size it was asked for and checks no
+  space ([csi-driver-nfs@d2aaf7c (v4.13.3) `pkg/nfs/controllerserver.go:470-483`](https://github.com/kubernetes-csi/csi-driver-nfs/blob/d2aaf7c/pkg/nfs/controllerserver.go#L470-L483)).
+  The claim's capacity, and so the console, shows the new size even when the disk image grew less.
+- **Turned off after growing.** Where the storage class no longer lets disks grow, a disk the database grew and the
+  cluster did not still shows as growing, with the reason, and the loop asks for nothing.
+
+## A database older than the disks
+
+After a restore of an older database, a disk can be larger than the database says. Nothing changes the database by
+itself:
+
+- The loop logs it once per disk: `grow disks: volume <id> asks for <n> bytes, more than the database says`.
+- Growing such a disk to a size it already has is refused with `VOLUME_DISK_LARGER` or `ROOT_DISK_LARGER`, which
+  says how large the disk is. Ask for more than that, or set the size in the database by hand
+  (`volumes.size_bytes`, `virtual_machines.root_disk_bytes`) to what the message says, after checking the quota.
+
+See also [disks the database does not know](disks-the-database-does-not-know.md).

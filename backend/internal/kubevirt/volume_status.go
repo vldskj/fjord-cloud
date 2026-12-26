@@ -83,25 +83,7 @@ func (r *StatusReader) VolumeStates(ctx context.Context, volumes []domain.Volume
 	for i := range vmList.Items {
 		vms[i] = &vmList.Items[i]
 	}
-	claims, err := r.client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "persistentvolumeclaims"}).
-		Namespace(r.namespace).List(ctx, v1.ListOptions{})
-	if err != nil {
-		return nil, err
-	}
-	claimByName := make(map[string]map[string]any, len(claims.Items))
-	for i := range claims.Items {
-		claimByName[claims.Items[i].GetName()] = claims.Items[i].Object
-	}
-	overhead, overheadErr := r.fileSystemOverhead(ctx)
-	if overheadErr != nil {
-		log.Printf("volume states: %v; a disk asking for less than its size is taken for grown", overheadErr)
-	}
-	// Where disks cannot grow, none is growing. A claim may still ask for less than CDI would ask for now, as after
-	// the file system overhead changed; it is as it is.
-	growable, err := r.VolumeGrowthSupported(ctx)
-	if err != nil {
-		log.Printf("volume states: %v; no disk is taken for growing", err)
-	}
+	claimByName, growable, overhead, overheadKnown := r.volumeGrowthReads(ctx)
 	states := make(map[string]VolumeState, len(volumes))
 	for _, v := range volumes {
 		var st VolumeState
@@ -110,8 +92,18 @@ func (r *StatusReader) VolumeStates(ctx context.Context, volumes []domain.Volume
 		} else {
 			st = volumeState(v, byName[VolumeClaimName(v.ID, v.DiskGeneration)], vmis, vms)
 		}
-		if pvc, ok := claimByName[VolumeClaimName(v.ID, v.DiskGeneration)]; ok && growable {
-			st.Growing, st.GrowMessage = diskGrowth(v, pvc, overhead, overheadErr == nil)
+		if pvc, ok := claimByName[VolumeClaimName(v.ID, v.DiskGeneration)]; ok {
+			if growable {
+				st.Growing, st.GrowMessage = diskGrowth(v, pvc, overhead, overheadKnown)
+			} else if growing, message := claimGrowth(v.SizeBytes, pvc); growing {
+				// Grown in the database while disks could grow, and not since: the claim asks for less than the size
+				// even without the room CDI adds, which a change of that room cannot make it do, or has not been
+				// given what it asks for.
+				st.Growing, st.GrowMessage = true, message
+				if message == "" {
+					st.GrowMessage = notGrownMessage
+				}
+			}
 		}
 		st.StaleDisks = staleDisks(v, byVolume[volumeHash(v.ID)])
 		states[v.ID] = st
@@ -256,4 +248,31 @@ func conditionMessage(obj *unstructured.Unstructured) string {
 		}
 	}
 	return ""
+}
+
+// volumeGrowthReads reads what tells how volumes' disks grow, within a short time of its own: their claims, whether
+// disks can grow and the room CDI leaves for the file system. When the claims cannot be read none is returned, and
+// the volumes show as they would without growing.
+func (r *StatusReader) volumeGrowthReads(ctx context.Context) (claims map[string]map[string]any, growable bool, overhead float64, overheadKnown bool) {
+	growable, overhead, overheadErr, err := r.growthSettings(ctx)
+	if err != nil {
+		log.Printf("volume states: %v; growing disks are not told", err)
+		growable = false
+	}
+	if overheadErr != nil && growable {
+		log.Printf("volume states: %v; a disk asking for less than its size is taken for grown", overheadErr)
+	}
+	readCtx, cancel := context.WithTimeout(ctx, growthReadTimeout)
+	defer cancel()
+	list, err := r.client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "persistentvolumeclaims"}).
+		Namespace(r.namespace).List(readCtx, v1.ListOptions{})
+	if err != nil {
+		log.Printf("volume states: read claims: %v; growing disks are not told", err)
+		return nil, false, 0, false
+	}
+	claims = make(map[string]map[string]any, len(list.Items))
+	for i := range list.Items {
+		claims[list.Items[i].GetName()] = list.Items[i].Object
+	}
+	return claims, growable, overhead, overheadErr == nil
 }

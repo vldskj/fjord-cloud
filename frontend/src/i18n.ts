@@ -1190,6 +1190,8 @@ const ko = {
   errorROOT_DISK_TOO_LARGE: "루트 디스크는 최대 1024 GiB입니다",
   errorROOT_DISK_NOT_LARGER: "새 크기는 지금보다 커야 합니다",
   errorROOT_DISK_GROWING: "아직 늘리는 중입니다",
+  errorVOLUME_DISK_LARGER: "디스크가 이미 {size}입니다. 그보다 크게 입력하세요",
+  errorROOT_DISK_LARGER: "루트 디스크가 이미 {size}입니다. 그보다 크게 입력하세요",
   errorVOLUME_SIZE_OUT_OF_RANGE: "볼륨 크기는 1–1024 GiB입니다",
   errorVOLUME_ATTACHED: "볼륨이 가상 머신에 붙어 있습니다. 먼저 떼세요",
   errorVOLUME_ATTACHED_ELSEWHERE: "다른 가상 머신에 붙어 있는 볼륨입니다",
@@ -2436,6 +2438,8 @@ const en: Messages = {
   errorROOT_DISK_TOO_LARGE: "A root disk is at most 1024 GiB",
   errorROOT_DISK_NOT_LARGER: "The new size must be larger",
   errorROOT_DISK_GROWING: "Still growing",
+  errorVOLUME_DISK_LARGER: "The disk is {size} already. Enter more than that",
+  errorROOT_DISK_LARGER: "The root disk is {size} already. Enter more than that",
   errorVOLUME_SIZE_OUT_OF_RANGE: "Volume size is 1–1024 GiB",
   errorVOLUME_ATTACHED: "The volume is attached to a virtual machine. Detach it first",
   errorVOLUME_ATTACHED_ELSEWHERE: "The volume is attached to another VM",
@@ -2600,6 +2604,9 @@ export function errorText(t: Messages, error: unknown): string {
     const key = `error${String((error as { code: unknown }).code)}` as keyof Messages;
     if (key in t) {
       const leftovers = "leftovers" in error && Array.isArray(error.leftovers) ? error.leftovers : [];
+      if ("diskBytes" in error && typeof error.diskBytes === "number" && error.diskBytes > 0) {
+        return fill(t[key], { size: formatBytes(error.diskBytes) });
+      }
       if ("retryAfter" in error && typeof error.retryAfter === "number" && error.retryAfter > 0) {
         return fill(t[key], { seconds: error.retryAfter });
       }

@@ -1,10 +1,16 @@
 package kubevirt
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"log"
+	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -19,12 +25,19 @@ func cdiConfig(overheads map[string]any) map[string]any {
 }
 
 func claim(name string, request, capacity string) map[string]any {
-	c := map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": map[string]any{"name": name, "namespace": "fjord-vms"},
+	c := map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": map[string]any{"name": name, "namespace": "fjord-vms", "uid": name + "-uid"},
 		"spec": map[string]any{"resources": map[string]any{"requests": map[string]any{"storage": request}}}}
 	if capacity != "" {
 		c["status"] = map[string]any{"capacity": map[string]any{"storage": capacity}}
 	}
 	return c
+}
+
+// sameVolume and sameVM read a row again as it was.
+func sameVolume(_ context.Context, v domain.Volume) (domain.Volume, error) { return v, nil }
+
+func sameVM(_ context.Context, vm domain.VirtualMachine) (domain.VirtualMachine, error) {
+	return vm, nil
 }
 
 // A volume's current disk is asked for the size the database gives it, with the room CDI leaves for the file system
@@ -37,11 +50,11 @@ func TestGrowVolumeDisksAsksForTheSizeLikeCDI(t *testing.T) {
 	}}
 	p := NewProvisioner("fjord-vms", "fjord-sc", applier)
 	v := domain.Volume{ID: "platform-data", SizeBytes: 40 << 30, DiskGeneration: 1}
-	if err := p.GrowVolumeDisks(context.Background(), []domain.Volume{v}); err != nil {
+	if err := p.GrowVolumeDisks(context.Background(), []domain.Volume{v}, sameVolume); err != nil {
 		t.Fatal(err)
 	}
 	want := []map[string]any{{"apiVersion": "v1", "kind": "PersistentVolumeClaim",
-		"metadata": map[string]any{"name": "platform-data-volume-r1", "namespace": "fjord-vms"},
+		"metadata": map[string]any{"name": "platform-data-volume-r1", "namespace": "fjord-vms", "uid": "platform-data-volume-r1-uid"},
 		"spec":     map[string]any{"resources": map[string]any{"requests": map[string]any{"storage": "45526653338"}}}}}
 	if !reflect.DeepEqual(applier.patchedResources, want) {
 		t.Fatalf("patched %v, want %v", applier.patchedResources, want)
@@ -57,7 +70,7 @@ func TestGrowVolumeDisksNeverAsksForLess(t *testing.T) {
 	}}
 	p := NewProvisioner("fjord-vms", "fjord-sc", applier)
 	volumes := []domain.Volume{{ID: "platform-a", SizeBytes: 20 << 30}, {ID: "platform-b", SizeBytes: 40 << 30}, {ID: "platform-gone", SizeBytes: 40 << 30}}
-	if err := p.GrowVolumeDisks(context.Background(), volumes); err != nil {
+	if err := p.GrowVolumeDisks(context.Background(), volumes, sameVolume); err != nil {
 		t.Fatal(err)
 	}
 	if len(applier.patchedResources) != 0 {
@@ -69,7 +82,7 @@ func TestGrowVolumeDisksNeverAsksForLess(t *testing.T) {
 func TestGrowVolumeDisksWithoutCDIConfigAsksForNothing(t *testing.T) {
 	applier := &recordingApplier{existing: []map[string]any{claim("platform-a-volume", "1Gi", "")}}
 	p := NewProvisioner("fjord-vms", "fjord-sc", applier)
-	err := p.GrowVolumeDisks(context.Background(), []domain.Volume{{ID: "platform-a", SizeBytes: 40 << 30}})
+	err := p.GrowVolumeDisks(context.Background(), []domain.Volume{{ID: "platform-a", SizeBytes: 40 << 30}}, sameVolume)
 	if err == nil || !strings.Contains(err.Error(), "CDIConfig") || len(applier.patchedResources) != 0 {
 		t.Fatalf("err %v, patched %v", err, applier.patchedResources)
 	}
@@ -102,11 +115,11 @@ func TestGrowRootDisksAsksForTheirSize(t *testing.T) {
 		{ID: "platform-db", RootDiskBytes: 30 << 30}, // asks for more already
 		{ID: "platform-new", RootDiskBytes: 30 << 30},
 	}
-	if err := p.GrowRootDisks(context.Background(), vms); err != nil {
+	if err := p.GrowRootDisks(context.Background(), vms, sameVM); err != nil {
 		t.Fatal(err)
 	}
 	want := []map[string]any{{"apiVersion": "v1", "kind": "PersistentVolumeClaim",
-		"metadata": map[string]any{"name": "platform-web-rootdisk-r2", "namespace": "fjord-vms"},
+		"metadata": map[string]any{"name": "platform-web-rootdisk-r2", "namespace": "fjord-vms", "uid": "platform-web-rootdisk-r2-uid"},
 		"spec":     map[string]any{"resources": map[string]any{"requests": map[string]any{"storage": "32212254720"}}}}}
 	if !reflect.DeepEqual(applier.patchedResources, want) {
 		t.Fatalf("patched %v, want %v", applier.patchedResources, want)
@@ -136,17 +149,127 @@ func TestTheDetailSaysWhenTheRootDiskIsGrowing(t *testing.T) {
 	}
 }
 
-// Where disks cannot grow, a VM's root disk is not growing either.
-func TestARootDiskGrowsOnlyWhereDisksCan(t *testing.T) {
+// Where disks cannot grow, a root disk the database grew still shows as growing, and says why it does not.
+func TestARootDiskThatCannotGrowSaysWhy(t *testing.T) {
 	growing := domain.VirtualMachineDetail{RootDiskGrowing: true, RootDiskGrowMessage: "no room"}
-	for allow, want := range map[bool]bool{true: true, false: false} {
+	for allow, message := range map[bool]string{true: "no room", false: notGrownMessage} {
 		class := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass",
 			"metadata": map[string]any{"name": "kvirt"}, "allowVolumeExpansion": allow}}
-		r := NewStatusReader("fjord-vms", "kvirt", dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), class))
+		config := &unstructured.Unstructured{Object: cdiConfig(map[string]any{"global": "0.06"})}
+		r := NewStatusReader("fjord-vms", "kvirt", dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), volumeLists, class, config))
 		detail := growing
 		r.rootDiskGrowthWhereDisksGrow(context.Background(), &detail)
-		if detail.RootDiskGrowing != want || (detail.RootDiskGrowMessage != "") != want {
+		if !detail.RootDiskGrowing || detail.RootDiskGrowMessage != message {
 			t.Errorf("allowed %v: %+v", allow, detail)
+		}
+	}
+}
+
+// stuckClaimApplier does not answer a patch of one claim until it is given up on.
+type stuckClaimApplier struct {
+	*recordingApplier
+	stuck string
+}
+
+func (a *stuckClaimApplier) Patch(ctx context.Context, resource map[string]any) error {
+	if (&unstructured.Unstructured{Object: resource}).GetName() == a.stuck {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return a.recordingApplier.Patch(ctx, resource)
+}
+
+// A claim the cluster does not answer for holds up no other: each is asked with a time limit of its own.
+func TestAStuckClaimHoldsUpNoOther(t *testing.T) {
+	defer func(d time.Duration) { claimPatchTimeout = d }(claimPatchTimeout)
+	claimPatchTimeout = 50 * time.Millisecond
+	applier := &stuckClaimApplier{stuck: "platform-a-volume", recordingApplier: &recordingApplier{existing: []map[string]any{
+		cdiConfig(map[string]any{"global": "0.06"}),
+		claim("platform-a-volume", "1Gi", ""), claim("platform-b-volume", "1Gi", ""), claim("platform-c-volume", "1Gi", ""),
+	}}}
+	p := NewProvisioner("fjord-vms", "fjord-sc", applier)
+	var volumes []domain.Volume
+	for _, id := range []string{"platform-a", "platform-b", "platform-c"} {
+		volumes = append(volumes, domain.Volume{ID: id, SizeBytes: 2 << 30})
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second) // a round's
+	defer cancel()
+	start := time.Now()
+	err := p.GrowVolumeDisks(ctx, volumes, sameVolume)
+	if took := time.Since(start); took > time.Second {
+		t.Fatalf("the stuck claim held up the round for %v", took)
+	}
+	if err == nil || !strings.Contains(err.Error(), "platform-a") || len(applier.patchedResources) != 2 {
+		t.Fatalf("err %v, patched %d", err, len(applier.patchedResources))
+	}
+}
+
+// Just before a claim is asked for more, its row is read again: a VM made again under the same name, smaller, or a
+// volume that went, leaves its claim as it is.
+func TestGrowingReadsTheRowAgainFirst(t *testing.T) {
+	applier := &recordingApplier{existing: []map[string]any{claim("platform-web-rootdisk", "10Gi", "10Gi")}}
+	p := NewProvisioner("fjord-vms", "fjord-sc", applier)
+	read := domain.VirtualMachine{ID: "platform-web", RootDiskBytes: 30 << 30, CreatedAt: time.Unix(1, 0)}
+	madeAgain := func(context.Context, domain.VirtualMachine) (domain.VirtualMachine, error) {
+		return domain.VirtualMachine{ID: "platform-web", RootDiskBytes: 10 << 30, CreatedAt: time.Unix(2, 0)}, nil
+	}
+	gone := func(context.Context, domain.VirtualMachine) (domain.VirtualMachine, error) {
+		return domain.VirtualMachine{}, errors.New("not found")
+	}
+	for name, current := range map[string]func(context.Context, domain.VirtualMachine) (domain.VirtualMachine, error){"made again": madeAgain, "gone": gone} {
+		if err := p.GrowRootDisks(context.Background(), []domain.VirtualMachine{read}, current); err != nil || len(applier.patchedResources) != 0 {
+			t.Fatalf("%s: err %v, patched %v", name, err, applier.patchedResources)
+		}
+	}
+	grownSince := func(context.Context, domain.VirtualMachine) (domain.VirtualMachine, error) {
+		now := read
+		now.RootDiskBytes = 40 << 30
+		return now, nil
+	}
+	if err := p.GrowRootDisks(context.Background(), []domain.VirtualMachine{read}, grownSince); err != nil || len(applier.patchedResources) != 1 {
+		t.Fatalf("err %v, patched %v", err, applier.patchedResources)
+	}
+	got := applier.patchedResources[0]["spec"].(map[string]any)["resources"].(map[string]any)["requests"].(map[string]any)["storage"]
+	if got != strconv.FormatInt(40<<30, 10) {
+		t.Fatalf("asked for %v, want the size read again", got)
+	}
+}
+
+// A disk larger than the database says, as after a restore of an older database, is left as it is, and said once.
+func TestADiskLargerThanTheDatabaseSaysIsToldOnce(t *testing.T) {
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+	applier := &recordingApplier{existing: []map[string]any{
+		cdiConfig(map[string]any{"global": "0.06"}),
+		claim("platform-a-volume", strconv.FormatInt(claimBytes(40<<30, 0.06), 10), ""),
+		claim("platform-b-volume", strconv.FormatInt(claimBytes(20<<30, 0.06), 10), ""), // as made: not larger
+	}}
+	p := NewProvisioner("fjord-vms", "fjord-sc", applier)
+	volumes := []domain.Volume{{ID: "platform-a", SizeBytes: 20 << 30}, {ID: "platform-b", SizeBytes: 20 << 30}}
+	for range 3 {
+		if err := p.GrowVolumeDisks(context.Background(), volumes, sameVolume); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := strings.Count(logged.String(), "more than the database says"); n != 1 || !strings.Contains(logged.String(), "volume platform-a") ||
+		len(applier.patchedResources) != 0 {
+		t.Fatalf("told %d times, patched %v:\n%s", n, applier.patchedResources, logged.String())
+	}
+}
+
+// diskBytes reads back the size a claim was made for, exactly, whatever the room CDI adds: a disk made at a size is
+// never taken for a larger or a smaller one.
+func TestDiskBytesIsTheSizeAClaimWasMadeFor(t *testing.T) {
+	for _, overhead := range []float64{0, 0.03, 0.055, 0.06, 0.1, 0.5} {
+		for gib := int64(1); gib <= 1024; gib++ {
+			size := gib << 30
+			if got := diskBytes(claimBytes(size, overhead), overhead); got != size {
+				t.Fatalf("overhead %v, %d GiB: read back %d", overhead, gib, got)
+			}
+			if claimBytes(size+mib, overhead) <= claimBytes(size, overhead) {
+				t.Fatalf("overhead %v, %d GiB: a MiB more asks for no more", overhead, gib)
+			}
 		}
 	}
 }

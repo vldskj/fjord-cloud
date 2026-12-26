@@ -7,21 +7,25 @@ import (
 	"log"
 	"math"
 	"strconv"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
+
+const mib = int64(1) << 20
 
 // claimBytes is what CDI asks a file system claim for to hold a disk of size bytes: the size rounded up to a MiB,
 // with the share overhead of it on top for the file system (containerized-data-importer@c8129be
 // pkg/controller/datavolume/util.go:324, pkg/util/util.go:232-241). A disk grown to size asks for the same as one
 // made at size, so the guest sees the same.
 func claimBytes(size int64, overhead float64) int64 {
-	const mib = int64(1) << 20
 	aligned := (size + mib - 1) / mib * mib
 	return int64(math.Ceil(float64(aligned) * (1 + overhead)))
 }
@@ -72,10 +76,35 @@ func quantityBytes(value any) (int64, bool) {
 	return q.Value(), true
 }
 
+// claimPatchTimeout is how long asking one claim for more may take, so that one the cluster does not answer for holds
+// up no other.
+var claimPatchTimeout = 10 * time.Second
+
+const (
+	// growthReadTimeout is how long the reads that tell how disks grow may take, beside a list of volumes.
+	growthReadTimeout = 5 * time.Second
+	// growthSettingsFor is how long what CDIConfig and the storage class say is kept before they are read again.
+	growthSettingsFor = 30 * time.Second
+)
+
+// claimWant is what one claim is to be asked for.
+type claimWant struct {
+	what string // the disk, for logs
+	want int64  // what the claim is to ask for, as the database says
+	// over is a request at or above which the disk is larger than the database says: a database restored from a
+	// backup older than the disk.
+	over int64
+	// again reads, just before the claim is asked, what it is to ask for now; false leaves the claim, as the disk
+	// went, or is another than the one read before.
+	again func(ctx context.Context) (int64, bool)
+}
+
 // GrowVolumeDisks asks the cluster to grow each volume's current disk to the size the database gives the volume,
 // where its claim asks for less. It never asks a claim for less than it has, and changes nothing else of a claim:
-// the patch carries the claim's size alone. A volume whose disk is not there yet, or is being made, is left.
-func (p *Provisioner) GrowVolumeDisks(ctx context.Context, volumes []domain.Volume) error {
+// the patch carries the claim's size and its uid alone, so a claim made again under the same name is refused by the
+// cluster. Just before each claim is asked, current reads the volume again: a volume that went, or whose disk is
+// another, is left.
+func (p *Provisioner) GrowVolumeDisks(ctx context.Context, volumes []domain.Volume, current func(context.Context, domain.Volume) (domain.Volume, error)) error {
 	if len(volumes) == 0 {
 		return nil
 	}
@@ -90,26 +119,49 @@ func (p *Provisioner) GrowVolumeDisks(ctx context.Context, volumes []domain.Volu
 	if err != nil {
 		return err
 	}
-	wants := make(map[string]int64, len(volumes))
+	wants := make(map[string]claimWant, len(volumes))
 	for _, v := range volumes {
-		wants[VolumeClaimName(v.ID, v.DiskGeneration)] = claimBytes(v.SizeBytes, overhead)
+		wants[VolumeClaimName(v.ID, v.DiskGeneration)] = claimWant{
+			what: "volume " + v.ID,
+			want: claimBytes(v.SizeBytes, overhead),
+			over: claimBytes(v.SizeBytes+mib, overhead),
+			again: func(ctx context.Context) (int64, bool) {
+				now, err := current(ctx, v)
+				if err != nil || now.DiskGeneration != v.DiskGeneration || !now.CreatedAt.Equal(v.CreatedAt) {
+					return 0, false
+				}
+				return claimBytes(now.SizeBytes, overhead), true
+			},
+		}
 	}
 	return p.growClaims(ctx, wants)
 }
 
 // GrowRootDisks asks the cluster to grow each VM's current root disk to the VM's root disk size, as GrowVolumeDisks
 // does for volumes. Root disks are made with the pvc API, which CDI does not add to: a claim asks for the size alone.
-func (p *Provisioner) GrowRootDisks(ctx context.Context, vms []domain.VirtualMachine) error {
-	wants := make(map[string]int64, len(vms))
+func (p *Provisioner) GrowRootDisks(ctx context.Context, vms []domain.VirtualMachine, current func(context.Context, domain.VirtualMachine) (domain.VirtualMachine, error)) error {
+	wants := make(map[string]claimWant, len(vms))
 	for _, vm := range vms {
-		wants[RootDiskName(vm.ID, vm.RootDiskGeneration)] = claimBytes(vm.RootDiskBytes, 0)
+		wants[RootDiskName(vm.ID, vm.RootDiskGeneration)] = claimWant{
+			what: "root disk of " + vm.ID,
+			want: claimBytes(vm.RootDiskBytes, 0),
+			over: claimBytes(vm.RootDiskBytes+mib, 0),
+			again: func(ctx context.Context) (int64, bool) {
+				now, err := current(ctx, vm)
+				if err != nil || now.RootDiskGeneration != vm.RootDiskGeneration || !now.CreatedAt.Equal(vm.CreatedAt) {
+					return 0, false
+				}
+				return claimBytes(now.RootDiskBytes, 0), true
+			},
+		}
 	}
 	return p.growClaims(ctx, wants)
 }
 
-// growClaims patches each named claim that asks for less than wants says to ask for that, with its size alone. A
-// claim that is not there is left: its disk is not made yet, or has gone.
-func (p *Provisioner) growClaims(ctx context.Context, wants map[string]int64) error {
+// growClaims patches each named claim that asks for less than wants says to ask for that, one at a time with a time
+// limit of its own. A claim that is not there is left: its disk is not made yet, or has gone. A claim that asks for
+// more than the database says is logged once, and left.
+func (p *Provisioner) growClaims(ctx context.Context, wants map[string]claimWant) error {
 	if len(wants) == 0 {
 		return nil
 	}
@@ -120,24 +172,57 @@ func (p *Provisioner) growClaims(ctx context.Context, wants map[string]int64) er
 	var errs []error
 	for _, pvc := range claims {
 		name := nameOf(pvc)
-		want, ok := wants[name]
+		w, ok := wants[name]
 		if !ok {
 			continue
 		}
-		if has, ok := claimRequest(pvc); !ok || has >= want {
+		has, ok := claimRequest(pvc)
+		if !ok {
 			continue
 		}
-		err := p.applier.Patch(ctx, map[string]any{
-			"apiVersion": "v1",
-			"kind":       "PersistentVolumeClaim",
-			"metadata":   map[string]any{"name": name, "namespace": p.namespace},
-			"spec":       map[string]any{"resources": map[string]any{"requests": map[string]any{"storage": strconv.FormatInt(want, 10)}}},
-		})
-		if err != nil {
-			errs = append(errs, fmt.Errorf("grow %s: %w", name, err))
+		if has >= w.over {
+			if _, told := p.toldLarger.LoadOrStore(name+"/"+strconv.FormatInt(has, 10), true); !told {
+				log.Printf("grow disks: %s asks for %d bytes, more than the database says (%d): the database may be older "+
+					"than the disk; see docs/infra/volume-growth.md", w.what, has, w.want)
+			}
+			continue
+		}
+		if has >= w.want {
+			continue
+		}
+		if err := p.growClaim(ctx, name, (&unstructured.Unstructured{Object: pvc}).GetUID(), has, w); err != nil {
+			errs = append(errs, fmt.Errorf("grow %s: %w", w.what, err))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func (p *Provisioner) growClaim(ctx context.Context, name string, uid types.UID, has int64, w claimWant) error {
+	ctx, cancel := context.WithTimeout(ctx, claimPatchTimeout)
+	defer cancel()
+	want, ok := w.again(ctx)
+	if !ok || has >= want {
+		return nil
+	}
+	return p.applier.Patch(ctx, map[string]any{
+		"apiVersion": "v1",
+		"kind":       "PersistentVolumeClaim",
+		// The uid cannot change, so the cluster refuses this for another claim of the same name.
+		"metadata": map[string]any{"name": name, "namespace": p.namespace, "uid": string(uid)},
+		"spec":     map[string]any{"resources": map[string]any{"requests": map[string]any{"storage": strconv.FormatInt(want, 10)}}},
+	})
+}
+
+// diskBytes is the largest disk, in whole MiB, that a claim asking for request holds: the inverse of claimBytes.
+func diskBytes(request int64, overhead float64) int64 {
+	size := int64(float64(request)/(1+overhead)) / mib * mib
+	for claimBytes(size+mib, overhead) <= request {
+		size += mib
+	}
+	for size > 0 && claimBytes(size, overhead) > request {
+		size -= mib
+	}
+	return size
 }
 
 // diskGrowth says whether a disk is growing: its claim asks for less than size needs, or has been given less than it
@@ -174,8 +259,26 @@ func claimGrowth(need int64, pvc map[string]any) (growing bool, message string) 
 	return true, message
 }
 
-// fileSystemOverhead reads the room CDI leaves for the file system on the reader's storage class.
-func (r *StatusReader) fileSystemOverhead(ctx context.Context) (float64, error) {
+// growthSettings reads whether disks can grow on the reader's storage class and the room CDI leaves for the file system
+// there, keeping both for a while: they change seldom, and a list of volumes reads them each time.
+func (r *StatusReader) growthSettings(ctx context.Context) (growable bool, overhead float64, overheadErr error, err error) {
+	r.settingsMu.Lock()
+	defer r.settingsMu.Unlock()
+	if time.Since(r.settingsRead) < growthSettingsFor && r.settingsErr == nil {
+		return r.growable, r.overhead, r.overheadErr, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, growthReadTimeout)
+	defer cancel()
+	r.growable, r.settingsErr = r.readGrowable(ctx)
+	if r.settingsErr == nil {
+		r.overhead, r.overheadErr = r.readOverhead(ctx)
+	}
+	r.settingsRead = time.Now()
+	return r.growable, r.overhead, r.overheadErr, r.settingsErr
+}
+
+// readOverhead reads the room CDI leaves for the file system on the reader's storage class.
+func (r *StatusReader) readOverhead(ctx context.Context) (float64, error) {
 	list, err := r.client.Resource(schema.GroupVersionResource{Group: "cdi.kubevirt.io", Version: "v1beta1", Resource: "cdiconfigs"}).
 		List(ctx, v1.ListOptions{})
 	if err != nil {
@@ -190,6 +293,11 @@ func (r *StatusReader) fileSystemOverhead(ctx context.Context) (float64, error) 
 // VolumeGrowthSupported says whether disks can grow: the storage class they are made on lets them. A cluster that
 // cannot be asked, or a class that is not named or not there, lets none.
 func (r *StatusReader) VolumeGrowthSupported(ctx context.Context) (bool, error) {
+	growable, _, _, err := r.growthSettings(ctx)
+	return growable && err == nil, err
+}
+
+func (r *StatusReader) readGrowable(ctx context.Context) (bool, error) {
 	if r.storageClassName == "" {
 		return false, nil
 	}
@@ -205,15 +313,48 @@ func (r *StatusReader) VolumeGrowthSupported(ctx context.Context) (bool, error) 
 	return allow, nil
 }
 
-// rootDiskGrowthWhereDisksGrow clears a root disk's growing where disks cannot grow, as VolumeStates does for volumes.
+// VolumeDiskBytes is how large a volume's current disk is, as its claim asks: false when that is not known.
+func (r *StatusReader) VolumeDiskBytes(ctx context.Context, v domain.Volume) (int64, bool) {
+	_, overhead, overheadErr, err := r.growthSettings(ctx)
+	if err != nil || overheadErr != nil {
+		return 0, false
+	}
+	request, ok := r.claimRequestOf(ctx, VolumeClaimName(v.ID, v.DiskGeneration))
+	if !ok {
+		return 0, false
+	}
+	return diskBytes(request, overhead), true
+}
+
+// RootDiskBytes is how large a VM's current root disk is, as its claim asks: false when that is not known.
+func (r *StatusReader) RootDiskBytes(ctx context.Context, vm domain.VirtualMachine) (int64, bool) {
+	request, ok := r.claimRequestOf(ctx, RootDiskName(vm.ID, vm.RootDiskGeneration))
+	if !ok {
+		return 0, false
+	}
+	return diskBytes(request, 0), true
+}
+
+func (r *StatusReader) claimRequestOf(ctx context.Context, name string) (int64, bool) {
+	ctx, cancel := context.WithTimeout(ctx, growthReadTimeout)
+	defer cancel()
+	pvc, err := r.client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "persistentvolumeclaims"}).
+		Namespace(r.namespace).Get(ctx, name, v1.GetOptions{})
+	if err != nil {
+		return 0, false
+	}
+	return claimRequest(pvc.Object)
+}
+
+// notGrownMessage says why a disk grown in the database is not grown, where disks cannot grow.
+const notGrownMessage = "the storage class does not let disks grow"
+
+// rootDiskGrowthWhereDisksGrow says, where disks cannot grow, why a root disk the database grew is not grown.
 func (r *StatusReader) rootDiskGrowthWhereDisksGrow(ctx context.Context, detail *domain.VirtualMachineDetail) {
 	if !detail.RootDiskGrowing {
 		return
 	}
-	if ok, err := r.VolumeGrowthSupported(ctx); !ok {
-		if err != nil {
-			log.Printf("root disk of %s: %v; not taken for growing", detail.VirtualMachine.ID, err)
-		}
-		detail.RootDiskGrowing, detail.RootDiskGrowMessage = false, ""
+	if ok, err := r.VolumeGrowthSupported(ctx); !ok && err == nil {
+		detail.RootDiskGrowMessage = notGrownMessage
 	}
 }

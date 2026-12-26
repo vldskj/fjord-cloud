@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"time"
@@ -15,9 +16,25 @@ import (
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 )
 
-// VolumeGrowthReader says whether volumes' disks can grow: the storage class they are made on lets them.
+// VolumeGrowthReader says whether volumes' disks can grow: the storage class they are made on lets them; and how
+// large a disk is, as its claim asks, false when that is not known.
 type VolumeGrowthReader interface {
 	VolumeGrowthSupported(ctx context.Context) (bool, error)
+	VolumeDiskBytes(ctx context.Context, v domain.Volume) (int64, bool)
+	RootDiskBytes(ctx context.Context, vm domain.VirtualMachine) (int64, bool)
+}
+
+// currentVolume and currentVM read a row again, as the store has it now.
+func currentVolume(store Store) func(context.Context, domain.Volume) (domain.Volume, error) {
+	return func(ctx context.Context, v domain.Volume) (domain.Volume, error) {
+		return store.GetVolume(ctx, v.ProjectID, v.ID)
+	}
+}
+
+func currentVM(store Store) func(context.Context, domain.VirtualMachine) (domain.VirtualMachine, error) {
+	return func(ctx context.Context, vm domain.VirtualMachine) (domain.VirtualMachine, error) {
+		return store.GetVirtualMachine(ctx, vm.ProjectID, vm.ID)
+	}
 }
 
 func volumeGrowthAvailable(ctx context.Context, reader VolumeGrowthReader) bool {
@@ -74,12 +91,19 @@ func registerVolumeGrowthRoute(router chi.Router, store Store, provisioner Provi
 			writeError(w, http.StatusConflict, "VOLUME_NOT_GROWABLE", "a volume can grow only when it is available or in use; it is "+v.Status)
 			return
 		}
+		// A disk at least this large already, as after a restore of an older database, would not grow: say how large
+		// it is instead of taking the size for done.
+		if disk, known := growth.VolumeDiskBytes(r.Context(), v); known && disk >= int64(request.SizeGiB)<<30 {
+			writeDiskLarger(w, "VOLUME_DISK_LARGER", disk,
+				fmt.Sprintf("the volume's disk is %d MiB already, as large as asked or larger; the database says %d MiB", disk>>20, v.SizeBytes>>20))
+			return
+		}
 		grown, err := store.GrowVolume(r.Context(), projectID, volumeID, int64(request.SizeGiB)<<30)
 		if err != nil {
 			writeVolumeError(w, 0, err)
 			return
 		}
-		if err := provisioner.GrowVolumeDisks(r.Context(), []domain.Volume{grown}); err != nil {
+		if err := provisioner.GrowVolumeDisks(r.Context(), []domain.Volume{grown}, currentVolume(store)); err != nil {
 			log.Printf("grow volume %s: %v; asked again later", grown.ID, err)
 		}
 		grown.Status, grown.Growing = v.Status, true
@@ -134,6 +158,11 @@ func registerRootDiskGrowthRoute(router chi.Router, store Store, provisioner Pro
 			writeError(w, http.StatusConflict, "ROOT_DISK_GROWING", "the root disk is still growing to its last size")
 			return
 		}
+		if disk, known := growth.RootDiskBytes(r.Context(), vm); known && disk >= int64(request.SizeGiB)<<30 {
+			writeDiskLarger(w, "ROOT_DISK_LARGER", disk,
+				fmt.Sprintf("the root disk is %d MiB already, as large as asked or larger; the database says %d MiB", disk>>20, vm.RootDiskBytes>>20))
+			return
+		}
 		grown, err := store.GrowRootDisk(r.Context(), projectID, vmID, int64(request.SizeGiB)<<30)
 		switch {
 		case writeQuotaError(w, err):
@@ -158,7 +187,7 @@ func registerRootDiskGrowthRoute(router chi.Router, store Store, provisioner Pro
 			writeError(w, http.StatusInternalServerError, "VM_REQUEST_FAILED", "failed to grow the root disk")
 			return
 		}
-		if err := provisioner.GrowRootDisks(r.Context(), []domain.VirtualMachine{grown}); err != nil {
+		if err := provisioner.GrowRootDisks(r.Context(), []domain.VirtualMachine{grown}, currentVM(store)); err != nil {
 			log.Printf("grow root disk of %s: %v; asked again later", grown.ID, err)
 		}
 		writeJSON(w, http.StatusAccepted, map[string]any{"data": grown})
@@ -168,25 +197,25 @@ func registerRootDiskGrowthRoute(router chi.Router, store Store, provisioner Pro
 // DiskGrowSync asks the cluster again for the size of every volume and root disk whose claim asks for less: a grow
 // whose request failed, or never went out because the API stopped between the database and the cluster.
 type DiskGrowSync struct {
-	store interface {
-		ListAllVolumes(context.Context) ([]domain.Volume, error)
-		ListAllVirtualMachines(context.Context) ([]domain.VirtualMachine, error)
-	}
-	provisioner interface {
-		GrowVolumeDisks(context.Context, []domain.Volume) error
-		GrowRootDisks(context.Context, []domain.VirtualMachine) error
-	}
-	growth   VolumeGrowthReader
-	failures failureLog
+	store       diskGrowStore
+	provisioner diskGrowProvisioner
+	growth      VolumeGrowthReader
+	failures    failureLog
 }
 
-func NewDiskGrowSync(store interface {
+type diskGrowStore interface {
 	ListAllVolumes(context.Context) ([]domain.Volume, error)
 	ListAllVirtualMachines(context.Context) ([]domain.VirtualMachine, error)
-}, provisioner interface {
-	GrowVolumeDisks(context.Context, []domain.Volume) error
-	GrowRootDisks(context.Context, []domain.VirtualMachine) error
-}, growth VolumeGrowthReader) *DiskGrowSync {
+	GetVolume(context.Context, string, string) (domain.Volume, error)
+	GetVirtualMachine(context.Context, string, string) (domain.VirtualMachine, error)
+}
+
+type diskGrowProvisioner interface {
+	GrowVolumeDisks(context.Context, []domain.Volume, func(context.Context, domain.Volume) (domain.Volume, error)) error
+	GrowRootDisks(context.Context, []domain.VirtualMachine, func(context.Context, domain.VirtualMachine) (domain.VirtualMachine, error)) error
+}
+
+func NewDiskGrowSync(store diskGrowStore, provisioner diskGrowProvisioner, growth VolumeGrowthReader) *DiskGrowSync {
 	return &DiskGrowSync{store: store, provisioner: provisioner, growth: growth, failures: failureLog{"disk grow sync", map[string]time.Time{}}}
 }
 
@@ -214,17 +243,26 @@ func (s *DiskGrowSync) round(ctx context.Context) {
 	}
 	volumes, err := s.store.ListAllVolumes(ctx)
 	if err == nil {
-		err = s.provisioner.GrowVolumeDisks(ctx, volumes)
+		err = s.provisioner.GrowVolumeDisks(ctx, volumes, func(ctx context.Context, v domain.Volume) (domain.Volume, error) {
+			return s.store.GetVolume(ctx, v.ProjectID, v.ID)
+		})
 	}
 	if err != nil {
 		failures["volumes"] = err
 	}
 	vms, err := s.store.ListAllVirtualMachines(ctx)
 	if err == nil {
-		err = s.provisioner.GrowRootDisks(ctx, vms)
+		err = s.provisioner.GrowRootDisks(ctx, vms, func(ctx context.Context, vm domain.VirtualMachine) (domain.VirtualMachine, error) {
+			return s.store.GetVirtualMachine(ctx, vm.ProjectID, vm.ID)
+		})
 	}
 	if err != nil {
 		failures["root disks"] = err
 	}
 	s.failures.log(failures)
+}
+
+// writeDiskLarger refuses a grow to a size the disk has already, with how large it is in diskBytes.
+func writeDiskLarger(w http.ResponseWriter, code string, disk int64, message string) {
+	writeJSON(w, http.StatusConflict, map[string]any{"error": map[string]any{"code": code, "message": message, "diskBytes": disk}})
 }

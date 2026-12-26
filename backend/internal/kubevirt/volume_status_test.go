@@ -193,17 +193,29 @@ func TestVolumeStatesSayWhenADiskIsGrowing(t *testing.T) {
 	if states["refused"].GrowMessage != "no room on the server" || states["given"].GrowMessage != "" {
 		t.Errorf("messages %q %q", states["refused"].GrowMessage, states["given"].GrowMessage)
 	}
-	// Where disks cannot grow, none is growing: a claim asking for less, as after the overhead changed, is as it is.
+	// Where disks cannot grow, a volume the database grew still shows as growing and says why; a claim that only asks
+	// for less than CDI would now, as after its room for the file system changed, is as it is.
 	if err := client.Resource(schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "storageclasses"}).
 		Delete(context.Background(), "kvirt", v1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "persistentvolumeclaims"}).Namespace("fjord-vms").
+		Create(context.Background(), pvc("older", claimBytes(40<<30, 0.03), claimBytes(40<<30, 0.03), nil), v1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	volumes = append(volumes, domain.Volume{ID: "older", SizeBytes: 40 << 30})
+	r = NewStatusReader("fjord-vms", "kvirt", client) // what the class said is kept a while
 	if states, err = r.VolumeStates(context.Background(), volumes); err != nil {
 		t.Fatal(err)
 	}
-	for id, st := range states {
-		if st.Growing || st.GrowMessage != "" {
-			t.Errorf("%s grows where disks cannot: %+v", id, st)
+	for id, growing := range map[string]bool{"asked": true, "given": true, "refused": true, "grown": false, "older": false} {
+		st := states[id]
+		message := map[bool]string{true: notGrownMessage}[growing]
+		if id == "refused" {
+			message = "no room on the server" // what the cluster says comes first
+		}
+		if st.Growing != growing || st.GrowMessage != message {
+			t.Errorf("where disks cannot grow, %s: %+v, want growing %v", id, st, growing)
 		}
 	}
 }
@@ -217,7 +229,7 @@ func TestVolumeGrowthOnlyWhereTheStorageClassAllowsIt(t *testing.T) {
 		}
 		return &unstructured.Unstructured{Object: sc}
 	}
-	client := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), class("grows", true), class("fixed", false), class("unsaid", nil))
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), volumeLists, class("grows", true), class("fixed", false), class("unsaid", nil))
 	for name, want := range map[string]bool{"grows": true, "fixed": false, "unsaid": false, "gone": false, "": false} {
 		got, _ := NewStatusReader("fjord-vms", name, client).VolumeGrowthSupported(context.Background())
 		if got != want {

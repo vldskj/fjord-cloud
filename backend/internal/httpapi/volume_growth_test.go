@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
@@ -35,17 +37,38 @@ func (s *fakeCatalogStore) ListAllVolumes(context.Context) ([]domain.Volume, err
 	return append([]domain.Volume{}, s.volumes...), nil
 }
 
-func (p *recordingProvisioner) GrowVolumeDisks(_ context.Context, volumes []domain.Volume) error {
+func (p *recordingProvisioner) GrowVolumeDisks(_ context.Context, volumes []domain.Volume, _ func(context.Context, domain.Volume) (domain.Volume, error)) error {
 	for _, v := range volumes {
 		p.grown = append(p.grown, v)
 	}
 	return p.growErr
 }
 
-// fakeGrowth says whether disks may grow.
+// fakeGrowth says whether disks may grow; it does not know how large they are.
 type fakeGrowth bool
 
 func (f fakeGrowth) VolumeGrowthSupported(context.Context) (bool, error) { return bool(f), nil }
+
+func (fakeGrowth) VolumeDiskBytes(context.Context, domain.Volume) (int64, bool) { return 0, false }
+
+func (fakeGrowth) RootDiskBytes(context.Context, domain.VirtualMachine) (int64, bool) {
+	return 0, false
+}
+
+// sizedDisks lets disks grow and knows how large each is, by volume or VM ID.
+type sizedDisks map[string]int64
+
+func (sizedDisks) VolumeGrowthSupported(context.Context) (bool, error) { return true, nil }
+
+func (d sizedDisks) VolumeDiskBytes(_ context.Context, v domain.Volume) (int64, bool) {
+	size, ok := d[v.ID]
+	return size, ok
+}
+
+func (d sizedDisks) RootDiskBytes(_ context.Context, vm domain.VirtualMachine) (int64, bool) {
+	size, ok := d[vm.ID]
+	return size, ok
+}
 
 func newGrowthEnv(supported bool) (*volumeEnv, string) {
 	e := newVolumeEnv()
@@ -163,7 +186,7 @@ func (s *fakeCatalogStore) ListAllVirtualMachines(context.Context) ([]domain.Vir
 	return append([]domain.VirtualMachine{}, s.vms...), nil
 }
 
-func (p *recordingProvisioner) GrowRootDisks(_ context.Context, vms []domain.VirtualMachine) error {
+func (p *recordingProvisioner) GrowRootDisks(_ context.Context, vms []domain.VirtualMachine, _ func(context.Context, domain.VirtualMachine) (domain.VirtualMachine, error)) error {
 	p.grownRoots = append(p.grownRoots, vms...)
 	return p.growErr
 }
@@ -239,5 +262,31 @@ func TestGrowRootDiskRefusals(t *testing.T) {
 		if e.store.vms[0].RootDiskBytes != 20<<30 || len(e.prov.grownRoots) != 0 {
 			t.Errorf("%s: grew to %d, asked %v", c.name, e.store.vms[0].RootDiskBytes, e.prov.grownRoots)
 		}
+	}
+}
+
+// A disk that is at least the asked size already, as after a restore of an older database, is not taken for grown:
+// the grow is refused with how large the disk is, and nothing changes. A disk as the database says grows.
+func TestGrowingADiskLargerThanTheDatabaseSaysIsRefused(t *testing.T) {
+	e, grow := newGrowthEnv(true)
+	disks := sizedDisks{"platform-data": 40 << 30}
+	e.router = NewRouterWithDependencies(Dependencies{Version: "test", Store: e.store, Provisioner: e.prov, VolumeStateReader: e.states, VolumeGrowth: disks})
+	if code, body := e.do(t, http.MethodPost, grow, `{"sizeGiB":30}`); code != http.StatusConflict || errCode(body) != "VOLUME_DISK_LARGER" ||
+		!strings.Contains(fmt.Sprint(body), "40960 MiB") || body["error"].(map[string]any)["diskBytes"] != float64(40<<30) || e.store.volumes[0].SizeBytes != 20<<30 || len(e.prov.grown) != 0 {
+		t.Fatalf("%d %v", code, body)
+	}
+	if code, body := e.do(t, http.MethodPost, grow, `{"sizeGiB":41}`); code != http.StatusAccepted {
+		t.Fatalf("past the disk: %d %v", code, body)
+	}
+	disks["platform-data"] = 41 << 30 // as made at the size the database says
+	if code, body := e.do(t, http.MethodPost, grow, `{"sizeGiB":42}`); code != http.StatusAccepted {
+		t.Fatalf("a MiB is not taken for a GiB: %d %v", code, body)
+	}
+
+	root := newRootGrowthEnv(true, madeRootDisk)
+	root.router = NewRouterWithDependencies(Dependencies{Version: "test", Store: root.store, Provisioner: root.prov, StatusReader: root.status,
+		VolumeGrowth: sizedDisks{"platform-web": 30 << 30}})
+	if code, body := root.grow(`{"sizeGiB":30}`); code != http.StatusConflict || errCode(body) != "ROOT_DISK_LARGER" || root.store.vms[0].RootDiskBytes != 20<<30 {
+		t.Fatalf("root: %d %v", code, body)
 	}
 }

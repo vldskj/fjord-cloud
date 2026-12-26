@@ -5,7 +5,7 @@ import { expect, test, type Page } from "@playwright/test";
 const createdAt = "2026-12-27T00:00:00Z";
 const GIB = 2 ** 30;
 
-type Mock = { growth: boolean; volume?: Record<string, unknown>; vm?: Record<string, unknown>; asked: unknown[] };
+type Mock = { growth: boolean; volume?: Record<string, unknown>; vm?: Record<string, unknown>; asked: unknown[]; diskBytes?: number };
 
 async function mock(page: Page, m: Mock) {
   await page.addInitScript(() => window.localStorage.setItem("fjord-language", "ko"));
@@ -14,6 +14,9 @@ async function mock(page: Page, m: Mock) {
     const path = new URL(route.request().url()).pathname.replace("/api/v1", "");
     if (route.request().method() === "POST") {
       m.asked.push([path, route.request().postDataJSON()]);
+      if (m.diskBytes) {
+        return route.fulfill({ status: 409, json: { error: { code: "VOLUME_DISK_LARGER", message: "already", diskBytes: m.diskBytes } } });
+      }
       return ok(path.endsWith("/grow") ? { ...m.volume, sizeBytes: 40 * GIB } : { ...(m.vm?.virtualMachine as object), rootDiskBytes: 40 * GIB }, 202);
     }
     switch (path) {
@@ -92,4 +95,14 @@ test("a growing root disk shows both sizes", async ({ page }) => {
   await page.goto("/projects/p/vms/x/volumes");
   await expect(page.getByText("20 GiB → 40 GiB")).toBeVisible();
   await expect(page.getByRole("button", { name: "크기 늘리기" })).toBeDisabled();
+});
+
+test("a disk larger than the database says is not grown, and says how large it is", async ({ page }) => {
+  await mock(page, { growth: true, volume, asked: [], diskBytes: 50 * GIB });
+  await page.goto("/projects/p/volumes/d");
+  await page.getByRole("button", { name: "크기 늘리기" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("새 크기 (GiB)").fill("40");
+  await dialog.getByRole("button", { name: "늘리기" }).click();
+  await expect(dialog.getByText("디스크가 이미 50 GiB입니다. 그보다 크게 입력하세요")).toBeVisible();
 });
