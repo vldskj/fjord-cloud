@@ -367,6 +367,7 @@ test("projects: only empty ones are deleted, and a refusal is told", async ({ pa
   await remove.click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("listitem").filter({ hasText: "Platform" })).toContainText("가상 머신 4, 컨테이너 2, 스냅샷 3, VPC 1, 플로팅 IP 1 남음 · 건너뜀");
+  await expect(dialog).toContainText("삭제 중인 자원도 완전히 지워질 때까지 남은 것으로 셉니다.");
   await shot(page, "projects-delete");
   await dialog.getByRole("button", { name: "1개 삭제" }).click();
   await expect(page.getByRole("alert")).toContainText("1개를 삭제하지 못했습니다 (Data)");

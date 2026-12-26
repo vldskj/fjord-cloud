@@ -128,6 +128,7 @@ export function Projects() {
             return { id: project.id, name: project.name, detail: project.id, skip: what && fill(t.prjSkipContents, { what }) };
           })}
           skipTitle={t.prjSkipTitle}
+          skipBody={t.prjSkipBody}
           remove={(pick) => api.admin.deleteProject(pick.id)}
           onDone={(failures) => {
             setDeleting(false);
