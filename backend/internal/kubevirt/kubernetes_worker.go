@@ -147,18 +147,20 @@ func kubernetesWorkerLabels(w KubernetesWorker) map[string]any {
 		"app.kubernetes.io/component":  "kubernetes-worker",
 		"fjord-cloud.io/project":       w.ProjectID,
 		kubernetesClusterIDLabel:       w.ClusterID,
-		"fjord-cloud.io/worker-id":     w.ID,
+		workerIDLabel:                  w.ID,
 	}
 }
 
 // buildKubernetesWorker builds a worker like any other VM, with labels of its own: those of a VM would show it to
-// the code that looks after users' VMs. It has no security group, as rules a user changes could cut off its pods.
-func buildKubernetesWorker(namespace, storageClass, imageVolume string, w KubernetesWorker, userData string) Resources {
+// the code that looks after users' VMs. It has no security group of the
+// user, as rules a user changes could cut off its pods.
+func buildKubernetesWorker(namespace, storageClass, imageVolume string, w KubernetesWorker, userData string, guard bool) Resources {
 	built := BuildResources(namespace, storageClass, domain.VirtualMachineProvisioningPlan{
 		VirtualMachine: domain.VirtualMachine{ID: w.ID, ProjectID: w.ProjectID, CPU: w.Size.CPU, MemoryBytes: w.Size.MemoryBytes, RootDiskBytes: w.Size.RootDiskBytes},
 		Image:          domain.Image{CacheStatus: domain.ImageCacheReady, CacheVolume: imageVolume},
 		Subnet:         &w.Subnet,
 		VPCDNS:         w.VPCDNS,
+		NetworkGuard:   guard,
 		CloudInit:      &domain.CloudInitConfig{},
 	})
 	for _, object := range []map[string]any{built.DataVolume, built.VirtualMachine, built.FirstBoot,
@@ -240,7 +242,7 @@ func (k *KubernetesWorkers) Create(ctx context.Context, w KubernetesWorker, join
 	if err != nil {
 		return err
 	}
-	r := buildKubernetesWorker(k.provisioner.namespace, k.provisioner.storageClassName, k.imageVolume(), w, userData)
+	r := buildKubernetesWorker(k.provisioner.namespace, k.provisioner.storageClassName, k.imageVolume(), w, userData, k.provisioner.networkGuard)
 	if err := k.provisioner.create(ctx, r, true, w.VPCDNS); err != nil {
 		return err
 	}

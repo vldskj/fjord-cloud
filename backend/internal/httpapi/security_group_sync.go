@@ -72,10 +72,10 @@ func (s *SecurityGroupSync) round(ctx context.Context) {
 	}
 	bare := map[string]bool{}
 	for _, vm := range vms {
-		if len(vm.Groups) == 0 {
+		if len(vm.Groups) == 0 && !vm.Worker {
 			bare[vm.VM.ID] = true
 			if !s.bare[vm.VM.ID] {
-				log.Printf("security group sync: vm %s has no security group and is left as it is", vm.VM.ID)
+				log.Printf("security group sync: vm %s has no security group", vm.VM.ID)
 			}
 		}
 	}

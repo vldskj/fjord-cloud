@@ -1,6 +1,7 @@
 package kubevirt
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -483,7 +484,7 @@ func (a *DynamicApplier) SecurityGroupSpecs(ctx context.Context) (map[string]map
 	if a == nil || a.client == nil {
 		return nil, fmt.Errorf("dynamic client is not configured")
 	}
-	list, err := a.client.Resource(ovnSecurityGroups).List(ctx, v1.ListOptions{LabelSelector: securityGroupSelector})
+	list, err := a.client.Resource(ovnSecurityGroups).List(ctx, v1.ListOptions{LabelSelector: strings.TrimSuffix(securityGroupSelector, ")") + ", " + networkGuardManager + ")"})
 	if err != nil {
 		return nil, err
 	}
@@ -506,9 +507,13 @@ func (a *DynamicApplier) VMAnnotations(ctx context.Context, namespace string) (m
 	if err != nil {
 		return nil, err
 	}
-	pods, err := a.client.Resource(corePods).Namespace(namespace).List(ctx, v1.ListOptions{LabelSelector: vmIDLabel})
-	if err != nil {
-		return nil, err
+	var pods []unstructured.Unstructured
+	for _, label := range []string{vmIDLabel, workerIDLabel} {
+		list, err := a.client.Resource(corePods).Namespace(namespace).List(ctx, v1.ListOptions{LabelSelector: label})
+		if err != nil {
+			return nil, err
+		}
+		pods = append(pods, list.Items...)
 	}
 	all := make(map[string][]map[string]string, len(vms.Items))
 	for i := range vms.Items {
@@ -523,9 +528,9 @@ func (a *DynamicApplier) VMAnnotations(ctx context.Context, namespace string) (m
 	for i := range instances.Items {
 		add(instances.Items[i].GetName(), instances.Items[i].GetAnnotations())
 	}
-	for i := range pods.Items {
-		if phase := statusField(&pods.Items[i], "phase"); phase != "Succeeded" && phase != "Failed" {
-			add(pods.Items[i].GetLabels()[vmIDLabel], pods.Items[i].GetAnnotations())
+	for i := range pods {
+		if phase := statusField(&pods[i], "phase"); phase != "Succeeded" && phase != "Failed" {
+			add(cmp.Or(pods[i].GetLabels()[vmIDLabel], pods[i].GetLabels()[workerIDLabel]), pods[i].GetAnnotations())
 		}
 	}
 	return all, nil

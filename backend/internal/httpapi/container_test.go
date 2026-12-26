@@ -270,7 +270,7 @@ func (f *fakeContainerCluster) CreatePod(_ context.Context, c domain.Container, 
 		return err
 	}
 	f.vpcDNS = vpcDNS
-	f.pods[c.ID] = &domain.ContainerPod{Generation: c.Generation, Running: true, SecurityGroups: ovnNames(c.SecurityGroups)}
+	f.pods[c.ID] = &domain.ContainerPod{Generation: c.Generation, Running: true, Guarded: true, SecurityGroups: ovnNames(c.SecurityGroups)}
 	return nil
 }
 
@@ -876,6 +876,14 @@ func TestContainerLoopCorrectsSecurityGroups(t *testing.T) {
 	f.loop.round(context.Background())
 	if calls := f.takeCalls(); len(calls) != 1 || !strings.HasPrefix(calls[0], "groups ctr-api ") {
 		t.Errorf("calls %q", calls)
+	}
+
+	pod, _ = f.cluster.Pod(context.Background(), "ctr-api")
+	pod.Guarded = false // from before the network guard
+	f.cluster.set("ctr-api", *pod)
+	f.loop.round(context.Background())
+	if calls := f.takeCalls(); len(calls) != 1 || !strings.HasPrefix(calls[0], "groups ctr-api ") {
+		t.Errorf("without the network guard: %q", calls)
 	}
 
 	pod.SecurityGroups, pod.Finished = []string{"fjord-sg-other"}, true

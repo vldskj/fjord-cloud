@@ -36,6 +36,9 @@ func (s *SubnetGuardSync) round(ctx context.Context) {
 	failures := map[string]error{}
 	listCtx, cancel := context.WithTimeout(ctx, changeTimeout)
 	defer cancel()
+	if err := s.provisioner.SyncNetworkGuards(listCtx); err != nil {
+		failures["guard the vpcs"] = err
+	}
 	vpcs, err := s.store.ListVPCsWithSubnets(listCtx)
 	if err != nil {
 		failures["list vpcs"] = err

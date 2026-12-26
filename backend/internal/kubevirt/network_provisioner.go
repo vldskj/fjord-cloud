@@ -3,6 +3,7 @@ package kubevirt
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"sync"
 	"time"
@@ -32,6 +33,8 @@ type NetworkProvisioner struct {
 	leftovers sync.Mutex
 	// guard is what subnets may not reach; nil for no limit.
 	guard *subnetGuard
+	// vpcRanges lists the VPCs for the network guard; nil without one.
+	vpcRanges VPCRangesLookup
 }
 
 type nodeEgress struct {
@@ -59,6 +62,11 @@ func (p *NetworkProvisioner) CreateNetwork(ctx context.Context, network domain.N
 	if p == nil || p.applier == nil {
 		return errors.New("kubevirt applier is not configured")
 	}
+	if p.networkGuardOn() {
+		if err := p.applier.Apply(ctx, p.networkGuardDrop(domain.VPCRanges{ID: network.ID, CIDRs: []string{network.CIDR}})); err != nil {
+			return fmt.Errorf("apply network guard: %w", err)
+		}
+	}
 	return p.applier.Apply(ctx, BuildVPCResource(network))
 }
 
@@ -78,7 +86,10 @@ func (p *NetworkProvisioner) DeleteNetwork(ctx context.Context, network domain.N
 	} else if err := p.applier.Delete(ctx, natGatewayRef(network.OVNVPCName)); err != nil {
 		return err
 	}
-	return p.applier.Delete(ctx, BuildVPCResource(network))
+	if err := p.applier.Delete(ctx, BuildVPCResource(network)); err != nil || !p.networkGuardOn() {
+		return err
+	}
+	return p.applier.Delete(ctx, securityGroupReference(networkGuardPrefix+network.ID))
 }
 
 // CreateSubnet applies the subnet and its NAD. A public subnet also gets SNAT egress through the VPC's shared

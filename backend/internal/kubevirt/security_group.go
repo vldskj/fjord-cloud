@@ -22,6 +22,7 @@ const (
 	loadBalancerGroupManager = "fjord-load-balancer"
 	// securityGroupSelector finds the users' groups and the load balancers'.
 	securityGroupSelector = managedByLabel + " in (fjord, " + loadBalancerGroupManager + ")"
+	workerIDLabel         = "fjord-cloud.io/worker-id"
 )
 
 // BuildSecurityGroupResource builds a group's kube-ovn SecurityGroup. Every rule allows, so they all have the
@@ -29,7 +30,7 @@ const (
 func BuildSecurityGroupResource(group domain.SecurityGroupDetail) map[string]any {
 	ingress, egress := []any{}, []any{}
 	for _, r := range group.Rules {
-		rule := map[string]any{"ipVersion": "ipv4", "priority": int64(1), "policy": "allow", "protocol": r.Protocol}
+		rule := map[string]any{"ipVersion": "ipv4", "priority": groupRulePriority, "policy": "allow", "protocol": r.Protocol}
 		if r.RemoteCIDR != nil {
 			rule["remoteType"], rule["remoteAddress"] = "address", *r.RemoteCIDR
 		} else {
@@ -65,34 +66,34 @@ func securityGroupReference(name string) map[string]any {
 // securityGroupAnnotations is the metadata that attaches groups to a VM's port on a subnet. It also turns on
 // kube-ovn's port security, which drops what the VM sends or gets with a MAC or IP address other than its own:
 // rules go by address, so a VM that took another's would pass for it. No groups gives nulls, which remove the
-// annotations in a merge patch.
-func securityGroupAnnotations(namespace string, subnet domain.Subnet, groups []domain.SecurityGroupRef) map[string]any {
+// annotations in a merge patch. guard adds the network guard's groups, which leave port security as it is.
+func securityGroupAnnotations(namespace string, subnet domain.Subnet, groups []domain.SecurityGroupRef, guard bool) map[string]any {
 	var value, portSecurity any
+	if names := attachedGroups(subnet, groups, guard); len(names) > 0 {
+		value = strings.Join(names, ",")
+	}
 	if len(groups) > 0 {
-		value, portSecurity = strings.Join(groupNames(groups), ","), "true"
+		portSecurity = "true"
 	}
 	prefix := nadProvider(namespace, subnet) + ".kubernetes.io/"
 	return map[string]any{"annotations": map[string]any{prefix + "security_groups": value, prefix + "port_security": portSecurity}}
 }
 
 // SecurityGroupDrift compares groups, and the groups VMs have, with the cluster. It only reads. A VM that is not in
-// the cluster is left out, as it is being made or deleted, and one without groups, which is from before groups.
+// the cluster is left out, as it is being made or deleted. One without groups, which is a Kubernetes worker or from
+// before groups, should have the network guard's, but only once the cluster has the one that opens its port.
 func (p *NetworkProvisioner) SecurityGroupDrift(ctx context.Context, groups []domain.SecurityGroupDetail, vms []domain.VMSecurityGroups) (domain.SecurityGroupDrift, error) {
 	drift := domain.SecurityGroupDrift{Groups: map[string]bool{}, VMs: map[string]bool{}}
 	if p == nil || p.applier == nil {
 		return drift, errors.New("network applier is not configured")
 	}
-	if len(groups) > 0 {
-		specs, err := p.applier.SecurityGroupSpecs(ctx)
-		if err != nil {
-			return drift, fmt.Errorf("list security groups: %w", err)
-		}
-		for _, group := range groups {
-			want := BuildSecurityGroupResource(group)["spec"].(map[string]any)
-			got := specs[group.OVNName]
-			if got == nil || !sameRules(got["ingressRules"], want["ingressRules"]) || !sameRules(got["egressRules"], want["egressRules"]) {
-				drift.Groups[group.OVNName] = true
-			}
+	specs, err := p.applier.SecurityGroupSpecs(ctx)
+	if err != nil {
+		return drift, fmt.Errorf("list security groups: %w", err)
+	}
+	for _, group := range groups {
+		if !sameGroup(specs[group.OVNName], BuildSecurityGroupResource(group)) {
+			drift.Groups[group.OVNName] = true
 		}
 	}
 	if len(vms) > 0 {
@@ -101,16 +102,28 @@ func (p *NetworkProvisioner) SecurityGroupDrift(ctx context.Context, groups []do
 			return drift, fmt.Errorf("list virtual machines: %w", err)
 		}
 		for _, vm := range vms {
-			names := groupNames(vm.Groups)
+			if len(vm.Groups) == 0 && (!p.networkGuardOn() || specs[networkGuardOpenGroup] == nil) {
+				continue
+			}
+			names, portSecurity := attachedGroups(vm.Subnet, vm.Groups, p.networkGuardOn()), ""
+			if len(vm.Groups) > 0 {
+				portSecurity = "true"
+			}
 			prefix := nadProvider(p.namespace, vm.Subnet) + ".kubernetes.io/"
 			for _, on := range annotations[vm.VM.ID] {
-				if len(names) > 0 && (on[prefix+"port_security"] != "true" || !sameNames(strings.Split(on[prefix+"security_groups"], ","), names)) {
+				if on[prefix+"port_security"] != portSecurity || !sameNames(strings.Split(on[prefix+"security_groups"], ","), names) {
 					drift.VMs[vm.VM.ID] = true
 				}
 			}
 		}
 	}
 	return drift, nil
+}
+
+// sameGroup says whether a group's spec in the cluster, nil when it is not there, has the rules of resource.
+func sameGroup(spec, resource map[string]any) bool {
+	want := resource["spec"].(map[string]any)
+	return spec != nil && sameRules(spec["ingressRules"], want["ingressRules"]) && sameRules(spec["egressRules"], want["egressRules"])
 }
 
 // sameRules says whether two lists have the same rules. Their order means nothing, and writing a group only for that
@@ -133,14 +146,6 @@ func sameNames(a, b []string) bool {
 	slices.Sort(a)
 	slices.Sort(b)
 	return slices.Equal(a, b)
-}
-
-func groupNames(groups []domain.SecurityGroupRef) []string {
-	names := make([]string, len(groups))
-	for i, g := range groups {
-		names[i] = g.OVNName
-	}
-	return names
 }
 
 // ApplySecurityGroup writes a group and all of its rules to the cluster.
@@ -166,7 +171,7 @@ func (p *NetworkProvisioner) SetVirtualMachineSecurityGroups(ctx context.Context
 	if p == nil || p.applier == nil {
 		return errors.New("network applier is not configured")
 	}
-	metadata := securityGroupAnnotations(p.namespace, subnet, groups)
+	metadata := securityGroupAnnotations(p.namespace, subnet, groups, p.networkGuardOn())
 	if err := p.applier.Patch(ctx, map[string]any{
 		"apiVersion": "kubevirt.io/v1",
 		"kind":       "VirtualMachine",
@@ -182,8 +187,14 @@ func (p *NetworkProvisioner) SetVirtualMachineSecurityGroups(ctx context.Context
 	}); err != nil && !apierrors.IsNotFound(err) { // a VM that is off has no instance
 		return fmt.Errorf("patch vm instance: %w", err)
 	}
-	if err := p.applier.PatchPods(ctx, p.namespace, vmIDLabel+"="+vm.ID, map[string]any{"metadata": metadata}); err != nil {
-		return fmt.Errorf("patch launcher pod: %w", err)
+	labels := []string{vmIDLabel}
+	if len(groups) == 0 && p.networkGuardOn() { // a worker has only the guard's
+		labels = append(labels, workerIDLabel)
+	}
+	for _, label := range labels {
+		if err := p.applier.PatchPods(ctx, p.namespace, label+"="+vm.ID, map[string]any{"metadata": metadata}); err != nil {
+			return fmt.Errorf("patch launcher pod: %w", err)
+		}
 	}
 	return nil
 }

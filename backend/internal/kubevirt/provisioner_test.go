@@ -32,12 +32,14 @@ type recordingApplier struct {
 	runStrategies    []string
 	restarted        []string
 	stoppedNow       []string
-	subnetACLs       map[string][]any // of SetSubnetACLs, by subnet
-	subnetACLErr     error            // fails SetSubnetACLs
-	subnetProblem    string           // what SetSubnetACLs says kube-ovn has against the subnet
-	stopNowErr       error            // fails StopVirtualMachineNow
-	runStrategyErr   error            // fails SetVirtualMachineRunStrategy
-	calls            []string         // every Apply, Patch, PatchPods, Delete and DeleteAndWait, in order
+	groupSpecs       map[string]map[string]any      // what SecurityGroupSpecs returns
+	vmAnnotations    map[string][]map[string]string // what VMAnnotations returns
+	subnetACLs       map[string][]any               // of SetSubnetACLs, by subnet
+	subnetACLErr     error                          // fails SetSubnetACLs
+	subnetProblem    string                         // what SetSubnetACLs says kube-ovn has against the subnet
+	stopNowErr       error                          // fails StopVirtualMachineNow
+	runStrategyErr   error                          // fails SetVirtualMachineRunStrategy
+	calls            []string                       // every Apply, Patch, PatchPods, Delete and DeleteAndWait, in order
 	// vm is the VirtualMachine MutateVirtualMachine edits; nil means the VM does not exist.
 	vm map[string]any
 }
@@ -153,11 +155,11 @@ func (a *recordingApplier) ListSecurityGroups(context.Context) ([]string, error)
 }
 
 func (a *recordingApplier) SecurityGroupSpecs(context.Context) (map[string]map[string]any, error) {
-	return nil, nil
+	return a.groupSpecs, nil
 }
 
 func (a *recordingApplier) VMAnnotations(context.Context, string) (map[string][]map[string]string, error) {
-	return nil, nil
+	return a.vmAnnotations, nil
 }
 
 func (a *recordingApplier) SetVirtualMachineRunStrategy(_ context.Context, _ string, _ string, runStrategy string) error {

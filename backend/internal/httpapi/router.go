@@ -332,6 +332,8 @@ type NetworkProvisioner interface {
 	CreateSubnet(ctx context.Context, ovnVPCName string, subnet domain.Subnet, publicSubnets []domain.Subnet) error
 	// remainingPublicSubnets are the VPC's public subnets left once this one is deleted.
 	DeleteSubnet(ctx context.Context, ovnVPCName string, subnet domain.Subnet, remainingPublicSubnets []domain.Subnet) error
+	// SyncNetworkGuards writes the groups that close the cluster's ranges to every VPC, where they differ.
+	SyncNetworkGuards(ctx context.Context) error
 	// SyncSubnetGuards writes what the subnets of a VPC may reach, as the database has the VPC's subnets now. The
 	// caller holds the VPC lock.
 	SyncSubnetGuards(ctx context.Context, ovnVPCName string) error
@@ -413,6 +415,8 @@ func (noopNetworkProvisioner) ReleaseVPCDNS(context.Context, domain.VPCDNS) erro
 func (noopNetworkProvisioner) CreateSubnet(context.Context, string, domain.Subnet, []domain.Subnet) error {
 	return nil
 }
+func (noopNetworkProvisioner) SyncNetworkGuards(context.Context) error { return nil }
+
 func (noopNetworkProvisioner) SyncSubnetGuards(context.Context, string) error { return nil }
 func (noopNetworkProvisioner) DeleteSubnet(context.Context, string, domain.Subnet, []domain.Subnet) error {
 	return nil

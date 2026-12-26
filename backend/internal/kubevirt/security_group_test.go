@@ -32,11 +32,11 @@ func TestBuildSecurityGroupResource(t *testing.T) {
 	})
 	want := map[string]any{
 		"ingressRules": []any{
-			map[string]any{"ipVersion": "ipv4", "priority": int64(1), "policy": "allow", "protocol": "tcp", "remoteType": "address", "remoteAddress": "10.0.0.0/8", "portRangeMin": int64(80), "portRangeMax": int64(90)},
-			map[string]any{"ipVersion": "ipv4", "priority": int64(1), "policy": "allow", "protocol": "icmp", "remoteType": "securityGroup", "remoteSecurityGroup": "fjord-sg-2"},
+			map[string]any{"ipVersion": "ipv4", "priority": int64(2), "policy": "allow", "protocol": "tcp", "remoteType": "address", "remoteAddress": "10.0.0.0/8", "portRangeMin": int64(80), "portRangeMax": int64(90)},
+			map[string]any{"ipVersion": "ipv4", "priority": int64(2), "policy": "allow", "protocol": "icmp", "remoteType": "securityGroup", "remoteSecurityGroup": "fjord-sg-2"},
 		},
 		"egressRules": []any{
-			map[string]any{"ipVersion": "ipv4", "priority": int64(1), "policy": "allow", "protocol": "all", "remoteType": "address", "remoteAddress": "0.0.0.0/0"},
+			map[string]any{"ipVersion": "ipv4", "priority": int64(2), "policy": "allow", "protocol": "all", "remoteType": "address", "remoteAddress": "0.0.0.0/0"},
 		},
 	}
 	if !reflect.DeepEqual(got["spec"], want) {

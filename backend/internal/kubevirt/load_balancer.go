@@ -170,7 +170,7 @@ func buildLoadBalancerConfigMap(namespace string, lb domain.LoadBalancer, config
 // connections.
 func buildLoadBalancerDeployment(namespace, image string, lb domain.LoadBalancer, subnet domain.Subnet) map[string]any {
 	prefix := nadProvider(namespace, subnet) + ".kubernetes.io/"
-	annotations := securityGroupAnnotations(namespace, subnet, []domain.SecurityGroupRef{{OVNName: lb.OVNName}})["annotations"].(map[string]any)
+	annotations := securityGroupAnnotations(namespace, subnet, []domain.SecurityGroupRef{{OVNName: lb.OVNName}}, false)["annotations"].(map[string]any)
 	annotations["v1.multus-cni.io/default-network"] = namespace + "/" + subnet.NADName
 	annotations[prefix+"ip_address"] = lb.PrivateIP
 	annotations[prefix+"mac_address"] = fixedMAC(lb.OVNName)
@@ -246,8 +246,11 @@ func (p *NetworkProvisioner) ApplyLoadBalancer(ctx context.Context, lb domain.Lo
 	}
 	// The kubelet updates a mounted ConfigMap about once a minute, but at once when the pod changes.
 	sum := sha256.Sum256([]byte(config))
+	// The network guard goes on the pod alone: in the deployment it would restart every load balancer once.
+	annotations := securityGroupAnnotations(p.namespace, subnet, []domain.SecurityGroupRef{{OVNName: lb.OVNName}}, p.networkGuardOn())["annotations"].(map[string]any)
+	annotations["fjord-cloud.io/config-hash"] = hex.EncodeToString(sum[:8])
 	if err := p.applier.PatchPods(ctx, p.namespace, loadBalancerIDLabel+"="+lb.ID, map[string]any{
-		"metadata": map[string]any{"annotations": map[string]any{"fjord-cloud.io/config-hash": hex.EncodeToString(sum[:8])}},
+		"metadata": map[string]any{"annotations": annotations},
 	}); err != nil {
 		return fmt.Errorf("announce config: %w", err)
 	}

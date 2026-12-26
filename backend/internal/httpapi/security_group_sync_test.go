@@ -159,6 +159,15 @@ func TestSecurityGroupSync(t *testing.T) {
 		}
 	})
 
+	t.Run("writes the network guards every round", func(t *testing.T) {
+		np := &recordingNetworkProvisioner{}
+		_, _, _, _, _, _, guards, _, _ := NewRouterWithSyncs(Dependencies{Version: "test", Store: &fakeCatalogStore{}, NetworkProvisioner: np})
+		guards.round(context.Background())
+		if np.guardSyncs != 1 {
+			t.Errorf("%d times", np.guardSyncs)
+		}
+	})
+
 	t.Run("names a vm without groups once", func(t *testing.T) {
 		store, np, loop := newLoop()
 		store.vmGroups["vm-1"] = nil
