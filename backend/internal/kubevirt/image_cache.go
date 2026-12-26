@@ -208,8 +208,7 @@ func (c *ImageCache) ReconcileOnce(ctx context.Context) error {
 func (c *ImageCache) reconcileImage(ctx context.Context, image domain.Image) error {
 	uploading := image.Status == "Uploading"
 	abandoned := uploading && c.uploadAbandoned(image)
-	// In a restored database an upload may look abandoned that finished after the backup: with cleanup off its volume
-	// is looked at below, and the image is ready if the file is in it.
+	// With cleanup off its volume is looked at below, and the image is ready if the file is in it.
 	if abandoned && !c.cleanup.IsOff() {
 		failed, err := c.store.FailImageUpload(ctx, image.ID, imageUploadBroken)
 		if err != nil || !failed {

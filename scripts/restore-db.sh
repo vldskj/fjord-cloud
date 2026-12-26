@@ -4,6 +4,7 @@
 #   ./scripts/restore-db.sh list            the backups there are
 #   ./scripts/restore-db.sh start <file>    stop the console, load the backup and start the API with cleanup off
 #   ./scripts/restore-db.sh targets         what cleanup would delete from the cluster, from the API's log
+#   ./scripts/restore-db.sh disks           volumes and VMs whose disk in the database is not the one in the cluster
 #   ./scripts/restore-db.sh finish          turn cleanup on and give the console back
 #   ./scripts/restore-db.sh undo            put back the database from before start; then finish as well
 #
@@ -110,7 +111,7 @@ start() {
   [ "$(flux get -o 'jsonpath={.spec.suspend}')" != true ] || resume=false
   flux annotate "fjord-cloud.io/trial=$mark" "fjord-cloud.io/trial-resume=$resume" >/dev/null || fail "somebody just took the cluster"
   flux patch --type=merge -p '{"spec":{"suspend":true}}' >/dev/null
-  trap 'helper_down; echo "It stopped halfway. See \"When something fails\" in docs/database-restore.md" >&2' EXIT
+  trap 'helper_down; echo "It stopped halfway. See docs/database-restore.md on what to do now." >&2' EXIT
   helper_up
   stop_console
   s annotate deploy/fjord-api fjord-cloud.io/database-before-restore- >/dev/null # of an earlier restore
@@ -130,7 +131,24 @@ targets() {
   log=$(s logs deploy/fjord-api -c api | grep 'cleanup is off' || true)
   printf '%s\n' "$log"
   grep -q 'looked at everything' <<<"$log" || fail "this list is not complete; look at the API's log"
-  echo "Now read \"What the list means\" in docs/database-restore.md. finish deletes all of these for good."
+  echo "== disks"
+  disks
+  echo "Now read docs/database-restore.md on what these mean. finish deletes what cleanup would delete, for good."
+}
+
+# It only reads, so it can be used at any time.
+disks() {
+  local dir
+  dir=$(mktemp -d)
+  s exec deploy/fjord-postgres -- env PGOPTIONS='-c default_transaction_read_only=on' \
+    psql -X -U fjord -d fjord -v ON_ERROR_STOP=1 -At -F ' ' -c "SELECT 'volume', id, disk_generation FROM volumes
+      UNION ALL SELECT 'vm', id, root_disk_generation FROM virtual_machines ORDER BY 1, 2" >"$dir/database"
+  k -n fjord-vms get datavolumes,persistentvolumeclaims \
+    -o 'jsonpath={range .items[*]}{.metadata.name}{"\n"}{end}' >"$dir/cluster"
+  k -n fjord-vms get virtualmachines \
+    -o 'jsonpath={range .items[*]}{.metadata.name}{range .spec.template.spec.volumes[*]} {.dataVolume.name}{.persistentVolumeClaim.claimName}{end}{"\n"}{end}' >"$dir/used"
+  awk -f scripts/lib/compare-disks.awk "$dir/database" "$dir/cluster" "$dir/used"
+  rm -r "$dir"
 }
 
 finish() {
@@ -167,7 +185,8 @@ case "${1:-}" in
   list) list ;;
   start) start "${2:-}" ;;
   targets) targets ;;
+  disks) disks ;;
   finish) finish ;;
   undo) undo ;;
-  *) sed -n '2,11s/^# \{0,1\}//p' "$0"; exit 1 ;;
+  *) sed -n '2,12s/^# \{0,1\}//p' "$0"; exit 1 ;;
 esac

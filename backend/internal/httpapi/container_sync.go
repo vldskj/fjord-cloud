@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/vldskj/fjord-cloud/backend/internal/cleanup"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 )
@@ -33,6 +34,7 @@ type ContainerSync struct {
 	cluster     ContainerCluster // nil when there are no containers
 	locks       *vpcLocks
 	vpcDNS      bool // whether VPCs get DNS servers
+	cleanup     *cleanup.Switch
 	failures    failureLog
 
 	mu       sync.Mutex
@@ -258,13 +260,36 @@ func (s *ContainerSync) step(ctx context.Context, listed domain.Container) (sett
 	return s.advance(ctx, c)
 }
 
+// holds says that a container's pod stays for now though the database wants another or none.
+func (s *ContainerSync) holds(c domain.Container) bool {
+	return s.cleanup.Holds("the pod of container %s (%s in project %s), which is not what the database says", c.ID, c.Name, c.ProjectID)
+}
+
+// Held logs the containers whose pods stay because cleanup is off.
+func (s *ContainerSync) Held(ctx context.Context) error {
+	if s.cluster == nil {
+		return nil
+	}
+	containers, pods, err := s.read(ctx)
+	for _, c := range containers {
+		if s.next(c, pods[c.ID]) == stepDeletePod {
+			s.holds(c)
+		}
+	}
+	return err
+}
+
 // advance is step for a caller that holds the lock of the VPC and has just read the container.
 func (s *ContainerSync) advance(ctx context.Context, c domain.Container) (settled bool, err error) {
 	pod, err := s.cluster.Pod(ctx, c.ID)
 	if err != nil {
 		return false, fmt.Errorf("read pod: %w", err)
 	}
-	switch s.next(c, pod) {
+	step := s.next(c, pod)
+	if step == stepDeletePod && s.holds(c) {
+		return true, nil
+	}
+	switch step {
 	case stepWait:
 		return false, nil
 	case stepDeletePod, stepReplace:

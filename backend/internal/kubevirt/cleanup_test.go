@@ -45,7 +45,6 @@ func cleanupClient(objects ...runtime.Object) *dynamicfake.FakeDynamicClient {
 	}, objects...)
 }
 
-// A database from an older backup: images were registered, uploaded or made again since.
 func TestCleanupOffKeepsImagesTheDatabaseDoesNotKnow(t *testing.T) {
 	old := time.Now().Add(-time.Hour)
 	finished := uploadImage("p-finished", "Uploading", domain.ImageCacheImporting, old)
@@ -88,7 +87,6 @@ func TestCleanupOffKeepsImagesTheDatabaseDoesNotKnow(t *testing.T) {
 		t.Errorf("an upload that finished is reported:\n%s", out)
 	}
 
-	// With cleanup on all of them go, which is why it has to be off.
 	_, deleted = run(nil)
 	for _, name := range []string{"image-p-unknown", finished.CacheVolume, broken.CacheVolume, again.CacheVolume, waiting.CacheVolume} {
 		if !strings.Contains(strings.Join(deleted, " "), name) {
@@ -116,9 +114,7 @@ func TestCleanupOffKeepsNetworkThingsTheDatabaseDoesNotKnow(t *testing.T) {
 	wantLogged(t, out, "security group fjord-sg-new", "floating ip fjord-fip-new")
 }
 
-// A revert moves a volume and a VM onto a new disk. A backup from before it has the old one, which is gone, so the
-// disk in use looks stale.
-func TestCleanupOffKeepsDisksMadeByLaterReverts(t *testing.T) {
+func TestCleanupOffKeepsDisksTheDatabaseDoesNotName(t *testing.T) {
 	disk := func(name string, labels map[string]any) *unstructured.Unstructured {
 		return &unstructured.Unstructured{Object: map[string]any{"apiVersion": "cdi.kubevirt.io/v1beta1", "kind": "DataVolume",
 			"metadata": map[string]any{"name": name, "namespace": "fjord-vms", "labels": labels}, "status": map[string]any{"phase": "Succeeded"}}}
@@ -143,6 +139,30 @@ func TestCleanupOffKeepsDisksMadeByLaterReverts(t *testing.T) {
 	out := captureLog(t)
 	if v, vm := read(cleanup.Off()); len(v)+len(vm) != 0 {
 		t.Errorf("stale %v %v", v, vm)
+	}
+	// Nor does a revert end, which would delete the disk from before it, or the new one if that failed.
+	for phase, want := range map[string]string{"Succeeded": RevertSucceeded, "Failed": RevertFailed} {
+		volume, root := disk("w-volume-r1", map[string]any{"fjord-cloud.io/volume": volumeHash("w")}), disk("p-w-rootdisk-r1", nil)
+		volume.Object["status"], root.Object["status"] = map[string]any{"phase": phase}, map[string]any{"phase": phase}
+		for _, off := range []bool{false, true} {
+			r := NewStatusReader("fjord-vms", "kv", cleanupClient(volume, root))
+			expected := want
+			if off {
+				r.UseCleanup(cleanup.Off())
+				expected = ""
+			}
+			volumes, err := r.VolumeStates(context.Background(), []domain.Volume{{ID: "w", RevertingTo: "s", RevertDisk: 1}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			vms, err := r.RootDiskStates(context.Background(), []domain.VirtualMachine{{ID: "p-w", RevertingTo: "s", RevertDisk: 1}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if volumes["w"].Revert != expected || volumes["w"].Status != VolumeReverting || vms["p-w"].Revert != expected {
+				t.Errorf("%s, off %v: %+v %+v", phase, off, volumes["w"], vms["p-w"])
+			}
+		}
 	}
 	wantLogged(t, out, "disk v-volume-r1 of volume v (data in project p), which has disk 0", "root disk p-vm-rootdisk-r1 of VM p-vm, which has disk 0")
 }

@@ -72,6 +72,9 @@ func (r *StatusReader) VolumeStates(ctx context.Context, volumes []domain.Volume
 		var st VolumeState
 		if v.RevertingTo != "" {
 			st = revertState(byName[VolumeClaimName(v.ID, v.RevertDisk)])
+			if st.Revert != "" && r.cleanup.Holds("a disk of volume %s (%s in project %s), by ending its revert to disk %d", v.ID, v.Name, v.ProjectID, v.RevertDisk) {
+				st.Revert = "" // as if it still went on
+			}
 		} else {
 			st = volumeState(v, byName[VolumeClaimName(v.ID, v.DiskGeneration)], vmis)
 		}

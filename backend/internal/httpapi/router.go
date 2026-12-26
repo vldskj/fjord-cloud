@@ -498,7 +498,7 @@ type Dependencies struct {
 	Containers ContainerCluster
 	// Kubernetes runs users' Kubernetes clusters; nil turns them off.
 	Kubernetes *Kubernetes
-	// Cleanup holds back what is deleted without a request; nil lets it be.
+	// Cleanup holds back what the API deletes of its own accord; nil lets it be.
 	Cleanup *cleanup.Switch
 }
 
@@ -1585,6 +1585,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 	floatingIPs.register(router)
 	loadBalancers.register(router)
 	containers := newContainerSync(store, networkProvisioner, deps.Containers, locks, deps.VPCDNS)
+	containers.cleanup = deps.Cleanup
 	containerRoutes{deps, store, networkProvisioner, locks, loadBalancers, containers}.register(router)
 	kubernetes := newKubernetesSync(store, deps.Kubernetes, locks)
 	kubernetesRoutes{deps, store, locks, deps.Kubernetes, kubernetes}.register(router)

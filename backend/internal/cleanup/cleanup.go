@@ -1,8 +1,8 @@
 // Package cleanup holds back what the API deletes from the cluster of its own accord.
 //
-// The API removes what the database does not know, and finishes what the database says was begun. After an older
-// backup is restored that takes away what was made since the backup, for good. So a restored database is started with
-// cleanup off, which only logs what would be deleted. What a user asks to delete is deleted all the same.
+// The API brings the cluster to what the database says. With cleanup off it only logs what it would delete for that, so
+// that a restored database can be compared with the cluster first. What a user asks to delete goes all the same, but a
+// VM or a container that takes longer to go stays until cleanup is on.
 package cleanup
 
 import (

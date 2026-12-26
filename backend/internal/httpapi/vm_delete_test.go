@@ -173,7 +173,6 @@ func TestDeleteVirtualMachineMarksWithTimeOfItsOwn(t *testing.T) {
 	}
 }
 
-// In a restored database a VM may be marked that was deleted since, and made again under the same name.
 func TestCleanupOffLeavesVMsMarkedDeleting(t *testing.T) {
 	f := newDNSFixture("a")
 	f.store.vms = []domain.VirtualMachine{{ID: "platform-web", ProjectID: "platform", Name: "web", SubnetID: "a", Status: domain.VirtualMachineDeleting}}

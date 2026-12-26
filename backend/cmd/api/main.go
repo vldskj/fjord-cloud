@@ -236,12 +236,21 @@ func main() {
 		handler, loadBalancers, dns, containers, kubernetes, vmDeletes, guards, fipSync = httpapi.NewRouterWithSyncs(deps)
 		if cfg.NetworkProvisioningEnabled {
 			go containers.Run(context.Background(), 10*time.Second)
-			go kubernetes.Run(context.Background(), 5*time.Second)
+			// It changes the workers of users' clusters to what the database says, so with cleanup off it waits.
+			if !held.IsOff() {
+				go kubernetes.Run(context.Background(), 5*time.Second)
+			}
 			go loadBalancers.Run(context.Background(), 15*time.Second)
 			go dns.Run(context.Background(), 5*time.Second)
 			go guards.Run(context.Background(), time.Minute)
 		}
 		if held.IsOff() {
+			unseen = append(unseen, reportHeld(containers.Held))
+			clusters, err := db.ListAllKubernetesClusters(context.Background())
+			if len(clusters) > 0 {
+				log.Printf("cleanup is off: %d kubernetes clusters are left as they are; what would change in them is not in this list", len(clusters))
+			}
+			unseen = append(unseen, err)
 			deleting, err := db.ListDeletingVirtualMachines(context.Background())
 			if err := errors.Join(append(unseen, err)...); err != nil {
 				log.Printf("cleanup is off: NOT everything could be looked at, so the list is not complete: %v", err)

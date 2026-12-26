@@ -45,7 +45,6 @@ func (s *VMDeleteSync) round(ctx context.Context) {
 		failures["list"] = err
 	}
 	for _, vm := range vms {
-		// In a restored database it may be marked though it was deleted since, and another made under its name.
 		if s.cleanup.Holds("VM %s with its root disk, which is marked as being deleted", vm.ID) {
 			continue
 		}
