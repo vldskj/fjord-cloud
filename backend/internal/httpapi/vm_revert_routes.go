@@ -266,7 +266,9 @@ func settleVMReverts(ctx context.Context, store Store, provisioner Provisioner, 
 	if reader == nil || len(vms) == 0 {
 		return vms
 	}
-	states, err := reader.RootDiskStates(ctx, vms)
+	readCtx, cancel := context.WithTimeout(ctx, statusReadTimeout)
+	defer cancel()
+	states, err := reader.RootDiskStates(readCtx, vms)
 	if err != nil {
 		log.Printf("read root disk states: %v", err)
 		return vms

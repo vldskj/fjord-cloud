@@ -21,6 +21,8 @@ type StatusReader struct {
 	client           dynamic.Interface
 	// pods reads load balancer pods and their logs, which the dynamic client cannot.
 	pods kubernetes.Interface
+	// shared are the listings that requests of the same moment share.
+	shared sharedLists
 }
 
 func NewStatusReader(namespace string, storageClassName string, client dynamic.Interface) *StatusReader {

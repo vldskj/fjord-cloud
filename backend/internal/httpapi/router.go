@@ -199,6 +199,9 @@ type BootLogReader interface {
 
 type StatusReader interface {
 	GetVirtualMachineStatus(ctx context.Context, vm domain.VirtualMachine) (string, error)
+	// VirtualMachineStatuses reads those of a project's VMs at once, for showing: they can be a second old. One it
+	// could not read is left out.
+	VirtualMachineStatuses(ctx context.Context, projectID string, vms []domain.VirtualMachine) (map[string]string, error)
 	GetVirtualMachineDetail(ctx context.Context, vm domain.VirtualMachine) (domain.VirtualMachineDetail, error)
 	GetPreflight(ctx context.Context) (domain.PreflightResult, error)
 	// VirtualMachineGone tells whether the cluster has let a deleted VM go: neither it nor its instance is left.
@@ -283,6 +286,10 @@ type noopStatusReader struct{}
 
 func (noopStatusReader) GetVirtualMachineStatus(_ context.Context, vm domain.VirtualMachine) (string, error) {
 	return vm.Status, nil
+}
+
+func (noopStatusReader) VirtualMachineStatuses(context.Context, string, []domain.VirtualMachine) (map[string]string, error) {
+	return nil, nil
 }
 
 func (noopStatusReader) GetVirtualMachineDetail(_ context.Context, vm domain.VirtualMachine) (domain.VirtualMachineDetail, error) {
@@ -717,19 +724,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			return
 		}
 		vms = settleVMReverts(r.Context(), store, provisioner, deps.SnapshotStateReader, vmLocks, chi.URLParam(r, "projectID"), vms)
-		for i := range vms {
-			deleting := vms[i].Status == domain.VirtualMachineDeleting
-			status, err := statusReader.GetVirtualMachineStatus(r.Context(), vms[i])
-			if err == nil && status != "" {
-				vms[i].Status = status
-			}
-			if vms[i].RevertingTo != "" {
-				vms[i].Status = vmReverting
-			}
-			if deleting {
-				vms[i].Status = domain.VirtualMachineDeleting
-			}
-		}
+		showVMStatuses(r.Context(), statusReader, chi.URLParam(r, "projectID"), vms)
 		if len(vms) > 0 && deps.NetworkStatusReader != nil {
 			ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
 			defer cancel()
