@@ -330,8 +330,12 @@ func TestSecurityGroupSync(t *testing.T) {
 		loop.round(context.Background())
 		loop.round(context.Background())
 		readonly.Summarize()
-		if len(np.appliedGroups) != 4 || !strings.Contains(logged.String(), "the list is complete") {
-			t.Errorf("looked at %d groups in two rounds\n%s", len(np.appliedGroups), logged.String())
+		loop.round(context.Background())
+		if len(np.appliedGroups) != 6 || !strings.Contains(logged.String(), "the list is complete") {
+			t.Errorf("looked at %d groups in three rounds\n%s", len(np.appliedGroups), logged.String())
+		}
+		if n := strings.Count(logged.String(), "the network has not taken over fjord-guard-open"); n != 1 {
+			t.Errorf("says %d times what the network is behind with\n%s", n, logged.String())
 		}
 	})
 

@@ -28,6 +28,7 @@ type SecurityGroupSync struct {
 	unhandled   *unhandledGroup
 	givenUp     map[string]string // the IDs of groups that are no longer waited for, by OVN name, until the network has them
 	pending     []string          // what the network was behind with in the last round
+	late        []string          // what of it was logged in read-only mode
 	complete    bool              // the last round found nothing left to do
 }
 
@@ -168,7 +169,13 @@ func (s *SecurityGroupSync) round(ctx context.Context) {
 			late = append(late, what)
 		}
 	}
-	if len(late) > 0 && !readonly.On() {
+	if readonly.On() {
+		// No failure: the list of what would be done is complete without it.
+		if len(late) > 0 && !slices.Equal(late, s.late) {
+			log.Printf("security group sync: the network has not taken over %s", strings.Join(late, ", "))
+		}
+		s.late = late
+	} else if len(late) > 0 {
 		failures["what the network has not taken over"] = errors.New(strings.Join(late, ", "))
 	}
 	s.pending = drift.Pending

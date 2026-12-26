@@ -200,7 +200,9 @@ func main() {
 			provisioner.UseNetworkGuard()
 			// Before a VM or container starts with these groups. A failure is made good within a minute.
 			syncCtx, cancelSync = context.WithTimeout(context.Background(), time.Minute)
-			if err := networkProvisioner.SyncNetworkGuards(syncCtx); err != nil {
+			err = networkProvisioner.SyncNetworkGuards(syncCtx)
+			readonly.Round("network guards", err)
+			if err != nil {
 				log.Printf("sync network guards: %v", err)
 			}
 			if vpcs, err := db.ListVPCRanges(syncCtx); err != nil {
