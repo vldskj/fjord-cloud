@@ -62,6 +62,18 @@ type SecurityGroupRef struct {
 	OVNName string `json:"-"`
 }
 
+// VMSecurityGroups is what groups the database has for a VM on a VPC subnet.
+type VMSecurityGroups struct {
+	VM     VirtualMachine // with ID and ProjectID
+	Subnet Subnet         // with ID, NetworkID and NADName
+	Groups []SecurityGroupRef
+}
+
+// SecurityGroupDrift names the groups, by OVN name, and the VMs, by ID, that are not in the cluster as in the database.
+type SecurityGroupDrift struct {
+	Groups, VMs map[string]bool
+}
+
 // SecurityGroupVM is a VM or container a group is attached to.
 type SecurityGroupVM struct {
 	ID         string `json:"id"`

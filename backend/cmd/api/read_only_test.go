@@ -442,7 +442,7 @@ func TestReadOnlyTellsWhatWouldChange(t *testing.T) {
 	vm := func(name string) string {
 		return id(api.do("POST", project+"/vms", `{"name":"`+name+`","imageId":"img","machineTypeId":"`+machine+`","subnetId":"`+subnet+`","securityGroupIds":["`+group+`"]}`))
 	}
-	vm("one")
+	one := vm("one")
 	two := vm("two")
 	address := api.do("POST", project+"/floating-ips", `{}`)
 	volume := id(api.do("POST", project+"/volumes", `{"name":"data","sizeGiB":1}`))
@@ -463,6 +463,17 @@ func TestReadOnlyTellsWhatWouldChange(t *testing.T) {
 	// The cluster goes on, and the database is now one from before.
 	cluster.copy(t, "/datavolumes/"+volume+"-volume", volume+"-volume-r1")
 	cluster.remove(t, "/pods/fjord-ctr-web")
+	cluster.edit(t, "/virtualmachines/"+one, func(o map[string]any) {
+		template := o["spec"].(map[string]any)["template"].(map[string]any)["metadata"].(map[string]any)
+		annotations := template["annotations"].(map[string]any)
+		for key := range annotations {
+			if strings.HasSuffix(key, ".kubernetes.io/security_groups") {
+				annotations[key] = "fjord-sg-new"
+				return
+			}
+		}
+		t.Error("the VM has no security groups")
+	})
 	cluster.edit(t, "/iptables-fip-rules/fjord-fip-203-0-113-10", func(o map[string]any) {
 		o["spec"].(map[string]any)["internalIp"] = "10.50.0.99"
 	})
@@ -508,6 +519,9 @@ func TestReadOnlyTellsWhatWouldChange(t *testing.T) {
 		told = append(told, line[1]+" "+line[2])
 	}
 	slices.Sort(told)
+	if !slices.Contains(told, "change "+one) {
+		t.Errorf("says nothing of the VM with another security group: %v", told)
+	}
 
 	// An API that may write does just that.
 	api = startAPI(t, database, kubeconfig)

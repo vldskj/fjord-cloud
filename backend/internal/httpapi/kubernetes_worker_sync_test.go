@@ -241,7 +241,7 @@ func TestKubernetesPodNetworkIsMadeOnce(t *testing.T) {
 	f.wantWorkerCalls("workers come without it", "network", "token w1", "vm w1 v1.36.0")
 	f.k.networkErr = nil
 	f.wantWorkerCalls("tried again", "network")
-	_, _, _, _, f.loop, _, _, _ = NewRouterWithSyncs(f.deps)
+	_, _, _, _, f.loop, _, _, _, _ = NewRouterWithSyncs(f.deps)
 	f.wantWorkerCalls("not again after a restart: the users may have removed it", []string{}...)
 }
 

@@ -35,7 +35,7 @@ func main() {
 		loops := []string{"image cache", "disks", "vm delete sync", "floating ip sync"}
 		if cfg.NetworkProvisioningEnabled {
 			loops = append(loops, "security groups", "floating ips", "leftover floating ips", "container sync", "kubernetes sync",
-				"load balancer sync", "dns sync", "subnet guard sync")
+				"load balancer sync", "dns sync", "subnet guard sync", "security group sync")
 		}
 		readonly.Enable(loops...)
 		log.Printf("read only: nothing is changed in the cluster; what would be is only logged")
@@ -171,7 +171,7 @@ func main() {
 			// Before serving, so VPCs from before security groups have their default group in the cluster when a
 			// VM is attached to it. A failure leaves the groups as they were; the API is still useful.
 			syncCtx, cancelSync := context.WithTimeout(context.Background(), time.Minute)
-			err = networkProvisioner.SyncSecurityGroups(syncCtx, securityGroupsToSync(db.ListAllSecurityGroups, db.ListAllLoadBalancers))
+			err = networkProvisioner.SyncSecurityGroups(syncCtx, httpapi.SecurityGroupsToSync(db.ListAllSecurityGroups, db.ListAllLoadBalancers))
 			readonly.Round("security groups", err)
 			if err != nil {
 				log.Printf("sync security groups: %v", err)
@@ -241,13 +241,15 @@ func main() {
 		var vmDeletes *httpapi.VMDeleteSync
 		var guards *httpapi.SubnetGuardSync
 		var fipSync *httpapi.FloatingIPSync
-		handler, loadBalancers, dns, containers, kubernetes, vmDeletes, guards, fipSync = httpapi.NewRouterWithSyncs(deps)
+		var groups *httpapi.SecurityGroupSync
+		handler, loadBalancers, dns, containers, kubernetes, vmDeletes, guards, fipSync, groups = httpapi.NewRouterWithSyncs(deps)
 		if cfg.NetworkProvisioningEnabled {
 			go containers.Run(context.Background(), 10*time.Second)
 			go kubernetes.Run(context.Background(), 5*time.Second)
 			go loadBalancers.Run(context.Background(), 15*time.Second)
 			go dns.Run(context.Background(), 5*time.Second)
 			go guards.Run(context.Background(), time.Minute)
+			go groups.Run(context.Background(), time.Minute)
 		}
 		go vmDeletes.Run(context.Background(), 5*time.Second)
 		go fipSync.Run(context.Background(), time.Minute)
@@ -385,28 +387,6 @@ func (u *underWay) stop() <-chan struct{} {
 		}
 	}
 	return u.idle
-}
-
-// securityGroupsToSync lists the users' groups and the load balancers' own. The sync deletes every group it is
-// not given, so an error in either list is one for both.
-func securityGroupsToSync(
-	groups func(context.Context) ([]domain.SecurityGroupDetail, error),
-	loadBalancers func(context.Context) ([]domain.LoadBalancer, error),
-) func(context.Context) ([]domain.SecurityGroupDetail, error) {
-	return func(ctx context.Context) ([]domain.SecurityGroupDetail, error) {
-		all, err := groups(ctx)
-		if err != nil {
-			return nil, err
-		}
-		lbs, err := loadBalancers(ctx)
-		if err != nil {
-			return nil, err
-		}
-		for _, lb := range lbs {
-			all = append(all, lb.SecurityGroup())
-		}
-		return all, nil
-	}
 }
 
 // lookAtEverything does while the API is read only what otherwise happens when somebody looks: listing volumes and VMs

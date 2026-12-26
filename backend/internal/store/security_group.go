@@ -480,6 +480,24 @@ func (p *Postgres) ListVirtualMachineSecurityGroups(ctx context.Context, project
 	return listAttachedGroups(ctx, p.pool, vmGroups, projectID, vmID)
 }
 
+// ListAllVMSecurityGroups lists the groups of every VM on a VPC subnet, to compare them with the cluster.
+func (p *Postgres) ListAllVMSecurityGroups(ctx context.Context) ([]domain.VMSecurityGroups, error) {
+	return queryAll(ctx, p.pool, func(row pgx.CollectableRow) (domain.VMSecurityGroups, error) {
+		var v domain.VMSecurityGroups
+		var names []string
+		err := row.Scan(&v.VM.ID, &v.VM.ProjectID, &v.Subnet.ID, &v.Subnet.NetworkID, &v.Subnet.NADName, &names)
+		for _, name := range names {
+			v.Groups = append(v.Groups, domain.SecurityGroupRef{OVNName: name})
+		}
+		return v, err
+	}, `
+SELECT vm.id, vm.project_id, s.id, s.network_id, s.nad_name, ARRAY(
+  SELECT g.ovn_name FROM virtual_machine_security_groups a JOIN security_groups g ON g.id = a.security_group_id
+  WHERE a.vm_id = vm.id ORDER BY g.is_default DESC, g.name)
+FROM virtual_machines vm JOIN subnets s ON s.id = vm.subnet_id
+ORDER BY vm.id`)
+}
+
 func listAttachedGroups(ctx context.Context, q querier, to groupAttachment, projectID, id string) ([]domain.SecurityGroupRef, error) {
 	return queryAll(ctx, q, func(row pgx.CollectableRow) (domain.SecurityGroupRef, error) {
 		var ref domain.SecurityGroupRef

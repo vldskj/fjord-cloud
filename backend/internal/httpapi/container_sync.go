@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"sync"
 	"time"
 
@@ -167,9 +168,10 @@ const (
 	stepDeletePod               // the old one, or all there is
 	stepReplace                 // delete a pod that was evicted
 	stepCreatePod
-	stepRemember // that the pod was made
-	stepEnded    // remember that it finished, should the pod go
-	stepRemove   // the record, as the pod is gone
+	stepSetGroups // on the pod, which has others than the database after a change that failed halfway
+	stepRemember  // that the pod was made
+	stepEnded     // remember that it finished, should the pod go
+	stepRemove    // the record, as the pod is gone
 )
 
 // next says what a container needs. It is the only place that decides.
@@ -203,8 +205,14 @@ func (s *ContainerSync) next(c domain.Container, pod *domain.ContainerPod) conta
 		return stepEnded
 	case !c.Launched:
 		return stepRemember
+	case !pod.Finished && !pod.Failed && len(c.SecurityGroups) > 0 && !sameGroups(c.SecurityGroups, pod.SecurityGroups):
+		return stepSetGroups
 	}
 	return stepNone
+}
+
+func sameGroups(refs []domain.SecurityGroupRef, ovnNames []string) bool {
+	return len(refs) == len(ovnNames) && !slices.ContainsFunc(refs, func(g domain.SecurityGroupRef) bool { return !slices.Contains(ovnNames, g.OVNName) })
 }
 
 // due says whether a lost pod may be replaced now. The first time it is asked it starts the wait.
@@ -286,11 +294,28 @@ func (s *ContainerSync) advance(ctx context.Context, c domain.Container) (settle
 				return false, fmt.Errorf("read dns server: %w", err)
 			}
 		}
+		// The API may have stopped between saving the container and reserving its address.
+		network, err := s.store.GetNetwork(ctx, c.ProjectID, c.NetworkID)
+		if err != nil {
+			return false, fmt.Errorf("read network: %w", err)
+		}
+		if err := s.provisioner.ReserveSubnetIP(ctx, network.OVNVPCName, subnet, c.PrivateIP); err != nil {
+			return false, err
+		}
 		if err := s.cluster.CreatePod(ctx, c, subnet, hasDNS); err != nil {
 			return false, fmt.Errorf("create pod: %w", err)
 		}
 		s.replaced(c)
 		return s.remember(ctx, c)
+	case stepSetGroups:
+		subnet, err := s.store.GetSubnet(ctx, c.ProjectID, c.SubnetID)
+		if err != nil {
+			return false, fmt.Errorf("read subnet: %w", err)
+		}
+		if err := s.cluster.SetSecurityGroups(ctx, c.ID, subnet, c.SecurityGroups); err != nil {
+			return false, fmt.Errorf("set security groups: %w", err)
+		}
+		return true, nil
 	case stepRemember:
 		return s.remember(ctx, c)
 	case stepEnded:
