@@ -272,9 +272,10 @@ Every request but a read and an upload's stream runs to its end after the browse
 database without its cluster side. So a change that was waiting for a lock, as on a VPC, still runs when it gets the
 lock, though the person who asked has left. On a restart or a rollout the API takes no new requests and gives those
 under way 75 seconds (`drainTimeout` in `backend/cmd/api`); the pod's `terminationGracePeriodSeconds` is 90.
-On the kvirt cluster this holds for short changes only: a change still running 13 to 29 seconds after the pod is told
-to stop has lost its connections, so the browser gets a 502 and the change may be done in the cluster but not saved
-in the database. Deleting it again clears that up. The cause is not known yet.
+Meanwhile the API keeps listening, answers its health check and turns new requests away with 503 `API_STOPPING`:
+on the kvirt cluster a pod that fails its readiness probe while stopping loses the connections that came through its
+Service within about 15 seconds, and a change running then lost its answer (a 502 from nginx) and could be done in the
+cluster without being saved. Connections straight to the pod's address were kept.
 
 ### When no admin can log in
 
