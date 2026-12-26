@@ -8,10 +8,14 @@ const project = `uik8s${stamp}`;
 const api = `/api/v1/projects/${project}`;
 const networkId = `${project}-net`;
 let machineType = "";
+let made = false;
 
 test.skip(!process.env.FJORD_UI_URL, "needs a deployed console");
 
 test.afterAll(async ({ request }) => {
+  if (!made) {
+    return; // skipped, or failed before there was anything
+  }
   test.setTimeout(12 * 60 * 1000);
   const list = async () => (await (await request.get(`${api}/kubernetes-clusters`)).json()).data ?? [];
   for (const { id } of await list()) {
@@ -35,6 +39,7 @@ test("make a cluster, add a worker, upgrade and delete it", async ({ page, reque
   const took = (what: string, since: number) => console.log(`${new Date().toTimeString().slice(0, 8)} ${what}: ${Math.round((Date.now() - since) / 1000)} s`);
   await page.addInitScript(() => window.localStorage.setItem("fjord-language", "ko"));
   expect((await request.post("/api/v1/admin/projects", { data: { id: project, name: project, description: "" } })).status()).toBe(201);
+  made = true;
   const size = await request.post("/api/v1/admin/machine-types", { data: { name: project, cpu: 2, memoryBytes: 2 * 1024 ** 3, rootDiskBytes: 20 * 1024 ** 3 } });
   expect(size.status()).toBe(201);
   machineType = (await size.json()).data.id;
