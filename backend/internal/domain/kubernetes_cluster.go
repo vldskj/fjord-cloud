@@ -182,6 +182,8 @@ type KubernetesCluster struct {
 	// WorkersWait says why no worker is made: IMAGE while their image is downloaded, IMAGE_FAILED when that takes too
 	// long, or empty.
 	WorkersWait string `json:"workersWait"`
+	// Storage says that what users keep in the cluster's API has nearly or fully used up its room: HIGH, FULL or empty.
+	Storage string `json:"storage"`
 	// Workers are those there are, also ones that come or go.
 	Workers []KubernetesWorker `json:"workers"`
 	Status  string             `json:"status"`

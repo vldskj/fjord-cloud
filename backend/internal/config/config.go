@@ -36,7 +36,8 @@ type Config struct {
 	// on top of ReservedCIDRs and link-local. The default is every private and shared range, which covers the node
 	// network and anything else the nodes can reach privately.
 	EgressBlockedCIDRs string
-	// LoadBalancerImage is the HAProxy image load balancers run; it needs sh, nc and awk.
+	// LoadBalancerImage is the HAProxy image load balancers run; it needs sh, nc and awk, and
+	// gzip for the backups of user clusters.
 	LoadBalancerImage string
 	// ContainerNamespace is where containers' pods run, apart from the VMs, as the API may open a shell in them.
 	ContainerNamespace string
@@ -68,6 +69,8 @@ type Config struct {
 	KubernetesNamespace   string
 	KubernetesVersions    string
 	KubernetesMaxClusters string
+	// KubernetesEtcdImage is etcd, of which every user cluster has one for its data.
+	KubernetesEtcdImage string
 	// KubernetesWorkerImage is the URL of the Ubuntu 24.04 cloud image workers start from.
 	KubernetesWorkerImage string
 	// SnapshotClass is the VolumeSnapshotClass volume snapshots use; empty uses the cluster's default.
@@ -101,6 +104,7 @@ func Load() Config {
 		KubernetesNamespace:        env("FJORD_KUBERNETES_NAMESPACE", "fjord-kubernetes"),
 		KubernetesVersions:         env("FJORD_KUBERNETES_VERSIONS", ""),
 		KubernetesMaxClusters:      env("FJORD_KUBERNETES_MAX_CLUSTERS", "5"),
+		KubernetesEtcdImage:        env("FJORD_KUBERNETES_ETCD_IMAGE", "quay.io/coreos/etcd:v3.6.12"),
 		KubernetesWorkerImage:      env("FJORD_KUBERNETES_WORKER_IMAGE", "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img"),
 		VPCDNSImage:                env("FJORD_VPC_DNS_IMAGE", "registry.k8s.io/coredns/coredns:v1.12.1"),
 		VPCDNSAddress:              env("FJORD_VPC_DNS_ADDRESS", "198.18.0.53"),

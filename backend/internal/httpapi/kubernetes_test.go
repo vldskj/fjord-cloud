@@ -24,6 +24,7 @@ type fakeKubernetes struct {
 	whileAsked func()   // runs once, while the nodes are read
 	noRoom     []string // workers that wait for room
 	imageErr   error
+	storage    string
 	onState    func()        // when a control plane is next asked for
 	saveFor    time.Duration // how long saving a change may take, when it was last asked
 	clusters   []domain.KubernetesCluster
@@ -154,12 +155,13 @@ func (f *fakeKubernetes) State(_ context.Context, id string) (*domain.Kubernetes
 	}
 	return f.states[id], nil
 }
-func (f *fakeKubernetes) Delete(_ context.Context, id string) error {
+func (f *fakeKubernetes) Delete(_ context.Context, id string) (bool, error) {
 	if !f.keepPlane {
 		delete(f.states, id)
 	}
-	return f.call("delete " + id)
+	return !f.keepPlane, f.call("delete " + id)
 }
+func (f *fakeKubernetes) KeepStorage(context.Context, string) (string, error) { return f.storage, nil }
 func (f *fakeKubernetes) Kubeconfig(_ context.Context, id string) ([]byte, error) {
 	if s := f.states[id]; s == nil || s.Version == "" {
 		return nil, kubevirt.ErrNoKubeconfig
@@ -542,6 +544,40 @@ func TestKubernetesRoomIsCheckedUnderTheLock(t *testing.T) {
 		unlock()
 		<-done
 	}
+}
+
+// A full cluster takes in no node and no word from one. Its workers must not be replaced for that.
+func TestKubernetesFullClusterKeepsItsWorkers(t *testing.T) {
+	ctx := context.Background()
+	f := newKubernetesFixture(t).up()
+	k := &f.k.clusters[0]
+	k.WorkerCount = 1
+	k.Workers = []domain.KubernetesWorker{{ID: "w1", Version: k.Version, CreatedAt: time.Now().Add(-time.Hour)}} // long past its time to join
+	f.k.storage = domain.KubernetesStorageFull
+	clear(f.loop.storageAsked)
+	f.loop.round(ctx)
+	if w := f.k.clusters[0].Workers; len(w) != 1 || !w[0].DeletingAt.IsZero() {
+		t.Errorf("workers of a full cluster: %+v", w)
+	}
+	f.answers("GET", clusterPath, "", 200, `"storage":"FULL"`)
+	f.expect("PUT", clusterPath+"/version", `{"version":"v1.37.0"}`, 409, "KUBERNETES_STORAGE_FULL")
+	f.k.storage = ""
+	clear(f.loop.storageAsked)
+	f.loop.round(ctx)
+	if w := f.k.clusters[0].Workers; len(w) < 2 && w[0].DeletingAt.IsZero() {
+		t.Errorf("a worker that did not join stays once there is room: %+v", w)
+	}
+	f.answers("GET", clusterPath, "", 200, `"storage":""`)
+}
+
+// A control plane that is down because its storage is full must not hide that, nor keep the storage from being looked at.
+func TestKubernetesStorageOfAControlPlaneThatIsDown(t *testing.T) {
+	f := newKubernetesFixture(t).up()
+	f.k.states["k8s-prod"].Ready = false
+	f.k.storage = domain.KubernetesStorageFull
+	clear(f.loop.storageAsked)
+	f.loop.round(context.Background())
+	f.answers("GET", clusterPath, "", 200, `"storage":"FULL"`)
 }
 
 func TestKubernetesSaysWhyNoWorkerIsMade(t *testing.T) {

@@ -43,7 +43,11 @@ var apiNeeds = map[string][]string{
 	},
 	"fjord-kubernetes": {
 		"kamaji.clastix.io/tenantcontrolplanes: get list create update delete",
-		"/secrets: get",
+		"apps/statefulsets: get create delete",
+		"batch/cronjobs: get create delete",
+		"/services: get create",
+		"/secrets: get create",
+		"/persistentvolumeclaims: get create delete",
 	},
 	"cdi": {"/configmaps: get"},
 	"": {
@@ -55,6 +59,7 @@ var apiNeeds = map[string][]string{
 		"kubeovn.io/iptables-snat-rules: get create update delete",
 		"kubeovn.io/security-groups: get list create update delete",
 		"kubeovn.io/ips: list",
+		"kamaji.clastix.io/datastores: get create delete",
 		"storage.k8s.io/storageclasses: get",
 		"node.k8s.io/runtimeclasses: get",
 		"apiextensions.k8s.io/customresourcedefinitions: get",
