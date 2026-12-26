@@ -22,7 +22,7 @@ import {
 import { VolumeStatus } from "./volumeParts";
 import { MakeImageDialog } from "./makeImageDialog";
 import { Alert, Button, Card, DescriptionList, Empty, PageHeader, Spinner, useConfirm } from "../ui";
-import { shownData, StaleAlert } from "./listParts";
+import { StaleAlert } from "./listParts";
 
 export function SnapshotDetail() {
   const { t, language, statusText, errorText } = useI18n();
@@ -56,7 +56,7 @@ export function SnapshotDetail() {
   if (detail.isLoading) {
     return <Empty title={<Spinner label={t.loading} />} />;
   }
-  const shown = shownData(detail);
+  const shown = detail.data;
   if (!shown) {
     return (
       <>

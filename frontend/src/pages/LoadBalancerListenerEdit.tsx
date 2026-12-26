@@ -8,7 +8,6 @@ import { projectPath, useProject } from "../app/Layout";
 import { keys, useLoadBalancer } from "../app/queries";
 import { useI18n } from "../i18n";
 import { Alert, Button, Empty, PageHeader, Spinner } from "../ui";
-import { shownData } from "./listParts";
 import { checkListener, emptyListener, ListenerEditor, listenerDraft, listenerInput, sameListener, useTargetChoices } from "./loadBalancerParts";
 
 // LoadBalancerListenerEdit is the page that adds a listener, or changes the one whose port is in the URL.
@@ -17,7 +16,7 @@ export function LoadBalancerListenerEdit() {
   const { projectId } = useProject();
   const { loadBalancerId = "", port } = useParams();
   const detail = useLoadBalancer(projectId, loadBalancerId);
-  const lb = shownData(detail);
+  const lb = detail.data;
   // The listener as it was when the page opened: a refresh must not replace what is being typed.
   const [opened, setOpened] = useState<{ listener?: LoadBalancerListener }>();
   if (lb && !opened) {

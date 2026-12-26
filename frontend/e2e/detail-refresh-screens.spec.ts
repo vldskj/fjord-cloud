@@ -16,6 +16,7 @@ const pages: Array<[string, string, string, unknown]> = [
 for (const [name, path, call, thing] of pages) {
   test(`the page of a ${name} stays when a refresh fails`, async ({ page }) => {
     let status = 200;
+    let asked = 0;
     await page.addInitScript(() => window.localStorage.setItem("fjord-language", "ko"));
     await page.route("**/api/v1/**", (route) => {
       const ok = (data: unknown) => route.fulfill({ json: { data } });
@@ -27,6 +28,7 @@ for (const [name, path, call, thing] of pages) {
         case "/projects":
           return ok([{ id: "p", name: "P", description: "", createdAt }]);
         case call:
+          asked++;
           return status === 200 ? ok(thing) : route.fulfill({ status, json: { error: { code: status === 404 ? "NOT_FOUND" : "BROKEN", message: "no" } } });
       }
       return ok([]);
@@ -47,6 +49,14 @@ for (const [name, path, call, thing] of pages) {
     status = 404;
     await again();
     await expect(title).toHaveCount(0, { timeout: 25_000 });
+    await expect(page.getByRole("alert")).toBeVisible();
+    // It does not come back when the next request fails for another reason.
+    status = 500;
+    asked = 0;
+    await again();
+    await expect.poll(() => asked, { timeout: 25_000 }).toBeGreaterThanOrEqual(2);
+    await page.waitForTimeout(500);
+    await expect(title).toHaveCount(0);
     await expect(page.getByRole("alert")).toBeVisible();
   });
 }

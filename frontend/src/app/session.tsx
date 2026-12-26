@@ -27,7 +27,16 @@ export function createQueryClient(): QueryClient {
     }
   };
   const client: QueryClient = new QueryClient({
-    queryCache: new QueryCache({ onError }),
+    queryCache: new QueryCache({
+      onError: (error, query) => {
+        onError(error);
+        // A query keeps its last data when it fails. What is gone, or no longer the user's to see, must not be shown
+        // again when the next request fails for another reason.
+        if (error instanceof ApiError && (error.status === 404 || error.status === 403)) {
+          query.setState({ data: undefined });
+        }
+      },
+    }),
     mutationCache: new MutationCache({ onError }),
     defaultOptions: {
       queries: {

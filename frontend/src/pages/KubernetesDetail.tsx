@@ -23,7 +23,7 @@ import {
   workerSizeText,
   WorkerStatus,
 } from "./kubernetesParts";
-import { shownData, StaleAlert, useDeleteFailureText } from "./listParts";
+import { StaleAlert, useDeleteFailureText } from "./listParts";
 
 // The same for every cluster; the API has them in domain/kubernetes_cluster.go.
 const POD_RANGE = "100.112.0.0/16";
@@ -45,7 +45,7 @@ function ClusterPage({ id }: { id: string }) {
   const failureText = useDeleteFailureText();
   const [dialog, setDialog] = useState<"upgrade" | "count" | "kubeconfig" | "delete">();
   const [failure, setFailure] = useState("");
-  const k = shownData(detail);
+  const k = detail.data;
   const close = () => setDialog(undefined);
 
   if (detail.isLoading) {
