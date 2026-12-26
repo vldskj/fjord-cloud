@@ -270,6 +270,14 @@ type lbReader struct {
 	used                       map[string]string
 	states                     map[string]string
 	ipsErr, usedErr, statesErr error
+	subnetStatus               string // Ready when empty
+}
+
+func (r *lbReader) GetSubnetStatus(context.Context, domain.Subnet) (string, string, error) {
+	if r.subnetStatus == "" {
+		return "Ready", "", nil
+	}
+	return r.subnetStatus, "", nil
 }
 
 func (r *lbReader) VirtualMachineIPs(context.Context, string) (map[string]string, error) {

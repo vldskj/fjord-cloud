@@ -136,6 +136,9 @@ func (p *NetworkProvisioner) CreateSubnet(ctx context.Context, ovnVPCName string
 	return p.patchEgressRoutes(ctx, ovnVPCName, publicSubnets)
 }
 
+// subnetDeletingAnnotation is on a kube-ovn Subnet once its deletion has begun, after which parts of it may be gone.
+const subnetDeletingAnnotation = "fjord-cloud.io/deleting"
+
 // DeleteSubnet removes the subnet's resources. remainingPublicSubnets are the VPC's public subnets left after
 // this one is gone; when none remain, the shared NAT gateway is removed as well. The database no longer has the
 // subnet by now, so this goes on when the caller leaves.
@@ -144,6 +147,14 @@ func (p *NetworkProvisioner) DeleteSubnet(ctx context.Context, ovnVPCName string
 		return errors.New("kubevirt applier is not configured")
 	}
 	ctx = context.WithoutCancel(ctx)
+	// When a later step fails the subnet stays in the database and kube-ovn still calls it ready.
+	if err := p.applier.Patch(ctx, map[string]any{
+		"apiVersion": "kubeovn.io/v1",
+		"kind":       "Subnet",
+		"metadata":   map[string]any{"name": subnet.OVNSubnetName, "annotations": map[string]any{subnetDeletingAnnotation: "true"}},
+	}); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("mark subnet as being deleted: %w", err)
+	}
 	if subnet.Type == "public" {
 		// A Vpc that is already gone has no routes left to clear; its subnets must still be deletable.
 		// Leave its gateway alone too, so no gateway is made for a VPC that is not there.

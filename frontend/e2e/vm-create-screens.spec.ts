@@ -33,7 +33,7 @@ async function serve(page: Page, { networking = true, networks = ["one", "two", 
       case "/networks":
         return reply(networks.map(network));
       case "/networks/one/subnets":
-        return reply([subnet("one-broken", "one", "Failed"), subnet("one-a", "one"), subnet("one-b", "one")]);
+        return reply([subnet("one-broken", "one", "Failed"), subnet("one-going", "one", "Deleting"), subnet("one-a", "one"), subnet("one-b", "one")]);
       case "/networks/two/subnets":
         return reply([subnet("two-a", "two")]);
     }
@@ -51,6 +51,7 @@ test("a VM starts on the first subnet that works, and needs one", async ({ page 
   const vpc = page.getByLabel("VPC", { exact: true });
   await expect(vpc).toHaveValue("one");
   await expect(vpc.getByRole("option")).toHaveText(["one (10.1.0.0/16)", "two (10.1.0.0/16)", "empty (10.1.0.0/16)"]); // no "none"
+  await expect(page.getByRole("radio", { name: /one-going/ })).toBeDisabled();
   await expect(page.getByRole("radio", { name: /one-a/ })).toBeChecked();
   await expect(page.locator(".create-summary")).toContainText("one / one-a");
   await expect(create(page)).toBeEnabled();

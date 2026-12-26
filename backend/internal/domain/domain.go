@@ -126,6 +126,12 @@ type Network struct {
 	CreatedAt     time.Time `json:"createdAt"`
 }
 
+// States of a subnet in the cluster in which nothing new can go into it.
+const (
+	SubnetDeleting = "Deleting" // also when deleting it failed halfway; deleting it again finishes that
+	SubnetMissing  = "Missing"
+)
+
 type Subnet struct {
 	ID            string `json:"id"`
 	NetworkID     string `json:"networkId"`

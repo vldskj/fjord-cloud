@@ -160,7 +160,7 @@ export function Subnets() {
                       <td className="num">{vmCount(subnet.id) ?? "—"}</td>
                       {containersOn && <td className="num">{containerCount(subnet.id) ?? "—"}</td>}
                       <td>
-                        <NetworkStatus status={subnet.status} message={subnet.statusMessage} />
+                        <NetworkStatus status={subnet.status} message={subnet.status === "Deleting" ? t.subnetDeletingHint : subnet.statusMessage} />
                       </td>
                       <td className="muted">{formatDateTime(subnet.createdAt, language)}</td>
                     </tr>

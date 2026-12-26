@@ -272,6 +272,9 @@ func (s containerRoutes) createLocked(r *http.Request, request domain.ContainerI
 	if err != nil {
 		return none, containerError("read subnet "+request.SubnetID, err)
 	}
+	if apiErr := refuseUnusableSubnet(ctx, s.deps, subnet); apiErr != nil {
+		return none, apiErr
+	}
 	network, err := s.store.GetNetwork(ctx, projectID, subnet.NetworkID)
 	if err != nil {
 		return none, containerError("read network "+subnet.NetworkID, errors.New(err.Error()))

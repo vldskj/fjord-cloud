@@ -14,7 +14,7 @@ import { Alert, Badge, Button, Card, DescriptionList, Empty, Field, IconButton, 
 import { MAX_VOLUMES_PER_VM, volumeNameError, volumeSizeError } from "./volumeParts";
 import { SecurityGroupPicker } from "./securityGroupParts";
 
-const unusable = (status: string) => ["Failed", "Missing", "Unavailable"].includes(status);
+const unusable = (status: string) => ["Failed", "Missing", "Unavailable", "Deleting"].includes(status);
 
 export function VMCreate() {
   const { t, statusText, errorText } = useI18n();

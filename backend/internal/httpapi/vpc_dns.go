@@ -113,12 +113,12 @@ func (s vpcDNS) place(ctx context.Context, network domain.Network, except string
 			continue
 		}
 		if reader := s.deps.NetworkStatusReader; reader != nil {
-			// A request that was cut off may have left a subnet that is only in the database.
+			// A request that was cut off may have left a subnet that is only in the database, or half deleted.
 			status, _, err := reader.GetSubnetStatus(ctx, subnet)
 			if err != nil {
 				return false, err
 			}
-			if status == "Missing" {
+			if status == domain.SubnetMissing || status == domain.SubnetDeleting {
 				continue
 			}
 		}

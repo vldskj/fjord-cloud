@@ -415,6 +415,9 @@ func (s loadBalancerRoutes) createLocked(r *http.Request, request createLoadBala
 	if err != nil {
 		return none, loadBalancerError("read subnet "+request.SubnetID, err)
 	}
+	if apiErr := refuseUnusableSubnet(ctx, s.deps, subnet); apiErr != nil {
+		return none, apiErr
+	}
 	privateIP, apiErr := s.pickAddress(ctx, subnet)
 	if apiErr != nil {
 		return none, apiErr

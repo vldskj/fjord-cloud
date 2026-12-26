@@ -210,7 +210,7 @@ export function VPCDetail() {
                       </Badge>
                     </td>
                     <td>
-                      <NetworkStatus status={subnet.status} message={subnet.statusMessage} />
+                      <NetworkStatus status={subnet.status} message={subnet.status === "Deleting" ? t.subnetDeletingHint : subnet.statusMessage} />
                     </td>
                     <td className="mono">{subnet.cidr}</td>
                     <td className="mono">{subnet.gateway}</td>

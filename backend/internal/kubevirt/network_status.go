@@ -150,10 +150,13 @@ func (r *StatusReader) GetSubnetStatus(ctx context.Context, subnet domain.Subnet
 	}
 	ovnSubnet, err := r.client.Resource(ovnSubnets).Get(ctx, subnet.OVNSubnetName, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return "Missing", "", nil
+		return domain.SubnetMissing, "", nil
 	}
 	if err != nil {
 		return subnet.Status, "", err
+	}
+	if ovnSubnet.GetDeletionTimestamp() != nil || ovnSubnet.GetAnnotations()[subnetDeletingAnnotation] != "" {
+		return domain.SubnetDeleting, "", nil
 	}
 	status, message := subnetStatus(ovnSubnet)
 	if status == "Ready" && subnet.Type == "public" {

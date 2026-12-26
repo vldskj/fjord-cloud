@@ -181,7 +181,7 @@ func TestDeleteSubnetPublicNonAnchorKeepsGatewayAndDropsRoute(t *testing.T) {
 	assertKinds(t, "deleted", applier.deletedResources, []string{
 		"IptablesSnatRule", "IptablesEIP", "NetworkAttachmentDefinition", "Subnet",
 	})
-	if got := routesOf(t, applier.patchedResources[0]); len(got) != 1 || got[0] != "10.0.0.0/24->10.0.0.254" {
+	if got := routesOf(t, applier.patchedResources[1]); len(got) != 1 || got[0] != "10.0.0.0/24->10.0.0.254" {
 		t.Fatalf("expected only the remaining public cidr routed, got %v", got)
 	}
 }
@@ -210,6 +210,29 @@ func TestDeleteSubnetFailsWhileItsEgressIsLeft(t *testing.T) {
 	}
 }
 
+// It is marked before anything is taken from it, and not touched when that fails.
+func TestDeleteSubnetMarksItFirst(t *testing.T) {
+	refused := errors.New("refused")
+	applier := &recordingApplier{patchErrs: map[string]error{"Subnet": refused}}
+	p := NewNetworkProvisioner("fjord-vms", "ovn-vpc-external-network", applier)
+	subnet := publicSubnet("a", "10.0.0.0/24", 0)
+	if err := p.DeleteSubnet(context.Background(), "fjord-vpc-x", subnet, nil); !errors.Is(err, refused) {
+		t.Errorf("err = %v", err)
+	}
+	assertKinds(t, "patched", applier.patchedResources, []string{"Subnet"})
+	assertKinds(t, "deleted", applier.deletedResources, nil)
+	annotations := applier.patchedResources[0]["metadata"].(map[string]any)["annotations"].(map[string]any)
+	if annotations[subnetDeletingAnnotation] != "true" {
+		t.Errorf("annotations %v", annotations)
+	}
+
+	// One that is gone already is deleted as far as it goes.
+	applier.patchErrs = map[string]error{"Subnet": apierrors.NewNotFound(schema.GroupResource{Group: "kubeovn.io", Resource: "subnets"}, "a")}
+	if err := p.DeleteSubnet(context.Background(), "fjord-vpc-x", subnet, nil); err != nil {
+		t.Errorf("gone already: %v", err)
+	}
+}
+
 func TestDeleteSubnetOfAVPCThatIsGoneDeletesItsEgress(t *testing.T) {
 	gone := apierrors.NewNotFound(schema.GroupResource{Group: "kubeovn.io", Resource: "vpcs"}, "fjord-vpc-x")
 	applier := &recordingApplier{patchErrs: map[string]error{"Vpc": gone}}
@@ -234,8 +257,8 @@ func TestDeleteSubnetLastPublicClearsRoutesAndGateway(t *testing.T) {
 	assertKinds(t, "deleted", applier.deletedResources, []string{
 		"IptablesSnatRule", "IptablesEIP", "VpcNatGateway", "NetworkAttachmentDefinition", "Subnet",
 	})
-	assertKinds(t, "patched", applier.patchedResources, []string{"Vpc"})
-	if got := routesOf(t, applier.patchedResources[0]); got != nil {
+	assertKinds(t, "patched", applier.patchedResources, []string{"Subnet", "Vpc"})
+	if got := routesOf(t, applier.patchedResources[1]); got != nil {
 		t.Fatalf("expected routes cleared, got %v", got)
 	}
 }
