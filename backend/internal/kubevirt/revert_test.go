@@ -7,7 +7,6 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
@@ -70,10 +69,6 @@ func dvNamed(name, volumeID, phase string) *unstructured.Unstructured {
 
 func TestVolumeStatesWhileReverting(t *testing.T) {
 	scheme := runtime.NewScheme()
-	lists := map[schema.GroupVersionResource]string{
-		{Group: "cdi.kubevirt.io", Version: "v1beta1", Resource: "datavolumes"}:    "DataVolumeList",
-		{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachineinstances"}: "VirtualMachineInstanceList",
-	}
 	objs := []runtime.Object{
 		dvNamed("a-volume", "a", "Succeeded"), dvNamed("a-volume-r1", "a", "ImportInProgress"),
 		dvNamed("b-volume-r1", "b", "Succeeded"), dvNamed("b-volume-r2", "b", "Succeeded"),
@@ -84,7 +79,7 @@ func TestVolumeStatesWhileReverting(t *testing.T) {
 		// f is copying onto disk 1 and CDI says why it waits.
 		dvNamed("f-volume", "f", "Succeeded"), dvNamed("f-volume-r1", "f", "SnapshotForSmartCloneInProgress"),
 	}
-	r := &StatusReader{client: dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, lists, objs...), namespace: "fjord-vms"}
+	r := &StatusReader{client: dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, volumeLists, objs...), namespace: "fjord-vms"}
 	vols := []domain.Volume{
 		{ID: "a", RevertingTo: "s", RevertDisk: 1},
 		{ID: "b", DiskGeneration: 1, RevertingTo: "s", RevertDisk: 2},

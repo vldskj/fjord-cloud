@@ -8,7 +8,6 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
@@ -84,10 +83,7 @@ func TestKeptDisksAreNotStale(t *testing.T) {
 	}
 	vol := map[string]any{"fjord-cloud.io/volume": volumeHash("platform-data")}
 	vmLabels := map[string]any{"fjord-cloud.io/vm-id": "platform-web"}
-	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
-		{Group: "cdi.kubevirt.io", Version: "v1beta1", Resource: "datavolumes"}:    "DataVolumeList",
-		{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachineinstances"}: "VirtualMachineInstanceList",
-	},
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), volumeLists,
 		dv("platform-data-volume", vol, false), dv("platform-data-volume-r1", vol, false), dv("platform-data-volume-r3", vol, true),
 		dv("platform-web-rootdisk", vmLabels, false), dv("platform-web-rootdisk-r1", vmLabels, false), dv("platform-web-rootdisk-r2", vmLabels, true))
 	r := NewStatusReader("fjord-vms", "", client)
@@ -121,6 +117,7 @@ func TestDynamicCreateTellsAttemptsApart(t *testing.T) {
 		t.Errorf("no attempt: %v", err)
 	}
 }
+
 // clusterDisk is a DataVolume (or claim, for kind PersistentVolumeClaim) as the cluster lists it.
 func clusterDisk(kind, name string, labels, annotations map[string]any) map[string]any {
 	apiVersion := "cdi.kubevirt.io/v1beta1"

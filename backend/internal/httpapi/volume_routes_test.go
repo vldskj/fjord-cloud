@@ -600,3 +600,19 @@ func TestDeletesNameTheDisksTheDatabaseDoesNotKnow(t *testing.T) {
 		t.Errorf("asked %v, want %v", e.prov.unknownAsked, want)
 	}
 }
+
+// After a restored backup a volume the database records as detached, on a disk that is gone, can still be in a VM,
+// running or stopped. Deleting it is refused, saying which VM, and nothing is deleted.
+func TestAVolumeAVMStillUsesIsNotDeleted(t *testing.T) {
+	e := newVolumeEnv()
+	_, body := e.do(t, http.MethodPost, "/volumes", `{"name":"data-01","sizeGiB":1}`)
+	id := body["data"].(map[string]any)["id"].(string)
+	e.states[id] = kubevirt.VolumeState{Status: kubevirt.VolumeDetaching, Message: "virtual machine platform-db still has it"}
+	code, body := e.do(t, http.MethodDelete, "/volumes/"+id, "")
+	if code != http.StatusConflict || errCode(body) != "VOLUME_BUSY" || !strings.Contains(body["error"].(map[string]any)["message"].(string), "platform-db") {
+		t.Errorf("delete: %d %v", code, body)
+	}
+	if len(e.prov.volumes.deleted) != 0 || len(e.store.volumes) != 1 {
+		t.Errorf("deleted %v", e.prov.volumes.deleted)
+	}
+}
