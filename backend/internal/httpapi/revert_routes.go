@@ -11,6 +11,7 @@ import (
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
+	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 )
 
 // registerRevertRoutes serves reverting a detached volume to one of its snapshots. The revert makes a new
@@ -196,6 +197,8 @@ func removeStaleDisks(ctx context.Context, store Store, provisioner Provisioner,
 	}
 }
 
+// settleRevert says whether the volume is another now. It is also when another request that read the same state was
+// first, or a cancel; that is then no error.
 func settleRevert(ctx context.Context, store Store, provisioner Provisioner, locks *vpcLocks, projectID string, v domain.Volume, st kubevirt.VolumeState) bool {
 	unlock, err := locks.lock(ctx, "volume/"+v.ID)
 	if err != nil {
@@ -204,6 +207,9 @@ func settleRevert(ctx context.Context, store Store, provisioner Provisioner, loc
 	defer unlock()
 	if st.Revert == kubevirt.RevertSucceeded {
 		old, err := store.FinishRevert(ctx, projectID, v.ID, v.RevertDisk)
+		if errors.Is(err, storepkg.ErrRevertChanged) {
+			return true
+		}
 		if err != nil {
 			log.Printf("finish revert of %s: %v", v.ID, err)
 			return false
@@ -218,7 +224,9 @@ func settleRevert(ctx context.Context, store Store, provisioner Provisioner, loc
 	if message == "" {
 		message = "the cluster could not make the new disk"
 	}
-	if err := store.EndRevert(ctx, projectID, v.ID, v.RevertDisk, message); err != nil {
+	if err := store.EndRevert(ctx, projectID, v.ID, v.RevertDisk, message); errors.Is(err, storepkg.ErrRevertChanged) {
+		return true
+	} else if err != nil {
 		log.Printf("end failed revert of %s: %v", v.ID, err)
 		return false
 	}
