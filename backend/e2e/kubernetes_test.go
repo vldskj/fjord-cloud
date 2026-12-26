@@ -14,8 +14,10 @@ import (
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 const kubernetesNamespace = "fjord-kubernetes"
@@ -329,9 +331,18 @@ func (e *env) member(t *testing.T, id, project string) *env {
 	return theirs
 }
 
-// TestKubernetesStorageFull fills up one user cluster and looks at another meanwhile, and then makes room again. It has
-// no workers, so it needs no VM.
-func TestKubernetesStorageFull(t *testing.T) {
+// kubernetesLab makes user clusters without workers, which need no VM, in a VPC of their own.
+type kubernetesLab struct {
+	c                       containers
+	e                       *env
+	versions                []string
+	name, network, clusters string
+	machineType             string
+	started                 time.Time
+}
+
+func newKubernetesLab(t *testing.T, prefix string) kubernetesLab {
+	t.Helper()
 	e := newEnv(t)
 	var health struct {
 		Versions []string `json:"kubernetesVersions"`
@@ -342,7 +353,7 @@ func TestKubernetesStorageFull(t *testing.T) {
 	}
 	const project, base = "platform", "/projects/platform"
 	c := containers{newLBCluster(t, e), t, base}
-	name := fmt.Sprintf("full%d", time.Now().Unix()%100000)
+	name := fmt.Sprintf("%s%d", prefix, time.Now().Unix()%100000)
 	var machine struct {
 		Data struct{ ID string } `json:"data"`
 	}
@@ -358,39 +369,90 @@ func TestKubernetesStorageFull(t *testing.T) {
 		"name": name, "cidr": fmt.Sprintf("10.%d.0.0/16", octet),
 		"subnets": []map[string]string{{"name": "a", "cidr": fmt.Sprintf("10.%d.1.0/24", octet), "type": "public"}},
 	}, http.StatusCreated, nil)
+	return kubernetesLab{c, e, health.Versions, name, network, base + "/kubernetes-clusters", machine.Data.ID, time.Now()}
+}
 
-	clusters := base + "/kubernetes-clusters"
-	read := func(id string) kubernetesView {
-		var out struct {
-			Data kubernetesView `json:"data"`
-		}
-		_, _ = e.request(http.MethodGet, clusters+"/"+id, nil, &out)
-		return out.Data
+func (l kubernetesLab) read(id string) kubernetesView {
+	var out struct {
+		Data kubernetesView `json:"data"`
 	}
+	_, _ = l.e.request(http.MethodGet, l.clusters+"/"+id, nil, &out)
+	return out.Data
+}
+
+// make returns the IDs of new clusters that run, by their names here.
+func (l kubernetesLab) make(t *testing.T, names ...string) map[string]string {
+	t.Helper()
 	ids := map[string]string{}
-	started := time.Now()
-	for _, which := range []string{"full", "other"} {
+	for _, which := range names {
 		var made struct {
 			Data kubernetesView `json:"data"`
 		}
-		e.mustCall(t, http.MethodPost, clusters, map[string]any{
-			"name": name + "-" + which, "version": health.Versions[0], "subnetId": network + "-a", "machineTypeId": machine.Data.ID, "workerCount": 0,
+		l.e.mustCall(t, http.MethodPost, l.clusters, map[string]any{
+			"name": l.name + "-" + which, "version": l.versions[0], "subnetId": l.network + "-a", "machineTypeId": l.machineType, "workerCount": 0,
 		}, http.StatusCreated, &made)
-		id := made.Data.ID
-		ids[which] = id
-		t.Cleanup(func() {
-			if e.deleteUntilGoneIn(t, clusters+"/"+id, 10*time.Minute) {
-				within(t, 2*time.Minute, "nothing left of "+which, func() (bool, string) {
-					traces := c.kubernetesTraces(t, id)
-					return len(traces) == 0, fmt.Sprint(traces)
-				})
-			}
-		})
+		ids[which] = made.Data.ID
+		t.Cleanup(func() { l.delete(t, which, made.Data.ID) })
 	}
 	for which, id := range ids {
-		within(t, 5*time.Minute, which+" to run", func() (bool, string) { k := read(id); return k.Status == "Running", fmt.Sprintf("%+v", k) })
-		t.Logf("%s runs after %s", which, time.Since(started).Round(time.Second))
+		within(t, 5*time.Minute, which+" to run", func() (bool, string) { k := l.read(id); return k.Status == "Running", fmt.Sprintf("%+v", k) })
+		t.Logf("%s runs after %s", which, time.Since(l.started).Round(time.Second))
 	}
+	return ids
+}
+
+func (l kubernetesLab) delete(t *testing.T, which, id string) {
+	t.Helper()
+	if l.e.deleteUntilGoneIn(t, l.clusters+"/"+id, 10*time.Minute) {
+		within(t, 2*time.Minute, "nothing left of "+which, func() (bool, string) {
+			traces := l.c.kubernetesTraces(t, id)
+			return len(traces) == 0, fmt.Sprint(traces)
+		})
+	}
+}
+
+// TestKubernetesDeadStorage deletes clusters whose etcd cannot be reached any more. Kamaji keeps a deleted control plane
+// until it has cleaned up in there, so Fjord has to put an empty one in its place.
+func TestKubernetesDeadStorage(t *testing.T) {
+	l := newKubernetesLab(t, "dead")
+	ids := l.make(t, "stopped", "lost")
+	ctx := context.Background()
+	sets := l.e.kube.Resource(gvrStatefulSet).Namespace(kubernetesNamespace)
+	if _, err := sets.Patch(ctx, ids["stopped"]+"-etcd", types.MergePatchType, []byte(`{"spec":{"replicas":0}}`), metav1.PatchOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	// Its volume, certificates and address go with it.
+	if err := sets.Delete(ctx, ids["lost"]+"-etcd", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	pods := l.e.kube.Resource(schema.GroupVersionResource{Version: "v1", Resource: "pods"}).Namespace(kubernetesNamespace)
+	for which, id := range ids {
+		within(t, 3*time.Minute, which+" to be without etcd", func() (bool, string) {
+			_, err := pods.Get(ctx, id+"-etcd-0", metav1.GetOptions{})
+			return apierrors.IsNotFound(err), fmt.Sprint(err)
+		})
+	}
+	started := time.Now()
+	for _, id := range ids {
+		l.e.tryDelete(l.clusters + "/" + id)
+	}
+	time.Sleep(2 * time.Minute)
+	for which, id := range ids {
+		if l.read(id).ID == "" {
+			t.Errorf("%s went before its etcd can have been replaced: this shows nothing", which)
+		}
+	}
+	for which, id := range ids {
+		l.delete(t, which, id)
+		t.Logf("%s is gone %s after it was deleted", which, time.Since(started).Round(time.Second))
+	}
+}
+
+// TestKubernetesStorageFull fills up one user cluster and looks at another meanwhile, and then makes room again.
+func TestKubernetesStorageFull(t *testing.T) {
+	l := newKubernetesLab(t, "full")
+	c, e, name, network, clusters, read := l.c, l.e, l.name, l.network, l.clusters, l.read
+	ids := l.make(t, "full", "other")
 
 	shell := c.shell(c.wait(c.create(name, network+"-a", nil).ID, "Running").ID)
 	run := func(what, command string, timeout time.Duration) string {
@@ -401,7 +463,7 @@ func TestKubernetesStorageFull(t *testing.T) {
 		}
 		return out
 	}
-	run("get kubectl", "wget -qO /usr/local/bin/kubectl https://dl.k8s.io/release/"+health.Versions[0]+"/bin/linux/amd64/kubectl && chmod +x /usr/local/bin/kubectl", 3*time.Minute)
+	run("get kubectl", "wget -qO /usr/local/bin/kubectl https://dl.k8s.io/release/"+l.versions[0]+"/bin/linux/amd64/kubectl && chmod +x /usr/local/bin/kubectl", 3*time.Minute)
 	for which, id := range ids {
 		writeKubeconfig(t, shell, e.download(t, clusters+"/"+id+"/kubeconfig"), "/tmp/"+which)
 	}
@@ -409,7 +471,7 @@ func TestKubernetesStorageFull(t *testing.T) {
 	// The database's file can fill up while there is still room in it. Then Fjord brings it back, so filling goes on.
 	// The names are counted, so that they can be deleted without listing it all: that is too much for the container.
 	const fill = `n=$(cat /tmp/n 2>/dev/null || echo 0); for i in $(seq 1 40); do n=$((n+1)); echo $n > /tmp/n; kubectl --kubeconfig /tmp/full --request-timeout=30s create configmap big-$n --from-file=/tmp/big >/dev/null 2>/tmp/refused || { tail -c 300 /tmp/refused; exit 1; }; done`
-	started = time.Now()
+	started := time.Now()
 	within(t, 25*time.Minute, "a full cluster", func() (bool, string) {
 		_, out := shell.run(fill, 5*time.Minute)
 		k := read(ids["full"])

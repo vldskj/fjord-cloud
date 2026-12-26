@@ -28,6 +28,8 @@ import { useDeleteFailureText } from "./listParts";
 // The same for every cluster; the API has them in domain/kubernetes_cluster.go.
 const POD_RANGE = "100.112.0.0/16";
 const SERVICE_RANGE = "100.113.0.0/16";
+// kubevirt/kubernetes_storage.go sets it, and a test there compares.
+const STORAGE_MIB = 128;
 
 export function KubernetesDetail() {
   const id = useParams().clusterId ?? "";
@@ -148,6 +150,7 @@ function ClusterPage({ id }: { id: string }) {
             },
             { label: t.k8sPodRange, value: <WithHint value={POD_RANGE} hint={t.k8sPodRangeHint} /> },
             { label: t.k8sServiceRange, value: <span className="mono">{SERVICE_RANGE}</span> },
+            { label: t.k8sStorage, value: <WithHint value={`${STORAGE_MIB} MiB`} hint={t.k8sStorageHint} /> },
             { label: t.ctrCreated, value: formatDateTime(k.createdAt, language) },
           ]}
         />

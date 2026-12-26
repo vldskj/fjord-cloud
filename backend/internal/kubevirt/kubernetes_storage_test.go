@@ -159,6 +159,17 @@ func TestStorageThatDoesNotStartIsAFailure(t *testing.T) {
 	}
 }
 
+// The console shows the limit.
+func TestScreenKnowsTheStorageLimit(t *testing.T) {
+	page, err := os.ReadFile("../../../frontend/src/pages/KubernetesDetail.tsx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("const STORAGE_MIB = %d;", etcdQuota>>20); !strings.Contains(string(page), want) {
+		t.Errorf("the console does not say %q", want)
+	}
+}
+
 func TestKeepEtcd(t *testing.T) {
 	const quota, mib = int64(100 << 20), int64(1 << 20)
 	for _, c := range []struct {

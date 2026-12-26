@@ -177,6 +177,7 @@ test("a cluster's page changes workers, upgrades and hands out the kubeconfig", 
   const state = await serve(page, [cluster("prod")], { kubernetesVersions: ["v1.38.0", "v1.37.0", "v1.36.0"] });
   await page.goto("/projects/p/kubernetes/k8s-prod");
   await expect(page.getByText("https://10.20.1.50:6443")).toBeVisible();
+  await expect(page.getByText("128 MiB", { exact: true })).toBeVisible();
   await shot(page, "k8s-detail");
   const dialog = page.getByRole("dialog");
 

@@ -64,6 +64,10 @@ Kubernetes v1.36.0, 워커 없음)에서 API를 거쳐 가득 채우고, API 서
   다른 클러스터에는 번지지 않고, 클러스터를 지우는 것도 된다.
 - 처음 값(저장 512 MiB, 메모리 512 MiB·1 GiB·256 MiB)은 맞지 않았다. 리뷰에서 가득 차기 전에 etcd나 API 서버가 죽고 되살아나지
   못했다.
+- **나중에 늘리기.** 한도는 만들 때 정해지고 있는 것은 고치지 않으므로, `etcdQuota`와 메모리 한도(`kamaji.go`), 화면의 `STORAGE_MIB`를
+  올리면 새 클러스터에만 적용된다. 있는 클러스터까지 늘리려면 StatefulSet의 `--quota-backend-bytes`와 메모리, `TenantControlPlane`의
+  메모리를 고치는 코드와 `statefulsets` update 권한이 더 필요하고, 그동안 etcd가 다시 시작해 API가 잠깐 멈춘다. 그때는 화면도 클러스터마다
+  다른 값을 API에서 받아야 한다. 볼륨 2 GiB는 192 MiB까지 그대로 쓸 것으로 본다(추정).
 - 디스크는 클러스터마다 2 GiB 볼륨을 요청한다. 실제 클러스터의 메모리와 만드는 시간은 시험 때 잰다.
 
 ## 3. 구현
@@ -109,9 +113,10 @@ Kubernetes v1.36.0, 워커 없음)에서 API를 거쳐 가득 채우고, API 서
 - 512 MiB가 가득 찬 etcd의 조각 모음에 6.5초가 걸렸다(지우기 전).
 - 140.99의 서버 dry-run이 StatefulSet과 DataStore를 받는다.
 
-실제 클러스터에서 확인할 것(`TestKubernetesStorageFull`, 워커 VM이 필요 없다):
+실제 클러스터에서 확인할 것(`TestKubernetesStorageFull`, 5는 `TestKubernetesDeadStorage`. 워커 VM이 필요 없다):
 
 1. Kamaji가 전용 etcd로 컨트롤 플레인을 만드는지, 만드는 시간이 얼마나 느는지.
 2. 한 클러스터를 끝까지 채울 때 API 서버가 죽지 않는지, 그동안 다른 클러스터의 쓰기가 되는지.
 3. 지운 뒤 저절로 돌아오는지, 얼마나 걸리는지.
-4. 클러스터를 지우면 DataStore와 볼륨까지 없어지는지. 죽은 etcd를 빈 것으로 바꾼 뒤 Kamaji가 실제로 놓아주는지.
+4. 클러스터를 지우면 DataStore와 볼륨까지 없어지는지.
+5. etcd가 뜨지 못하는 클러스터와 etcd가 볼륨째 없어진 클러스터를 지울 때, 빈 것으로 바꾼 뒤 Kamaji가 실제로 놓아주는지.
