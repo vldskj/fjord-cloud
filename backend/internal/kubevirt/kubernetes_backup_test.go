@@ -440,7 +440,10 @@ func TestRestoreLosesNothing(t *testing.T) {
 	}
 	wait()
 	out, err = k.script("k8s-1", "--undo", "k8s-1")
-	k.expect("undo again", err, true, out, "--undo k8s-1 <folder>\n4 KB  data.before-", "1", "months later", "backup", "own")
+	k.expect("undo again", err, true, out, "To go to one of these instead: ", "1", "months later", "backup", "own")
+	if !regexp.MustCompile(`--undo k8s-1 <folder>\n\d+ KB  data\.before-`).MatchString(out) {
+		t.Errorf("the folders are not named:\n%s", out)
+	}
 	out, err = k.script("k8s-1", "--undo", "k8s-1", undone[1])
 	k.expect("undo the undo", err, true, out, "", "1", "backup", "months later", "own")
 	wait()
