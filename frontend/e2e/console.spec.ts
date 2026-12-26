@@ -139,7 +139,7 @@ test("custom VM size", async ({ page, request }) => {
     await form.getByLabel("메모리 최대 (GiB)").fill("8");
     await form.getByLabel("루트 디스크 최대 (GiB)").fill("50");
     await page.getByRole("switch", { name: "허용" }).check({ force: true });
-    await expect(form.getByText("프로젝트 한도 기능이 생기기 전까지")).toBeVisible();
+    await expect(form.getByText("프로젝트 전체의 한도는 프로젝트 상세에서 정합니다")).toBeVisible();
     await form.getByRole("button", { name: "저장" }).click();
     await expect(form.getByRole("button", { name: "저장" })).toBeDisabled();
     await expect

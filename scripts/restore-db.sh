@@ -24,6 +24,7 @@ fail() { echo "restore-db.sh: $*" >&2; exit 1; }
 mark=database-restore
 holder() { flux get -o 'jsonpath={.metadata.annotations.fjord-cloud\.io/trial}'; }
 before() { s get deploy fjord-api -o 'jsonpath={.metadata.annotations.fjord-cloud\.io/database-before-restore}'; }
+backup_file() { s get deploy fjord-api -o 'jsonpath={.metadata.annotations.fjord-cloud\.io/restored-backup}'; }
 # A finish that has begun may have changed the cluster, so it can only be gone on with.
 finishing() {
   local mark
@@ -31,8 +32,16 @@ finishing() {
   [ -n "$mark" ]
 }
 not_finishing() { ! finishing || fail "finish has begun and may have changed the cluster already; go on with: $0 finish"; }
-# Whether the database from before, $1, was put aside. A start that was cut off may not have come to that.
-swapped() { [ -n "$1" ] && ! is_database "fjord_restored_${1#fjord_before_}"; }
+# Whether fjord is the restored database and $1 the one from before. A start that was cut off may not have come to
+# that, and an undo that was may have put $1 back.
+swapped() {
+  local file
+  [ -n "$1" ] || return 1
+  ! is_database "fjord_restored_${1#fjord_before_}" || return 1
+  ! is_database "$1" || return 0
+  file=$(backup_file) || fail "cannot tell whether the database was restored"
+  [ -n "$file" ]
+}
 carry() { s exec -i deploy/fjord-postgres -- env PGUSER=fjord bash -s -- "$@" <scripts/lib/carry-over.sh; }
 held() { [ "$(holder)" = "$mark" ] || fail "no restore is under way"; }
 
@@ -267,7 +276,7 @@ ask_accounts() { # <the database from before>
   if [[ $'\n'"$differences" == *$'\n!'* ]]; then
     read -rp "So they can only stay as they are in the backup. Type leave for that: " answer
   else
-    echo "carry takes from them what they did not have: who was disabled or deleted gets disabled, and passwords, roles and"
+    echo "carry takes from them what they did not have: who was disabled, deleted or another gets disabled, and passwords, roles and"
     echo "projects do not go back. leave keeps the accounts of the backup."
     read -rp "Type carry or leave: " answer
     [ "$answer" != carry ] || accounts=carry
@@ -278,8 +287,12 @@ ask_accounts() { # <the database from before>
 # The log goes on where it was, with the restore in it. A damaged one must not keep the rest from being used.
 carry_log() { # <the database from before>
   local file
-  file=$(s get deploy fjord-api -o 'jsonpath={.metadata.annotations.fjord-cloud\.io/restored-backup}') || file=
-  if is_database "$1" && carry audit "$1" fjord "$file"; then return; fi
+  file=$(backup_file) || file=
+  if is_database "$1"; then
+    if carry audit "$1" fjord "$file"; then return; fi
+    sleep "${FJORD_POLL_SECONDS:-2}" # the connection may only have been cut
+    if carry audit "$1" fjord "$file"; then return; fi
+  fi
   echo "The audit log since the backup could not be added. Save it from $1 before you delete that database." >&2
   carry mark "$1" fjord "$file" || echo "The audit log does not say that there was a restore." >&2
 }
@@ -338,6 +351,7 @@ undo() {
   helper_up
   stop_console
   if is_database "$old"; then
+    s annotate deploy/fjord-api fjord-cloud.io/restored-backup- >/dev/null # see swapped
     swap "fjord_restored_$(date -u +%Y%m%d%H%M%S)" "$old"
   else
     echo "the database from before is in its place already"
