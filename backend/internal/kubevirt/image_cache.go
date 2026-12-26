@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/vldskj/fjord-cloud/backend/internal/cleanup"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	"github.com/vldskj/fjord-cloud/backend/internal/readonly"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -139,7 +139,6 @@ type ImageCache struct {
 	snapshots        ImageSnapshotSource
 	uploads          UploadActivity
 	started          time.Time
-	cleanup          *cleanup.Switch
 }
 
 func NewImageCache(namespace, storageClassName, accessMode string, applier Applier, reader *StatusReader, store ImageCacheStore, snapshots ImageSnapshotSource) *ImageCache {
@@ -150,12 +149,6 @@ func NewImageCache(namespace, storageClassName, accessMode string, applier Appli
 // registered before then was cut off by the restart.
 func (c *ImageCache) WithUploads(uploads UploadActivity, started time.Time) *ImageCache {
 	c.uploads, c.started = uploads, started
-	return c
-}
-
-// WithCleanup lets cleanup be held back.
-func (c *ImageCache) WithCleanup(s *cleanup.Switch) *ImageCache {
-	c.cleanup = s
 	return c
 }
 
@@ -175,7 +168,9 @@ func (c *ImageCache) Run(ctx context.Context, interval time.Duration) {
 	defer ticker.Stop()
 	for {
 		passCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		if err := c.ReconcileOnce(passCtx); err != nil && ctx.Err() == nil {
+		err := c.ReconcileOnce(passCtx)
+		readonly.Round("image cache", err)
+		if err != nil && ctx.Err() == nil {
 			log.Printf("image cache: %v", err)
 		}
 		cancel()
@@ -207,9 +202,7 @@ func (c *ImageCache) ReconcileOnce(ctx context.Context) error {
 
 func (c *ImageCache) reconcileImage(ctx context.Context, image domain.Image) error {
 	uploading := image.Status == "Uploading"
-	abandoned := uploading && c.uploadAbandoned(image)
-	// With cleanup off its volume is looked at below, and the image is ready if the file is in it.
-	if abandoned && !c.cleanup.IsOff() {
+	if uploading && c.uploadAbandoned(image) {
 		failed, err := c.store.FailImageUpload(ctx, image.ID, imageUploadBroken)
 		if err != nil || !failed {
 			return err // !failed: the upload finished after the images were listed, and its volume is the image's
@@ -286,9 +279,6 @@ func (c *ImageCache) reconcileImage(ctx context.Context, image domain.Image) err
 			return err
 		case dv.GetAnnotations()[imageSourceAnnotation] != imageSourceKey(image):
 			// Left over from an earlier image of the same name: replace it.
-			if c.cleanup.Holds("the data of image %s in %s, which is of another image of that name", image.ID, state.CacheVolume) {
-				return nil
-			}
 			if err := c.deleteVolume(ctx, state.CacheVolume); err != nil {
 				return err
 			}
@@ -298,9 +288,6 @@ func (c *ImageCache) reconcileImage(ctx context.Context, image domain.Image) err
 		case statusField(dv, "phase") == "Failed":
 			fail("the image import failed")
 			_ = c.deleteVolume(ctx, state.CacheVolume)
-		case abandoned:
-			c.cleanup.Holds("the unfinished upload of image %s in %s", image.ID, state.CacheVolume)
-			return nil
 		case uploading:
 			// The uploader records progress from the bytes it sends; CDI reports none, and no import events,
 			// until the file is in.
@@ -335,9 +322,6 @@ func (c *ImageCache) reconcileImage(ctx context.Context, image domain.Image) err
 			state.CacheStatus = domain.ImageCacheImporting // already importing this image
 		case err == nil:
 			// A DataVolume of the same name from an earlier image: remove it and import on the next pass.
-			if c.cleanup.Holds("the data of image %s in %s, which is of another image of that name", image.ID, state.CacheVolume) {
-				return nil
-			}
 			if err := c.deleteVolume(ctx, state.CacheVolume); err != nil {
 				return err
 			}
@@ -440,8 +424,7 @@ func (c *ImageCache) sweepOrphans(ctx context.Context) error {
 		for _, item := range list.Items {
 			// CDI copies a cache's labels to the temporary volumes of a clone (tmp-pvc-<uid>,
 			// tmp-source-pvc-<uid>); only volumes named as caches are ours to sweep.
-			if strings.HasPrefix(item.GetName(), imageCacheVolumePrefix) && !owned[item.GetName()] &&
-				!c.cleanup.Holds("image data %s, which no image in the database has", item.GetName()) {
+			if strings.HasPrefix(item.GetName(), imageCacheVolumePrefix) && !owned[item.GetName()] {
 				errs = append(errs, c.deleteVolume(ctx, item.GetName()))
 			}
 		}

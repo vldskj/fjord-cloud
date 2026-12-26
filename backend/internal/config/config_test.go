@@ -223,15 +223,15 @@ func TestKubernetes(t *testing.T) {
 	}
 }
 
-func TestCleanupIsOnUnlessOff(t *testing.T) {
-	for value, off := range map[string]bool{"": false, "on": false, "off": true} {
-		t.Setenv("FJORD_CLEANUP", value)
-		if s, err := Load().Cleanup(); err != nil || s.IsOff() != off {
-			t.Errorf("%q: off %v, %v", value, s.IsOff(), err)
+func TestReadOnlyIsOffUnlessOn(t *testing.T) {
+	for value, want := range map[string]bool{"": false, "off": false, "on": true} {
+		t.Setenv("FJORD_READ_ONLY", value)
+		if on, err := Load().ReadOnly(); err != nil || on != want {
+			t.Errorf("%q: %v, %v", value, on, err)
 		}
 	}
-	t.Setenv("FJORD_CLEANUP", "false")
-	if _, err := Load().Cleanup(); err == nil {
+	t.Setenv("FJORD_READ_ONLY", "true")
+	if _, err := Load().ReadOnly(); err == nil {
 		t.Error("a value that is neither on nor off is taken")
 	}
 }

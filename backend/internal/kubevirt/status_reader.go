@@ -13,8 +13,8 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 
-	"github.com/vldskj/fjord-cloud/backend/internal/cleanup"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	"github.com/vldskj/fjord-cloud/backend/internal/readonly"
 )
 
 type StatusReader struct {
@@ -22,14 +22,10 @@ type StatusReader struct {
 	storageClassName string
 	client           dynamic.Interface
 	// pods reads load balancer pods and their logs, which the dynamic client cannot.
-	pods    kubernetes.Interface
-	cleanup *cleanup.Switch
+	pods kubernetes.Interface
 	// backups is the CronJob that backs up the database, as "namespace/name"; empty when there is none.
 	backups string
 }
-
-// UseCleanup lets cleanup be held back: disks no volume and no VM uses are then not reported as stale.
-func (r *StatusReader) UseCleanup(s *cleanup.Switch) { r.cleanup = s }
 
 // UseBackups names the CronJob that backs up the database, as "namespace/name", for GetPreflight.
 func (r *StatusReader) UseBackups(cronJob string) { r.backups = cronJob }
@@ -220,8 +216,8 @@ func (r *StatusReader) GetPreflight(ctx context.Context) (domain.PreflightResult
 	if r.backups != "" {
 		checks = append(checks, r.backupCheck(ctx))
 	}
-	if r.cleanup.IsOff() {
-		checks = append(checks, domain.PreflightCheck{Name: "cleanup", Status: "Warning", Message: "FJORD_CLEANUP is off: nothing is cleaned up in the cluster"})
+	if readonly.On() {
+		checks = append(checks, domain.PreflightCheck{Name: "readOnly", Status: "Warning", Message: "FJORD_READ_ONLY is on: nothing can be changed"})
 	}
 	status := "OK"
 	for _, check := range checks {

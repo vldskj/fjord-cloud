@@ -3,10 +3,11 @@
 #
 #   ./scripts/restore-db.sh list            the backups there are
 #   ./scripts/restore-db.sh check <file>    try whether the backup loads, beside the running database, and count its rows
-#   ./scripts/restore-db.sh start <file>    stop the console, load the backup and start the API with cleanup off
-#   ./scripts/restore-db.sh targets         what cleanup would delete from the cluster, from the API's log
+#   ./scripts/restore-db.sh start <file>    stop the console, load the backup and start the API read only
+#   ./scripts/restore-db.sh targets         what the API would change in the cluster, from its log
+#   ./scripts/restore-db.sh look            the same from the start, after a change to the database
 #   ./scripts/restore-db.sh disks           volumes and VMs whose disk in the database is not the one in the cluster
-#   ./scripts/restore-db.sh finish          turn cleanup on and give the console back
+#   ./scripts/restore-db.sh finish          let the API do all that and give the console back
 #   ./scripts/restore-db.sh undo            put back the database from before start; then finish as well
 #
 # FJORD_KUBECTL is the kubectl command that reaches the cluster (default: kubectl).
@@ -26,6 +27,8 @@ before() { s get deploy fjord-api -o 'jsonpath={.metadata.annotations.fjord-clou
 held() { [ "$(holder)" = "$mark" ] || fail "no restore is under way"; }
 
 helper=fjord-postgres-restore
+# list and check have another, so that they do not take away the one of a restore.
+other_helper() { helper=fjord-postgres-check; }
 helper_up() {
   helper_down
   s apply -f - >/dev/null <<YAML
@@ -60,18 +63,38 @@ YAML
 helper_down() { s delete pod "$helper" --ignore-not-found --wait=true >/dev/null 2>&1 || true; }
 admin_sql() { s exec -i "$helper" -- psql -X -q -At -v ON_ERROR_STOP=1 -v VERBOSITY=terse -d postgres "$@"; }
 
-# An API from before FJORD_CLEANUP would ignore it and delete at once.
-knows_cleanup() {
+# Beside PostgreSQL itself.
+server_sql() { s exec deploy/fjord-postgres -- psql -X -q -At -v ON_ERROR_STOP=1 -U fjord -d postgres "$@"; }
+is_database() { [ "$(server_sql -c "SELECT count(*) FROM pg_database WHERE datname = '$1'")" = 1 ]; }
+
+# A full volume would stop the running database too. $2 is how many databases of the backup's size have to fit.
+has_room() {
+  local plain now left one
+  plain=$(s exec "$helper" -- sh -c "gzip -dc '/backup/$1' | wc -c") || fail "cannot read $1"
+  now=$(server_sql -c "SELECT pg_database_size('fjord')")
+  left=$(s exec deploy/fjord-postgres -- df -Pk /var/lib/postgresql/data | awk 'NR == 2 {print $4 * 1024}')
+  [[ "$plain" =~ ^\ *[0-9]+$ && "$now" =~ ^[0-9]+$ && "$left" =~ ^[0-9]+$ ]] || fail "cannot tell how much room is left for the database"
+  one=$((plain * 2 > now ? plain * 2 : now)) # with indexes
+  [ $((one * $2 + 1073741824)) -lt "$left" ] || fail "the database's volume has $((left / 1048576)) MiB left, and this needs $(((one * $2 + 1073741824) / 1048576))"
+}
+
+# An API from before FJORD_READ_ONLY would ignore it and change the cluster at once.
+knows_read_only() {
   local commit
   commit=$(s get deploy fjord-api -o 'jsonpath={.spec.template.spec.containers[?(@.name=="api")].image}')
   commit=${commit##*:}
-  git cat-file -e "$commit^{commit}" 2>/dev/null || fail "cannot tell whether the running API, $commit, can keep cleanup off; fetch that commit"
-  git grep -q '"FJORD_CLEANUP"' "$commit" -- backend/internal/config/config.go || fail "the running API, $commit, does not know FJORD_CLEANUP and would delete at once"
+  git cat-file -e "$commit^{commit}" 2>/dev/null || fail "cannot tell whether the running API, $commit, can be read only; fetch that commit"
+  git grep -q '"FJORD_READ_ONLY"' "$commit" -- backend/internal/config/config.go || fail "the running API, $commit, does not know FJORD_READ_ONLY and would change the cluster at once"
 }
 
 stop_console() {
   s patch cronjob fjord-postgres-backup --type=merge -p '{"spec":{"suspend":true}}' >/dev/null
-  s scale deploy/fjord-web deploy/fjord-api --replicas=0 >/dev/null
+  s scale deploy/fjord-web --replicas=0 >/dev/null
+  stop_api
+}
+
+stop_api() {
+  s scale deploy/fjord-api --replicas=0 >/dev/null
   # The API finishes changes under way first.
   local _
   for _ in $(seq 1 90); do
@@ -82,7 +105,7 @@ stop_console() {
 }
 
 start_api() {
-  s set env deploy/fjord-api -c api FJORD_CLEANUP=off >/dev/null
+  s set env deploy/fjord-api -c api FJORD_READ_ONLY=on >/dev/null
   s scale deploy/fjord-api --replicas=1 >/dev/null
   s rollout status deploy/fjord-api --timeout=300s
 }
@@ -93,6 +116,7 @@ swap() { # what is fjord now gets the name $1, and $2 becomes fjord
 }
 
 list() {
+  other_helper
   trap helper_down EXIT
   helper_up
   s exec "$helper" -- sh -c 'cd /backup && ls -lh *.sql.gz' | awk '{print $NF, $5}'
@@ -111,10 +135,11 @@ SQL
 check() {
   local file=${1:-} dir
   is_backup "$file"
-  [ "$(holder)" != "$mark" ] || fail "a restore is under way" # and uses the same pod
+  other_helper
   checked=fjord_check_$(date -u +%Y%m%d%H%M%S)
   trap 'admin_sql -c "SET client_min_messages = warning" -c "DROP DATABASE IF EXISTS \"$checked\"" || echo "the database $checked is still there; drop it" >&2; helper_down' EXIT
   helper_up
+  has_room "$file" 1
   s exec -i "$helper" -- bash -s -- "/backup/$file" "$checked" <scripts/lib/load-backup.sh
   dir=$(mktemp -d)
   rows "$checked" >"$dir/backup"
@@ -128,7 +153,7 @@ start() {
   local file=${1:-} now resume answer
   is_backup "$file"
   [ -z "$(holder)" ] || fail "$(holder) holds the cluster"
-  knows_cleanup
+  knows_read_only
   echo "This stops the console on $(k config current-context 2>/dev/null || echo "the cluster") and goes back to $file."
   echo "Users, passwords, projects and records of what was made go back with it."
   read -rp "Type the name of the file to go on: " answer
@@ -140,27 +165,48 @@ start() {
   flux patch --type=merge -p '{"spec":{"suspend":true}}' >/dev/null
   trap 'helper_down; echo "It stopped halfway. See docs/database-restore.md on what to do now." >&2' EXIT
   helper_up
+  has_room "$file" 2 # itself and the copy that the API looks at
   stop_console
   s annotate deploy/fjord-api fjord-cloud.io/database-before-restore- >/dev/null # of an earlier restore
   now=$(date -u +%Y%m%d%H%M%S)
   s exec -i "$helper" -- bash -s -- "/backup/$file" "fjord_restored_$now" <scripts/lib/load-backup.sh
+  # First where to go back to: undo works whether or not the names were changed.
+  s annotate deploy/fjord-api "fjord-cloud.io/database-before-restore=fjord_before_$now" >/dev/null
   swap "fjord_before_$now" "fjord_restored_$now"
   echo "the database from before is fjord_before_$now now"
-  s annotate deploy/fjord-api "fjord-cloud.io/database-before-restore=fjord_before_$now" >/dev/null
   start_api
   trap helper_down EXIT
   targets
 }
 
+# The last thing the API said about how complete its list is; empty before it has looked.
+summary() { s logs deploy/fjord-api -c api --tail=-1 | grep 'read only: the list is' | tail -n 1 || true; }
+read_only() { [ "$(s get deploy fjord-api -o 'jsonpath={.spec.template.spec.containers[?(@.name=="api")].env[?(@.name=="FJORD_READ_ONLY")].value}')" = on ]; }
+
 targets() {
-  local log
+  local _ last
   held
-  log=$(s logs deploy/fjord-api -c api | grep 'cleanup is off' || true)
-  printf '%s\n' "$log"
-  grep -q 'looked at everything' <<<"$log" || fail "this list is not complete; look at the API's log"
+  read_only || fail "the API is not read only; make the list with: $0 look"
+  echo "waiting until the API has looked at everything, which takes over a minute"
+  for _ in $(seq 1 90); do
+    last=$(summary)
+    [[ "$last" != *'the list is complete'* ]] || break
+    sleep "${FJORD_POLL_SECONDS:-2}"
+  done
+  s logs deploy/fjord-api -c api --tail=-1 | grep 'read only: would' || true
   echo "== disks"
   disks
-  echo "Now read docs/database-restore.md on what these mean. finish deletes what cleanup would delete, for good."
+  echo "== ${last:-the API has not looked at everything yet; see its log}"
+  [[ "$last" == *'the list is complete'* ]] || fail "this list is not complete; look at the API's log"
+  echo "Now read docs/database-restore.md on what these mean. finish does all of it, and what it deletes is gone for good."
+}
+
+# The API works on a copy of the database, so it does not see what was changed since it started.
+look() {
+  held
+  stop_api
+  start_api
+  targets
 }
 
 # It only reads, so it can be used at any time.
@@ -179,9 +225,21 @@ disks() {
 }
 
 finish() {
-  local resume
+  local resume old last answer
   held
-  s set env deploy/fjord-api -c api FJORD_CLEANUP- >/dev/null
+  old=$(before)
+  if read_only; then
+    last=$(summary)
+    [[ "$last" == *'the list is complete'* ]] || fail "the API has not looked at everything; see: $0 targets"
+    echo "${last#*read only: }"
+    read -rp "The API will do that now, and what it deletes is gone for good. Type finish to go on: " answer
+    [ "$answer" = finish ] || fail "nothing was changed"
+  elif [ -n "$old" ] && is_database "$old"; then
+    fail "nobody has looked at what the restored database would change; see: $0 look"
+  fi
+  stop_api
+  server_sql -c 'SET client_min_messages = warning' -c 'DROP DATABASE IF EXISTS fjord_look'
+  s set env deploy/fjord-api -c api FJORD_READ_ONLY- >/dev/null
   s scale deploy/fjord-api deploy/fjord-web --replicas=1 >/dev/null
   s rollout status deploy/fjord-api --timeout=300s
   s rollout status deploy/fjord-web --timeout=60s
@@ -189,20 +247,25 @@ finish() {
   resume=$(flux get -o 'jsonpath={.metadata.annotations.fjord-cloud\.io/trial-resume}')
   [ "$resume" != true ] || flux patch --type=merge -p '{"spec":{"suspend":false}}' >/dev/null
   flux annotate fjord-cloud.io/trial- fjord-cloud.io/trial-resume- >/dev/null
-  resume=$(before)
-  echo "The console is back.${resume:+ The database from before is still there as $resume.}"
+  if [ -n "$old" ] && is_database "$old"; then
+    echo "The database from before is still there as $old."
+  fi
+  echo "The console is back."
 }
 
 undo() {
   local old
   held
   old=$(before)
-  [ -n "$old" ] || fail "no database was put aside"
+  [ -n "$old" ] || fail "no database was put aside; finish gives the console back"
   trap helper_down EXIT
   helper_up
-  [ "$(admin_sql -c "SELECT count(*) FROM pg_database WHERE datname = '$old'")" = 1 ] || fail "there is no database $old to go back to"
   stop_console
-  swap "fjord_restored_$(date -u +%Y%m%d%H%M%S)" "$old"
+  if is_database "$old"; then
+    swap "fjord_restored_$(date -u +%Y%m%d%H%M%S)" "$old"
+  else
+    echo "the database from before is in its place already"
+  fi
   s annotate deploy/fjord-api fjord-cloud.io/database-before-restore- >/dev/null
   start_api
   targets
@@ -213,8 +276,9 @@ case "${1:-}" in
   check) check "${2:-}" ;;
   start) start "${2:-}" ;;
   targets) targets ;;
+  look) look ;;
   disks) disks ;;
   finish) finish ;;
   undo) undo ;;
-  *) sed -n '2,13s/^# \{0,1\}//p' "$0"; exit 1 ;;
+  *) sed -n '2,14s/^# \{0,1\}//p' "$0"; exit 1 ;;
 esac

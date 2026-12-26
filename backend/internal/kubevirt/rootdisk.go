@@ -172,16 +172,10 @@ func (r *StatusReader) RootDiskStates(ctx context.Context, vms []domain.VirtualM
 		if vm.RevertingTo != "" {
 			rs := revertState(byName[RootDiskName(vm.ID, vm.RevertDisk)])
 			st.Revert, st.Message = rs.Revert, rs.Message
-			if st.Revert != "" && r.cleanup.Holds("a root disk of VM %s, by ending its revert to disk %d", vm.ID, vm.RevertDisk) {
-				st.Revert = "" // as if it still went on
-			}
 		}
 		for name := range byName {
 			generation, ok := rootDiskGeneration(vm.ID, name)
 			if !ok || generation == vm.RootDiskGeneration || (vm.RevertingTo != "" && generation == vm.RevertDisk) {
-				continue
-			}
-			if r.cleanup.Holds("root disk %s of VM %s, which has disk %d in the database", name, vm.ID, vm.RootDiskGeneration) {
 				continue
 			}
 			st.StaleDisks = append(st.StaleDisks, generation)

@@ -8,8 +8,10 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -19,14 +21,30 @@ import (
 	"github.com/vldskj/fjord-cloud/backend/internal/httpapi"
 	"github.com/vldskj/fjord-cloud/backend/internal/imageprobe"
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
+	"github.com/vldskj/fjord-cloud/backend/internal/readonly"
 	"github.com/vldskj/fjord-cloud/backend/internal/store"
 )
 
 func main() {
 	cfg := config.Load()
-	held, err := cfg.Cleanup()
+	readOnly, err := cfg.ReadOnly()
 	if err != nil {
 		log.Fatalf("config: %v", err)
+	}
+	if readOnly {
+		loops := []string{"image cache", "disks", "vm delete sync", "floating ip sync"}
+		if cfg.NetworkProvisioningEnabled {
+			loops = append(loops, "security groups", "floating ips", "leftover floating ips", "container sync", "kubernetes sync",
+				"load balancer sync", "dns sync", "subnet guard sync")
+		}
+		readonly.Enable(loops...)
+		log.Printf("read only: nothing is changed in the cluster; what would be is only logged")
+		copyCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		cfg.DatabaseURL, err = store.CopyForLooking(copyCtx, cfg.DatabaseURL)
+		cancel()
+		if err != nil {
+			log.Fatalf("copy the database: %v", err)
+		}
 	}
 	db, err := store.NewPostgres(cfg.DatabaseURL)
 	if err != nil {
@@ -91,20 +109,10 @@ func main() {
 		if err != nil {
 			log.Fatalf("config: %v", err)
 		}
+		statusReader.UseBackups(cfg.BackupCronJob)
 		uploads := httpapi.NewUploadTable()
 		imageCache := kubevirt.NewImageCache(cfg.KubeVirtNamespace, cfg.KubeVirtStorageClassName, cfg.KubeVirtDiskAccessMode, applier, statusReader, db,
-			httpapi.NewImageSnapshotSource(db, statusReader)).WithUploads(uploads, time.Now()).WithCleanup(held)
-		statusReader.UseCleanup(held)
-		statusReader.UseBackups(cfg.BackupCronJob)
-		// unseen has what could not be looked at for the list of what cleanup would delete.
-		var unseen []error
-		if held.IsOff() {
-			log.Printf("cleanup is off: what would be deleted from the cluster is only logged")
-			for range 2 { // the first round may only find out where an image stands
-				unseen = append(unseen, reportHeld(imageCache.ReconcileOnce))
-			}
-			unseen = append(unseen, reportHeld(func(ctx context.Context) error { return readDisks(ctx, db, statusReader) }))
-		}
+			httpapi.NewImageSnapshotSource(db, statusReader)).WithUploads(uploads, time.Now())
 		go imageCache.Run(context.Background(), 15*time.Second)
 		provisioner := kubevirt.NewProvisioner(cfg.KubeVirtNamespace, cfg.KubeVirtStorageClassName, applier)
 		vmDNSServers, err := cfg.VMDNSServerList()
@@ -136,7 +144,6 @@ func main() {
 			VolumeStateReader: statusReader,
 			// And snapshots'; /api/v1/health reports whether the cluster serves them.
 			SnapshotStateReader: statusReader,
-			Cleanup:             held,
 		}
 		accountOptions.ProjectLeftovers = func(ctx context.Context, projectID string) ([]string, error) {
 			return statusReader.ProjectLeftovers(ctx, cfg.KubernetesNamespace, projectID)
@@ -146,7 +153,6 @@ func main() {
 				log.Fatalf("config: %v", err)
 			}
 			networkProvisioner := kubevirt.NewNetworkProvisioner(cfg.KubeVirtNamespace, cfg.OVNExternalNetwork, applier)
-			networkProvisioner.UseCleanup(held)
 			deps.NetworkProvisioner = networkProvisioner
 			deps.NetworkStatusReader = statusReader
 			// Before anything writes a subnet's reserved addresses, which would otherwise lose those of load
@@ -165,9 +171,10 @@ func main() {
 			// Before serving, so VPCs from before security groups have their default group in the cluster when a
 			// VM is attached to it. A failure leaves the groups as they were; the API is still useful.
 			syncCtx, cancelSync := context.WithTimeout(context.Background(), time.Minute)
-			if err := networkProvisioner.SyncSecurityGroups(syncCtx, securityGroupsToSync(db.ListAllSecurityGroups, db.ListAllLoadBalancers)); err != nil {
+			err = networkProvisioner.SyncSecurityGroups(syncCtx, securityGroupsToSync(db.ListAllSecurityGroups, db.ListAllLoadBalancers))
+			readonly.Round("security groups", err)
+			if err != nil {
 				log.Printf("sync security groups: %v", err)
-				unseen = append(unseen, err)
 			}
 			cancelSync()
 			blocked, err := cfg.EgressBlockedList()
@@ -194,9 +201,10 @@ func main() {
 			// After the egress mode is set, which decides the gateway. Without a range there may still be
 			// attached addresses from before it was removed.
 			syncCtx, cancelSync = context.WithTimeout(context.Background(), time.Minute)
-			if err := networkProvisioner.SyncFloatingIPs(syncCtx, db.ListFloatingIPNetworks); err != nil {
+			err = networkProvisioner.SyncFloatingIPs(syncCtx, db.ListFloatingIPNetworks)
+			readonly.Round("floating ips", err)
+			if err != nil {
 				log.Printf("sync floating ips: %v", err)
-				unseen = append(unseen, err)
 			}
 			cancelSync()
 			// Containers need a VPC: the default pod network leads to the cluster.
@@ -236,30 +244,16 @@ func main() {
 		handler, loadBalancers, dns, containers, kubernetes, vmDeletes, guards, fipSync = httpapi.NewRouterWithSyncs(deps)
 		if cfg.NetworkProvisioningEnabled {
 			go containers.Run(context.Background(), 10*time.Second)
-			// It changes the workers of users' clusters to what the database says, so with cleanup off it waits.
-			if !held.IsOff() {
-				go kubernetes.Run(context.Background(), 5*time.Second)
-			}
+			go kubernetes.Run(context.Background(), 5*time.Second)
 			go loadBalancers.Run(context.Background(), 15*time.Second)
 			go dns.Run(context.Background(), 5*time.Second)
 			go guards.Run(context.Background(), time.Minute)
 		}
-		if held.IsOff() {
-			unseen = append(unseen, reportHeld(containers.Held))
-			clusters, err := db.ListAllKubernetesClusters(context.Background())
-			if len(clusters) > 0 {
-				log.Printf("cleanup is off: %d kubernetes clusters are left as they are; what would change in them is not in this list", len(clusters))
-			}
-			unseen = append(unseen, err)
-			deleting, err := db.ListDeletingVirtualMachines(context.Background())
-			if err := errors.Join(append(unseen, err)...); err != nil {
-				log.Printf("cleanup is off: NOT everything could be looked at, so the list is not complete: %v", err)
-			} else {
-				log.Printf("cleanup is off: looked at everything; %d things would be deleted", held.Held()+len(deleting))
-			}
-		}
 		go vmDeletes.Run(context.Background(), 5*time.Second)
 		go fipSync.Run(context.Background(), time.Minute)
+		if readOnly {
+			go lookAtEverything(db, statusReader, handler)
+		}
 		log.Printf("kubevirt provisioning enabled: namespace=%s storageClass=%s", cfg.KubeVirtNamespace, cfg.KubeVirtStorageClassName)
 	}
 
@@ -274,6 +268,9 @@ func main() {
 	server := &http.Server{
 		Addr:    cfg.Addr,
 		Handler: httpapi.WithAccounts(handler, db, accountOptions),
+	}
+	if readOnly {
+		server.Handler = httpapi.RefuseChanges(server.Handler)
 	}
 
 	listener, err := net.Listen("tcp", cfg.Addr)
@@ -412,41 +409,45 @@ func securityGroupsToSync(
 	}
 }
 
-// reportHeld looks for what cleanup would delete, which logs it.
-func reportHeld(look func(context.Context) error) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	return look(ctx)
-}
-
-// readDisks reads the disks of all volumes and VMs, which otherwise happens only when somebody looks at them.
-func readDisks(ctx context.Context, db *store.Postgres, reader *kubevirt.StatusReader) error {
-	projects, err := db.ListProjects(ctx)
-	if err != nil {
-		return fmt.Errorf("read disks: %w", err)
+// lookAtEverything does while the API is read only what otherwise happens when somebody looks: listing volumes and VMs
+// ends their reverts and deletes disks they do not use. api is the one without accounts.
+func lookAtEverything(db *store.Postgres, reader *kubevirt.StatusReader, api http.Handler) {
+	started := time.Now()
+	for ; ; time.Sleep(15 * time.Second) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		projects, err := db.ListProjects(ctx)
+		errs := []error{err}
+		for _, project := range projects {
+			// The lists leave out what they cannot read.
+			volumes, err := db.ListVolumes(ctx, project.ID)
+			_, readErr := reader.VolumeStates(ctx, volumes)
+			vms, vmErr := db.ListVirtualMachines(ctx, project.ID)
+			_, vmReadErr := reader.RootDiskStates(ctx, vms)
+			errs = append(errs, err, readErr, vmErr, vmReadErr)
+			for _, what := range []string{"volumes", "vms"} {
+				path := "/api/v1/projects/" + project.ID + "/" + what
+				answer := httptest.NewRecorder()
+				if api.ServeHTTP(answer, httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil)); answer.Code != http.StatusOK {
+					errs = append(errs, fmt.Errorf("GET %s: %d %s", path, answer.Code, strings.TrimSpace(answer.Body.String())))
+				}
+			}
+		}
+		cancel()
+		readonly.Round("disks", errors.Join(errs...))
+		// The slowest loops go every minute, and some begin with waiting.
+		if time.Since(started) > 75*time.Second {
+			readonly.Summarize()
+		}
 	}
-	var errs []error
-	for _, project := range projects {
-		volumes, err := db.ListVolumes(ctx, project.ID)
-		if err == nil {
-			_, err = reader.VolumeStates(ctx, volumes)
-		}
-		vms, vmErr := db.ListVirtualMachines(ctx, project.ID)
-		if vmErr == nil {
-			_, vmErr = reader.RootDiskStates(ctx, vms)
-		}
-		if err := errors.Join(err, vmErr); err != nil {
-			errs = append(errs, fmt.Errorf("read disks of project %s: %w", project.ID, err))
-		}
-	}
-	return errors.Join(errs...)
 }
 
 // deleteLeftoverFloatingIPs keeps removing floating IPs from the cluster that the database does not have.
 func deleteLeftoverFloatingIPs(provisioner *kubevirt.NetworkProvisioner, db *store.Postgres, every time.Duration) {
 	for range time.Tick(every) {
 		ctx, cancel := context.WithTimeout(context.Background(), every)
-		if err := provisioner.DeleteLeftoverFloatingIPs(ctx, db.ListFloatingIPNetworks); err != nil {
+		err := provisioner.DeleteLeftoverFloatingIPs(ctx, db.ListFloatingIPNetworks)
+		readonly.Round("leftover floating ips", err)
+		if err != nil {
 			log.Printf("delete leftover floating ips: %v", err)
 		}
 		cancel()

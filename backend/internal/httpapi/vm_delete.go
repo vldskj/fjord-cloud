@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/vldskj/fjord-cloud/backend/internal/cleanup"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 )
@@ -22,7 +21,6 @@ type VMDeleteSync struct {
 	vmLocks     *vpcLocks
 	locks       *vpcLocks // of VPCs
 	failures    failureLog
-	cleanup     *cleanup.Switch
 }
 
 func (s *VMDeleteSync) Run(ctx context.Context, every time.Duration) {
@@ -45,9 +43,6 @@ func (s *VMDeleteSync) round(ctx context.Context) {
 		failures["list"] = err
 	}
 	for _, vm := range vms {
-		if s.cleanup.Holds("VM %s with its root disk, which is marked as being deleted", vm.ID) {
-			continue
-		}
 		if err := s.finish(ctx, vm); err != nil {
 			failures["vm "+vm.ID] = err
 		}

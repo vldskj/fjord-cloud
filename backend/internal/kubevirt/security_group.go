@@ -8,7 +8,6 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
-	"github.com/vldskj/fjord-cloud/backend/internal/cleanup"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
 
@@ -122,9 +121,6 @@ func (p *NetworkProvisioner) SetVirtualMachineSecurityGroups(ctx context.Context
 	return nil
 }
 
-// UseCleanup lets cleanup be held back. It must come before the first sync.
-func (p *NetworkProvisioner) UseCleanup(s *cleanup.Switch) { p.cleanup = s }
-
 // SyncSecurityGroups writes every group list returns to the cluster and deletes Fjord Cloud's groups it does not
 // return. It goes on after a failure and returns all of them. The cluster is listed before the database: a
 // group is saved before it is written to the cluster, so one created meanwhile is not taken for a leftover.
@@ -146,7 +142,7 @@ func (p *NetworkProvisioner) SyncSecurityGroups(ctx context.Context, list func(c
 		}
 	}
 	for _, name := range existing {
-		if known[name] || p.cleanup.Holds("security group %s, which the database does not have", name) {
+		if known[name] {
 			continue
 		}
 		if err := p.applier.Delete(ctx, securityGroupReference(name)); err != nil {

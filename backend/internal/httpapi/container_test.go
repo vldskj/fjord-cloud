@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/vldskj/fjord-cloud/backend/internal/cleanup"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/imageprobe"
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
@@ -846,18 +845,4 @@ func TestContainerImagesComeFromOutside(t *testing.T) {
 	if len(registries.asked) != 5 || registries.asked[1] != "docker.io" {
 		t.Errorf("asked %v", registries.asked)
 	}
-}
-
-func TestCleanupOffKeepsPods(t *testing.T) {
-	f := newContainerFixture(t).withAPI()
-	f.loop.cleanup = cleanup.Off()
-	f.cluster.set("ctr-api", domain.ContainerPod{Generation: 2}) // the database has 1
-	if err := f.loop.Held(context.Background()); err != nil || f.loop.cleanup.Held() != 1 {
-		t.Errorf("%d held, %v", f.loop.cleanup.Held(), err)
-	}
-	f.loop.round(context.Background())
-	f.wantPodCalls()
-	f.loop.cleanup = nil
-	f.loop.round(context.Background())
-	f.wantPodCalls("delete ctr-api")
 }
