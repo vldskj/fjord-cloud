@@ -19,6 +19,7 @@ helm repo add jetstack https://charts.jetstack.io
 helm install cert-manager jetstack/cert-manager --version v1.22.0 \
   -n cert-manager --create-namespace --set crds.enabled=true --wait
 # Kamaji's chart repository has no chart of an edge release, only "0.0.0+latest", which changes. So: from the source.
+helm repo add clastix https://clastix.github.io/charts   # the chart of etcd that it includes
 git clone --depth 1 --branch 26.12.4-edge https://github.com/clastix/kamaji.git kamaji-src
 helm dependency build kamaji-src/charts/kamaji
 helm package kamaji-src/charts/kamaji --version 0.0.0-26.12.4 --app-version 26.12.4-edge
