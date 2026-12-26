@@ -1,6 +1,6 @@
 import { Camera, Search, Trash2 } from "lucide-react";
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link } from "react-router";
 import { api } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { useSnapshots, useSnapshotsOn, useVMs, useVolumes } from "../app/queries";

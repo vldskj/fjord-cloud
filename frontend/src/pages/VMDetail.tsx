@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleAlert, ImagePlus, Info, Play, RotateCw, Server, Square, Terminal, Trash2, TriangleAlert } from "lucide-react";
 import { useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router";
 import { api } from "../api";
 import type { VirtualMachineDetail } from "../api";
 import { projectPath, useProject } from "../app/Layout";

@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 import { api } from "../api";
 import type { CreateImageRequest, Snapshot, VirtualMachine } from "../api";
 import { projectPath } from "../app/Layout";

@@ -1,5 +1,5 @@
 import { AlertCircle, Image as ImageIcon, Loader, Network, Plus } from "lucide-react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router";
 import { projectPath, useProject } from "../app/Layout";
 import { machineTypeMap, machineTypeName, isVMBusy, useAllMachineTypes, useContainers, useContainersOn, useImages, useNetworks, useAllSubnets, useSnapshots, useSnapshotsOn, useVMs, useVolumes } from "../app/queries";
 import { fill, formatBytes, formatRelative } from "../format";

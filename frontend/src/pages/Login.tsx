@@ -1,7 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import type { FormEvent, ReactNode } from "react";
 import { useState } from "react";
-import { Navigate, useLocation } from "react-router-dom";
+import { Navigate, useLocation } from "react-router";
 import { api } from "../api";
 import { safeNext, useSetMe, WithMe } from "../app/session";
 import { useI18n } from "../i18n";

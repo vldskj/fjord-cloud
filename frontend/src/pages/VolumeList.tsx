@@ -1,6 +1,6 @@
 import { HardDrive, Plus, Search, Trash2 } from "lucide-react";
 import { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router";
 import { api } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { isVolumeBusy, useSnapshots, useSnapshotsOn, useVMs, useVolumes } from "../app/queries";
