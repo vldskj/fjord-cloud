@@ -95,3 +95,6 @@ time is when etcd stopped using it, so the folder has everything until then.
 - `--remove $id <folder>` deletes one. Nothing else has that data, and the script never deletes any by itself. When there is no
   room for another restore, it says so before it stops anything. `restoring-<time>` is a copy that a failed restore did not
   finish; the backup still has it.
+
+Only one run at a time works on a cluster. One that was killed leaves its lock, and the next says who took it and when:
+`--unlock $id` takes it away.

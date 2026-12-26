@@ -6,6 +6,7 @@
 #   restore-cluster.sh --finish <cluster ID>           start the cluster when the backup was already in place
 #   restore-cluster.sh --list <cluster ID>             show the data folders in the cluster's volume
 #   restore-cluster.sh --remove <cluster ID> <folder>  delete one of them
+#   restore-cluster.sh --unlock <cluster ID>           when a run that was killed left its lock
 #
 # Etcd uses the folder "data". What a restore replaces becomes data.before-<time>, and what an undo replaces
 # data.undone-<time>. Nothing but --remove deletes any. The StatefulSet's annotation says to which folder --undo goes back:
@@ -16,11 +17,11 @@
 set -euo pipefail
 
 usage() {
-  sed -n '4,8s/^# *//p' "$0" >&2
+  sed -n '4,9s/^# *//p' "$0" >&2
   exit 2
 }
 action=restore
-case ${1:-} in --undo | --finish | --list | --remove) action=${1#--}; shift ;; esac
+case ${1:-} in --undo | --finish | --list | --remove | --unlock) action=${1#--}; shift ;; esac
 id=${1:-} what=${2:-}
 [[ $id =~ ^k8s-[a-z0-9-]+$ ]] || usage
 stamp='[0-9]{8}T[0-9]{6}Z'
@@ -38,7 +39,13 @@ create() { "${kubectl[@]}" -n fjord-kubernetes create -f -; }
 now=$(date -u +%Y%m%dT%H%M%SZ)
 note=fjord-cloud.io/restore-goes-back-to
 state="Nothing was changed."
-trap 'code=$?; [[ $code == 0 ]] || printf "\nFAILED. %s\n" "$state" >&2' EXIT
+lock=$id-etcd-restore-lock locked=
+finally() {
+  local code=$?
+  [[ -z $locked ]] || k delete configmap "$lock" >/dev/null || true
+  [[ $code == 0 ]] || printf "\nFAILED. %s\n" "$state" >&2
+}
+trap finally EXIT
 trap 'exit 130' INT TERM
 
 fail() {
@@ -50,6 +57,25 @@ fail() {
 at() {
   local t=${1#*-}
   echo "${t:0:4}-${t:4:2}-${t:6:2} ${t:9:2}:${t:11:2}:${t:13:2} UTC"
+}
+
+# take_lock keeps a second run away from the cluster until this one ends.
+take_lock() {
+  if k create configmap "$lock" --from-literal="holder=$(id -un) on $(hostname), $action since $(at "x-$now")" >/dev/null; then
+    locked=yes
+    return
+  fi
+  echo "Lock:     $(k get configmap "$lock" -o 'jsonpath={.data.holder}')" >&2
+  fail "Another run works on $id. If it is surely gone: $0 --unlock $id"
+}
+
+# running says which of the jobs that move or delete data has not ended.
+running() {
+  local job found
+  for job in "$id"-etcd-{restore,undo,remove}; do
+    found=$(k get job "$job" --ignore-not-found -o 'jsonpath={.metadata.name} {.status.conditions[*].type}')
+    [[ -z ${found// /} || " $found " == *" Complete "* || " $found " == *" Failed "* ]] || echo "$job"
+  done
 }
 
 confirm() {
@@ -116,12 +142,13 @@ YAML
 
 # Until its pods are gone, a job from before could still move the data.
 delete_jobs() {
-  k delete job "$id"-etcd-{restore,undo,look,check,remove} --ignore-not-found --cascade=foreground
+  k delete job "$id"-etcd-{restore,undo,remove,look,check} --ignore-not-found --cascade=foreground
 }
 
-# look lists the folders of the volume in $folders, "<KB> KB  <name>" each.
+# look lists the folders of the volume in $folders, "<KB> KB  <name>" each. It only reads, as the check does.
 look() {
-  shell_job "$id-etcd-look" "data-$id-etcd-0" true <<'SH'
+  k delete job "$id-etcd-$1" --ignore-not-found --cascade=foreground
+  shell_job "$id-etcd-$1" "data-$id-etcd-0" true <<'SH'
 cd /data
 for d in data data.* restoring-*; do
   if [ -e "$d" ]; then echo "$(du -sk "$d" | cut -f1) KB  $d"; fi
@@ -129,6 +156,7 @@ done
 echo "$(df -Pk . | awk 'NR == 2 { print $4 }') KB  free"
 SH
   folders=$log
+  there free || fail "The folders cannot be read."
 }
 there() { grep -q " KB  $1\$" <<<"$folders"; }
 
@@ -147,19 +175,22 @@ start_cluster() {
 }
 
 k get "sts/$id-etcd" "cronjob/$id-etcd-backup" -o name >/dev/null
+case $action in list | unlock) ;; *) take_lock ;; esac
 undo="Etcd of $id may be stopped. To go back to the data from before: $0 --undo $id"
 
 case $action in
 restore)
   # All that can be known before anything stops.
-  delete_jobs
+  active=$(running)
+  [[ -z $active ]] || fail "The job $active of a run before still works on $id. Wait for it and --finish, or: $0 --undo $id"
+  k delete job "$id-etcd-check" --ignore-not-found --cascade=foreground
   shell_job "$id-etcd-check" "$id-etcd-backup" true <<SH
 if [ ! -f "/data/$what" ]; then echo "There is no $what. There are:"; ls -1 /data; exit 1; fi
 gzip -t "/data/$what" || { echo "$what is broken."; exit 1; }
 echo "$what is whole and unpacks to \$(( \$(gzip -dc "/data/$what" | wc -c) / 1024 )) KB."
 SH
   size=$(sed -n 's/.* unpacks to \([0-9]*\) KB\.$/\1/p' <<<"$log")
-  look
+  look look
   there data || fail "Etcd of $id has no data now: a restore was interrupted. First: $0 --undo $id"
   # The restored copy can be larger than the file, and etcd makes two logs of 64 MB with it.
   need=$((size * 2 + 131072))
@@ -174,6 +205,7 @@ SH
     "Its API is down meanwhile. The data of now is kept as data.before-$now."
   k annotate "sts/$id-etcd" "$note=data.before-$now" --overwrite
   state=$undo
+  delete_jobs
   stop_etcd
   sed "s/CLUSTER_ID/$id/g; s/BACKUP_FILE/$what/g; s/RESTORE_TIME/$now/g" "$(dirname "$0")/restore-cluster.yaml" | create
   run_job "$id-etcd-restore"
@@ -183,15 +215,21 @@ SH
   echo "To go back to the data from before: $0 --undo $id"
   ;;
 undo)
+  active=$(running)
+  if [[ -n $active ]]; then
+    confirm "The job $active still works on the cluster. It is stopped first."
+  fi
   state=$undo
   k logs "job/$id-etcd-restore" --all-containers || true
-  delete_jobs
-  look
-  to=${what:-$(k get "sts/$id-etcd" -o "jsonpath={.metadata.annotations.${note//./\\.}}")}
+  [[ -z $active ]] || delete_jobs
+  look look
+  to=$what
+  [[ -n $to ]] || to=$(k get "sts/$id-etcd" -o "jsonpath={.metadata.annotations.${note//./\\.}}")
   if [[ -n $to ]] && there "$to"; then
     confirm "Back to:  the data as it was at $(at "$to"), the folder $to. What changed since is lost to the cluster." \
       "Its API is down meanwhile. The data of now is kept as data.undone-$now."
     k annotate "sts/$id-etcd" "$note=$to" --overwrite
+    delete_jobs
     stop_etcd
     shell_job "$id-etcd-undo" "data-$id-etcd-0" false <<SH
 cd /data
@@ -204,7 +242,11 @@ SH
   elif [[ -n $what ]]; then
     fail "There is no $what."
   elif there data; then
-    confirm "No data was moved by the last restore, or it was undone already. The data stays as it is." "Etcd is started if it is stopped, and the control plane starts afresh."
+    others=$(grep -E ' KB  data\.(before|undone)-' <<<"$folders" || true)
+    confirm "There is no ${to:-folder that a restore left}: the last restore moved nothing, or it was undone, or the folder was deleted." \
+      "The data stays as it is.${others:+ To go to one of these instead: $0 --undo $id <folder>
+$others}" "Etcd is started if it is stopped, and the control plane starts afresh."
+    delete_jobs
     start_cluster
     echo "$id runs with the data that it had."
   else
@@ -219,22 +261,34 @@ finish)
   echo "Restored $id. Now delete the nodes of workers that are gone: see README.md."
   ;;
 list)
-  k delete job "$id-etcd-look" --ignore-not-found --cascade=foreground
-  look
-  k delete job "$id-etcd-look"
+  look list
+  k delete job "$id-etcd-list"
   ;;
 remove)
-  [[ -z $(k get job "$id-etcd-restore" "$id-etcd-undo" --ignore-not-found -o name) ]] || fail "A restore or undo of $id is not finished."
-  delete_jobs
-  look
+  unfinished=$(k get job "$id-etcd-restore" "$id-etcd-undo" --ignore-not-found -o name)
+  [[ -z $unfinished ]] || fail "A restore or undo of $id is not finished. First: $0 --undo $id"
+  active=$(running)
+  [[ -z $active ]] || fail "The job $active still deletes a folder."
+  look look
   there "$what" || fail "There is no $what."
   there data || fail "Etcd of $id has no data now, and may need $what. First: $0 --undo $id"
-  confirm "Delete:   $what, from $(at "$what"). Nothing can bring it back."
+  to=$(k get "sts/$id-etcd" -o "jsonpath={.metadata.annotations.${note//./\\.}}")
+  warning=
+  [[ $to != "$what" ]] || warning="It is the data that --undo goes back to. Without it the last restore cannot be undone."
+  confirm "Delete:   $what, from $(at "$what"). Nothing can bring it back." ${warning:+"$warning"}
+  delete_jobs
   state="$what may be deleted in part. Do not go back to it."
   shell_job "$id-etcd-remove" "data-$id-etcd-0" false <<SH
 rm -rf "/data/$what"
 echo "Deleted $what."
 SH
   delete_jobs
+  ;;
+unlock)
+  holder=$(k get configmap "$lock" --ignore-not-found -o 'jsonpath={.data.holder}')
+  [[ -n $holder ]] || fail "$id is not locked."
+  active=$(running)
+  confirm "Lock:     $holder" "Make sure that this run is gone: two at once can lose data.${active:+ Its job $active still runs.}"
+  k delete configmap "$lock"
   ;;
 esac
