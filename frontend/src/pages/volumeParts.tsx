@@ -424,6 +424,9 @@ export function MountGuide({ volumes }: { volumes: Volume[] }) {
                 {copied ? t.copied : t.copy}
               </Button>
             </div>
+            <p className="muted" style={{ margin: 0 }}>
+              {t.volGuideUnlock}
+            </p>
           </>
         )}
       </div>

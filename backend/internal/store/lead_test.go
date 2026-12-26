@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 )
@@ -31,8 +32,15 @@ func TestLeadIsHeldByOneAtATime(t *testing.T) {
 	lead.mu.Lock()
 	err = lead.conn.QueryRow(ctx, `SHOW tcp_user_timeout`).Scan(&userTimeout)
 	lead.mu.Unlock()
-	if err != nil || userTimeout != "25000" {
-		t.Fatalf("tcp_user_timeout %q %v", userTimeout, err)
+	// Postgres takes it only where the system has TCP_USER_TIMEOUT, as Linux has; elsewhere, as on macOS, it shows 0.
+	var version string
+	if err := first.pool.QueryRow(ctx, `SELECT version()`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if linux := strings.Contains(version, "linux"); err != nil || linux && userTimeout != "25000" {
+		t.Fatalf("tcp_user_timeout %q %v on %s", userTimeout, err, version)
+	} else if !linux {
+		t.Logf("tcp_user_timeout not checked: the server is not on Linux (%s)", version)
 	}
 	got := make(chan *Leadership, 1)
 	go func() {

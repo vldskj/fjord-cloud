@@ -3,8 +3,10 @@ package kubevirt
 import (
 	"encoding/json"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/GehirnInc/crypt/sha512_crypt"
 	"sigs.k8s.io/yaml"
@@ -306,5 +308,44 @@ func TestCloudInitAllowsPasswordLoginOnlyWithAPassword(t *testing.T) {
 	password := buildCloudInitUserData(domain.CloudInitConfig{Username: "dev", Password: "pw"})
 	if !strings.Contains(password, "ssh_pwauth: true\n") || !strings.Contains(password, "lock_passwd: false") {
 		t.Errorf("with a password:\n%s", password)
+	}
+}
+
+// Asked to, the first boot sets up each new volume, found by its serial, in a window from the time it was asked.
+func TestFirstBootSetsUpVolumesWhenAsked(t *testing.T) {
+	plan := domain.VirtualMachineProvisioningPlan{
+		VirtualMachine: domain.VirtualMachine{ID: "platform-db", ProjectID: "platform"},
+		CloudInit:      &domain.CloudInitConfig{Username: "dev"},
+		Volumes:        []domain.Volume{{ID: "platform-data", Name: "data"}, {ID: "platform-old", Name: "old", SourceSnapshotID: "s"}},
+	}
+	if data := firstBootData(t, BuildResources("fjord-vms", "s", plan)); strings.Contains(data, "fjord volume") {
+		t.Fatal("volumes set up without being asked")
+	}
+	plan.MountVolumes = true
+	data := firstBootData(t, BuildResources("fjord-vms", "s", plan))
+	var parsed struct {
+		Runcmd [][]string `yaml:"runcmd"`
+	}
+	if err := yaml.Unmarshal([]byte(data), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	var setups [][]string
+	for _, c := range parsed.Runcmd {
+		if len(c) == 9 && c[2] == volumeSetupScript {
+			setups = append(setups, c[4:])
+		}
+	}
+	if len(setups) != 2 || setups[0][0] != VolumeDevicePath("platform-data") || setups[0][1] != "/mnt/data" || setups[0][2] != "1" ||
+		setups[1][0] != VolumeDevicePath("platform-old") || setups[1][2] != "0" {
+		t.Fatalf("setups %v", setups)
+	}
+	from, _ := strconv.ParseInt(setups[0][3], 10, 64)
+	until, _ := strconv.ParseInt(setups[0][4], 10, 64)
+	if now := time.Now().Unix(); from > now-int64(volumeClockSlack.Seconds())+5 || until < now+int64(volumeFormatWindow.Seconds())-5 || until > now+int64(volumeFormatWindow.Seconds())+5 {
+		t.Fatalf("window %d..%d around %d", from, until, now)
+	}
+	// The user's own command stays.
+	if !strings.Contains(data, "usermod") {
+		t.Fatal("the shell command for the user went")
 	}
 }

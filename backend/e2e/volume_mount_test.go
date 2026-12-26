@@ -1,0 +1,142 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+)
+
+// TestVolumesMountedAtFirstBoot is about mountVolumes: a new VM's volume is formatted and mounted at /mnt/<name> at
+// its first boot, stays mounted across a reboot, takes no writes on the root disk while it is not mounted, and is not
+// formatted again when cloud-init runs again. A volume made from a snapshot of it holds the same data.
+// It takes Ubuntu, which runs cloud-init and has a password login.
+func TestVolumesMountedAtFirstBoot(t *testing.T) {
+	e := newEnv(t)
+	const project, image = "data", "data-ubuntu-22"
+	n := time.Now().Unix() % 100000
+	name, volume := fmt.Sprintf("e2e-mount-%d", n), fmt.Sprintf("e2e-mount-%d-data", n)
+	id, vmPath := project+"-"+name, "/projects/"+project+"/vms/"+project+"-"+name
+	password := fmt.Sprintf("e2e-%d", time.Now().UnixNano())
+	mnt := "/mnt/" + volume
+	var volumes struct {
+		Data []struct {
+			ID, Name, VMID, DevicePath string
+		} `json:"data"`
+	}
+	devicePath := func(name string) string {
+		for _, v := range volumes.Data {
+			if v.Name == name {
+				return v.DevicePath
+			}
+		}
+		return ""
+	}
+	volumeIDs := func() map[string]string {
+		e.call(t, http.MethodGet, "/projects/"+project+"/volumes", nil, &volumes)
+		ids := map[string]string{}
+		for _, v := range volumes.Data {
+			ids[v.Name] = v.ID
+		}
+		return ids
+	}
+	t.Cleanup(func() {
+		e.deleteVM(t, project, id)
+		for name, volumeID := range volumeIDs() {
+			if strings.HasPrefix(name, fmt.Sprintf("e2e-mount-%d", n)) {
+				e.deleteUntilGone(t, "/projects/"+project+"/volumes/"+volumeID)
+			}
+		}
+	})
+	e.mustCall(t, http.MethodPost, "/projects/"+project+"/vms", map[string]any{
+		"name": name, "imageId": image, "machineTypeId": "medium", "subnetId": e.someSubnet(t, project, "public"),
+		"cloudInit": map[string]string{"username": "ops", "password": password},
+		"volumes":   []map[string]any{{"name": volume, "sizeGiB": 1}}, "mountVolumes": true,
+	}, http.StatusCreated, nil)
+	e.waitRunning(t, project, id)
+
+	c := e.openConsole(t, project, id)
+	c.loginAs("ops", password)
+	must := func(cmd string, timeout time.Duration) string {
+		t.Helper()
+		rc, out := c.run(cmd, timeout)
+		if rc != 0 {
+			t.Fatalf("%s: exit %d\n%s", cmd, rc, out)
+		}
+		return out
+	}
+	must("cloud-init status --wait >/dev/null", 10*time.Minute)
+	if out := must("findmnt -n -o FSTYPE "+mnt, 20*time.Second); !strings.Contains(out, "ext4") {
+		t.Fatalf("%s is not an ext4 mount:\n%s", mnt, out)
+	}
+	must("echo kept | sudo tee "+mnt+"/data >/dev/null && sync", 20*time.Second)
+
+	// Not mounted, the mount point takes nothing: what is written there would land on the root disk.
+	must("sudo umount "+mnt, 20*time.Second)
+	if rc, _ := c.run("sudo touch "+mnt+"/stray", 20*time.Second); rc == 0 {
+		t.Error("the mount point took a write while the volume was not mounted")
+	}
+	must("sudo mount "+mnt, 20*time.Second)
+
+	// cloud-init runs again, as for a new instance; within the hour it may format in, the volume was seen already.
+	c.send("sudo cloud-init clean --logs --reboot\n")
+	time.Sleep(20 * time.Second)
+	c = e.openConsole(t, project, id)
+	c.loginAs("ops", password)
+	must("cloud-init status --wait >/dev/null", 10*time.Minute)
+	if out := must("cat "+mnt+"/data", 20*time.Second); !strings.Contains(out, "kept") {
+		t.Fatalf("the data went after cloud-init ran again:\n%s", out)
+	}
+	if out := must("grep -c '^# fjord volume$' /etc/fstab", 20*time.Second); !strings.Contains(out, "1") {
+		t.Errorf("fjord entries in fstab after cloud-init ran again:\n%s", out)
+	}
+
+	// A restart from outside: the volume is mounted from fstab.
+	e.mustCall(t, http.MethodPost, vmPath+"/restart", nil, http.StatusAccepted, nil)
+	time.Sleep(20 * time.Second)
+	e.waitRunning(t, project, id)
+	c = e.openConsole(t, project, id)
+	c.loginAs("ops", password)
+	if out := must("cat "+mnt+"/data", 2*time.Minute); !strings.Contains(out, "kept") {
+		t.Fatalf("the volume is not mounted after a restart:\n%s", out)
+	}
+
+	// A volume made from a snapshot of it holds the data; attached later, it is mounted by hand.
+	var snapshot struct {
+		Data struct{ ID, Status string } `json:"data"`
+	}
+	code := e.call(t, http.MethodPost, "/projects/"+project+"/snapshots", map[string]any{"name": volume + "-snap", "volumeId": volumeIDs()[volume]}, &snapshot)
+	if code == http.StatusServiceUnavailable {
+		t.Log("this cluster has no snapshots; the snapshot part is not tried")
+		return
+	}
+	if code != http.StatusCreated && code != http.StatusAccepted {
+		t.Fatalf("snapshot: %d", code)
+	}
+	t.Cleanup(func() { e.deleteUntilGone(t, "/projects/"+project+"/snapshots/"+snapshot.Data.ID) })
+	eventually(t, 10*time.Minute, "the snapshot to be ready", func() (bool, string) {
+		e.call(t, http.MethodGet, "/projects/"+project+"/snapshots/"+snapshot.Data.ID, nil, &snapshot)
+		return snapshot.Data.Status == "Ready", snapshot.Data.Status
+	})
+	copied := volume + "-copy"
+	e.mustCall(t, http.MethodPost, "/projects/"+project+"/volumes", map[string]any{"name": copied, "snapshotId": snapshot.Data.ID}, http.StatusCreated, nil)
+	copyID := volumeIDs()[copied]
+	eventually(t, 10*time.Minute, "the copy to attach", func() (bool, string) {
+		code := e.call(t, http.MethodPost, "/projects/"+project+"/volumes/"+copyID+"/attach", map[string]any{"vmId": id}, nil)
+		return code == http.StatusNoContent, fmt.Sprint(code)
+	})
+	volumeIDs()
+	device := devicePath(copied)
+	if device == "" {
+		t.Fatal("the attached copy has no device path")
+	}
+	out := must("for i in $(seq 60); do [ -e "+device+" ] && break; sleep 2; done; sudo mkdir -p /mnt/copy && sudo mount -o ro "+device+" /mnt/copy && cat /mnt/copy/data", 3*time.Minute)
+	if !strings.Contains(out, "kept") {
+		t.Errorf("the volume made from a snapshot does not hold the data:\n%s", out)
+	}
+	must("sudo umount /mnt/copy", 20*time.Second)
+	e.mustCall(t, http.MethodPost, "/projects/"+project+"/volumes/"+copyID+"/detach", map[string]any{}, http.StatusNoContent, nil)
+}

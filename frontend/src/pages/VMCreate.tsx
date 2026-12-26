@@ -10,7 +10,7 @@ import { isHostOf, parseCidr } from "../cidr";
 import { keys, useAllSubnets, useCustomMachineType, useImages, useMachineTypes, useNetworks, useVPCNetworking, useSecurityGroups } from "../app/queries";
 import { bytesToGib, fill, formatBytes, gibToBytes } from "../format";
 import { statusTone, useI18n } from "../i18n";
-import { Alert, Badge, Button, Card, DescriptionList, Empty, Field, IconButton, Input, PageHeader, Select, Spinner, Tabs, Textarea } from "../ui";
+import { Alert, Badge, Button, Card, DescriptionList, Empty, Field, IconButton, Input, PageHeader, Select, Spinner, Switch, Tabs, Textarea } from "../ui";
 import { MAX_VOLUMES_PER_VM, volumeNameError, volumeSizeError } from "./volumeParts";
 import { SecurityGroupPicker } from "./securityGroupParts";
 import { limited, quotaExcess, QuotaNote, useProjectUsage } from "./quotaParts";
@@ -56,6 +56,7 @@ export function VMCreate() {
   const [password, setPassword] = useState("");
   const [sshKey, setSshKey] = useState("");
   const [newVolumes, setNewVolumes] = useState<Array<{ key: number; name: string; size: string }>>([]);
+  const [mountVolumes, setMountVolumes] = useState(true);
 
   // An install ISO is not a disk; ISO installs come with their own choice.
   const allImages = (images.data ?? []).filter((item) => item.format !== "iso");
@@ -157,6 +158,7 @@ export function VMCreate() {
               sshPublicKey: sshKey.trim() || undefined,
             },
         volumes: newVolumes.length ? newVolumes.map((v) => ({ name: v.name.trim(), sizeGiB: Number(v.size) })) : undefined,
+        mountVolumes: newVolumes.length && volumesMountable && mountVolumes ? true : undefined,
       }),
     onSuccess: (vm) => {
       void queryClient.invalidateQueries({ queryKey: keys.vms(projectId) });
@@ -169,6 +171,8 @@ export function VMCreate() {
   const privateIpInvalid =
     subnet !== undefined && privateIp.trim() !== "" && (privateIp.trim() === subnet.gateway || !isHostOf(privateIp.trim(), parseCidr(subnet.cidr)));
   const groupsMissing = network !== undefined && groupIds !== undefined && pickedGroups.length === 0;
+  // The first boot formats and mounts them through cloud-init, which an ISO install and a Windows image do not run.
+  const volumesMountable = !fromIso && image?.osType !== "windows";
   const volumeNames = newVolumes.map((v) => v.name.trim());
   const volumesValid = newVolumes.every(
     (v, i) => v.name.trim() !== "" && !volumeNameError(t, v.name) && !volumeSizeError(t, v.size) && volumeNames.indexOf(v.name.trim()) === i,
@@ -515,6 +519,17 @@ export function VMCreate() {
                     />
                   </div>
                 ))}
+                <Switch
+                  checked={volumesMountable && mountVolumes}
+                  disabled={!volumesMountable}
+                  onChange={setMountVolumes}
+                  label={t.createVolumesMount}
+                />
+                {!volumesMountable && (
+                  <p className="muted" style={{ margin: 0 }}>
+                    {t.createVolumesMountNo}
+                  </p>
+                )}
               </div>
             )}
           </Card>
