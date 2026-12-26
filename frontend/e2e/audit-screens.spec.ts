@@ -35,7 +35,7 @@ async function serve(page: Page) {
       case "/admin/audit-logs": {
         asked.push(url.searchParams);
         if (state.fail) {
-          return route.fulfill({ status: 400, json: { error: { code: "X", message: "no" } } });
+          return route.fulfill({ status: 503, json: { error: { code: "API_STOPPING", message: "the api is restarting; try again" } } });
         }
         if (url.searchParams.get("q") === "nothing") {
           return reply({ entries: [], more: false });
@@ -105,5 +105,5 @@ test("the audit log asks for what is picked, and for older entries", async ({ pa
 
   state.fail = true;
   await page.getByLabel("결과").selectOption("ok");
-  await expect(page.getByRole("alert")).toContainText("no");
+  await expect(page.getByRole("alert")).toHaveText("서버를 다시 시작하는 중입니다. 잠시 후 다시 시도하세요");
 });
