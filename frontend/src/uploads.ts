@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { Image } from "./api";
+import { ApiError, type Image } from "./api";
 
 // Uploads of image files that this tab is sending. They live outside any screen, so that moving to another
 // screen does not stop them; closing the tab does.
@@ -38,13 +38,13 @@ async function firstBytes(file: File): Promise<string> {
 // startUpload registers an image for file with register, which gets the file's first bytes, then sends the
 // file to uploadPath(image ID) in the background. It resolves with the registered image; onDone runs when the
 // file has been sent or the upload broke off (the image then shows Failed), and onRefused before it when the user
-// already has as many uploads as they may: the image is then waiting for a file that does not come.
+// is over a limit: the image is then waiting for a file that does not come.
 export async function startUpload(
   file: File,
   register: (header: string) => Promise<Image>,
   uploadPath: (imageId: string) => string,
   onDone: () => void,
-  onRefused: (image: Image) => void,
+  onRefused: (image: Image, reason: ApiError) => void,
 ): Promise<Image> {
   const image = await register(await firstBytes(file));
   const entry: Upload = { imageId: image.id, name: image.name };
@@ -65,7 +65,13 @@ export async function startUpload(
   request.setRequestHeader("Content-Type", "application/octet-stream");
   request.onloadend = () => {
     if (request.status === 429) {
-      onRefused(image);
+      let code = "";
+      try {
+        code = (JSON.parse(request.responseText) as { error?: { code?: string } }).error?.code ?? "";
+      } catch {
+        // Not an answer of the API.
+      }
+      onRefused(image, new ApiError(code, request.status, `PUT: ${request.status}`, [], Number(request.getResponseHeader("Retry-After")) || 0));
     }
     finish();
   };
