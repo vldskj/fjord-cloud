@@ -960,6 +960,11 @@ code,
   background: var(--c-surface-2);
 }
 
+/* A long reason leaves room for the name. */
+.pick-list li .cell-main {
+  min-width: 40%;
+}
+
 .pick-verdict {
   font-size: 13px;
   color: var(--c-error);

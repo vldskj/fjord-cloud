@@ -18,6 +18,7 @@ export type DeleteFailure = { pick: DeletePick; error: unknown };
 export function BulkDeleteDialog({
   noun,
   verb,
+  count,
   message,
   picks: initialPicks,
   skipTitle,
@@ -29,6 +30,7 @@ export function BulkDeleteDialog({
 }: {
   noun: string; // what is deleted, as in "VPC 2개 삭제"
   verb?: string; // what the dialog does, when it is not a delete
+  count?: string; // how many of them, as in "{n}명", when they are not things
   message: string;
   picks: DeletePick[];
   skipTitle?: string;
@@ -40,6 +42,7 @@ export function BulkDeleteDialog({
 }) {
   const { t } = useI18n();
   const act = verb ?? t.delete;
+  const counted = (n: number) => fill(count ?? t.countThings, { n });
   const [running, setRunning] = useState(false);
   const [picks] = useState(initialPicks);
   const deletable = picks.filter((pick) => !pick.skip);
@@ -62,7 +65,7 @@ export function BulkDeleteDialog({
 
   return (
     <Modal
-      title={picks.length > 1 ? fill(t.bulkDeleteTitleMany, { noun, verb: act, n: picks.length }) : fill(t.bulkDeleteTitle, { noun, verb: act })}
+      title={picks.length > 1 ? fill(t.bulkDeleteTitleMany, { noun, verb: act, count: counted(picks.length) }) : fill(t.bulkDeleteTitle, { noun, verb: act })}
       onClose={() => {
         if (!running) {
           onClose();
@@ -74,7 +77,7 @@ export function BulkDeleteDialog({
             {t.cancel}
           </Button>
           <Button variant="danger" disabled={deletable.length === 0} loading={running} onClick={run}>
-            {deletable.length > 0 ? fill(t.bulkDeleteConfirm, { n: deletable.length, verb: act }) : fill(t.bulkDeleteNothing, { verb: act.toLowerCase() })}
+            {deletable.length > 0 ? fill(t.bulkDeleteConfirm, { count: counted(deletable.length), verb: act }) : fill(t.bulkDeleteNothing, { verb: act.toLowerCase() })}
           </Button>
         </>
       }
@@ -103,16 +106,19 @@ export function BulkDeleteDialog({
   );
 }
 
-// deleteFailureText says which deletes failed and why the first one did.
-export function useDeleteFailureText(verb?: string) {
+// useDeleteFailureText says which deletes failed and why, in the given text or the one for things.
+export function useDeleteFailureText(verb?: string, text?: string) {
   const { t, errorText } = useI18n();
-  return (failures: DeleteFailure[]) =>
-    failures.length === 0
-      ? ""
-      : fill(t.bulkDeleteFailed, {
-          verb: (verb ?? t.delete).toLowerCase(),
-          n: failures.length,
-          names: failures.map((failure) => failure.pick.name).join(", "),
-          reason: errorText(failures[0].error),
-        });
+  return (failures: DeleteFailure[]) => {
+    const names = new Map<string, string[]>(); // by reason
+    for (const { pick, error } of failures) {
+      const reason = errorText(error);
+      names.set(reason, [...(names.get(reason) ?? []), pick.name]);
+    }
+    return [...names]
+      .map(([reason, failed]) =>
+        fill(text ?? t.bulkDeleteFailed, { verb: (verb ?? t.delete).toLowerCase(), n: failed.length, names: failed.join(", "), reason }),
+      )
+      .join(" / ");
+  };
 }

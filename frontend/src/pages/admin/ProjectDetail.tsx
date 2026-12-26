@@ -8,7 +8,7 @@ import { keys } from "../../app/queries";
 import { fill, formatDateTime } from "../../format";
 import { useI18n } from "../../i18n";
 import { Alert, Badge, Button, Card, DescriptionList, Empty, Modal, PageHeader, Spinner, useSelection } from "../../ui";
-import { CheckList } from "./accountParts";
+import { CheckList, usageTexts } from "./accountParts";
 import { ProjectDialog } from "./Projects";
 
 export function ProjectDetail() {
@@ -24,10 +24,26 @@ export function ProjectDetail() {
   if (project.isLoading) {
     return <Empty title={<Spinner label={t.loading} />} />;
   }
-  if (!project.data) {
+  if (project.isError || !project.data) {
     return <Alert tone="error">{errorText(project.error)}</Alert>;
   }
-  const { name, description, createdAt } = project.data;
+  const { name, description, createdAt, contents } = project.data;
+  const { cpu, memory, disk } = usageTexts(project.data);
+  const usage: Array<[string, string | number]> = [
+    [t.vcpu, cpu],
+    [t.memory, memory],
+    [t.disk, disk],
+    [t.navVMs, contents?.vms ?? "—"],
+    [t.navContainers, contents?.containers ?? "—"],
+    // Not every console has them.
+    ...(contents?.kubernetesClusters ? [[t.prjKubernetes, contents.kubernetesClusters] as [string, number]] : []),
+    [t.navVolumes, contents?.volumes ?? "—"],
+    [t.navSnapshots, contents?.snapshots ?? "—"],
+    [t.navImages, contents?.images ?? "—"],
+    [t.navVPCs, contents?.networks ?? "—"],
+    [t.navLoadBalancers, contents?.loadBalancers ?? "—"],
+    [t.navFloatingIps, contents?.floatingIps ?? "—"],
+  ];
   return (
     <>
       <PageHeader
@@ -43,6 +59,16 @@ export function ProjectDetail() {
             { label: t.prjCreatedAt, value: formatDateTime(createdAt, language) },
           ]}
         />
+      </Card>
+      <Card title={t.prjUsage}>
+        <dl className="usage-grid">
+          {usage.map(([label, value]) => (
+            <div className="cell-main" key={label}>
+              <dt className="cell-sub">{label}</dt>
+              <dd className="usage-value">{value}</dd>
+            </div>
+          ))}
+        </dl>
       </Card>
       <Card
         title={

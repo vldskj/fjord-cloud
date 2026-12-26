@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { MoreHorizontal, Plus, Search } from "lucide-react";
+import { MoreHorizontal, Plus, Search, Trash2 } from "lucide-react";
 import type { FormEvent, ReactNode } from "react";
 import { useState } from "react";
 import { api } from "../../api";
@@ -8,12 +8,13 @@ import { keys } from "../../app/queries";
 import { useSession } from "../../app/session";
 import { fill, formatDateTime } from "../../format";
 import { useI18n } from "../../i18n";
-import { ActionMenu, Alert, Badge, Breadcrumbs, Button, Empty, Field, Input, ListCard, Modal, Select, Spinner } from "../../ui";
+import { ActionMenu, Alert, Badge, Breadcrumbs, Button, Empty, Field, Input, ListCard, Modal, Select, Spinner, useSelection } from "../../ui";
+import { BulkDeleteDialog, useDeleteFailureText } from "../listParts";
 import { CheckList, TemporaryPassword } from "./accountParts";
 
 const USER_ID = /^[a-z0-9][a-z0-9-]{1,31}$/;
 
-type Dialog = { kind: "create" } | { kind: "edit" | "reset" | "disable"; user: User } | { kind: "secret"; user: User; password: string };
+type Dialog = { kind: "create" | "delete" } | { kind: "edit" | "reset" | "disable"; user: User } | { kind: "secret"; user: User; password: string };
 
 export function Users() {
   const { t, language, errorText } = useI18n();
@@ -22,6 +23,8 @@ export function Users() {
   const users = useQuery({ queryKey: keys.adminUsers, queryFn: api.admin.users });
   const [search, setSearch] = useState("");
   const [dialog, setDialog] = useState<Dialog>();
+  const [deleteError, setDeleteError] = useState("");
+  const failureText = useDeleteFailureText(undefined, t.usrDeleteFailed);
   const close = () => setDialog(undefined);
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: keys.adminUsers });
@@ -35,18 +38,32 @@ export function Users() {
   const isLastAdmin = (user: User) => user.role === "admin" && !user.disabled && activeAdmins === 1;
   const query = search.trim().toLowerCase();
   const visible = all.filter((user) => !query || `${user.displayName} ${user.id}`.toLowerCase().includes(query));
+  const selection = useSelection(visible, (user) => user.id);
 
   return (
     <>
       <Breadcrumbs crumbs={[{ label: t.navAccounts }, { label: t.navUsers }]} />
+      {deleteError && <Alert tone="error">{deleteError}</Alert>}
       {enable.isError && <Alert tone="error">{errorText(enable.error)}</Alert>}
       <ListCard
         title={t.navUsers}
         count={users.isSuccess ? all.length : undefined}
         actions={
-          <Button icon={Plus} variant="primary" onClick={() => setDialog({ kind: "create" })}>
-            {t.usrCreate}
-          </Button>
+          <>
+            <Button
+              icon={Trash2}
+              disabled={selection.picked.length === 0}
+              onClick={() => {
+                setDeleteError("");
+                setDialog({ kind: "delete" });
+              }}
+            >
+              {t.delete}
+            </Button>
+            <Button icon={Plus} variant="primary" onClick={() => setDialog({ kind: "create" })}>
+              {t.usrCreate}
+            </Button>
+          </>
         }
         filters={
           <div className="toolbar-search row" style={{ flexWrap: "nowrap" }}>
@@ -54,6 +71,7 @@ export function Users() {
             <Input type="search" aria-label={t.usrSearch} placeholder={t.usrSearch} value={search} onChange={(event) => setSearch(event.target.value)} />
           </div>
         }
+        selected={selection.picked.length > 0 ? fill(t.prjMembersPicked, { n: selection.picked.length }) : undefined}
       >
         {users.isLoading ? (
           <Empty title={<Spinner label={t.loading} />} />
@@ -68,6 +86,9 @@ export function Users() {
             <table className="table">
               <thead>
                 <tr>
+                  <th className="col-check">
+                    <input type="checkbox" aria-label={t.usrSelectAll} checked={selection.allPicked} onChange={selection.toggleAll} />
+                  </th>
                   <th>{t.name}</th>
                   <th>{t.usrRole}</th>
                   <th>{t.project}</th>
@@ -80,7 +101,15 @@ export function Users() {
               </thead>
               <tbody>
                 {visible.map((user) => (
-                  <tr key={user.id}>
+                  <tr key={user.id} className={selection.isPicked(user) ? "is-selected" : undefined}>
+                    <td className="col-check">
+                      <input
+                        type="checkbox"
+                        aria-label={fill(t.vmSelect, { name: user.displayName })}
+                        checked={selection.isPicked(user)}
+                        onChange={() => selection.toggle(user)}
+                      />
+                    </td>
                     <td>
                       <div className="cell-main">
                         <span>{user.displayName}</span>
@@ -143,6 +172,29 @@ export function Users() {
             setDialog({ kind: "secret", user, password });
             refresh();
           }}
+        />
+      )}
+      {dialog?.kind === "delete" && (
+        <BulkDeleteDialog
+          noun={t.nounUser}
+          count={t.countPeople}
+          message={t.usrDeleteMessage}
+          picks={selection.picked.map((user) => ({
+            id: user.id,
+            name: user.displayName,
+            detail: user.id,
+            skip: user.disabled ? undefined : t.usrSkipActive,
+          }))}
+          skipTitle={t.usrSkipTitle}
+          remove={(pick) => api.admin.deleteUser(pick.id)}
+          onDone={(failures) => {
+            close();
+            selection.clear();
+            // Names are not unique; IDs are.
+            setDeleteError(failureText(failures.map(({ pick, error }) => ({ pick: { ...pick, name: `${pick.name} (${pick.id})` }, error }))));
+            refresh();
+          }}
+          onClose={close}
         />
       )}
       {dialog?.kind === "edit" && <EditUser user={dialog.user} lastAdmin={isLastAdmin(dialog.user)} onClose={close} onSaved={refresh} />}

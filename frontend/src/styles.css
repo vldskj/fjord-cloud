@@ -312,6 +312,11 @@
   font-weight: 700;
 }
 
+dl.usage-grid,
+.usage-grid dd {
+  margin: 0;
+}
+
 .attention-list {
   list-style: none;
   margin: 0;

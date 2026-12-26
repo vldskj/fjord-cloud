@@ -4,13 +4,19 @@ import type { Page } from "@playwright/test";
 // Login, admin mode and the account screens with the API answered here: what they send and where they lead. What the
 // API lets through is tested in the backend.
 type Me = { id: string; displayName: string; role: string; mustChangePassword: boolean };
-type Reply = { status: number; code?: string; data?: unknown };
+type Reply = { status: number; code?: string; leftovers?: string[]; data?: unknown };
 
 const admin: Me = { id: "admin", displayName: "관리자", role: "admin", mustChangePassword: false };
 const minji: Me = { id: "minji", displayName: "김민지", role: "user", mustChangePassword: false };
 const createdAt = "2026-12-24T05:20:00Z";
-const platform = { id: "platform", name: "Platform", description: "Shared platform", createdAt, memberCount: 1, vmCount: 4, containerCount: 2 };
-const data = { id: "data", name: "Data", description: "", createdAt, memberCount: 0, vmCount: 0, containerCount: 0 };
+const empty = { vms: 0, containers: 0, kubernetesClusters: 0, volumes: 0, snapshots: 0, images: 0, networks: 0, loadBalancers: 0, floatingIps: 0 };
+const GiB = 1024 ** 3;
+const platform = {
+  id: "platform", name: "Platform", description: "Shared platform", createdAt, memberCount: 1,
+  cpuMillis: 10250, memoryBytes: 21 * GiB, diskBytes: 340 * GiB,
+  contents: { ...empty, vms: 4, containers: 2, snapshots: 3, networks: 1, floatingIps: 1 },
+};
+const data = { id: "data", name: "Data", description: "", createdAt, memberCount: 0, cpuMillis: 0, memoryBytes: 0, diskBytes: 0, contents: empty };
 const user = (id: string, displayName: string, fields: object = {}) => ({
   id, displayName, role: "user", disabled: false, mustChangePassword: false, createdAt, lastLoginAt: createdAt, projects: [], ...fields,
 });
@@ -42,8 +48,8 @@ async function serve(page: Page, me: Me | null, overrides: Record<string, (body:
     if (request.method() !== "GET") {
       state.calls.push({ call, body });
     }
-    const reply = ({ status, code, data }: Reply) =>
-      status === 204 ? route.fulfill({ status }) : route.fulfill({ status, json: code ? { error: { code, message: code } } : { data } });
+    const reply = ({ status, code, leftovers, data }: Reply) =>
+      status === 204 ? route.fulfill({ status }) : route.fulfill({ status, json: code ? { error: { code, message: code, leftovers } } : { data } });
     const ok = (data: unknown) => reply({ status: 200, data });
     if (state.overrides[call]) {
       return reply(state.overrides[call](body));
@@ -318,4 +324,98 @@ test("projects: create, and members of one", async ({ page }) => {
   await dialog.getByRole("button", { name: "제거" }).click();
   await expect(dialog).toHaveCount(0);
   expect(state.calls.at(-1)?.call).toBe("DELETE /admin/projects/platform/members/minji");
+});
+
+test("users: only disabled ones are deleted", async ({ page }) => {
+  const state = await serve(page, admin, {
+    "DELETE /admin/users/seoyeon": () => {
+      state.users = state.users.filter((user) => user.id !== "seoyeon");
+      return { status: 204 };
+    },
+  });
+  await page.goto("/admin/users");
+  const remove = page.getByRole("button", { name: "삭제", exact: true });
+  await expect(remove).toBeDisabled();
+  await page.getByLabel("이서연 선택").check();
+  await page.getByLabel("최도현 선택").check();
+  await expect(page.getByText("2명 선택됨")).toBeVisible();
+  await remove.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("listitem").filter({ hasText: "최도현" })).toContainText("비활성화 안 됨 · 건너뜀");
+  await expect(dialog.getByRole("heading")).toHaveText("사용자 2명 삭제");
+  await shot(page, "users-delete");
+  await dialog.getByRole("button", { name: "1명 삭제" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText("이서연")).toHaveCount(0);
+  expect(state.calls.map(({ call }) => call)).toEqual(["DELETE /admin/users/seoyeon"]);
+  await expect(remove).toBeDisabled(); // nothing stays chosen
+  await page.getByLabel("최도현 선택").check();
+  await remove.click();
+  await expect(dialog.getByRole("button", { name: "삭제할 항목 없음" })).toBeDisabled();
+});
+
+test("projects: only empty ones are deleted, and a refusal is told", async ({ page }) => {
+  const state = await serve(page, admin, { "DELETE /admin/projects/data": () => ({ status: 409, code: "PROJECT_BUSY" }) });
+  await page.goto("/admin/projects");
+  const row = page.getByRole("row", { name: "Platform" });
+  for (const text of ["10.25", "21 GiB", "340 GiB"]) {
+    await expect(row).toContainText(text);
+  }
+  await page.getByLabel("보이는 프로젝트 모두 선택").check();
+  await expect(page.getByText("2개 선택됨")).toBeVisible();
+  const remove = page.getByRole("button", { name: "삭제", exact: true });
+  await remove.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("listitem").filter({ hasText: "Platform" })).toContainText("가상 머신 4, 컨테이너 2, 스냅샷 3, VPC 1, 플로팅 IP 1 남음 · 건너뜀");
+  await shot(page, "projects-delete");
+  await dialog.getByRole("button", { name: "1개 삭제" }).click();
+  await expect(page.getByRole("alert")).toContainText("1개를 삭제하지 못했습니다 (Data)");
+  await shot(page, "projects-delete-failed");
+  state.overrides["DELETE /admin/projects/data"] = () => ({ status: 409, code: "PROJECT_HAS_LEFTOVERS", leftovers: ["DataVolume root-1"] });
+  await page.getByLabel("Data 선택").check();
+  await remove.click();
+  await dialog.getByRole("button", { name: "1개 삭제" }).click();
+  await expect(page.getByRole("alert")).toContainText("자원이 남아 있습니다: DataVolume root-1");
+  await page.getByLabel("Data 선택").check();
+  state.overrides["DELETE /admin/projects/data"] = () => {
+    state.projects = [platform];
+    return { status: 204 };
+  };
+  await remove.click();
+  await expect(page.getByRole("alert")).toHaveCount(0); // the last failure is gone
+  await dialog.getByRole("button", { name: "1개 삭제" }).click();
+  await expect(page.getByRole("link", { name: "Data" })).toHaveCount(0);
+  expect(state.calls.map(({ call }) => call)).toEqual(Array(3).fill("DELETE /admin/projects/data"));
+});
+
+test("a project shows what it was given", async ({ page }) => {
+  const state = await serve(page, admin);
+  await page.goto("/admin/projects/platform");
+  const usage = page.locator("section", { has: page.getByRole("heading", { name: "할당한 자원" }) });
+  await expect(usage.locator("dd")).toHaveText(["10.25", "21 GiB", "340 GiB", "4", "2", "0", "3", "0", "1", "0", "1"]);
+  await shot(page, "project-usage");
+  state.overrides["GET /admin/projects/platform"] = () => ({ status: 200, data: { ...platform, contents: { ...platform.contents, kubernetesClusters: 2 } } });
+  await page.reload();
+  await expect(usage.locator("dd")).toHaveText(["10.25", "21 GiB", "340 GiB", "4", "2", "2", "0", "3", "0", "1", "0", "1"]);
+  // Deleted meanwhile: the page does not go on showing it.
+  state.overrides["GET /admin/projects/platform"] = () => ({ status: 404, code: "PROJECT_NOT_FOUND" });
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+  await expect(page.getByRole("alert")).toHaveText("프로젝트를 찾을 수 없습니다");
+  await expect(usage).toHaveCount(0);
+});
+
+test("projects of an API that does not count yet are shown, and not deleted", async ({ page }) => {
+  const old = { id: "platform", name: "Platform", description: "", createdAt, memberCount: 1, vmCount: 4, containerCount: 2 };
+  await serve(page, admin, {
+    "GET /admin/projects": () => ({ status: 200, data: [old] }),
+    "GET /admin/projects/platform": () => ({ status: 200, data: old }),
+  });
+  await page.goto("/admin/projects");
+  await expect(page.getByRole("row", { name: "Platform" }).locator("td.num")).toHaveText(["1", "—", "—", "—", "—", "—"]);
+  await page.getByLabel("Platform 선택").check();
+  await expect(page.getByText("1개 선택됨")).toBeVisible();
+  await expect(page.getByRole("button", { name: "삭제", exact: true })).toBeDisabled();
+  await page.getByRole("link", { name: "Platform" }).click();
+  const usage = page.locator("section", { has: page.getByRole("heading", { name: "할당한 자원" }) });
+  await expect(usage.locator("dd")).toHaveText(Array(11).fill("—"));
 });

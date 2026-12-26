@@ -852,7 +852,7 @@ func TestDeleteProjectLooksInTheCluster(t *testing.T) {
 	left, broken = []string{"Vpc fjord-vpc-other-app"}, nil
 	w := del()
 	a.want(w, 409, "PROJECT_HAS_LEFTOVERS")
-	if !strings.Contains(w.Body.String(), "fjord-vpc-other-app") {
+	if !strings.Contains(w.Body.String(), `"leftovers":["Vpc fjord-vpc-other-app"]`) {
 		t.Errorf("does not say what is left: %s", w.Body)
 	}
 	left = nil

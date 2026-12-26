@@ -14,6 +14,11 @@ export function formatBytes(bytes: number | undefined): string {
   return `${Number.isInteger(value) ? value : value.toFixed(1).replace(/\.0$/, "")} GiB`;
 }
 
+// formatCpu shows thousandths of a vCPU as vCPUs, as in "2.25".
+export function formatCpu(millis: number): string {
+  return String(Math.round(millis / 10) / 100);
+}
+
 export function formatDateTime(iso: string, language: Language, seconds = false): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) {

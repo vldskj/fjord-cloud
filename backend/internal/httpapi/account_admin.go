@@ -320,7 +320,9 @@ func (a *accounts) deleteProject(w http.ResponseWriter, r *http.Request) {
 	}
 	if errors.Is(err, errProjectLeftovers) {
 		log.Printf("delete project %s: the cluster still has %s", projectID, strings.Join(leftovers, ", "))
-		writeError(w, http.StatusConflict, "PROJECT_HAS_LEFTOVERS", "the cluster still has "+strings.Join(leftovers, ", "))
+		writeJSON(w, http.StatusConflict, map[string]any{"error": map[string]any{
+			"code": "PROJECT_HAS_LEFTOVERS", "message": "the cluster still has " + strings.Join(leftovers, ", "), "leftovers": leftovers,
+		}})
 		return
 	}
 	if errors.Is(err, storepkg.ErrProjectInUse) {
