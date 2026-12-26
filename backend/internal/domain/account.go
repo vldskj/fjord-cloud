@@ -91,9 +91,10 @@ func CheckUserID(id string) error {
 }
 
 // CheckProjectID allows no hyphen: the IDs of VMs and images are "<project>-<name>", so project a's "b-c" and
-// project a-b's "c" would be the same. Public images take the prefix "public-".
+// project a-b's "c" would be the same. Public images take the prefix "public-"; image caches are named
+// "image-<image ID>" and Kubernetes clusters "k8s-<...>", which a VM of a project of that name would share.
 func CheckProjectID(id string) error {
-	if !projectID.MatchString(id) || id == "public" {
+	if !projectID.MatchString(id) || id == "public" || id == "image" || id == "k8s" {
 		return ErrInvalidProjectID
 	}
 	return nil
