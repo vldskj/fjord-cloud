@@ -58,36 +58,33 @@ kubectl -n fjord-kubernetes logs job/$id-etcd-backup-now   # "wrote /backup/etcd
 
 ### Restore
 
-This takes one cluster back to the time of the backup. Its API is down meanwhile; other clusters go on. Its etcd keeps what
-it had as `data.lost` in the same volume. The job changes nothing when the file is missing or broken, or when there is
-a `data.lost` from before.
+This takes one cluster back to the time of the backup. Its API is down meanwhile; other clusters go on. What its etcd had
+stays in the same volume as `data.lost`.
 
 ```bash
 deploy/dev/kamaji/restore-cluster.sh $id etcd-20261227T063000Z.db.gz
 ```
 
-The script starts etcd again only after the job has completed. Afterwards the cluster has the nodes it had at the time of
-the backup. With the cluster's kubeconfig, compare `kubectl get nodes` with the workers in the console:
+The script looks for the file and reads it through before it stops anything, shows which cluster goes back to when, and
+asks for the cluster's ID. It starts etcd again only after the job has completed.
+
+Afterwards the cluster has the nodes it had at the time of the backup. With the cluster's kubeconfig, compare
+`kubectl get nodes` with the workers in the console:
 
 - A node whose worker is gone came back with the backup: `kubectl delete node <name>`.
 - A worker without a node joined after the backup: lower the number of workers in the console, and raise it again.
 
-#### When it stops
-
-It prints the log of the job and what it had done. Etcd stays stopped until you decide:
-
-- The job did not complete, and the volume `data-$id-etcd-0` has no new `data.lost`: the old data is untouched. Correct the
-  cause and run the script again, or go back to the old data with the commands below.
-- The job completed: the backup is in place. The commands below finish it. Then delete the pods of the control plane:
-  `kubectl -n fjord-kubernetes delete pod -l kamaji.clastix.io/name=$id`.
-- There is a `data.lost` but no `data`: do not start etcd, which would begin empty. Move `data.lost` to `data` first.
+#### Undo, and when it stops
 
 ```bash
-kubectl -n fjord-kubernetes scale sts/$id-etcd --replicas=1
-kubectl -n fjord-kubernetes patch cronjob $id-etcd-backup -p '{"spec":{"suspend":false}}'
+deploy/dev/kamaji/restore-cluster.sh --undo $id
 ```
 
-#### Undo
+This goes back to the data from before the restore and starts the cluster, both after a restore that failed or was
+interrupted and after one that worked. Do not start etcd by hand instead: the job may still run and move the data under it.
+What the restored cluster had is kept as `data.undone` until the next undo.
 
-To undo it, stop etcd again and, in a pod that has the volume `data-$id-etcd-0`, move `data` away and `data.lost` to `data`.
-Delete `data.lost` once all is well: another restore needs it gone.
+When the script says that the backup is in place but the cluster is not up, `--finish $id` goes on from there.
+
+**To try another backup, undo first. Never delete `data.lost` for that**: it is the cluster's own data, and nothing else has
+it. Delete it only when you are sure that you will not go back. Until then the cluster cannot be restored again.
