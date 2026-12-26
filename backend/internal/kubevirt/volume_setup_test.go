@@ -83,7 +83,7 @@ for d in blank data parted junk other raid; do
 done
 echo ---; grep -A1 '^# fjord volume' /etc/fstab || true; echo ---; cat mounts; echo ---; cat log`)
 	expect(t, got, []string{
-		"blank type=ext4 pt= same=n", // formatted
+		"blank type=ext4 pt= same=n",                              // formatted
 		"data type=ext4 pt= same=y", "other type=ext4 pt= same=y", // a file system is left as it was, and mounted
 		"parted type= pt=dos same=y", "junk type= pt= same=y", "raid type=swap pt= same=y",
 		"/work/blank /mnt/blank auto defaults,nofail 0 0", "/work/data /mnt/data auto defaults,nofail 0 0",
