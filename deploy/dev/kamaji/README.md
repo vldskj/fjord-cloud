@@ -77,6 +77,9 @@ Afterwards the cluster has the nodes it had at the time of the backup. With the 
 - A node whose worker is gone came back with the backup: `kubectl delete node <name>`.
 - A worker without a node joined after the backup: lower the number of workers in the console, and raise it again.
 
+Everything that was deleted in the cluster since the backup is back too, also Secrets, ServiceAccounts and RoleBindings that
+were deleted to take access away. Tell the cluster's users the time of the backup, so that they delete those again.
+
 #### Undo, and when it stops
 
 ```bash
@@ -96,9 +99,11 @@ time is when etcd stopped using it, so the folder has everything until then.
 
 - `--list $id` shows them.
 - `--undo $id <folder>` goes to any of them. An undo that was wrong is taken back so, with its `data.undone-<time>`.
-- `--remove $id <folder>` deletes one. Nothing else has that data, and the script never deletes any by itself. When there is no
-  room for another restore, it says so before it stops anything. `restoring-<time>` is a copy that a failed restore did not
-  finish; the backup still has it.
+- `--remove $id <folder>` deletes one. Do it as soon as the cluster is checked: until then the folder keeps the Secrets of
+  its time, also those deleted or changed since. Nothing else has that data, and the script never deletes any by itself.
+
+When there is no room for another restore, the script says so before it stops anything. `restoring-<time>` is a copy that a
+failed restore did not finish; the backup still has it.
 
 Only one run at a time works on a cluster. One that was killed leaves its lock, and the next says who took it and when:
 `--unlock $id` takes it away.
