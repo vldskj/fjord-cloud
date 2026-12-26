@@ -477,6 +477,7 @@ func (a *DynamicApplier) editExcludedIPs(ctx context.Context, name string, edit 
 		if reserved = edit(reserved); len(reserved) == before {
 			return nil
 		}
+		slices.Sort(reserved) // as BuildSubnetResource and kube-ovn have them
 		if err := unstructured.SetNestedStringSlice(subnet.Object, reserved, "spec", "excludeIps"); err != nil {
 			return err
 		}
@@ -524,19 +525,57 @@ func (a *DynamicApplier) ListSecurityGroups(ctx context.Context) ([]string, erro
 	return names, nil
 }
 
-func (a *DynamicApplier) SecurityGroupSpecs(ctx context.Context) (map[string]map[string]any, error) {
+func (a *DynamicApplier) SecurityGroups(ctx context.Context) (map[string]SecurityGroupState, error) {
 	if a == nil || a.client == nil {
 		return nil, fmt.Errorf("dynamic client is not configured")
 	}
-	list, err := a.client.Resource(ovnSecurityGroups).List(ctx, v1.ListOptions{LabelSelector: securityGroupSelector})
+	list, err := a.client.Resource(ovnSecurityGroups).List(ctx, v1.ListOptions{LabelSelector: strings.TrimSuffix(securityGroupSelector, ")") + ", " + networkGuardManager + ")"})
 	if err != nil {
 		return nil, err
 	}
-	specs := make(map[string]map[string]any, len(list.Items))
+	groups := make(map[string]SecurityGroupState, len(list.Items))
 	for i := range list.Items {
-		specs[list.Items[i].GetName()], _, _ = unstructured.NestedMap(list.Items[i].Object, "spec")
+		spec, _, _ := unstructured.NestedMap(list.Items[i].Object, "spec")
+		status, _, _ := unstructured.NestedMap(list.Items[i].Object, "status")
+		groups[list.Items[i].GetName()] = SecurityGroupState{Labels: list.Items[i].GetLabels(), Spec: spec, Status: status}
 	}
-	return specs, nil
+	return groups, nil
+}
+
+func (a *DynamicApplier) SecurityGroup(ctx context.Context, name string) (spec, status map[string]any, err error) {
+	if a == nil || a.client == nil {
+		return nil, nil, fmt.Errorf("dynamic client is not configured")
+	}
+	group, err := a.client.Resource(ovnSecurityGroups).Get(ctx, name, v1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if spec, _, _ = unstructured.NestedMap(group.Object, "spec"); spec == nil {
+		spec = map[string]any{}
+	}
+	status, _, _ = unstructured.NestedMap(group.Object, "status")
+	return spec, status, nil
+}
+
+func (a *DynamicApplier) PodAnnotations(ctx context.Context, namespace, label string) (map[string][]map[string]string, error) {
+	if a == nil || a.client == nil {
+		return nil, fmt.Errorf("dynamic client is not configured")
+	}
+	list, err := a.client.Resource(corePods).Namespace(namespace).List(ctx, v1.ListOptions{LabelSelector: label})
+	if err != nil {
+		return nil, err
+	}
+	all := map[string][]map[string]string{}
+	for i := range list.Items {
+		if phase := statusField(&list.Items[i], "phase"); phase != "Succeeded" && phase != "Failed" {
+			value := list.Items[i].GetLabels()[label]
+			all[value] = append(all[value], list.Items[i].GetAnnotations())
+		}
+	}
+	return all, nil
 }
 
 func (a *DynamicApplier) VMAnnotations(ctx context.Context, namespace string) (map[string][]map[string]string, error) {
@@ -551,27 +590,31 @@ func (a *DynamicApplier) VMAnnotations(ctx context.Context, namespace string) (m
 	if err != nil {
 		return nil, err
 	}
-	pods, err := a.client.Resource(corePods).Namespace(namespace).List(ctx, v1.ListOptions{LabelSelector: vmIDLabel})
-	if err != nil {
-		return nil, err
+	pods := map[string][]map[string]string{}
+	for _, label := range []string{vmIDLabel, workerIDLabel} {
+		of, err := a.PodAnnotations(ctx, namespace, label)
+		if err != nil {
+			return nil, err
+		}
+		for id, annotations := range of {
+			pods[id] = append(pods[id], annotations...)
+		}
 	}
 	all := make(map[string][]map[string]string, len(vms.Items))
 	for i := range vms.Items {
 		template, _, _ := unstructured.NestedStringMap(vms.Items[i].Object, "spec", "template", "metadata", "annotations")
 		all[vms.Items[i].GetName()] = []map[string]string{template}
 	}
-	add := func(id string, annotations map[string]string) {
+	add := func(id string, annotations ...map[string]string) {
 		if len(all[id]) > 0 { // else its definition is gone
-			all[id] = append(all[id], annotations)
+			all[id] = append(all[id], annotations...)
 		}
 	}
 	for i := range instances.Items {
 		add(instances.Items[i].GetName(), instances.Items[i].GetAnnotations())
 	}
-	for i := range pods.Items {
-		if phase := statusField(&pods.Items[i], "phase"); phase != "Succeeded" && phase != "Failed" {
-			add(pods.Items[i].GetLabels()[vmIDLabel], pods.Items[i].GetAnnotations())
-		}
+	for id, annotations := range pods {
+		add(id, annotations...)
 	}
 	return all, nil
 }

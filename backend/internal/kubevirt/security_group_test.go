@@ -32,11 +32,11 @@ func TestBuildSecurityGroupResource(t *testing.T) {
 	})
 	want := map[string]any{
 		"ingressRules": []any{
-			map[string]any{"ipVersion": "ipv4", "priority": int64(1), "policy": "allow", "protocol": "tcp", "remoteType": "address", "remoteAddress": "10.0.0.0/8", "portRangeMin": int64(80), "portRangeMax": int64(90)},
-			map[string]any{"ipVersion": "ipv4", "priority": int64(1), "policy": "allow", "protocol": "icmp", "remoteType": "securityGroup", "remoteSecurityGroup": "fjord-sg-2"},
+			map[string]any{"ipVersion": "ipv4", "priority": int64(2), "policy": "allow", "protocol": "tcp", "remoteType": "address", "remoteAddress": "10.0.0.0/8", "portRangeMin": int64(80), "portRangeMax": int64(90)},
+			map[string]any{"ipVersion": "ipv4", "priority": int64(2), "policy": "allow", "protocol": "icmp", "remoteType": "securityGroup", "remoteSecurityGroup": "fjord-sg-2"},
 		},
 		"egressRules": []any{
-			map[string]any{"ipVersion": "ipv4", "priority": int64(1), "policy": "allow", "protocol": "all", "remoteType": "address", "remoteAddress": "0.0.0.0/0"},
+			map[string]any{"ipVersion": "ipv4", "priority": int64(2), "policy": "allow", "protocol": "all", "remoteType": "address", "remoteAddress": "0.0.0.0/0"},
 		},
 	}
 	if !reflect.DeepEqual(got["spec"], want) {
@@ -121,7 +121,8 @@ func TestSetVirtualMachineSecurityGroups(t *testing.T) {
 	}
 }
 
-func TestSyncSecurityGroupsAppliesAllAndRemovesUnknown(t *testing.T) {
+// One that is there but differs is left to the loop, which goes from one to the next.
+func TestSyncSecurityGroupsAppliesMissingAndRemovesUnknown(t *testing.T) {
 	applier := &recordingApplier{securityGroups: []string{"fjord-sg-1", "fjord-sg-gone"}}
 	err := NewNetworkProvisioner("fjord-vms", "", applier).SyncSecurityGroups(context.Background(), func(context.Context) ([]domain.SecurityGroupDetail, error) {
 		return []domain.SecurityGroupDetail{
@@ -138,7 +139,7 @@ func TestSyncSecurityGroupsAppliesAllAndRemovesUnknown(t *testing.T) {
 		}
 		return out
 	}
-	if got := names(applier.resources); !reflect.DeepEqual(got, []string{"fjord-sg-1", "fjord-sg-2"}) {
+	if got := names(applier.resources); !reflect.DeepEqual(got, []string{"fjord-sg-2"}) {
 		t.Errorf("applied %v", got)
 	}
 	if got := names(applier.deletedResources); !reflect.DeepEqual(got, []string{"fjord-sg-gone"}) {
@@ -337,8 +338,9 @@ func TestSecurityGroupDrift(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := domain.SecurityGroupDrift{
-		Groups: map[string]bool{"more": true, "less": true, "no-out": true, "missing": true, "lb-changed": true, "lb-missing": true},
-		VMs:    map[string]bool{"definition": true, "instance": true, "pod": true, "bare": true, "spoofs": true},
+		Groups:  map[string]bool{"more": true, "less": true, "no-out": true, "missing": true, "lb-changed": true, "lb-missing": true},
+		VMs:     map[string]bool{"definition": true, "instance": true, "pod": true, "bare": true, "spoofs": true},
+		Pending: []string{"kept", "lb-kept"}, // no kube-ovn here
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("drift\n got %v\nwant %v", got, want)

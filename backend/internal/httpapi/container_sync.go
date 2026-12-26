@@ -205,7 +205,7 @@ func (s *ContainerSync) next(c domain.Container, pod *domain.ContainerPod) conta
 		return stepEnded
 	case !c.Launched:
 		return stepRemember
-	case !pod.Finished && !pod.Failed && len(c.SecurityGroups) > 0 && !sameGroups(c.SecurityGroups, pod.SecurityGroups):
+	case !pod.Finished && !pod.Failed && len(c.SecurityGroups) > 0 && !(pod.Guarded && sameGroups(c.SecurityGroups, pod.SecurityGroups)):
 		return stepSetGroups
 	}
 	return stepNone

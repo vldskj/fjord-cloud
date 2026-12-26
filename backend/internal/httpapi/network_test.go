@@ -89,7 +89,15 @@ type recordingNetworkProvisioner struct {
 	releaseErr   error
 
 	onSubnetGuards func(ovnVPCName string) error
+	guardSyncs     int // calls of SyncNetworkGuards
 	onDrift        func(groups []domain.SecurityGroupDetail, vms []domain.VMSecurityGroups) (domain.SecurityGroupDrift, error)
+	handled        func(context.Context) (bool, error) // of ReplaceSecurityGroup
+	guardedLBs     []domain.LoadBalancer
+}
+
+func (p *recordingNetworkProvisioner) SyncNetworkGuards(context.Context) error {
+	p.guardSyncs++
+	return nil
 }
 
 func (p *recordingNetworkProvisioner) SyncSubnetGuards(_ context.Context, ovnVPCName string) error {

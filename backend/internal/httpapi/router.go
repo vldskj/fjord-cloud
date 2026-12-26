@@ -338,11 +338,18 @@ type NetworkProvisioner interface {
 	CreateSubnet(ctx context.Context, ovnVPCName string, subnet domain.Subnet, publicSubnets []domain.Subnet) error
 	// remainingPublicSubnets are the VPC's public subnets left once this one is deleted.
 	DeleteSubnet(ctx context.Context, ovnVPCName string, subnet domain.Subnet, remainingPublicSubnets []domain.Subnet) error
+	// SyncNetworkGuards writes the groups that close the cluster's ranges to every VPC, where they differ.
+	SyncNetworkGuards(ctx context.Context) error
 	// SyncSubnetGuards writes what the subnets of a VPC may reach, as the database has the VPC's subnets now. The
 	// caller holds the VPC lock.
 	SyncSubnetGuards(ctx context.Context, ovnVPCName string) error
 	// ApplySecurityGroup writes a group with all of its rules, replacing what is there.
 	ApplySecurityGroup(ctx context.Context, group domain.SecurityGroupDetail) error
+	// ReplaceSecurityGroup is ApplySecurityGroup that also gives a way to ask whether the network is done with it, nil
+	// for a group that was not there.
+	ReplaceSecurityGroup(ctx context.Context, group domain.SecurityGroupDetail) (handled func(context.Context) (bool, error), err error)
+	// GuardLoadBalancerPods closes the cluster's ranges to load balancers' pods that were started again.
+	GuardLoadBalancerPods(ctx context.Context, lbs []domain.LoadBalancer) error
 	DeleteSecurityGroup(ctx context.Context, group domain.SecurityGroup) error
 	// SetVirtualMachineSecurityGroups replaces the groups of a VM, running or not, without restarting it.
 	SetVirtualMachineSecurityGroups(ctx context.Context, vm domain.VirtualMachine, subnet domain.Subnet, groups []domain.SecurityGroupRef) error
@@ -386,6 +393,14 @@ func (noopNetworkProvisioner) ApplySecurityGroup(context.Context, domain.Securit
 func (noopNetworkProvisioner) DeleteSecurityGroup(context.Context, domain.SecurityGroup) error {
 	return nil
 }
+func (noopNetworkProvisioner) ReplaceSecurityGroup(context.Context, domain.SecurityGroupDetail) (func(context.Context) (bool, error), error) {
+	return nil, nil
+}
+
+func (noopNetworkProvisioner) GuardLoadBalancerPods(context.Context, []domain.LoadBalancer) error {
+	return nil
+}
+
 func (noopNetworkProvisioner) SecurityGroupDrift(context.Context, []domain.SecurityGroupDetail, []domain.VMSecurityGroups) (domain.SecurityGroupDrift, error) {
 	return domain.SecurityGroupDrift{}, nil
 }
@@ -419,6 +434,8 @@ func (noopNetworkProvisioner) ReleaseVPCDNS(context.Context, domain.VPCDNS) erro
 func (noopNetworkProvisioner) CreateSubnet(context.Context, string, domain.Subnet, []domain.Subnet) error {
 	return nil
 }
+func (noopNetworkProvisioner) SyncNetworkGuards(context.Context) error { return nil }
+
 func (noopNetworkProvisioner) SyncSubnetGuards(context.Context, string) error { return nil }
 func (noopNetworkProvisioner) DeleteSubnet(context.Context, string, domain.Subnet, []domain.Subnet) error {
 	return nil
@@ -436,6 +453,20 @@ func overlappingReservedCIDR(cidr string, reserved []netip.Prefix) (string, bool
 		}
 	}
 	return "", false
+}
+
+// VPCsInReservedRanges names the VPCs from before a range was reserved. The network guard opens a VPC's own range, so
+// what is reserved is not closed to these.
+func VPCsInReservedRanges(vpcs []domain.VPCRanges, reserved []netip.Prefix) []string {
+	var out []string
+	for _, vpc := range vpcs {
+		for _, cidr := range vpc.CIDRs {
+			if r, ok := overlappingReservedCIDR(cidr, reserved); ok {
+				out = append(out, fmt.Sprintf("%s (%s overlaps %s)", vpc.ID, cidr, r))
+			}
+		}
+	}
+	return out
 }
 
 // rollbackSubnet removes a subnet whose provisioning failed. clusterDelete is as for the store. The caller
@@ -1628,7 +1659,8 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			failures: failureLog{"vm delete sync", map[string]time.Time{}}},
 		&SubnetGuardSync{store: store, provisioner: networkProvisioner, locks: locks, failures: failureLog{"subnet guard sync", map[string]time.Time{}}},
 		&FloatingIPSync{list: deps.FloatingIPNetworks, ready: deps.NetworkStatusReader, network: networkProvisioner, locks: locks},
-		&SecurityGroupSync{store: store, provisioner: networkProvisioner, locks: locks, failures: failureLog{"security group sync", map[string]time.Time{}}}
+		&SecurityGroupSync{store: store, provisioner: networkProvisioner, locks: locks, failures: failureLog{"security group sync", map[string]time.Time{}},
+			wait: 30 * time.Second, pause: 2 * time.Second}
 }
 
 // mountableImage says whether a VM made from imageID, or installed from an ISO, runs cloud-init to mount its

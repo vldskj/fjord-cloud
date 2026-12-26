@@ -35,4 +35,27 @@ func TestListSubnetsInside(t *testing.T) {
 	if err != nil || vpcs[network.ID] != network.OVNVPCName {
 		t.Errorf("vpcs: %v, %v", vpcs, err)
 	}
+
+	rangesOf := func() []string {
+		t.Helper()
+		all, err := db.ListVPCRanges(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, vpc := range all {
+			if vpc.ID == network.ID {
+				return vpc.CIDRs
+			}
+		}
+		return nil
+	}
+	if got := rangesOf(); !reflect.DeepEqual(got, []string{network.CIDR}) || network.CIDR == "" {
+		t.Errorf("ranges %v, want %v", got, network.CIDR)
+	}
+	if _, err := db.pool.Exec(ctx, `UPDATE networks SET cidr = NULL WHERE id = $1`, network.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := rangesOf(); !reflect.DeepEqual(got, []string{"10.1.1.0/24", "10.1.2.0/24"}) {
+		t.Errorf("ranges of a vpc from before it had one: %v", got)
+	}
 }

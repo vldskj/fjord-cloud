@@ -33,12 +33,17 @@ type recordingApplier struct {
 	runStrategies    []string
 	restarted        []string
 	stoppedNow       []string
-	subnetACLs       map[string][]any // of SetSubnetACLs, by subnet
-	subnetACLErr     error            // fails SetSubnetACLs
-	subnetProblem    string           // what SetSubnetACLs says kube-ovn has against the subnet
-	stopNowErr       error            // fails StopVirtualMachineNow
-	runStrategyErr   error            // fails SetVirtualMachineRunStrategy
-	calls            []string         // every Apply, Patch, PatchPods, Delete and DeleteAndWait, in order
+	groupSpecs       map[string]map[string]any // what SecurityGroups returns, with the two below
+	groupLabels      map[string]map[string]string
+	groupStatus      map[string]map[string]any      // what SecurityGroup returns with them
+	podAnnotations   map[string][]map[string]string // what PodAnnotations returns
+	vmAnnotations    map[string][]map[string]string // what VMAnnotations returns
+	subnetACLs       map[string][]any               // of SetSubnetACLs, by subnet
+	subnetACLErr     error                          // fails SetSubnetACLs
+	subnetProblem    string                         // what SetSubnetACLs says kube-ovn has against the subnet
+	stopNowErr       error                          // fails StopVirtualMachineNow
+	runStrategyErr   error                          // fails SetVirtualMachineRunStrategy
+	calls            []string                       // every Apply, Patch, PatchPods, Delete and DeleteAndWait, in order
 	// vm is the VirtualMachine MutateVirtualMachine edits; nil means the VM does not exist.
 	vm map[string]any
 	// existing are the objects List finds, and Create finds in its way.
@@ -100,6 +105,14 @@ func (a *recordingApplier) MutateVirtualMachine(_ context.Context, _ string, _ s
 	}
 	mutate(a.vm)
 	return nil
+}
+
+func (a *recordingApplier) SecurityGroup(_ context.Context, name string) (spec, status map[string]any, err error) {
+	return a.groupSpecs[name], a.groupStatus[name], nil
+}
+
+func (a *recordingApplier) PodAnnotations(context.Context, string, string) (map[string][]map[string]string, error) {
+	return a.podAnnotations, nil
 }
 
 func (a *recordingApplier) called(verb string, resource map[string]any) {
@@ -219,12 +232,16 @@ func (a *recordingApplier) ListSecurityGroups(context.Context) ([]string, error)
 	return a.securityGroups, nil
 }
 
-func (a *recordingApplier) SecurityGroupSpecs(context.Context) (map[string]map[string]any, error) {
-	return nil, nil
+func (a *recordingApplier) SecurityGroups(context.Context) (map[string]SecurityGroupState, error) {
+	groups := map[string]SecurityGroupState{}
+	for name, spec := range a.groupSpecs {
+		groups[name] = SecurityGroupState{Labels: a.groupLabels[name], Spec: spec, Status: a.groupStatus[name]}
+	}
+	return groups, nil
 }
 
 func (a *recordingApplier) VMAnnotations(context.Context, string) (map[string][]map[string]string, error) {
-	return nil, nil
+	return a.vmAnnotations, nil
 }
 
 func (a *recordingApplier) SetVirtualMachineRunStrategy(_ context.Context, _ string, _ string, runStrategy string) error {

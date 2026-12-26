@@ -196,6 +196,21 @@ func main() {
 			}
 			deps.FloatingIPNetwork = cfg.OVNExternalNetwork
 			networkProvisioner.UseSubnetGuard(blocked, vmDNSServers, deps.FloatingIPRanges, db.ListSubnetsInside)
+			networkProvisioner.UseNetworkGuard(db.ListVPCRanges)
+			provisioner.UseNetworkGuard()
+			// Before a VM or container starts with these groups. A failure is made good within a minute.
+			syncCtx, cancelSync = context.WithTimeout(context.Background(), time.Minute)
+			if err := networkProvisioner.SyncNetworkGuards(syncCtx); err != nil {
+				log.Printf("sync network guards: %v", err)
+			}
+			if vpcs, err := db.ListVPCRanges(syncCtx); err != nil {
+				log.Printf("list vpcs: %v", err)
+			} else {
+				for _, vpc := range httpapi.VPCsInReservedRanges(vpcs, reservedCIDRs) {
+					log.Printf("network guard: vpc %s: that range is not closed to it", vpc)
+				}
+			}
+			cancelSync()
 			networkProvisioner.UseFloatingIPs(db.ListNetworkFloatingIPs)
 			deps.FloatingIPNetworks = db.ListFloatingIPNetworks
 			// After the egress mode is set, which decides the gateway. Without a range there may still be
@@ -210,7 +225,7 @@ func main() {
 			// Containers need a VPC: the default pod network leads to the cluster.
 			containers, err := kubevirt.NewContainerCluster(kubevirt.ContainerConfig{
 				Namespace: cfg.ContainerNamespace, NetworkNamespace: cfg.KubeVirtNamespace, RuntimeClass: cfg.ContainerRuntimeClass,
-				DNSServers: vmDNSServers, VPCDNSAddress: dnsAddress,
+				DNSServers: vmDNSServers, VPCDNSAddress: dnsAddress, NetworkGuard: true,
 			}, cfg.KubeconfigPath)
 			if err != nil {
 				log.Fatalf("container setup failed: %v", err)

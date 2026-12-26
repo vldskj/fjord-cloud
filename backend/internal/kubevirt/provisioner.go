@@ -42,10 +42,14 @@ type Applier interface {
 	PatchPods(ctx context.Context, namespace string, selector string, patch map[string]any) error
 	// ListSecurityGroups names the kube-ovn SecurityGroups Fjord Cloud manages, load balancers' included.
 	ListSecurityGroups(ctx context.Context) ([]string, error)
-	// SecurityGroupSpecs returns the specs of those groups by name.
-	SecurityGroupSpecs(ctx context.Context) (map[string]map[string]any, error)
-	// VMAnnotations returns, by VM ID, the annotations of everything that carries a VM's network settings: its
-	// definition first, then its instance and its unfinished pods when it has them.
+	// SecurityGroups returns those groups and the network guard's by name.
+	SecurityGroups(ctx context.Context) (map[string]SecurityGroupState, error)
+	// SecurityGroup returns one group's spec and status, or no spec when it is not there.
+	SecurityGroup(ctx context.Context, name string) (spec, status map[string]any, err error)
+	// PodAnnotations returns the annotations of the unfinished pods that have a label, by its value.
+	PodAnnotations(ctx context.Context, namespace, label string) (map[string][]map[string]string, error)
+	// VMAnnotations returns, by the ID of the VM or Kubernetes worker, the annotations of everything that carries its
+	// network settings: its definition first, then its instance and its unfinished pods when it has them.
 	VMAnnotations(ctx context.Context, namespace string) (map[string][]map[string]string, error)
 	// ListFloatingIPs names the floating IP attachments that have an EIP or a rule in the cluster.
 	ListFloatingIPs(ctx context.Context) ([]string, error)
@@ -73,7 +77,11 @@ type Provisioner struct {
 	vpcDNSAddress    string
 	diskAccessMode   string
 	snapshotClass    string
+	networkGuard     bool
 }
+
+// UseNetworkGuard has new VMs on a subnet start with the network guard's groups.
+func (p *Provisioner) UseNetworkGuard() { p.networkGuard = true }
 
 // SetDiskAccessMode sets the access mode of VM root disks. ReadWriteMany lets KubeVirt live-migrate a VM
 // when its storage class supports it; empty keeps ReadWriteOnce.
@@ -99,6 +107,7 @@ func (p *Provisioner) CreateVirtualMachine(ctx context.Context, plan domain.Virt
 	if p == nil || p.applier == nil {
 		return errors.New("kubevirt applier is not configured")
 	}
+	plan.NetworkGuard = p.networkGuard
 	return p.create(ctx, BuildResources(p.namespace, p.storageClassName, plan), plan.Subnet != nil, plan.VPCDNS)
 }
 

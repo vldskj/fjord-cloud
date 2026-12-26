@@ -263,7 +263,9 @@ type VirtualMachineProvisioningPlan struct {
 	// VPCDNS is set when the VPC has a DNS server for the VM to ask.
 	VPCDNS         bool
 	SecurityGroups []SecurityGroupRef
-	CloudInit      *CloudInitConfig
+	// NetworkGuard is set when every port also gets the groups that close the cluster's ranges.
+	NetworkGuard bool
+	CloudInit    *CloudInitConfig
 	// Volumes are attached from the start.
 	Volumes []Volume
 	// MountVolumes has the first boot format the blank ones among Volumes and mount them, through cloud-init.
@@ -312,6 +314,12 @@ type PreflightCheck struct {
 type PreflightResult struct {
 	Status string           `json:"status"`
 	Checks []PreflightCheck `json:"checks"`
+}
+
+// VPCRanges is a VPC and the ranges its addresses are in.
+type VPCRanges struct {
+	ID    string
+	CIDRs []string
 }
 
 // SubnetInside is a subnet and the ranges of all subnets of its VPC.

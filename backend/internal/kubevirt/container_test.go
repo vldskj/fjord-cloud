@@ -127,7 +127,7 @@ func TestContainerPodState(t *testing.T) {
 		if err := json.Unmarshal([]byte(test.status), &pod.Status); err != nil {
 			t.Fatal(err)
 		}
-		if got := containerPod(&pod); got.Generation != 4 || !test.want(got) {
+		if got := (&ContainerCluster{}).containerPod(&pod); got.Generation != 4 || !test.want(got) {
 			t.Errorf("%s: %+v", test.name, got)
 		}
 	}
