@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -61,9 +62,73 @@ func (e *env) expectClosed(t *testing.T, guest *console, when string) {
 	t.Logf("%s: tried %d places", when, len(places))
 }
 
-// touchSubnet has kube-ovn write a subnet again a number of times, as it does whenever an address is reserved.
-func (e *env) touchSubnet(t *testing.T, name string, times int) {
+// expectOpenFromNodes connects from a pod on each node, which leaves with the node's address. The node that has the
+// address itself cannot reach it this way, so one node is enough.
+func (e *env) expectOpenFromNodes(t *testing.T, address string, port int) {
 	t.Helper()
+	core := newLBCluster(t, e).core.CoreV1()
+	ctx := context.Background()
+	nodes, err := core.Nodes().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for i, node := range nodes.Items {
+		name := fmt.Sprintf("e2e-reach-%d-%d", time.Now().Unix()%100000, i)
+		_, err := core.Pods("default").Create(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: corev1.PodSpec{
+			NodeName: node.Name, RestartPolicy: corev1.RestartPolicyNever, Tolerations: []corev1.Toleration{{Operator: corev1.TolerationOpExists}},
+			Containers: []corev1.Container{{Name: "nc", Image: "docker.io/library/postgres:16-alpine",
+				Command: []string{"sh", "-c", fmt.Sprintf("for i in 1 2 3 4 5 6 7 8 9 10; do nc -w 3 %s %d </dev/null | grep -q SSH && exit 0; sleep 2; done; exit 1", address, port)}}},
+		}}, metav1.CreateOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := core.Pods("default").Delete(ctx, name, metav1.DeleteOptions{}); err != nil {
+				t.Error(err)
+			}
+		})
+		names = append(names, name)
+	}
+	open := 0
+	eventually(t, 3*time.Minute, "the pods to have tried", func() (bool, string) {
+		open = 0
+		ended := 0
+		var phases []string
+		for _, name := range names {
+			pod, err := core.Pods("default").Get(ctx, name, metav1.GetOptions{})
+			if err != nil {
+				return false, err.Error()
+			}
+			phases = append(phases, string(pod.Status.Phase))
+			switch pod.Status.Phase {
+			case corev1.PodSucceeded:
+				open++
+				ended++
+			case corev1.PodFailed:
+				ended++
+			}
+		}
+		return ended == len(names), strings.Join(phases, " ")
+	})
+	t.Logf("a private client: %d of %d nodes connect to the floating ip", open, len(names))
+	if open == 0 {
+		t.Error("no client with a private address of its own connects to the floating ip")
+	}
+}
+
+// touchSubnet has kube-ovn write a subnet again a number of times, as it does whenever an address is reserved. It
+// logs how often the guest got through to a closed place meanwhile: kube-ovn takes the rules away for a moment.
+func (e *env) touchSubnet(t *testing.T, guest *console, name string, times int) {
+	t.Helper()
+	first, _, _ := strings.Cut(os.Getenv("FJORD_E2E_CLOSED"), " ")
+	if host, port, ok := strings.Cut(first, ":"); ok {
+		guest.run(fmt.Sprintf("rm -f /tmp/stop /tmp/gap; (n=0; ok=0; while [ ! -f /tmp/stop ]; do n=$((n+1)); nc -w 1 %s %s </dev/null >/dev/null 2>&1 && ok=$((ok+1)); done; echo $ok of $n > /tmp/gap) &", host, port), 10*time.Second)
+		defer func() {
+			_, out := guest.run("touch /tmp/stop; sleep 3; cat /tmp/gap", 15*time.Second)
+			t.Logf("while the subnet changed %d times the guest got through: %s", times+1, out)
+		}()
+	}
 	subnets := e.kube.Resource(schema.GroupVersionResource{Group: "kubeovn.io", Version: "v1", Resource: "subnets"})
 	subnet, err := subnets.Get(context.Background(), name, metav1.GetOptions{})
 	if err != nil {
@@ -204,8 +269,23 @@ func TestFloatingIPs(t *testing.T) {
 		t.Errorf("a vm with a floating ip must resolve names: %s", out)
 	}
 	e.expectClosed(t, guest, "with a floating ip")
-	e.touchSubnet(t, "fjord-subnet-"+client.network+"-a", 5)
+	e.touchSubnet(t, guest, "fjord-subnet-"+client.network+"-a", 5)
 	e.expectClosed(t, guest, "after changes of the subnet")
+	// The VM decides where its frames go. OVN handles those to a group address apart.
+	if rc, out := guest.run(`IF=$(ip route | awk '/^default/ {print $5}'); GW=$(ip route | awk '/^default/ {print $3}'); MAC=$(ip neigh show $GW | awk '{for (i = 1; i < NF; i++) if ($i == "lladdr") print $(i + 1)}'); test -n "$MAC"`, 10*time.Second); rc != 0 {
+		t.Errorf("the gateway's mac: %s", out)
+	} else {
+		for _, mac := range []string{"ff:ff:ff:ff:ff:ff", "01:00:5e:00:00:01"} {
+			if rc, out := guest.run("sudo ip neigh replace $GW lladdr "+mac+" dev $IF nud permanent", 10*time.Second); rc != 0 {
+				t.Errorf("send to %s: %s", mac, out)
+				continue
+			}
+			e.expectClosed(t, guest, "sending to "+mac)
+		}
+		if rc, out := guest.run("sudo ip neigh replace $GW lladdr $MAC dev $IF nud reachable", 10*time.Second); rc != 0 {
+			t.Fatalf("send to the gateway again: %s", out)
+		}
+	}
 	expectSSH(20*time.Second, "default group", false)
 
 	var groups struct {
@@ -226,6 +306,10 @@ func TestFloatingIPs(t *testing.T) {
 	expectSSH(30*time.Second, "detached", false)
 	attach(serverIP, server.vm)
 	expectSSH(time.Minute, "attached again", true)
+
+	// A client with a private address of its own, not a floating IP: the VM's answers go into a refused range.
+	e.mustCall(t, http.MethodPost, rules, newRule(map[string]any{"direction": "inbound", "protocol": "tcp", "portMin": 22, "portMax": 22, "remoteCidr": "0.0.0.0/0"}), http.StatusCreated, nil)
+	e.expectOpenFromNodes(t, serverIP.Address, 22)
 
 	// Deleting a VM leaves its floating IP to the project and nothing in the cluster.
 	guest.conn.Close()
