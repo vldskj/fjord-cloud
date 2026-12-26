@@ -31,9 +31,12 @@ type recordingApplier struct {
 	runStrategies    []string
 	restarted        []string
 	stoppedNow       []string
-	stopNowErr       error    // fails StopVirtualMachineNow
-	runStrategyErr   error    // fails SetVirtualMachineRunStrategy
-	calls            []string // every Apply, Patch, PatchPods, Delete and DeleteAndWait, in order
+	subnetACLs       map[string][]any // of SetSubnetACLs, by subnet
+	subnetACLErr     error            // fails SetSubnetACLs
+	subnetProblem    string           // what SetSubnetACLs says kube-ovn has against the subnet
+	stopNowErr       error            // fails StopVirtualMachineNow
+	runStrategyErr   error            // fails SetVirtualMachineRunStrategy
+	calls            []string         // every Apply, Patch, PatchPods, Delete and DeleteAndWait, in order
 	// vm is the VirtualMachine MutateVirtualMachine edits; nil means the VM does not exist.
 	vm map[string]any
 }
@@ -81,6 +84,14 @@ func (a *recordingApplier) WaitSubnetUnused(ctx context.Context, name string) er
 		return ctx.Err()
 	}
 	return nil
+}
+
+func (a *recordingApplier) SetSubnetACLs(_ context.Context, name string, acls []any) (string, error) {
+	if a.subnetACLs == nil {
+		a.subnetACLs = map[string][]any{}
+	}
+	a.subnetACLs[name] = acls
+	return a.subnetProblem, a.subnetACLErr
 }
 
 func (a *recordingApplier) ListFloatingIPs(context.Context) ([]string, error) {

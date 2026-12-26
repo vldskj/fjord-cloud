@@ -171,11 +171,6 @@ func main() {
 			}
 			deps.FloatingIPNetwork = cfg.OVNExternalNetwork
 			networkProvisioner.UseSubnetGuard(blocked, vmDNSServers, deps.FloatingIPRanges, db.ListSubnetsInside)
-			syncCtx, cancelSync = context.WithTimeout(context.Background(), time.Minute)
-			if err := networkProvisioner.SyncSubnetGuards(syncCtx); err != nil {
-				log.Printf("sync subnet guards: %v", err)
-			}
-			cancelSync()
 			networkProvisioner.UseFloatingIPs(db.ListNetworkFloatingIPs)
 			// After the egress mode is set, which decides the gateway. Without a range there may still be
 			// attached addresses from before it was removed.
@@ -216,12 +211,14 @@ func main() {
 		var containers *httpapi.ContainerSync
 		var kubernetes *httpapi.KubernetesSync
 		var vmDeletes *httpapi.VMDeleteSync
-		handler, loadBalancers, dns, containers, kubernetes, vmDeletes = httpapi.NewRouterWithSyncs(deps)
+		var guards *httpapi.SubnetGuardSync
+		handler, loadBalancers, dns, containers, kubernetes, vmDeletes, guards = httpapi.NewRouterWithSyncs(deps)
 		if cfg.NetworkProvisioningEnabled {
 			go containers.Run(context.Background(), 10*time.Second)
 			go kubernetes.Run(context.Background(), 5*time.Second)
 			go loadBalancers.Run(context.Background(), 15*time.Second)
 			go dns.Run(context.Background(), 5*time.Second)
+			go guards.Run(context.Background(), time.Minute)
 		}
 		go vmDeletes.Run(context.Background(), 5*time.Second)
 		log.Printf("kubevirt provisioning enabled: namespace=%s storageClass=%s", cfg.KubeVirtNamespace, cfg.KubeVirtStorageClassName)

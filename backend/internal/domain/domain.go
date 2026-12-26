@@ -299,7 +299,7 @@ type PreflightResult struct {
 	Checks []PreflightCheck `json:"checks"`
 }
 
-// SubnetInside is a subnet and the ranges of its VPC: the VPC's own, or those of all its subnets when it has none.
+// SubnetInside is a subnet and the ranges of all subnets of its VPC.
 type SubnetInside struct {
 	OVNSubnetName string
 	CIDRs         []string

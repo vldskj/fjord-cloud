@@ -558,13 +558,22 @@ DELETE FROM security_group_rules WHERE security_group_id IN (SELECT id FROM secu
 	return n, nil
 }
 
-// ListSubnetsInside lists the subnets of a VPC, by its cluster name, or of all of them for "", each with the ranges
-// of its VPC.
+// ListSubnetsInside lists the subnets of a VPC, by its cluster name, each with the ranges of all of them.
 func (p *Postgres) ListSubnetsInside(ctx context.Context, ovnVPCName string) ([]domain.SubnetInside, error) {
 	return queryAll(ctx, p.pool, pgx.RowToStructByPos[domain.SubnetInside], `
-SELECT s.ovn_subnet_name,
-       CASE WHEN n.cidr <> '' THEN ARRAY[n.cidr] ELSE ARRAY(SELECT o.cidr FROM subnets o WHERE o.network_id = n.id ORDER BY o.cidr) END
+SELECT s.ovn_subnet_name, ARRAY(SELECT o.cidr FROM subnets o WHERE o.network_id = n.id ORDER BY o.cidr)
 FROM subnets s JOIN networks n ON n.id = s.network_id
-WHERE $1 = '' OR n.ovn_vpc_name = $1
+WHERE n.ovn_vpc_name = $1
 ORDER BY s.ovn_subnet_name`, ovnVPCName)
+}
+
+// ListVPCsWithSubnets returns the cluster names of every project's VPCs that have subnets, by ID.
+func (p *Postgres) ListVPCsWithSubnets(ctx context.Context) (map[string]string, error) {
+	vpcs, err := queryAll(ctx, p.pool, pgx.RowTo[[]string], `
+SELECT ARRAY[n.id, n.ovn_vpc_name] FROM networks n WHERE EXISTS (SELECT FROM subnets s WHERE s.network_id = n.id)`)
+	names := map[string]string{}
+	for _, vpc := range vpcs {
+		names[vpc[0]] = vpc[1]
+	}
+	return names, err
 }

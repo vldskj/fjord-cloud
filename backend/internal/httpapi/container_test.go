@@ -347,7 +347,7 @@ func newContainerFixture(t *testing.T) containerFixture {
 		return cluster.call(call)
 	}
 	var loop *ContainerSync
-	f.router, f.sync, _, loop, _, _ = NewRouterWithSyncs(f.deps)
+	f.router, f.sync, _, loop, _, _, _ = NewRouterWithSyncs(f.deps)
 	loop.interval = time.Millisecond
 	t.Cleanup(func() {
 		cluster.mu.Lock()
@@ -830,12 +830,19 @@ func TestContainerImagesComeFromOutside(t *testing.T) {
 	f := newContainerFixture(t)
 	registries := &fakeRegistries{}
 	f.deps.Registries = registries
-	f.router, _, _, _, _, _ = NewRouterWithSyncs(f.deps)
+	f.router, _, _, _, _, _, _ = NewRouterWithSyncs(f.deps)
 	f.expect("POST", "/containers", strings.Replace(apiBody, "nginx:1.27", "inside.example/a", 1), 400, "CONTAINER_IMAGE_BLOCKED")
 	f.expect("POST", "/containers", apiBody, 201, "")
 	f.expect("PUT", apiPath+"/image", `{"image":" inside.example/a"}`, 400, "CONTAINER_IMAGE_BLOCKED")
 	f.settle()
-	if len(registries.asked) != 3 || registries.asked[1] != "docker.io" {
+	// One from before the check, or whose registry has moved inside since.
+	containerMu.Lock()
+	f.store.containers[0].Image = "inside.example/a"
+	containerMu.Unlock()
+	f.expect("POST", apiPath+"/restart", "", 400, "CONTAINER_IMAGE_BLOCKED")
+	f.expect("POST", apiPath+"/stop", "", 202, "")
+	f.expect("POST", apiPath+"/start", "", 400, "CONTAINER_IMAGE_BLOCKED")
+	if len(registries.asked) != 5 || registries.asked[1] != "docker.io" {
 		t.Errorf("asked %v", registries.asked)
 	}
 }

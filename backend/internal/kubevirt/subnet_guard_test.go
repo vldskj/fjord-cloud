@@ -5,10 +5,14 @@ import (
 	"errors"
 	"net/netip"
 	"reflect"
+	"strings"
 	"testing"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
@@ -21,19 +25,23 @@ func guardedProvisioner(applier Applier, guards ...domain.SubnetInside) *Network
 	return p
 }
 
+const tracked = "(ct.trk || eth.mcast || udp.dst == 547) && "
+
+var insideOfA = []string{"10.1.0.0/24", "10.1.1.0/24"}
+
 var guardOfA = []any{
 	map[string]any{"direction": "from-lport", "priority": int64(1), "match": "ip4", "action": "allow-related"},
 	map[string]any{"direction": "from-lport", "priority": int64(30000), "action": "reject",
-		"match": "ip4.dst == {10.0.0.0/8, 172.16.0.0/12} && ip4.dst != {10.1.0.0/16, 172.31.50.100/30, 172.31.0.2}"},
+		"match": tracked + "ip4.dst == {10.0.0.0/8, 172.16.0.0/12} && ip4.dst != {10.1.0.0/24, 10.1.1.0/24, 172.31.50.100/30, 172.31.0.2}"},
 	map[string]any{"direction": "from-lport", "priority": int64(30000), "action": "reject",
-		"match": "ip4.dst == {172.31.0.2} && (tcp.dst != 53 || udp.dst != 53 || ip.proto != {6, 17})"},
+		"match": tracked + "ip4.dst == {172.31.0.2} && (tcp.dst != 53 || udp.dst != 53 || ip.proto == {1, 2, 4, 41, 47, 50, 51, 132})"},
 }
 
+// The other subnets of the VPC open to a new one.
 func TestCreateSubnetGuardsIt(t *testing.T) {
 	applier := &recordingApplier{}
 	a := publicSubnet("a", "10.1.0.0/24", 0)
-	p := guardedProvisioner(applier, domain.SubnetInside{OVNSubnetName: a.OVNSubnetName, CIDRs: []string{"10.1.0.0/16"}},
-		domain.SubnetInside{OVNSubnetName: "b", CIDRs: []string{"10.1.0.0/16"}})
+	p := guardedProvisioner(applier, domain.SubnetInside{OVNSubnetName: a.OVNSubnetName, CIDRs: insideOfA}, domain.SubnetInside{OVNSubnetName: "b", CIDRs: insideOfA})
 	a.Type = "private"
 	if err := p.CreateSubnet(context.Background(), "vpc", a, nil); err != nil {
 		t.Fatal(err)
@@ -41,23 +49,8 @@ func TestCreateSubnetGuardsIt(t *testing.T) {
 	if got := applier.resources[0]["spec"].(map[string]any)["acls"]; !reflect.DeepEqual(got, guardOfA) {
 		t.Errorf("acls %v", got)
 	}
-	if len(applier.patchedResources) != 0 {
-		t.Errorf("patched %v", applier.patchedResources)
-	}
-}
-
-// A VPC from before VPCs had a range is as large as its subnets, so a new one changes the others.
-func TestCreateSubnetWidensTheOthersOfAnOldVPC(t *testing.T) {
-	applier := &recordingApplier{}
-	a := publicSubnet("a", "10.1.0.0/24", 0)
-	a.Type = "private"
-	both := []string{"10.1.0.0/24", "10.2.0.0/24"}
-	p := guardedProvisioner(applier, domain.SubnetInside{OVNSubnetName: a.OVNSubnetName, CIDRs: both}, domain.SubnetInside{OVNSubnetName: "b", CIDRs: both})
-	if err := p.CreateSubnet(context.Background(), "vpc", a, nil); err != nil {
-		t.Fatal(err)
-	}
-	if len(applier.patchedResources) != 1 || applier.patchedResources[0]["metadata"].(map[string]any)["name"] != "b" {
-		t.Errorf("patched %v", applier.patchedResources)
+	if want := map[string][]any{"b": guardOfA}; !reflect.DeepEqual(applier.subnetACLs, want) {
+		t.Errorf("wrote %v", applier.subnetACLs)
 	}
 }
 
@@ -69,23 +62,61 @@ func TestCreateSubnetNeedsItsGuard(t *testing.T) {
 }
 
 func TestSyncSubnetGuards(t *testing.T) {
-	guards := []domain.SubnetInside{{OVNSubnetName: "a", CIDRs: []string{"10.1.0.0/16"}}, {OVNSubnetName: "b", CIDRs: []string{"10.1.0.0/16"}}}
+	guards := []domain.SubnetInside{{OVNSubnetName: "a", CIDRs: insideOfA}, {OVNSubnetName: "b", CIDRs: insideOfA}}
 	applier := &recordingApplier{}
-	if err := guardedProvisioner(applier, guards...).SyncSubnetGuards(context.Background()); err != nil {
+	if err := guardedProvisioner(applier, guards...).SyncSubnetGuards(context.Background(), "vpc"); err != nil {
 		t.Fatal(err)
 	}
-	if len(applier.patchedResources) != 2 || !reflect.DeepEqual(applier.patchedResources[0]["spec"], map[string]any{"acls": guardOfA}) {
-		t.Errorf("patched %v", applier.patchedResources)
+	if want := map[string][]any{"a": guardOfA, "b": guardOfA}; !reflect.DeepEqual(applier.subnetACLs, want) {
+		t.Errorf("wrote %v", applier.subnetACLs)
 	}
-	// One that is gone from the cluster is no reason to stop, nor is one that fails.
-	applier = &recordingApplier{patchErr: apierrors.NewNotFound(schema.GroupResource{Resource: "subnets"}, "a")}
-	if err := guardedProvisioner(applier, guards...).SyncSubnetGuards(context.Background()); err != nil || len(applier.patchedResources) != 2 {
-		t.Errorf("gone: %v, %d patched", err, len(applier.patchedResources))
-	}
+	// One that fails is no reason to stop.
 	down := errors.New("down")
-	applier = &recordingApplier{patchErr: down}
-	if err := guardedProvisioner(applier, guards...).SyncSubnetGuards(context.Background()); !errors.Is(err, down) || len(applier.patchedResources) != 2 {
-		t.Errorf("down: %v, %d patched", err, len(applier.patchedResources))
+	applier = &recordingApplier{subnetACLErr: down}
+	if err := guardedProvisioner(applier, guards...).SyncSubnetGuards(context.Background(), "vpc"); !errors.Is(err, down) || len(applier.subnetACLs) != 2 {
+		t.Errorf("down: %v, wrote %v", err, applier.subnetACLs)
+	}
+	// kube-ovn may refuse what was written.
+	applier = &recordingApplier{subnetProblem: "bad acl"}
+	if err := guardedProvisioner(applier, guards...).SyncSubnetGuards(context.Background(), "vpc"); err == nil || !strings.Contains(err.Error(), "bad acl") {
+		t.Errorf("refused: %v", err)
+	}
+	if err := NewNetworkProvisioner("fjord-vms", "external", applier).SyncSubnetGuards(context.Background(), "vpc"); err != nil {
+		t.Errorf("without a guard: %v", err)
+	}
+}
+
+func TestSetSubnetACLs(t *testing.T) {
+	ctx := context.Background()
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{ovnSubnets: "SubnetList"},
+		&unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "kubeovn.io/v1", "kind": "Subnet", "metadata": map[string]any{"name": "s"}, "spec": map[string]any{"cidrBlock": "10.1.0.0/24"},
+			"status": map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "False", "message": "bad acl"}}},
+		}})
+	applier := &DynamicApplier{client: client}
+	for range 2 { // each write has kube-ovn make the rules again, so the second time there is none
+		if problem, err := applier.SetSubnetACLs(ctx, "s", guardOfA); err != nil || problem != "bad acl" {
+			t.Fatalf("%q, %v", problem, err)
+		}
+	}
+	subnet, err := client.Resource(ovnSubnets).Get(ctx, "s", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec := subnet.Object["spec"].(map[string]any); !reflect.DeepEqual(spec["acls"], guardOfA) || spec["cidrBlock"] != "10.1.0.0/24" {
+		t.Errorf("spec %v", spec)
+	}
+	writes := 0
+	for _, action := range client.Actions() {
+		if action.GetVerb() != "get" {
+			writes++
+		}
+	}
+	if writes != 1 {
+		t.Errorf("%d writes, want 1", writes)
+	}
+	if problem, err := applier.SetSubnetACLs(ctx, "gone", guardOfA); problem != "" || err != nil {
+		t.Errorf("a subnet that is gone: %q, %v", problem, err)
 	}
 }
 

@@ -10,8 +10,6 @@ import (
 	"slices"
 	"strings"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
 
@@ -21,7 +19,12 @@ import (
 // stays open is left out of the match and not allowed by a rule of its own, which would open it past the groups.
 const subnetGuardPriority = 30000
 
-// SubnetInsideLookup lists the subnets of a VPC, by its cluster name, or of all of them for "".
+// guardedPackets are those the guard judges. OVN does not track what comes back from the VPC's router, which may be a
+// VM's answer to a client in a blocked range on its way to the gateway; the VM's own port has judged it before. It
+// does not track these other two from a VM either, and the router passes them on.
+const guardedPackets = "(ct.trk || eth.mcast || udp.dst == 547) && "
+
+// SubnetInsideLookup lists the subnets of a VPC, by its cluster name.
 type SubnetInsideLookup func(ctx context.Context, ovnVPCName string) ([]domain.SubnetInside, error)
 
 type subnetGuard struct {
@@ -31,7 +34,7 @@ type subnetGuard struct {
 	lookup  SubnetInsideLookup
 }
 
-// UseSubnetGuard closes blocked to every subnet, except the VPC itself, DNS to dnsServers and the floating IPs.
+// UseSubnetGuard closes blocked to every subnet, except the subnets of its VPC, DNS to dnsServers and the floating IPs.
 func (p *NetworkProvisioner) UseSubnetGuard(blocked, dnsServers []string, floatingIPs []domain.IPRange, lookup SubnetInsideLookup) {
 	g := &subnetGuard{blocked: slices.Clone(blocked), lookup: lookup}
 	for _, r := range floatingIPs {
@@ -50,7 +53,8 @@ func (p *NetworkProvisioner) UseSubnetGuard(blocked, dnsServers []string, floati
 	p.guard = g
 }
 
-// acls are the rules of a subnet whose VPC is made of the ranges inside.
+// acls are the rules of a subnet in a VPC of the subnets inside. They have to be in the language of OVN, which drops a
+// rule it cannot read; TestSubnetGuardInOVN has it read them.
 func (g *subnetGuard) acls(inside []string) []any {
 	rule := func(priority int64, action, match string) any {
 		return map[string]any{"direction": "from-lport", "priority": priority, "action": action, "match": match}
@@ -60,17 +64,17 @@ func (g *subnetGuard) acls(inside []string) []any {
 		// This lets through what is let through anyway. It makes OVN track connections, also in a subnet without
 		// security groups, so that answers to a client in a blocked range are no new connections.
 		rule(1, "allow-related", "ip4"),
-		rule(subnetGuardPriority, "reject", "ip4.dst == "+set(g.blocked)+" && ip4.dst != "+set(slices.Concat(inside, g.open))),
+		rule(subnetGuardPriority, "reject", guardedPackets+"ip4.dst == "+set(g.blocked)+" && ip4.dst != "+set(slices.Concat(inside, g.open))),
 	}
 	if len(g.dns) > 0 {
-		// tcp.dst and udp.dst only match packets of their protocol.
-		rules = append(rules, rule(subnetGuardPriority, "reject", "ip4.dst == "+set(g.dns)+" && (tcp.dst != 53 || udp.dst != 53 || ip.proto != {6, 17})"))
+		// tcp.dst and udp.dst only match packets of their protocol, and ip.proto cannot be compared with "!=".
+		rules = append(rules, rule(subnetGuardPriority, "reject", guardedPackets+"ip4.dst == "+set(g.dns)+" && (tcp.dst != 53 || udp.dst != 53 || ip.proto == {1, 2, 4, 41, 47, 50, 51, 132})"))
 	}
 	return rules
 }
 
 // guardSubnet puts the guard in a subnet that is about to be made. The database has the subnet already. It returns
-// the other subnets that have to be written again: a VPC without a range of its own grows with each subnet.
+// the other subnets of the VPC, which have to open to the new one.
 func (p *NetworkProvisioner) guardSubnet(ctx context.Context, ovnVPCName string, subnet domain.Subnet, resource map[string]any) ([]domain.SubnetInside, error) {
 	if p.guard == nil {
 		return nil, nil
@@ -84,35 +88,35 @@ func (p *NetworkProvisioner) guardSubnet(ctx context.Context, ovnVPCName string,
 		return nil, fmt.Errorf("subnet %s is not in vpc %s", subnet.OVNSubnetName, ovnVPCName)
 	}
 	resource["spec"].(map[string]any)["acls"] = p.guard.acls(all[i].CIDRs)
-	if !slices.Contains(all[i].CIDRs, subnet.CIDR) {
-		return nil, nil
-	}
 	return slices.Delete(all, i, i+1), nil
 }
 
-func (p *NetworkProvisioner) patchSubnetGuards(ctx context.Context, subnets []domain.SubnetInside) error {
-	var errs []error
+// writeSubnetGuards goes on after a failure and returns all of them, and apart from them what kube-ovn has against
+// the subnets.
+func (p *NetworkProvisioner) writeSubnetGuards(ctx context.Context, subnets []domain.SubnetInside) (problems, failures error) {
 	for _, s := range subnets {
-		patch := kubeOVNReference("Subnet", s.OVNSubnetName)
-		patch["spec"] = map[string]any{"acls": p.guard.acls(s.CIDRs)}
-		if err := p.applier.Patch(ctx, patch); err != nil && !apierrors.IsNotFound(err) {
-			errs = append(errs, fmt.Errorf("guard subnet %s: %w", s.OVNSubnetName, err))
+		problem, err := p.applier.SetSubnetACLs(ctx, s.OVNSubnetName, p.guard.acls(s.CIDRs))
+		if err != nil {
+			failures = errors.Join(failures, fmt.Errorf("guard subnet %s: %w", s.OVNSubnetName, err))
+		}
+		if problem != "" {
+			problems = errors.Join(problems, fmt.Errorf("kube-ovn on subnet %s: %s", s.OVNSubnetName, problem))
 		}
 	}
-	return errors.Join(errs...)
+	return problems, failures
 }
 
-// SyncSubnetGuards writes the guard to every subnet, for those from before it and for changed ranges. It goes on
-// after a failure and returns all of them.
-func (p *NetworkProvisioner) SyncSubnetGuards(ctx context.Context) error {
+// SyncSubnetGuards writes the guard to the subnets of a VPC that do not have it as it should be. The caller holds
+// the lock of the VPC, as a list from before a new subnet would close the others to it.
+func (p *NetworkProvisioner) SyncSubnetGuards(ctx context.Context, ovnVPCName string) error {
 	if p == nil || p.applier == nil || p.guard == nil {
-		return errors.New("subnet guards are not configured")
+		return nil
 	}
-	all, err := p.guard.lookup(ctx, "")
+	all, err := p.guard.lookup(ctx, ovnVPCName)
 	if err != nil {
 		return err
 	}
-	return p.patchSubnetGuards(ctx, all)
+	return errors.Join(p.writeSubnetGuards(ctx, all))
 }
 
 // rangePrefixes covers an IPv4 range with as few prefixes as it takes, as OVN has no ranges of addresses.

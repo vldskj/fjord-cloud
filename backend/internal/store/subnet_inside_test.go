@@ -30,13 +30,9 @@ func TestListSubnetsInside(t *testing.T) {
 			t.Errorf("got %v, %v, want %v", got, err, want)
 		}
 	}
-	expect("10.1.0.0/16")
-	if _, err := db.pool.Exec(ctx, `UPDATE networks SET cidr = '' WHERE id = $1`, network.ID); err != nil {
-		t.Fatal(err)
-	}
 	expect("10.1.1.0/24", "10.1.2.0/24")
-	all, err := db.ListSubnetsInside(ctx, "")
-	if err != nil || len(all) < 2 {
-		t.Errorf("all: %v, %v", all, err)
+	vpcs, err := db.ListVPCsWithSubnets(ctx)
+	if err != nil || vpcs[network.ID] != network.OVNVPCName {
+		t.Errorf("vpcs: %v, %v", vpcs, err)
 	}
 }

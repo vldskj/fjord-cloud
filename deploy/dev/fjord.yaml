@@ -345,9 +345,10 @@ spec:
             - name: FJORD_FLOATING_IP_RANGE
               value: ""
             # How public subnets get out: eip (kube-ovn NAT gateway and EIPs on the external network above) or
-            # node (a gateway pod per VPC masquerading to the node address; needs no external network, and
-            # refuses the reserved ranges below, FJORD_EGRESS_BLOCKED_CIDRS (default: every private and shared
-            # range) and link-local, except DNS to FJORD_VM_DNS_SERVERS). Node egress pods use the image in
+            # node (a gateway pod per VPC masquerading to the node address; needs no external network). In either
+            # way, subnets are refused the reserved ranges below, FJORD_EGRESS_BLOCKED_CIDRS (default: every
+            # private and shared range) and link-local, except the subnets of their VPC, floating IPs and DNS to
+            # FJORD_VM_DNS_SERVERS. Node egress pods use the image in
             # FJORD_EGRESS_GATEWAY_IMAGE (default docker.io/kubeovn/kube-ovn:v1.16.14), and load balancers the one
             # in FJORD_LOAD_BALANCER_IMAGE (default docker.io/library/haproxy:3.4.10-alpine).
             - name: FJORD_EGRESS_MODE

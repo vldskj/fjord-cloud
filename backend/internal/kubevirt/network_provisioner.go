@@ -100,7 +100,7 @@ func (p *NetworkProvisioner) CreateSubnet(ctx context.Context, ovnVPCName string
 	if err := p.applier.Apply(ctx, resource); err != nil {
 		return err
 	}
-	if err := p.patchSubnetGuards(ctx, others); err != nil {
+	if _, err := p.writeSubnetGuards(ctx, others); err != nil {
 		return err
 	}
 	if err := p.applier.Apply(ctx, BuildNADResource(p.namespace, subnet)); err != nil {

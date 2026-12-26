@@ -101,6 +101,9 @@ func (s containerRoutes) register(router chi.Router) {
 			return s.store.StopContainer(ctx, projectID, id)
 		}))
 		router.Post("/restart", s.change("restart", func(ctx context.Context, projectID, id string, _ *http.Request) (domain.Container, error) {
+			if err := s.checkSavedImage(ctx, projectID, id); err != nil {
+				return domain.Container{}, err
+			}
 			return s.store.RestartContainer(ctx, projectID, id)
 		}))
 		router.Put("/image", s.change("change image of", func(ctx context.Context, projectID, id string, r *http.Request) (domain.Container, error) {
@@ -202,6 +205,16 @@ func (s containerRoutes) checkImage(ctx context.Context, image string) error {
 		return err
 	}
 	return s.deps.Registries.CheckRegistry(ctx, domain.ContainerImageRegistry(image))
+}
+
+// checkSavedImage does so for a container that is about to run again: its image may be from before the check, or its
+// registry's name may lead elsewhere by now.
+func (s containerRoutes) checkSavedImage(ctx context.Context, projectID, id string) error {
+	c, err := s.store.GetContainer(ctx, projectID, id)
+	if err != nil {
+		return err
+	}
+	return s.checkImage(ctx, c.Image)
 }
 
 func (s containerRoutes) create(w http.ResponseWriter, r *http.Request) {
@@ -340,6 +353,9 @@ func (s containerRoutes) start(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.change("start", func(ctx context.Context, projectID, id string, _ *http.Request) (domain.Container, error) {
+		if err := s.checkSavedImage(ctx, projectID, id); err != nil {
+			return domain.Container{}, err
+		}
 		return s.store.StartContainer(ctx, projectID, id)
 	})(w, r)
 }

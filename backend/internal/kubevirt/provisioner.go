@@ -32,6 +32,9 @@ type Applier interface {
 	ReleaseSubnetIP(ctx context.Context, name string, ip string) error
 	// SubnetIPState says whether kube-ovn may still hand out an address of a Subnet, and whether it has.
 	SubnetIPState(ctx context.Context, name string, ip string) (available, used bool, err error)
+	// SetSubnetACLs writes a Subnet's ACLs unless it has them already, and returns what kube-ovn has against the
+	// Subnet as it is, "" for nothing. A Subnet that is not there is left out.
+	SetSubnetACLs(ctx context.Context, name string, acls []any) (problem string, err error)
 	// WaitSubnetUnused returns once no pod or VM has an address in a Subnet any more, or fails when ctx ends first.
 	WaitSubnetUnused(ctx context.Context, name string) error
 	// PatchPods merge-patches every unfinished pod that matches selector; matching none is not an error.
