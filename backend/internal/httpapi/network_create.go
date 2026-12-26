@@ -282,3 +282,11 @@ func publicSubnetsAvailable(ctx context.Context, deps Dependencies) bool {
 func refusePublicSubnet(w http.ResponseWriter) {
 	writeError(w, http.StatusConflict, "PUBLIC_SUBNETS_UNAVAILABLE", "this cluster has no external network for NAT; create a private subnet")
 }
+
+func writeNetworkLookupError(w http.ResponseWriter, err error) {
+	if errors.Is(err, storepkg.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "NETWORK_NOT_FOUND", "network was not found")
+		return
+	}
+	writeError(w, http.StatusInternalServerError, "NETWORK_LOOKUP_FAILED", "failed to look up network")
+}

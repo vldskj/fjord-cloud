@@ -38,7 +38,7 @@ export function VPCDetail() {
   const failureText = useDeleteFailureText();
 
   const deleteVPC = useMutation({
-    mutationFn: () => api.deleteNetwork(projectId, networkId),
+    mutationFn: (createdAt: string) => api.deleteNetwork(projectId, networkId, createdAt),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: keys.networks(projectId) });
       void queryClient.invalidateQueries({ queryKey: keys.securityGroups(projectId) });
@@ -79,7 +79,7 @@ export function VPCDetail() {
       danger: true,
     });
     if (ok) {
-      deleteVPC.mutate();
+      deleteVPC.mutate(network!.createdAt);
     }
   }
 
@@ -302,11 +302,11 @@ export function VPCDetail() {
           message={t.subnetDeleteMessage}
           picks={selection.picked.map((subnet) => {
             const [n, m] = [vmCount(subnet.id), containerCount(subnet.id)];
-            return { id: subnet.id, name: subnet.name, detail: subnet.cidr, skip: n + m > 0 ? fill(t.subnetSkipUsed, { what: usedBy(t, n, m) }) : undefined };
+            return { id: subnet.id, name: subnet.name, createdAt: subnet.createdAt, detail: subnet.cidr, skip: n + m > 0 ? fill(t.subnetSkipUsed, { what: usedBy(t, n, m) }) : undefined };
           })}
           skipTitle={t.subnetSkipTitle}
           skipBody={t.subnetSkipBody}
-          remove={(pick) => api.deleteSubnet(projectId, networkId, pick.id)}
+          remove={(pick) => api.deleteSubnet(projectId, networkId, pick.id, pick.createdAt!)}
           onClose={() => setDeleting(false)}
           onDone={(failures) => {
             setDeleting(false);

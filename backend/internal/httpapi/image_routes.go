@@ -142,6 +142,8 @@ func writeImageDeleteResult(w http.ResponseWriter, imageID string, err error) {
 		w.WriteHeader(http.StatusNoContent)
 	case errors.Is(err, storepkg.ErrImageNotFound):
 		writeError(w, http.StatusNotFound, "IMAGE_NOT_FOUND", "image was not found")
+	case errors.Is(err, storepkg.ErrRecreated):
+		writeError(w, http.StatusConflict, "RECREATED", err.Error())
 	case errors.Is(err, storepkg.ErrImageInUse):
 		writeError(w, http.StatusConflict, "IMAGE_IN_USE", "delete the virtual machines using this image first")
 	default:

@@ -17,6 +17,7 @@ export type DeletePick = {
   id: string;
   name: string;
   detail?: string;
+  createdAt?: string; // for what gets its ID back when it is made again under the same name
   skip?: string; // why this pick is not deleted
 };
 

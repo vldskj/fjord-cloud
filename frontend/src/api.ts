@@ -561,6 +561,10 @@ const vmPath = (projectId: string, vmId: string) => `/projects/${projectId}/vms/
 const kubernetesPath = (projectId: string, id: string) => `/projects/${projectId}/kubernetes-clusters/${id}`;
 const containerPath = (projectId: string, id: string) => `/projects/${projectId}/containers/${id}`;
 
+// only makes a delete mean the one that was seen. VMs, images, VPCs and subnets that are deleted and made again under the
+// same name have the same ID.
+const only = (createdAt: string) => `?createdAt=${encodeURIComponent(createdAt)}`;
+
 export const api = {
   projectUsage: (projectId: string) => data<ProjectUsage>("GET", `/projects/${projectId}/usage`),
   health: () => request<HealthResponse>("GET", "/health"),
@@ -587,24 +591,25 @@ export const api = {
   // The subnets are created with the VPC; if one fails, the API removes the VPC again.
   createNetwork: (projectId: string, network: { name: string; cidr: string; subnets: SubnetInput[] }) =>
     data<Network & { subnets: Subnet[] }>("POST", `/projects/${projectId}/networks`, network),
-  deleteNetwork: (projectId: string, networkId: string) =>
-    request<void>("DELETE", `/projects/${projectId}/networks/${networkId}`),
+  deleteNetwork: (projectId: string, networkId: string, createdAt: string) =>
+    request<void>("DELETE", `/projects/${projectId}/networks/${networkId}${only(createdAt)}`),
   subnets: (projectId: string, networkId: string) =>
     data<Subnet[]>("GET", `/projects/${projectId}/networks/${networkId}/subnets`),
   createSubnet: (projectId: string, networkId: string, subnet: SubnetInput) =>
     data<Subnet>("POST", `/projects/${projectId}/networks/${networkId}/subnets`, subnet),
-  deleteSubnet: (projectId: string, networkId: string, subnetId: string) =>
-    request<void>("DELETE", `/projects/${projectId}/networks/${networkId}/subnets/${subnetId}`),
+  deleteSubnet: (projectId: string, networkId: string, subnetId: string, createdAt: string) =>
+    request<void>("DELETE", `/projects/${projectId}/networks/${networkId}/subnets/${subnetId}${only(createdAt)}`),
 
   images: (projectId: string) => data<Image[]>("GET", `/projects/${projectId}/images`),
   createImage: (projectId: string, image: CreateImageRequest) => data<Image>("POST", `/projects/${projectId}/images`, image),
-  deleteImage: (projectId: string, imageId: string) => request<void>("DELETE", `/projects/${projectId}/images/${imageId}`),
+  deleteImage: (projectId: string, imageId: string, createdAt: string) =>
+    request<void>("DELETE", `/projects/${projectId}/images/${imageId}${only(createdAt)}`),
 
   vms: (projectId: string) => data<VirtualMachine[]>("GET", `/projects/${projectId}/vms`),
   vm: (projectId: string, vmId: string) => data<VirtualMachineDetail>("GET", vmPath(projectId, vmId)),
   createVM: (projectId: string, vm: CreateVirtualMachineRequest) =>
     data<VirtualMachine>("POST", `/projects/${projectId}/vms`, vm),
-  deleteVM: (projectId: string, vmId: string) => request<void>("DELETE", vmPath(projectId, vmId)),
+  deleteVM: (projectId: string, vmId: string, createdAt: string) => request<void>("DELETE", `${vmPath(projectId, vmId)}${only(createdAt)}`),
   startVM: (projectId: string, vmId: string) => request<void>("POST", `${vmPath(projectId, vmId)}/start`),
   stopVM: (projectId: string, vmId: string) => request<void>("POST", `${vmPath(projectId, vmId)}/stop`),
   // Powers a stopping or deleting VM off at once, without waiting for its guest.
@@ -701,7 +706,7 @@ export const api = {
       data<CustomMachineTypeSettings>("PUT", "/admin/machine-types/custom", settings),
     images: () => data<Image[]>("GET", "/admin/images"),
     createImage: (image: CreateImageRequest) => data<Image>("POST", "/admin/images", image),
-    deleteImage: (id: string) => request<void>("DELETE", `/admin/images/${id}`),
+    deleteImage: (id: string, createdAt: string) => request<void>("DELETE", `/admin/images/${id}${only(createdAt)}`),
     audit: (filter: AuditFilter) => {
       const query = new URLSearchParams();
       for (const [key, value] of Object.entries(filter)) {

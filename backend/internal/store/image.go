@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -13,6 +14,8 @@ import (
 
 var (
 	// ErrImageNameTaken is returned when the project, or the public images, already have an image with the same name.
+	// ErrRecreated refuses to delete something when another of the same name has taken its place.
+	ErrRecreated = errors.New("it was deleted and made again")
 	// ErrTooManyPendingUploads refuses to register one more image to upload.
 	ErrTooManyPendingUploads = errors.New("too many images of the project wait for their upload")
 	ErrImageNameTaken        = errors.New("an image with this name already exists in the project")
@@ -160,58 +163,41 @@ ORDER BY created_at DESC, name`)
 	return images, rows.Err()
 }
 
-// DeletePublicImage removes a public image that no VM in any project references.
-func (p *Postgres) DeletePublicImage(ctx context.Context, imageID string) error {
-	tx, err := p.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-
-	var exists, inUse bool
-	if err := tx.QueryRow(ctx, `
-SELECT
-  EXISTS (SELECT 1 FROM images WHERE scope = 'public' AND id = $1),
-  EXISTS (SELECT 1 FROM virtual_machines WHERE image_id = $1 OR driver_iso_image_id = $1)`, imageID).Scan(&exists, &inUse); err != nil {
-		return err
-	}
-	if !exists {
-		return ErrImageNotFound
-	}
-	if inUse {
-		return ErrImageInUse
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM images WHERE scope = 'public' AND id = $1`, imageID); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+// DeletePublicImage removes a public image that no VM in any project references. See deleteImage for createdAt.
+func (p *Postgres) DeletePublicImage(ctx context.Context, imageID string, createdAt time.Time) error {
+	return p.deleteImage(ctx, "scope = 'public' AND $1 = ''", "", imageID, createdAt)
 }
 
-// DeleteImage removes an image that no virtual machine references.
-func (p *Postgres) DeleteImage(ctx context.Context, projectID string, imageID string) error {
-	tx, err := p.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
+// DeleteImage removes an image of a project that no virtual machine references. See deleteImage for createdAt.
+func (p *Postgres) DeleteImage(ctx context.Context, projectID string, imageID string, createdAt time.Time) error {
+	return p.deleteImage(ctx, "project_id = $1", projectID, imageID, createdAt)
+}
 
-	var exists, inUse bool
-	if err := tx.QueryRow(ctx, `
-SELECT
-  EXISTS (SELECT 1 FROM images WHERE project_id = $1 AND id = $2),
-  EXISTS (SELECT 1 FROM virtual_machines WHERE image_id = $2 OR driver_iso_image_id = $2)`, projectID, imageID).Scan(&exists, &inUse); err != nil {
+// deleteImage deletes an image that is of its owner. An image made after another of the same name was deleted has the
+// ID of that one, so createdAt says which of them is meant; zero is whichever there is.
+func (p *Postgres) deleteImage(ctx context.Context, owned, owner, imageID string, createdAt time.Time) error {
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		var created time.Time
+		err := tx.QueryRow(ctx, `SELECT created_at FROM images WHERE `+owned+` AND id = $2 FOR UPDATE`, owner, imageID).Scan(&created)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrImageNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if !createdAt.IsZero() && !createdAt.Equal(created) {
+			return ErrRecreated
+		}
+		var inUse bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM virtual_machines WHERE image_id = $1 OR driver_iso_image_id = $1)`, imageID).Scan(&inUse); err != nil {
+			return err
+		}
+		if inUse {
+			return ErrImageInUse
+		}
+		_, err = tx.Exec(ctx, `DELETE FROM images WHERE id = $1`, imageID)
 		return err
-	}
-	if !exists {
-		return ErrImageNotFound
-	}
-	if inUse {
-		return ErrImageInUse
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM images WHERE project_id = $1 AND id = $2`, projectID, imageID); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	})
 }
 
 // imageSelectColumns is the column list imageColumns scans. A public image has no project; it reads as "".

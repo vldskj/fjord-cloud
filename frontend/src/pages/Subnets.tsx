@@ -193,6 +193,7 @@ export function Subnets() {
             return {
               id: subnet.id,
               name: subnet.name,
+              createdAt: subnet.createdAt,
               detail: `${network.name} · ${subnet.cidr}`,
               skip: n + m > 0 ? fill(t.subnetSkipUsed, { what: usedBy(t, n, m) }) : undefined,
             };
@@ -202,7 +203,7 @@ export function Subnets() {
           remove={(pick) => {
             // A subnet gone since the dialog opened has nothing left to delete.
             const row = all.find((item) => item.subnet.id === pick.id);
-            return row ? api.deleteSubnet(projectId, row.subnet.networkId, row.subnet.id) : Promise.resolve();
+            return row ? api.deleteSubnet(projectId, row.subnet.networkId, row.subnet.id, pick.createdAt!) : Promise.resolve();
           }}
           onClose={() => setDeleting(false)}
           onDone={(failures) => {

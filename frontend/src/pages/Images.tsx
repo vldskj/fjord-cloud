@@ -31,7 +31,7 @@ export function Images() {
   const refused = (image: Image, reason: ApiError) => {
     const why = `${image.name}: ${errorText(reason)}`;
     setDeleteError(why);
-    void api.deleteImage(projectId, image.id)
+    void api.deleteImage(projectId, image.id, image.createdAt)
       .catch((error: unknown) => setDeleteError(`${why} / ${failureText([{ pick: image, error }])}`))
       .finally(invalidate);
   };
@@ -149,11 +149,11 @@ export function Images() {
           message={t.imgDeleteMessage}
           picks={selection.picked.map((image) => {
             const n = used(image) ?? 0;
-            return { id: image.id, name: image.name, detail: image.osType, skip: n > 0 ? fill(t.imgSkipVms, { n }) : undefined };
+            return { id: image.id, name: image.name, createdAt: image.createdAt, detail: image.osType, skip: n > 0 ? fill(t.imgSkipVms, { n }) : undefined };
           })}
           skipTitle={t.imgSkipTitle}
           skipBody={t.imgSkipBody}
-          remove={(pick) => api.deleteImage(projectId, pick.id)}
+          remove={(pick) => api.deleteImage(projectId, pick.id, pick.createdAt!)}
           onClose={() => setDeleting(false)}
           onDone={(failures) => {
             setDeleting(false);

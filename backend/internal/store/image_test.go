@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
@@ -207,7 +208,7 @@ func TestCreateUploadImageIsUploading(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.DeletePublicImage(context.Background(), public.ID) })
+	t.Cleanup(func() { _ = db.DeletePublicImage(context.Background(), public.ID, time.Time{}) })
 	if public.Scope != "public" || public.Format != domain.ImageFormatDisk {
 		t.Fatalf("public %+v", public)
 	}
