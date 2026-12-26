@@ -191,7 +191,7 @@ func main() {
 			if err != nil {
 				log.Fatalf("config: %v", err)
 			}
-			controlPlanes, err := kubevirt.NewControlPlanes(cfg.KubernetesNamespace, cfg.KubeconfigPath)
+			controlPlanes, err := kubevirt.NewControlPlanes(cfg.KubernetesNamespace, cfg.KubeVirtStorageClassName, cfg.KubernetesEtcdImage, cfg.KubeconfigPath)
 			if err != nil {
 				log.Fatalf("kubernetes setup failed: %v", err)
 			}

@@ -101,6 +101,11 @@ function ClusterPage({ id }: { id: string }) {
           {problem.body}
         </Alert>
       )}
+      {k.storage !== "" && (
+        <Alert tone="warning" title={k.storage === "FULL" ? t.k8sFull : t.k8sNearlyFull}>
+          {k.storage === "FULL" ? t.k8sFullBody : t.k8sNearlyFullBody}
+        </Alert>
+      )}
       {k.workersWait === "IMAGE" && (
         <Alert tone="info" title={t.k8sImage}>
           {t.k8sImageBody}

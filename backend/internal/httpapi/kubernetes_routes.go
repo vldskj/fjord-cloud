@@ -25,7 +25,10 @@ type KubernetesControlPlanes interface {
 	Apply(ctx context.Context, cp domain.KubernetesControlPlane) error
 	// State returns nil when there is no control plane, also once a deleted one has gone.
 	State(ctx context.Context, id string) (*domain.KubernetesControlPlaneState, error)
-	Delete(ctx context.Context, id string) error
+	// Delete says whether all of it has gone; until then it is asked again.
+	Delete(ctx context.Context, id string) (bool, error)
+	// KeepStorage says how full a cluster's storage is, and lets a full one that has room again take changes.
+	KeepStorage(ctx context.Context, id string) (string, error)
 	Kubeconfig(ctx context.Context, id string) ([]byte, error)
 }
 
@@ -98,6 +101,7 @@ type Kubernetes struct {
 var (
 	errKubernetesUnavailable = &apiError{http.StatusConflict, "KUBERNETES_UNAVAILABLE", "this cluster does not run kubernetes clusters"}
 	errKubernetesStatus      = &apiError{http.StatusBadGateway, "KUBERNETES_STATUS_UNAVAILABLE", "failed to read kubernetes clusters from the cluster"}
+	errKubernetesFull        = &apiError{http.StatusConflict, "KUBERNETES_STORAGE_FULL", "the storage of the cluster is full"}
 	errKubernetesSubnetSmall = &apiError{http.StatusConflict, "KUBERNETES_SUBNET_TOO_SMALL", "the subnet has too few free addresses for the workers"}
 	errNoWorkerCount         = &apiError{http.StatusBadRequest, "INVALID_KUBERNETES_REQUEST", "workerCount is required"}
 	errKubernetesProvision   = &apiError{http.StatusBadGateway, "KUBERNETES_PROVISION_FAILED", "failed to start the kubernetes cluster"}
@@ -229,6 +233,9 @@ func (s kubernetesRoutes) setState(k *domain.KubernetesCluster, state *domain.Ku
 	}
 	if k.Status == domain.KubernetesUpgrading || k.Status == domain.KubernetesRunning && len(k.Workers) < k.WorkerCount {
 		k.WorkersWait = s.sync.imageWait()
+	}
+	if !k.Deleting {
+		k.Storage = s.sync.storageOf(k.ID)
 	}
 }
 
@@ -449,6 +456,10 @@ func (s kubernetesRoutes) setVersion(w http.ResponseWriter, r *http.Request) {
 	}
 	if !k.Deleting {
 		// One more worker for a while: without room for it the upgrade would wait for ever, and it cannot be stopped.
+		if s.sync.storageOf(k.ID) == domain.KubernetesStorageFull {
+			errKubernetesFull.write(w)
+			return
+		}
 		upgraded := k
 		upgraded.Version = request.Version
 		unlock, apiErr := s.lockWithRoom(r, upgraded)
@@ -572,6 +583,10 @@ type KubernetesSync struct {
 	refused map[string]bool
 	// image is what all workers wait for; see WorkersWait.
 	image string
+	// storage has how full the clusters' storage is, of those where it is nearly or fully used up.
+	storage map[string]string
+	// storageAsked says when. Only the loop uses it.
+	storageAsked map[string]time.Time
 	// stuck says until when a deleted cluster is left alone, as its pod did not go in time. Only the loop uses it.
 	stuck      map[string]time.Time
 	stuckPause time.Duration
@@ -583,6 +598,7 @@ const kubernetesStuckPause = 30 * time.Second
 func newKubernetesSync(store Store, k *Kubernetes, locks *vpcLocks) *KubernetesSync {
 	return &KubernetesSync{store: store, k: k, locks: locks, failures: failureLog{"kubernetes sync", map[string]time.Time{}},
 		woken: make(chan struct{}, 1), linked: map[string]string{}, refused: map[string]bool{},
+		storage: map[string]string{}, storageAsked: map[string]time.Time{},
 		stuck: map[string]time.Time{}, stuckPause: kubernetesStuckPause}
 }
 
@@ -633,10 +649,49 @@ func (s *KubernetesSync) round(ctx context.Context) {
 func (s *KubernetesSync) step(ctx context.Context, listed domain.KubernetesCluster) error {
 	lateErr := s.removeLateWorkers(ctx, listed)
 	k, state, err := s.controlPlane(ctx, listed)
-	if err == nil && state != nil && state.Ready {
+	if err != nil || state == nil || !state.Ready {
+		return errors.Join(lateErr, err)
+	}
+	storageErr := s.keepStorage(ctx, k.ID)
+	// A cluster that is full takes no word from its nodes either, so they all look broken, and no new one can join.
+	if s.storageOf(k.ID) != domain.KubernetesStorageFull {
 		err = s.workers(ctx, k, state.Version)
 	}
-	return errors.Join(lateErr, err)
+	return errors.Join(lateErr, storageErr, err)
+}
+
+// kubernetesStorageInterval is how often a cluster's storage is looked at.
+const kubernetesStorageInterval = 30 * time.Second
+
+func (s *KubernetesSync) keepStorage(ctx context.Context, id string) error {
+	if time.Since(s.storageAsked[id]) < kubernetesStorageInterval {
+		return nil
+	}
+	s.storageAsked[id] = time.Now()
+	ctx, cancel := context.WithTimeout(ctx, kubernetesWorkersTimeout)
+	defer cancel()
+	storage, err := s.k.ControlPlanes.KeepStorage(ctx, id)
+	if err != nil {
+		return fmt.Errorf("storage: %w", err)
+	}
+	s.setStorage(id, storage)
+	return nil
+}
+
+func (s *KubernetesSync) storageOf(id string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.storage[id]
+}
+
+func (s *KubernetesSync) setStorage(id, storage string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if storage == "" {
+		delete(s.storage, id)
+	} else {
+		s.storage[id] = storage
+	}
 }
 
 // controlPlane brings a cluster's control plane and the way to it up to date, reading the cluster again under the
@@ -675,6 +730,10 @@ func (s *KubernetesSync) controlPlane(ctx context.Context, listed domain.Kuberne
 	err = s.k.ControlPlanes.Apply(ctx, domain.KubernetesControlPlane{
 		ID: k.ID, ProjectID: k.ProjectID, Version: k.Version, PrivateIP: k.PrivateIP, Replicas: 1,
 	})
+	if errors.Is(err, kubevirt.ErrControlPlaneStorageStarting) {
+		s.setRefused(k.ID, false)
+		return k, nil, nil
+	}
 	// Not being able to read it says nothing about the change.
 	if err == nil || errors.Is(err, kubevirt.ErrControlPlaneRefused) {
 		s.setRefused(k.ID, err != nil)
@@ -779,16 +838,10 @@ func (s *KubernetesSync) remove(ctx context.Context, k domain.KubernetesCluster)
 	if err := s.k.Links.DeleteKubernetesLink(ctx, link); err != nil {
 		return fmt.Errorf("delete link: %w", err)
 	}
-	if err := s.k.ControlPlanes.Delete(ctx, k.ID); err != nil {
-		return err
+	if gone, err := s.k.ControlPlanes.Delete(ctx, k.ID); err != nil || !gone {
+		return err // the next round looks again
 	}
-	state, err := s.k.ControlPlanes.State(ctx, k.ID)
-	if err != nil {
-		return err
-	}
-	if state != nil {
-		return nil // the next round looks again
-	}
+	s.setStorage(k.ID, "")
 	if err := s.k.Store.DeleteKubernetesCluster(ctx, k.ID); err != nil {
 		return fmt.Errorf("delete record: %w", err)
 	}

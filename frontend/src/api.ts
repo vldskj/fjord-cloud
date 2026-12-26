@@ -350,6 +350,7 @@ export type KubernetesCluster = KubernetesClusterInput & {
   runningVersion: string; // what the API server runs, empty until it is up
   privateIp: string; // of the API, on port 6443
   workerSize: { cpu: number; memoryBytes: number; rootDiskBytes: number };
+  storage: "" | "HIGH" | "FULL"; // of what is kept in the API; a full one takes only deletions
   workersWait: "" | "IMAGE" | "IMAGE_FAILED"; // why no worker is made
   workerCountChange: "any" | "fewer" | "none"; // how the count can change now
   workers: KubernetesWorker[]; // also those that come or go, so there may be more than workerCount

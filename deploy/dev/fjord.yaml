@@ -42,6 +42,10 @@ rules:
   - apiGroups: ["storage.k8s.io"]
     resources: ["storageclasses"]
     verbs: ["get", "list", "watch"]
+  # Kamaji's name for the etcd of a user cluster. It is not in a namespace.
+  - apiGroups: ["kamaji.clastix.io"]
+    resources: ["datastores"]
+    verbs: ["get", "create", "delete"]
   # Whether the cluster runs containers: only one with Kata has the RuntimeClass.
   - apiGroups: ["node.k8s.io"]
     resources: ["runtimeclasses"]
@@ -182,7 +186,7 @@ metadata:
     pod-security.kubernetes.io/enforce: baseline
 ---
 # The administrator of a user cluster can make its API server call any address, as a webhook. It may only reach
-# what it needs: its data in Kamaji's etcd, and the names of its members. So it can find out which names this
+# what it needs: its data in etcd, and the names of its members. So it can find out which names this
 # cluster has, but not connect to them.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -200,6 +204,14 @@ spec:
           podSelector:
             matchLabels:
               app.kubernetes.io/name: kamaji-etcd
+      ports:
+        - protocol: TCP
+          port: 2379
+    # Each cluster has an etcd here, which lets nobody in without a certificate of that cluster.
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: kubernetes-etcd
       ports:
         - protocol: TCP
           port: 2379
@@ -225,10 +237,18 @@ rules:
   - apiGroups: ["kamaji.clastix.io"]
     resources: ["tenantcontrolplanes"]
     verbs: ["get", "list", "create", "update", "delete"]
-  # The administrator's kubeconfig of a user cluster. Its name holds the cluster's ID, so it cannot be listed here.
+  # The administrator's kubeconfig of a user cluster and the certificates of its etcd, which the API makes. Their
+  # names hold the cluster's ID, so they cannot be listed here.
   - apiGroups: [""]
     resources: ["secrets"]
-    verbs: ["get"]
+    verbs: ["get", "create"]
+  # The etcd of each user cluster.
+  - apiGroups: ["apps"]
+    resources: ["statefulsets"]
+    verbs: ["get", "create", "delete"]
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get", "create"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

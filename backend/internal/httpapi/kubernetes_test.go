@@ -23,6 +23,7 @@ import (
 type fakeKubernetes struct {
 	noRoom   []string // workers that wait for room
 	imageErr error
+	storage  string
 	clusters []domain.KubernetesCluster
 	states   map[string]*domain.KubernetesControlPlaneState
 	missing  bool
@@ -140,12 +141,13 @@ func (f *fakeKubernetes) Apply(ctx context.Context, cp domain.KubernetesControlP
 func (f *fakeKubernetes) State(_ context.Context, id string) (*domain.KubernetesControlPlaneState, error) {
 	return f.states[id], nil
 }
-func (f *fakeKubernetes) Delete(_ context.Context, id string) error {
+func (f *fakeKubernetes) Delete(_ context.Context, id string) (bool, error) {
 	if !f.keepPlane {
 		delete(f.states, id)
 	}
-	return f.call("delete " + id)
+	return !f.keepPlane, f.call("delete " + id)
 }
+func (f *fakeKubernetes) KeepStorage(context.Context, string) (string, error) { return f.storage, nil }
 func (f *fakeKubernetes) Kubeconfig(_ context.Context, id string) ([]byte, error) {
 	if s := f.states[id]; s == nil || s.Version == "" {
 		return nil, kubevirt.ErrNoKubeconfig
@@ -473,6 +475,29 @@ func TestKubernetesRoomIsCheckedUnderTheLock(t *testing.T) {
 		unlock()
 		<-done
 	}
+}
+
+// Nodes of a full cluster cannot say that they are well. Their VMs must not be replaced for that.
+func TestKubernetesFullClusterKeepsItsWorkers(t *testing.T) {
+	ctx := context.Background()
+	f := newKubernetesFixture(t).up()
+	k := &f.k.clusters[0]
+	k.WorkerCount = 1
+	k.Workers = []domain.KubernetesWorker{{ID: "w1", Version: k.Version, Joined: true, Ready: false, CreatedAt: time.Now().Add(-time.Hour), NotReadySince: time.Now().Add(-time.Hour)}}
+	f.k.storage = domain.KubernetesStorageFull
+	f.loop.round(ctx)
+	if w := f.k.clusters[0].Workers; len(w) != 1 || !w[0].DeletingAt.IsZero() {
+		t.Errorf("workers of a full cluster: %+v", w)
+	}
+	f.answers("GET", clusterPath, "", 200, `"storage":"FULL"`)
+	f.expect("PUT", clusterPath+"/version", `{"version":"v1.37.0"}`, 409, "KUBERNETES_STORAGE_FULL")
+	f.k.storage = ""
+	clear(f.loop.storageAsked)
+	f.loop.round(ctx)
+	if w := f.k.clusters[0].Workers; len(w) < 2 && w[0].DeletingAt.IsZero() {
+		t.Errorf("a broken worker stays once there is room: %+v", w)
+	}
+	f.answers("GET", clusterPath, "", 200, `"storage":""`)
 }
 
 func TestKubernetesSaysWhyNoWorkerIsMade(t *testing.T) {

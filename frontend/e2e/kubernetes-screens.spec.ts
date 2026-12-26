@@ -16,7 +16,7 @@ const cluster = (name: string, fields: Partial<Cluster> = {}): Cluster => ({
   id: `k8s-${name}`, projectId: "p", networkId: "net-1", networkName: "app", subnetId: "pub", subnetName: "web", name,
   version: "v1.36.0", runningVersion: "v1.36.0", privateIp: "10.20.1.50", machineTypeId: "small",
   workerSize: { cpu: 2, memoryBytes: 4 * GB, rootDiskBytes: 40 * GB }, workerCount: 2, workers: [worker(`${name}-a`), worker(`${name}-b`)],
-  status: "Running", message: "", workersWait: "", workerCountChange: "any", createdAt, ...fields,
+  status: "Running", message: "", storage: "", workersWait: "", workerCountChange: "any", createdAt, ...fields,
 });
 
 const shot = async (page: Page, name: string) => {
@@ -269,6 +269,19 @@ test("the page says why there are no workers yet", async ({ page }) => {
   await shot(page, "k8s-image-failed");
   await page.goto("/projects/p/kubernetes");
   await expect(page.getByText("워커에 쓸 이미지를 받지 못하고 있습니다")).toBeVisible();
+});
+
+test("a full cluster says so", async ({ page }) => {
+  const prod = cluster("prod", { storage: "HIGH" });
+  await serve(page, [prod]);
+  await page.goto("/projects/p/kubernetes/k8s-prod");
+  await expect(page.getByText("클러스터 저장 공간이 거의 찼습니다")).toBeVisible();
+  prod.storage = "FULL";
+  await page.reload();
+  await expect(page.getByText("지금은 삭제만 할 수 있습니다.")).toBeVisible();
+  await shot(page, "k8s-full");
+  await page.goto("/projects/p/kubernetes");
+  await expect(page.getByText("클러스터 저장 공간이 가득 찼습니다")).toBeVisible();
 });
 
 test("clusters stay to be seen where no more can be made", async ({ page }) => {

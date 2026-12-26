@@ -40,11 +40,13 @@ var ErrNoKubeconfig = errors.New("the cluster has no kubeconfig yet")
 type ControlPlanes struct {
 	client    dynamic.Interface
 	namespace string
+	// storageClass and etcdImage are for the etcd of each cluster; an empty class is the default one.
+	storageClass, etcdImage string
 	// dial opens a user's cluster with its kubeconfig; see dialTenant.
 	dial func(kubeconfig []byte) (dynamic.Interface, string, error)
 }
 
-func NewControlPlanes(namespace, kubeconfigPath string) (*ControlPlanes, error) {
+func NewControlPlanes(namespace, storageClass, etcdImage, kubeconfigPath string) (*ControlPlanes, error) {
 	cfg, err := buildRESTConfig(kubeconfigPath)
 	if err != nil {
 		return nil, err
@@ -54,7 +56,7 @@ func NewControlPlanes(namespace, kubeconfigPath string) (*ControlPlanes, error) 
 	if err != nil {
 		return nil, err
 	}
-	return &ControlPlanes{client: client, namespace: namespace, dial: dialTenant}, nil
+	return &ControlPlanes{client: client, namespace: namespace, storageClass: storageClass, etcdImage: etcdImage, dial: dialTenant}, nil
 }
 
 // Available says whether the cluster can run control planes. It asks every time, so installing Kamaji later needs
@@ -82,6 +84,11 @@ func (c *ControlPlanes) Apply(ctx context.Context, cp domain.KubernetesControlPl
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		current, err := c.resources().Get(ctx, cp.ID, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
+			if ready, err := c.applyStorage(ctx, cp); err != nil {
+				return fmt.Errorf("storage: %w: %w", ErrControlPlaneRefused, err)
+			} else if !ready {
+				return ErrControlPlaneStorageStarting
+			}
 			if _, err := c.resources().Create(ctx, &unstructured.Unstructured{Object: buildTenantControlPlane(c.namespace, cp)}, metav1.CreateOptions{}); err != nil {
 				return fmt.Errorf("create control plane: %w: %w", ErrControlPlaneRefused, err)
 			}
@@ -127,12 +134,16 @@ func (c *ControlPlanes) State(ctx context.Context, id string) (*domain.Kubernete
 	return &state, nil
 }
 
-// Delete asks for a control plane to go, with all data of its cluster. State returns nil once it has.
-func (c *ControlPlanes) Delete(ctx context.Context, id string) error {
+// Delete asks for a control plane to go, with all data of its cluster, and says whether it has. Its etcd goes last, as
+// Kamaji still cleans up in it.
+func (c *ControlPlanes) Delete(ctx context.Context, id string) (bool, error) {
 	if err := c.resources().Delete(ctx, id, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("delete control plane: %w", err)
+		return false, fmt.Errorf("delete control plane: %w", err)
 	}
-	return nil
+	if state, err := c.State(ctx, id); err != nil || state != nil {
+		return false, err
+	}
+	return c.deleteStorage(ctx, id)
 }
 
 // Kubeconfig reads the administrator's kubeconfig, which leads to the address in the VPC. It is a secret: it must
@@ -193,6 +204,7 @@ func buildTenantControlPlane(namespace string, cp domain.KubernetesControlPlane)
 				},
 				"service": map[string]any{"serviceType": "ClusterIP"},
 			},
+			"dataStore": cp.ID,
 			"kubernetes": map[string]any{
 				"version": cp.Version,
 				"kubelet": map[string]any{"cgroupfs": "systemd"},
