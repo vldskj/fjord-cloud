@@ -106,6 +106,9 @@ func createImage(w http.ResponseWriter, r *http.Request, prober ImageProber, cac
 			log.Printf("image %q: %v", input.Name, err)
 			writeError(w, http.StatusBadRequest, "IMAGE_SOURCE_BLOCKED", "the image url leads to an internal address")
 			return
+		case errors.Is(err, imageprobe.ErrOtherFiles):
+			writeError(w, http.StatusBadRequest, "IMAGE_READS_OTHER_FILES", "the qcow2 image reads other files; convert it into one file")
+			return
 		case errors.Is(err, imageprobe.ErrUnreachable):
 			writeError(w, http.StatusBadRequest, "IMAGE_SOURCE_UNREACHABLE", "the image url cannot be fetched: "+err.Error())
 			return
