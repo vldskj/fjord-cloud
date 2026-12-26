@@ -480,6 +480,7 @@ export class ApiError extends Error {
     readonly status: number,
     message: string,
     readonly leftovers: string[] = [], // what the cluster still has of a project, when that is why it is not deleted
+    readonly retryAfter = 0, // seconds until the same is let through, when the API says so
   ) {
     super(message);
   }
@@ -510,7 +511,7 @@ async function send(method: string, path: string, body?: unknown, signal?: Abort
     } catch {
       // Not a JSON error body (e.g. a proxy error page).
     }
-    throw new ApiError(code, response.status, message, leftovers);
+    throw new ApiError(code, response.status, message, leftovers, Number(response.headers.get("Retry-After")) || 0);
   }
   return response;
 }
