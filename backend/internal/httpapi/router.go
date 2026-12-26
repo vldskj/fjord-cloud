@@ -53,6 +53,7 @@ type Store interface {
 	GetSubnet(ctx context.Context, projectID string, subnetID string) (domain.Subnet, error)
 	CreateSubnet(ctx context.Context, projectID string, networkID string, name string, cidr string, subnetType string, gateway string) (domain.Subnet, error)
 	DeleteSubnet(ctx context.Context, projectID string, subnetID string, clusterDelete func() error) (domain.Subnet, error)
+	CheckProjectQuota(ctx context.Context, projectID string, more domain.ProjectAmounts) error
 	CheckVirtualMachineQuota(ctx context.Context, projectID string, input domain.CreateVirtualMachineInput, volumes []domain.CreateVolumeInput) error
 	projectUsageStore
 	CreateVolume(ctx context.Context, projectID string, in domain.CreateVolumeInput) (domain.Volume, error)

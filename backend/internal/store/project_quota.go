@@ -30,7 +30,8 @@ func (e *QuotaError) Error() string {
 // projectAmounts selects what a project has, in the order of domain.QuotaResources. VMs count also while stopped.
 // A Kubernetes cluster counts with the workers it is to have, which come some time after they were asked for, and
 // with the one more that an upgrade makes for a while; or with those there are, when some cannot go. A snapshot
-// counts with the size of its disk, and an image with the size of the disk it is kept as. id is an SQL expression.
+// counts with the size of its disk, and an image with the volume it is kept in (domain.ImageCacheBytes), which is deleted when
+// the image fails. id is an SQL expression.
 func projectAmounts(id string) string {
 	workers := `(SELECT k.cpu, k.memory_bytes, k.root_disk_bytes, GREATEST(
       (SELECT count(*) FROM kubernetes_workers w WHERE w.cluster_id = k.id),
@@ -40,6 +41,7 @@ func projectAmounts(id string) string {
     FROM kubernetes_clusters k WHERE k.project_id = ` + id + `) k`
 	sum := func(what, from string) string { return `(SELECT COALESCE(sum(` + what + `), 0) FROM ` + from + `)` }
 	of := func(table string) string { return table + ` WHERE project_id = ` + id }
+	imageBytes := `ceil(COALESCE(min_root_disk_bytes, floor(virtual_size_bytes / 0.945) + 1) / 1073741824.0) * 1073741824`
 	amounts := map[domain.QuotaResource]string{
 		domain.QuotaCPUMillis:          sum("cpu", of("virtual_machines")) + ` * 1000 + ` + sum("cpu_millis", of("containers")) + ` + ` + sum("k.cpu * k.n", workers) + ` * 1000`,
 		domain.QuotaMemoryBytes:        sum("memory_bytes", of("virtual_machines")) + ` + ` + sum("memory_bytes", of("containers")) + ` + ` + sum("k.memory_bytes * k.n", workers),
@@ -50,7 +52,7 @@ func projectAmounts(id string) string {
 		domain.QuotaKubernetesWorkers:  sum("k.n", workers),
 		domain.QuotaSnapshots:          sum("1", of("snapshots")),
 		domain.QuotaSnapshotBytes:      sum("size_bytes", of("snapshots")),
-		domain.QuotaImageBytes:         sum("virtual_size_bytes", of("images")+` AND cache_volume <> ''`),
+		domain.QuotaImageBytes:         sum(imageBytes, of("images")+` AND cache_volume <> '' AND cache_status <> 'Failed'`),
 		domain.QuotaFloatingIPs:        sum("1", of("floating_ips")),
 	}
 	columns := make([]string, len(domain.QuotaResources))
@@ -154,30 +156,34 @@ func inQuota[T any](ctx context.Context, p *Postgres, projectID string, change f
 	return made, nil
 }
 
-// CheckVirtualMachineQuota says whether a VM fits together with the new volumes made before it, so that they are not
-// made in vain. What is made is checked again. A size that is not valid is left to CreateVirtualMachine.
-func (p *Postgres) CheckVirtualMachineQuota(ctx context.Context, projectID string, input domain.CreateVirtualMachineInput, volumes []domain.CreateVolumeInput) error {
+// CheckProjectQuota says whether a project has room for more, before something is made that would be made in vain. It
+// holds nothing: what is made is checked again.
+func (p *Postgres) CheckProjectQuota(ctx context.Context, projectID string, more domain.ProjectAmounts) error {
 	u, err := p.GetProjectUsage(ctx, projectID)
-	if err != nil || len(u.Quota) == 0 {
-		return err
-	}
-	size, err := resolveVirtualMachineSize(ctx, p.pool, strings.TrimSpace(input.MachineTypeID), input.Custom)
 	if err != nil {
-		return nil
+		return err
 	}
 	after := domain.ProjectAmounts{}
 	for r, n := range u.Usage {
-		after[r] = n
-	}
-	after[domain.QuotaVMs]++
-	after[domain.QuotaCPUMillis] += int64(size.CPU) * 1000
-	after[domain.QuotaMemoryBytes] += size.MemoryBytes
-	after[domain.QuotaDiskBytes] += size.RootDiskBytes
-	for _, v := range volumes {
-		after[domain.QuotaDiskBytes] += int64(v.SizeGiB) << 30
+		after[r] = n + more[r]
 	}
 	if over := u.Quota.Excess(u.Usage, after); len(over) > 0 {
 		return &QuotaError{over}
 	}
 	return nil
+}
+
+// CheckVirtualMachineQuota is CheckProjectQuota for a VM together with the new volumes made before it. A size that is
+// not valid is left to CreateVirtualMachine.
+func (p *Postgres) CheckVirtualMachineQuota(ctx context.Context, projectID string, input domain.CreateVirtualMachineInput, volumes []domain.CreateVolumeInput) error {
+	size, err := resolveVirtualMachineSize(ctx, p.pool, strings.TrimSpace(input.MachineTypeID), input.Custom)
+	if err != nil {
+		return nil
+	}
+	disk := size.RootDiskBytes
+	for _, v := range volumes {
+		disk += int64(v.SizeGiB) << 30
+	}
+	return p.CheckProjectQuota(ctx, projectID, domain.ProjectAmounts{domain.QuotaVMs: 1, domain.QuotaCPUMillis: int64(size.CPU) * 1000,
+		domain.QuotaMemoryBytes: size.MemoryBytes, domain.QuotaDiskBytes: disk})
 }

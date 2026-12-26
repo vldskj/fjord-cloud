@@ -185,6 +185,19 @@ func createImageFromSnapshot(w http.ResponseWriter, r *http.Request, store Store
 			return
 		}
 		defer unlock()
+		// Refused before the snapshot is taken, too. A VM that is not there is told of below.
+		if vm, err := store.GetVirtualMachine(ctx, projectID, request.VMID); err == nil {
+			err = store.CheckProjectQuota(ctx, projectID, domain.ProjectAmounts{domain.QuotaSnapshots: 1, domain.QuotaSnapshotBytes: vm.RootDiskBytes,
+				domain.QuotaImageBytes: domain.ImageCacheBytes(vm.RootDiskBytes)})
+			if writeQuotaError(w, err) {
+				return
+			}
+			if err != nil {
+				log.Printf("image %q: check quota: %v", request.Name, err)
+				writeError(w, http.StatusInternalServerError, "IMAGE_CREATE_FAILED", "failed to create image")
+				return
+			}
+		}
 		snapshot, ok = takeRootDiskSnapshot(w, r, store, provisioner, reader, locks, projectID, imageSnapshotName(request.Name, time.Now()), request.VMID)
 		if !ok {
 			return

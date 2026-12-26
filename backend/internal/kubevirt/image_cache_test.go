@@ -2,6 +2,7 @@ package kubevirt
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -527,5 +528,27 @@ func TestUploaderWaitsForTheVolumeToBeMade(t *testing.T) {
 	// The reconciler makes the volume on its next pass, and CDI then starts an upload pod.
 	if u := NewUploader("fjord-vms", nil, "https://proxy"); u.readyTimeout < 5*time.Minute {
 		t.Fatalf("waits %v", u.readyTimeout)
+	}
+}
+
+// refusingCacheStore has a project without room for another image volume.
+type refusingCacheStore struct{ *fakeImageCacheStore }
+
+func (s refusingCacheStore) SetImageCacheState(context.Context, string, string, domain.ImageCacheState) (bool, error) {
+	return false, nil
+}
+
+func TestImageCacheNotStartedWithoutRoom(t *testing.T) {
+	size, min := int64(1<<30), int64(2<<30)
+	store := refusingCacheStore{&fakeImageCacheStore{images: []domain.Image{{ID: "link", Status: "Ready", SourceURL: "https://example.com/a", VirtualSizeBytes: &size, MinRootDiskBytes: &min}}}}
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		dataVolumeGVR: "DataVolumeList", pvcGVR: "PersistentVolumeClaimList"})
+	applier := &recordingApplier{}
+	cache := NewImageCache("fjord-vms", "kv", "ReadWriteMany", applier, NewStatusReader("fjord-vms", "kv", client), store, fakeSnapshotSource{})
+	if err := cache.ReconcileOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprintf("%+v", *applier); got != fmt.Sprintf("%+v", recordingApplier{}) {
+		t.Errorf("made a volume: %s", got)
 	}
 }

@@ -15,6 +15,7 @@ export function QuotaDialog({ project, usage, quota, onClose }: { project: Proje
   const { t, errorText } = useI18n();
   const queryClient = useQueryClient();
   const resources = quotaText.resources(t);
+  const [opened] = useState(quota); // what the fields were filled from, also when the project is loaded again meanwhile
   const [initial] = useState(() =>
     Object.fromEntries(resources.map(({ resource, unit }) => [resource, quota[resource] === undefined ? "" : String(quota[resource]! / scale[unit])])),
   );
@@ -25,13 +26,17 @@ export function QuotaDialog({ project, usage, quota, onClose }: { project: Proje
       return undefined;
     }
     if (text === initial[resource]) {
-      return quota[resource];
+      return opened[resource];
     }
-    const value = Number(text) * scale[unit];
-    return value >= 0 && value <= Number.MAX_SAFE_INTEGER && (unit !== "count" || Number.isInteger(value)) ? Math.round(value) : NaN;
+    if (!(unit === "count" ? /^\d+$/ : /^\d+(\.\d+)?$/).test(text)) {
+      return NaN;
+    }
+    const value = Math.round(Number(text) * scale[unit]);
+    // Something very small must not become 0, which would forbid all of it.
+    return value === 0 && Number(text) > 0 ? NaN : value;
   };
   const values = resources.map((r) => ({ ...r, value: parse(r) }));
-  const valid = values.every(({ value }) => !Number.isNaN(value));
+  const valid = values.every(({ value }) => value === undefined || value <= Number.MAX_SAFE_INTEGER);
   const save = useMutation({
     mutationFn: () =>
       api.admin.updateProject(project.id, { quota: Object.fromEntries(values.filter(({ value }) => value !== undefined).map(({ resource, value }) => [resource, value])) }),
@@ -75,7 +80,15 @@ export function QuotaDialog({ project, usage, quota, onClose }: { project: Proje
                 key={resource}
                 label={unit === "bytes" ? `${label} (GiB)` : label}
                 hint={[fill(t.quotaNow, { n: quotaText.amount(resource, usage[resource] ?? 0) }), note].filter(Boolean).join(". ")}
-                error={Number.isNaN(value) ? (unit === "count" ? t.quotaBadCount : t.quotaBadAmount) : undefined}
+                error={
+                  Number.isNaN(value)
+                    ? unit === "count"
+                      ? t.quotaBadCount
+                      : t.quotaBadAmount
+                    : value !== undefined && value > Number.MAX_SAFE_INTEGER
+                      ? t.quotaTooLarge
+                      : undefined
+                }
               >
                 {(field) => (
                   <Input

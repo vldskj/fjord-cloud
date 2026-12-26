@@ -27,6 +27,10 @@ func (s *fakeCatalogStore) findVolume(projectID, id string) int {
 	return -1
 }
 
+func (s *fakeCatalogStore) CheckProjectQuota(context.Context, string, domain.ProjectAmounts) error {
+	return s.quotaErr
+}
+
 func (s *fakeCatalogStore) CheckVirtualMachineQuota(context.Context, string, domain.CreateVirtualMachineInput, []domain.CreateVolumeInput) error {
 	return s.quotaErr
 }

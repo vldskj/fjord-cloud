@@ -86,12 +86,12 @@ func TestQuotaRefusesEachKind(t *testing.T) {
 		{"image from a url", func(name string) error {
 			_, err := db.CreateImage(ctx, "web", domain.CreateImageInput{Name: "url-" + name, OSType: "linux", SourceURL: "https://example.com/a.qcow2", Cache: true, VirtualSizeBytes: &size})
 			return err
-		}, limits{"imageBytes": size}},
+		}, limits{"imageBytes": 4 * gib}},
 		{"uploaded image", func(name string) error {
 			web := "web"
 			_, err := db.CreateUploadImage(ctx, &web, domain.CreateUploadImageInput{Name: "up-" + name, OSType: "linux", FileName: "a", VirtualSizeBytes: size})
 			return err
-		}, limits{"imageBytes": size}},
+		}, limits{"imageBytes": 4 * gib}},
 		{"image from a snapshot", func(name string) error {
 			_, err := db.CreateSnapshotImage(ctx, "web", domain.CreateSnapshotImageInput{Name: "snap-" + name, OSType: "linux", Snapshot: domain.Snapshot{ID: "s", Name: "s", SizeBytes: size}})
 			return err
@@ -288,5 +288,101 @@ func TestQuotaOfProject(t *testing.T) {
 	exec(t, db, `INSERT INTO projects (id, name, description) VALUES ('old', 'Old', '')`)
 	if p, err := db.GetProjectSummary(ctx, "old"); err != nil || p.Quota == nil || len(p.Quota) != 0 {
 		t.Errorf("%+v %v", p, err)
+	}
+}
+
+func TestQuotaOfImages(t *testing.T) {
+	db, _, _ := quotaDB(t)
+	ctx, web := context.Background(), "web"
+	used := func(want int64) {
+		t.Helper()
+		if u, err := db.GetProjectUsage(ctx, web); err != nil || u.Usage["imageBytes"] != want {
+			t.Errorf("%v %v, want %d", u.Usage, err, want)
+		}
+	}
+	// Each counts as its volume, to the byte where one more GiB begins.
+	var total int64
+	for i, size := range []int64{1, 1 << 20, 1014686023, 1014686024, 1014686025, 5 << 30, 123456789012} {
+		if _, err := db.CreateUploadImage(ctx, &web, domain.CreateUploadImageInput{Name: fmt.Sprintf("s%d", i), OSType: "linux", FileName: "a", VirtualSizeBytes: size}); err != nil {
+			t.Fatal(err)
+		}
+		total += domain.ImageCacheBytes(domain.MinRootDiskBytes(size))
+		used(total)
+	}
+	exec(t, db, `UPDATE images SET status = 'Ready' WHERE project_id = 'web'`)
+
+	// One that failed has no volume, so it takes nothing and leaves nothing to keep.
+	broken, err := db.CreateUploadImage(ctx, &web, domain.CreateUploadImageInput{Name: "broken", OSType: "linux", FileName: "a", VirtualSizeBytes: 5 << 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	used(total + 6<<30)
+	if ok, err := db.FailImageUpload(ctx, broken.ID, "cut off"); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	used(total)
+	if owned, err := db.ImageCacheVolumes(ctx); err != nil || owned[broken.CacheVolume] || len(owned) < 7 {
+		t.Errorf("%v %v", owned, err)
+	}
+
+	// An image that was only a link gets a volume only when there is room.
+	link, err := db.CreateImage(ctx, web, domain.CreateImageInput{Name: "link", OSType: "linux", SourceURL: "https://example.com/a.img"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetImageVirtualSize(ctx, link.ID, 5<<30); err != nil {
+		t.Fatal(err)
+	}
+	cache := func() bool {
+		t.Helper()
+		saved, err := db.SetImageCacheState(ctx, link.ID, "", domain.ImageCacheState{CacheVolume: "image-" + link.ID, CacheStatus: domain.ImageCachePending, Status: "Ready"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return saved
+	}
+	setQuota(t, db, limits{"imageBytes": total + 6<<30 - 1})
+	if cache() {
+		t.Error("cached over the limit")
+	}
+	used(total)
+	setQuota(t, db, limits{"imageBytes": total + 6<<30})
+	if !cache() {
+		t.Error("not cached with room")
+	}
+	used(total + 6<<30)
+}
+
+func TestPendingUploads(t *testing.T) {
+	db, _, _ := quotaDB(t)
+	ctx, web := context.Background(), "web"
+	var wg sync.WaitGroup
+	images, errs := make([]domain.Image, 25), make([]error, 25)
+	for i := range errs {
+		wg.Go(func() {
+			images[i], errs[i] = db.CreateUploadImage(ctx, &web, domain.CreateUploadImageInput{Name: fmt.Sprintf("u%d", i), OSType: "linux", FileName: "a", VirtualSizeBytes: 1})
+		})
+	}
+	wg.Wait()
+	var made []string
+	for i, err := range errs {
+		if err == nil {
+			made = append(made, images[i].ID)
+		} else if !errors.Is(err, ErrTooManyPendingUploads) {
+			t.Error(err)
+		}
+	}
+	if len(made) != maxPendingUploads {
+		t.Fatalf("%d registered", len(made))
+	}
+	// Other images are not held up, and one that is sent makes room.
+	if _, err := db.CreateImage(ctx, web, domain.CreateImageInput{Name: "link", OSType: "linux", SourceURL: "https://example.com/a.img"}); err != nil {
+		t.Error(err)
+	}
+	if ok, err := db.FinishImageUpload(ctx, made[0]); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if _, err := db.CreateUploadImage(ctx, &web, domain.CreateUploadImageInput{Name: "next", OSType: "linux", FileName: "a", VirtualSizeBytes: 1}); err != nil {
+		t.Error(err)
 	}
 }

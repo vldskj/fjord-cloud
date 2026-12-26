@@ -200,6 +200,21 @@ func TestAuditSaysWhatChangedOfAUser(t *testing.T) {
 	}
 }
 
+func TestAuditSaysTheNewLimits(t *testing.T) {
+	a, audit := newAuditTest(t, reached)
+	for body, want := range map[string]string{
+		`{"quota":{"vms":3,"cpuMillis":500}}`: "cpuMillis:500 vms:3",
+		`{"quota":{}}`:                        "quota:none",
+		`{"quota":{"hunter2":1}}`:             "",
+		`{"name":"hunter2"}`:                  "",
+	} {
+		a.send("root", "PATCH", "/api/v1/admin/projects/mine", body)
+		if got := audit.take(); len(got) != 1 || got[0].Detail != want {
+			t.Errorf("%s: %+v, want %q", body, got, want)
+		}
+	}
+}
+
 func TestListAudit(t *testing.T) {
 	a, audit := newAuditTest(t, reached)
 	const logs = "/api/v1/admin/audit-logs"

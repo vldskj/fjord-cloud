@@ -7,12 +7,15 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
 
 var (
 	// ErrImageNameTaken is returned when the project, or the public images, already have an image with the same name.
-	ErrImageNameTaken = errors.New("an image with this name already exists in the project")
+	// ErrTooManyPendingUploads refuses to register one more image to upload.
+	ErrTooManyPendingUploads = errors.New("too many images of the project wait for their upload")
+	ErrImageNameTaken        = errors.New("an image with this name already exists in the project")
 	// ErrImageInUse is returned when deleting an image that virtual machines still reference.
 	ErrImageInUse = errors.New("image is used by virtual machines")
 	// ErrImageSourceURLInvalid is returned when the image URL is not an absolute http(s) URL.
@@ -104,6 +107,10 @@ RETURNING `+imageSelectColumns, id, projectID, input.Name, input.OSType, input.S
 	return image, err
 }
 
+// maxPendingUploads is how many images of a project may be registered and not uploaded yet. Each has a volume from the
+// start, whether or not its file ever comes.
+const maxPendingUploads = 10
+
 // insertImage runs an insert that returns the image, within the quota of its project. A public image has none.
 func insertImage(ctx context.Context, p *Postgres, projectID *string, sql string, args ...any) (domain.Image, error) {
 	insert := func(q queryer) (domain.Image, error) {
@@ -114,7 +121,18 @@ func insertImage(ctx context.Context, p *Postgres, projectID *string, sql string
 	if projectID == nil {
 		return insert(p.pool)
 	}
-	return inQuota(ctx, p, *projectID, func(tx pgx.Tx) (domain.Image, error) { return insert(tx) })
+	return inQuota(ctx, p, *projectID, func(tx pgx.Tx) (domain.Image, error) {
+		image, err := insert(tx)
+		if err != nil || image.Status != "Uploading" {
+			return image, err
+		}
+		var pending int
+		err = tx.QueryRow(ctx, `SELECT count(*) FROM images WHERE project_id = $1 AND status = 'Uploading'`, *projectID).Scan(&pending)
+		if err == nil && pending > maxPendingUploads {
+			err = ErrTooManyPendingUploads
+		}
+		return image, err
+	})
 }
 
 // ListPublicImages returns the public images with how many VMs use each, across all projects.
@@ -275,21 +293,42 @@ ORDER BY created_at`)
 }
 
 // SetImageCacheState records the image cache reconciler's view of an image, only if the image still has the
-// cache status the reconciler read (from). It reports false when the image was deleted or changed meanwhile.
+// cache status the reconciler read (from). It reports false when the image was deleted or changed meanwhile, and when
+// an image of a project had no cache so far and the project's quota has no room for one.
 func (p *Postgres) SetImageCacheState(ctx context.Context, imageID string, from string, state domain.ImageCacheState) (bool, error) {
-	tag, err := p.pool.Exec(ctx, `
+	set := func(q interface {
+		Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+	}) (bool, error) {
+		tag, err := q.Exec(ctx, `
 UPDATE images SET cache_volume = NULLIF($2, ''), cache_status = $3, status = $4, status_message = $5
 WHERE id = $1 AND cache_status = $6`,
-		imageID, state.CacheVolume, state.CacheStatus, state.Status, state.StatusMessage, from)
-	if err != nil {
-		return false, err
+			imageID, state.CacheVolume, state.CacheStatus, state.Status, state.StatusMessage, from)
+		return tag.RowsAffected() == 1, err
 	}
-	return tag.RowsAffected() == 1, nil
+	if from != "" {
+		return set(p.pool)
+	}
+	var projectID *string
+	err := p.pool.QueryRow(ctx, `SELECT project_id FROM images WHERE id = $1`, imageID).Scan(&projectID)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, err
+	case projectID == nil:
+		return set(p.pool)
+	}
+	saved, err := inQuota(ctx, p, *projectID, func(tx pgx.Tx) (bool, error) { return set(tx) })
+	if quota := (*QuotaError)(nil); errors.As(err, &quota) {
+		return false, nil
+	}
+	return saved, err
 }
 
-// ImageCacheVolumes returns the cache volume names that existing images own.
+// ImageCacheVolumes returns the cache volume names that existing images own. One that failed owns none: its volume was
+// deleted, or is still to be.
 func (p *Postgres) ImageCacheVolumes(ctx context.Context) (map[string]bool, error) {
-	rows, err := p.pool.Query(ctx, `SELECT cache_volume FROM images WHERE cache_volume IS NOT NULL`)
+	rows, err := p.pool.Query(ctx, `SELECT cache_volume FROM images WHERE cache_volume IS NOT NULL AND cache_status <> 'Failed'`)
 	if err != nil {
 		return nil, err
 	}

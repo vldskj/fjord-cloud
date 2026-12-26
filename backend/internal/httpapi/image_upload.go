@@ -147,6 +147,9 @@ func registerUpload(w http.ResponseWriter, r *http.Request, deps Dependencies, s
 	case err == nil:
 	case writeQuotaError(w, err):
 		return
+	case errors.Is(err, storepkg.ErrTooManyPendingUploads):
+		writeError(w, http.StatusConflict, "IMAGE_UPLOADS_PENDING", "too many images of this project wait for their upload; finish or delete some first")
+		return
 	case errors.Is(err, storepkg.ErrImageNameTaken):
 		writeError(w, http.StatusConflict, "IMAGE_NAME_TAKEN", "an image with this name already exists")
 		return

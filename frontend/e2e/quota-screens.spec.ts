@@ -69,7 +69,7 @@ test("an admin sets and removes limits", async ({ page }) => {
   await expect(dialog.getByLabel("컨테이너")).toHaveValue("");
   await shot(page, "quota-dialog");
   const save = dialog.getByRole("button", { name: "저장" });
-  for (const [label, bad] of [["가상 머신", "1.5"], ["가상 머신", "-1"], ["메모리 (GiB)", "많이"], ["메모리 (GiB)", "1e30"]]) {
+  for (const [label, bad] of [["가상 머신", "1.5"], ["가상 머신", "-1"], ["메모리 (GiB)", "많이"], ["메모리 (GiB)", "1e30"], ["메모리 (GiB)", "0x10"], ["vCPU", "0.0004"], ["디스크 (GiB)", "8388608"]]) {
     const before = await dialog.getByLabel(label).inputValue();
     await dialog.getByLabel(label).fill(bad);
     await expect(save).toBeDisabled();
@@ -79,6 +79,10 @@ test("an admin sets and removes limits", async ({ page }) => {
   await dialog.getByLabel("디스크 (GiB)").fill("");
   await dialog.getByLabel("컨테이너").fill("0");
   await dialog.getByLabel("쿠버네티스 워커").fill("5");
+  // Another admin's change, loaded meanwhile, does not change what this dialog shows and saves.
+  state.quota = { cpuMillis: 16000 };
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+  await expect(card.locator("dd").nth(3)).toHaveText("4");
   await save.click();
   await expect(dialog).toHaveCount(0);
   expect(state.sent).toEqual([{ quota: { cpuMillis: 500, vms: 10, containers: 0, kubernetesWorkers: 5 } }]);

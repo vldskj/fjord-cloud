@@ -3,6 +3,7 @@ package httpapi
 import (
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"log"
 	"math/big"
 	"net/http"
@@ -287,6 +288,16 @@ func (a *accounts) updateProject(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "INVALID_QUOTA", err.Error())
 			return
 		}
+		limits := []string{}
+		for _, r := range domain.QuotaResources {
+			if limit, ok := quota[r]; ok {
+				limits = append(limits, fmt.Sprintf("%s:%d", r, limit))
+			}
+		}
+		if len(quota) == 0 {
+			limits = append(limits, "quota:none")
+		}
+		auditDetail(w, limits...)
 	}
 	project, err := a.store.UpdateProject(r.Context(), chi.URLParam(r, "projectID"), request.Name, request.Description, quota)
 	if err != nil {
