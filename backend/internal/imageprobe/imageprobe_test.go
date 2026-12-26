@@ -57,14 +57,16 @@ func TestVirtualSizeWorksWhenServerIgnoresRange(t *testing.T) {
 	}
 }
 
-func TestVirtualSizeRejectsCompressedImages(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write(append([]byte{0x1f, 0x8b}, make([]byte, 62)...))
-	}))
-	defer server.Close()
-
-	if _, err := New(nil, loopback).VirtualSize(context.Background(), server.URL); !errors.Is(err, ErrUnknownFormat) {
-		t.Fatalf("expected ErrUnknownFormat, got %v", err)
+// By URL the same files are taken as by upload.
+func TestVirtualSizeRefusesWhatUploadsDo(t *testing.T) {
+	for _, magic := range unsizedMagics {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(append(bytes.Clone(magic), make([]byte, 1024)...)))
+		}))
+		if _, err := New(nil, loopback).VirtualSize(context.Background(), server.URL); !errors.Is(err, ErrUploadFormat) {
+			t.Errorf("%q: expected ErrUploadFormat, got %v", magic, err)
+		}
+		server.Close()
 	}
 }
 

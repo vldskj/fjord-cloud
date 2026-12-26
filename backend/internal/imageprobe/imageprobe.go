@@ -16,9 +16,9 @@ import (
 	"time"
 )
 
-// ErrUnknownFormat is returned when the image is not qcow2, so its virtual size cannot be read from a header.
-// Raw and compressed images fall here.
-var ErrUnknownFormat = errors.New("image is not qcow2")
+// ErrUnknownFormat is returned when the virtual size cannot be told: a raw file whose server does not say how long it
+// is, or one too short to have a header.
+var ErrUnknownFormat = errors.New("the image's size is unknown")
 
 // ErrUnreachable is returned when the image URL cannot be fetched: a network error or an HTTP error status.
 var ErrUnreachable = errors.New("image url cannot be fetched")
@@ -114,10 +114,10 @@ func (p *Prober) VirtualSize(ctx context.Context, url string) (int64, error) {
 	if size, ok := qcow2Size(header); ok {
 		return size, nil
 	}
-	// Not qcow2: a raw disk or an ISO image is as large as its file. A compressed file or another disk format
-	// is only sized once CDI has converted it.
+	// Not qcow2: a raw disk or an ISO image is as large as its file. Uploads refuse the
+	// same files.
 	if _, err := ReadHeader(header, 0); err != nil {
-		return 0, ErrUnknownFormat
+		return 0, err
 	}
 	if total := fileLength(resp); total > 0 {
 		return total, nil

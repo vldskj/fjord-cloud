@@ -325,17 +325,19 @@ func TestCreateURLImageWithFormat(t *testing.T) {
 	}
 }
 
-func TestCreateImageRefusesQCOW2ThatReadsOtherFiles(t *testing.T) {
-	store := &fakeCatalogStore{}
-	router := NewRouterWithDependencies(Dependencies{Version: "test", Store: store, ImageProber: fakeImageProber{err: imageprobe.ErrOtherFiles}})
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/projects/platform/images",
-		bytes.NewBufferString(`{"name":"layered","sourceUrl":"https://example.com/a.qcow2"}`)))
-	if rec.Code != http.StatusBadRequest || errorCode(t, rec) != "IMAGE_READS_OTHER_FILES" {
-		t.Errorf("expected 400 IMAGE_READS_OTHER_FILES, got %d: %s", rec.Code, rec.Body.String())
-	}
-	if len(store.images) != 0 {
-		t.Errorf("expected nothing stored, got %v", store.images)
+func TestCreateImageRefusesFilesByFormat(t *testing.T) {
+	for want, err := range map[string]error{"IMAGE_READS_OTHER_FILES": imageprobe.ErrOtherFiles, "IMAGE_FORMAT_UNSUPPORTED": imageprobe.ErrUploadFormat} {
+		store := &fakeCatalogStore{}
+		router := NewRouterWithDependencies(Dependencies{Version: "test", Store: store, ImageProber: fakeImageProber{err: err}})
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/projects/platform/images",
+			bytes.NewBufferString(`{"name":"layered","sourceUrl":"https://example.com/a.qcow2"}`)))
+		if rec.Code != http.StatusBadRequest || errorCode(t, rec) != want {
+			t.Errorf("expected 400 %s, got %d: %s", want, rec.Code, rec.Body.String())
+		}
+		if len(store.images) != 0 {
+			t.Errorf("expected nothing stored, got %v", store.images)
+		}
 	}
 }
 
