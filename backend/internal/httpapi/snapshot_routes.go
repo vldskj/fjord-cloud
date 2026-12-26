@@ -314,7 +314,11 @@ func registerSnapshotRoutes(router chi.Router, store Store, provisioner Provisio
 			writeError(w, http.StatusConflict, "VOLUME_BUSY", "the volume changed while the request waited; try again")
 			return
 		}
-		state := withVolumeState(r.Context(), volumes, []domain.Volume{v})[0].Status
+		read, ok := volumeStateToChange(r.Context(), w, volumes, v)
+		if !ok {
+			return
+		}
+		state := read.Status
 		switch {
 		case v.VMID == "" && state == kubevirt.VolumeAvailable:
 		case v.VMID != "" && state == kubevirt.VolumeInUse:

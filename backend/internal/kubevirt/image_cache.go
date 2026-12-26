@@ -319,7 +319,9 @@ func (c *ImageCache) reconcileImage(ctx context.Context, image domain.Image) err
 			state.CacheStatus = domain.ImageCacheImporting // already importing this image
 		case err == nil:
 			// A DataVolume of the same name from an earlier image: remove it and import on the next pass.
-			if err := c.deleteVolume(ctx, state.CacheVolume); err != nil {
+			if err := c.deleteVolume(ctx, state.CacheVolume); errors.Is(err, errNotACache) {
+				fail(notACacheMessage(err))
+			} else if err != nil {
 				return err
 			}
 		case !apierrors.IsNotFound(err):
@@ -327,6 +329,13 @@ func (c *ImageCache) reconcileImage(ctx context.Context, image domain.Image) err
 		case image.SourceKind == domain.ImageSourceSnapshot && !c.snapshotReady(ctx, image, fail):
 			// Waiting for the snapshot, or failed for want of it.
 		default:
+			if err := c.onlyCacheNamed(ctx, state.CacheVolume); errors.Is(err, errNotACache) {
+				// Its name will not come free by waiting: the image fails, saying why.
+				fail(notACacheMessage(err))
+				break
+			} else if err != nil {
+				return err
+			}
 			err := c.applier.Apply(ctx, BuildImageCacheDataVolume(c.namespace, c.storageClassName, c.accessMode, image))
 			switch {
 			case err == nil:
@@ -435,12 +444,42 @@ func (c *ImageCache) Delete(ctx context.Context, imageID string) error {
 }
 
 // deleteVolume removes a cache's DataVolume and its volume. The volume is deleted explicitly because CDI
-// may already have removed a finished DataVolume, leaving the volume without an owner.
+// may already have removed a finished DataVolume, leaving the volume without an owner. Nothing is deleted unless
+// whatever has the name is labelled an image cache.
 func (c *ImageCache) deleteVolume(ctx context.Context, name string) error {
+	if err := c.onlyCacheNamed(ctx, name); err != nil {
+		return err
+	}
 	return errors.Join(
 		c.applier.Delete(ctx, c.ref("cdi.kubevirt.io/v1beta1", "DataVolume", name)),
 		c.applier.Delete(ctx, c.ref("v1", "PersistentVolumeClaim", name)),
 	)
+}
+
+// notACacheMessage is what an image whose cache's name is another disk's says.
+func notACacheMessage(err error) string {
+	return "the image cache could not be created: " + err.Error() + "; another disk has its name"
+}
+
+// errNotACache is in the error of onlyCacheNamed.
+var errNotACache = errors.New("is not an image cache; it is left as it is")
+
+// onlyCacheNamed fails when a DataVolume or claim of this name is there and is not an image cache: a cache's name
+// can be another disk's, as "image-<project>-<name>" is the root disk of a VM in a project called "image".
+func (c *ImageCache) onlyCacheNamed(ctx context.Context, name string) error {
+	for _, gvr := range []schema.GroupVersionResource{dataVolumeGVR, pvcGVR} {
+		obj, err := c.reader.get(ctx, gvr, name)
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if obj.GetLabels()[imageCacheRoleLabel] != imageCacheRole {
+			return fmt.Errorf("%s %s: %w", gvr.Resource, name, errNotACache)
+		}
+	}
+	return nil
 }
 
 func (c *ImageCache) ref(apiVersion, kind, name string) map[string]any {

@@ -185,10 +185,19 @@ func (p *Provisioner) CreateVolume(ctx context.Context, v domain.Volume) error {
 // DeleteVolume deletes every disk the volume has had: the one in use, older ones and any a revert made, so
 // none outlives the volume. Disks already gone count as deleted.
 func (p *Provisioner) DeleteVolume(ctx context.Context, v domain.Volume) error {
-	last := max(v.DiskGeneration, v.RevertDisk)
-	var errs []error
-	for generation := 0; generation <= last; generation++ {
-		errs = append(errs, p.DeleteVolumeDisk(ctx, v, generation))
+	if p == nil || p.applier == nil {
+		return errors.New("kubevirt applier is not configured")
+	}
+	var names []string
+	for generation := 0; generation <= max(v.DiskGeneration, v.RevertDisk); generation++ {
+		names = append(names, VolumeClaimName(v.ID, generation))
+	}
+	// And any disk numbered past what the database knows, as after a restored backup, which would otherwise be
+	// left with no volume to own it. When they cannot be listed the delete fails, to be tried again.
+	listed, err := p.listDisks(ctx, diskSelector(v))
+	errs := []error{err}
+	for _, name := range withNames(names, volumeDisksIn(v, listed)) {
+		errs = append(errs, p.deleteDisk(ctx, name))
 	}
 	return errors.Join(errs...)
 }
@@ -215,7 +224,7 @@ func (p *Provisioner) CreateRevertDisk(ctx context.Context, v domain.Volume) err
 	if p == nil || p.applier == nil {
 		return errors.New("kubevirt applier is not configured")
 	}
-	return p.applier.Apply(ctx, BuildRevertDataVolume(p.namespace, p.storageClassName, p.diskAccessMode, v))
+	return p.createNewDisk(ctx, BuildRevertDataVolume(p.namespace, p.storageClassName, p.diskAccessMode, v))
 }
 
 // DeleteRevertDisk removes the disk a revert made, when it failed or was cancelled.

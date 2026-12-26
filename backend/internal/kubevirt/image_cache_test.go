@@ -552,3 +552,48 @@ func TestImageCacheNotStartedWithoutRoom(t *testing.T) {
 		t.Errorf("made a volume: %s", got)
 	}
 }
+
+// A cache's name may be another disk's: image "web-rootdisk" caches in "image-web-rootdisk", which is the root disk of
+// VM "web" in a project called "image". Only what is labelled an image cache is deleted or replaced as one.
+func TestImageCacheLeavesWhatIsNotACache(t *testing.T) {
+	disk := func(apiVersion, kind string, name ...string) *unstructured.Unstructured {
+		n := "image-web-rootdisk"
+		if len(name) > 0 {
+			n = name[0]
+		}
+		return &unstructured.Unstructured{Object: map[string]any{"apiVersion": apiVersion, "kind": kind,
+			"metadata": map[string]any{"name": n, "namespace": "fjord-vms", "labels": map[string]any{"app.kubernetes.io/managed-by": "fjord"}}}}
+	}
+	size := int64(117440512)
+	for _, c := range []struct {
+		name    string
+		imageID string
+		objects []runtime.Object
+	}{
+		{"data volume and claim", "web-rootdisk", []runtime.Object{disk("cdi.kubevirt.io/v1beta1", "DataVolume"), disk("v1", "PersistentVolumeClaim")}},
+		{"claim only", "web-rootdisk", []runtime.Object{disk("v1", "PersistentVolumeClaim")}},
+		// VM "web" of project "image" has CD-ROM "image-web-cdrom-0"; image "web-cdrom-0" caches under that name.
+		{"cd-rom", "web-cdrom-0", []runtime.Object{disk("cdi.kubevirt.io/v1beta1", "DataVolume", CDROMName("image-web", 0)), disk("v1", "PersistentVolumeClaim", CDROMName("image-web", 0))}},
+	} {
+		client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+			map[schema.GroupVersionResource]string{
+				{Version: "v1", Resource: "events"}:                                     "EventList",
+				{Group: "cdi.kubevirt.io", Version: "v1beta1", Resource: "datavolumes"}: "DataVolumeList",
+				{Version: "v1", Resource: "persistentvolumeclaims"}:                     "PersistentVolumeClaimList",
+			}, c.objects...)
+		store := &fakeImageCacheStore{images: []domain.Image{{ID: c.imageID, Status: "Importing", CacheStatus: domain.ImageCachePending,
+			CacheVolume: domain.ImageCacheVolumeName(c.imageID), SourceURL: "https://example.com/web", VirtualSizeBytes: &size}}}
+		applier := &recordingApplier{}
+		cache := NewImageCache("fjord-vms", "kv", "ReadWriteMany", applier, NewStatusReader("fjord-vms", "kv", client), store, fakeSnapshotSource{})
+		// The image cannot get its cache, so it fails and says why rather than waiting.
+		reconcileErr := cache.ReconcileOnce(context.Background())
+		st := store.states[c.imageID]
+		if reconcileErr != nil || st.CacheStatus != domain.ImageCacheFailed || st.Status != "Failed" || !strings.Contains(st.StatusMessage, "is not an image cache") {
+			t.Errorf("%s: reconcile %v, state %+v", c.name, reconcileErr, st)
+		}
+		deleteErr := cache.Delete(context.Background(), c.imageID)
+		if deleteErr == nil || len(applier.deletedResources) != 0 || len(applier.resources) != 0 {
+			t.Errorf("%s: delete %v; deleted %v, applied %d", c.name, deleteErr, applier.deletedResources, len(applier.resources))
+		}
+	}
+}

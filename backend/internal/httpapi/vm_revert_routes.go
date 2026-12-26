@@ -206,6 +206,11 @@ func registerVMRevertRoutes(router chi.Router, store Store, provisioner Provisio
 			return clusterErr
 		})
 		if err != nil {
+			if errors.Is(clusterErr, kubevirt.ErrMadeElsewhere) {
+				log.Printf("revert VM %s to %s: %v", vmID, s.ID, err)
+				writeError(w, http.StatusConflict, "REVERT_DISK_IN_THE_WAY", diskInTheWay)
+				return
+			}
 			if clusterErr != nil {
 				log.Printf("revert VM %s to %s: %v", vmID, s.ID, err)
 				writeError(w, http.StatusBadGateway, "REVERT_FAILED", "the cluster could not start making the virtual machine's new root disk")
@@ -303,7 +308,8 @@ func removeStaleRootDisks(ctx context.Context, store Store, provisioner Provisio
 		return
 	}
 	for _, generation := range stale {
-		if generation == vm.RootDiskGeneration || (vm.RevertingTo != "" && generation == vm.RevertDisk) {
+		// A disk numbered past what the database knows came after it, as after a restored backup.
+		if generation == vm.RootDiskGeneration || (vm.RevertingTo != "" && generation == vm.RevertDisk) || generation > max(vm.RootDiskGeneration, vm.RevertDisk) {
 			continue
 		}
 		if err := provisioner.DeleteRootDisk(ctx, vm, generation); err != nil {

@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 
@@ -16,6 +17,10 @@ import (
 // disk from the snapshot beside the old one; reading the volume later moves it onto the new disk once that
 // is ready, or ends the revert and keeps the old disk if it failed. Revert takes the volume's lock and then
 // the snapshot's, after any VM lock, like the other volume routes.
+// diskInTheWay answers a revert whose new disk was in the cluster already: it is kept, and the next try takes the
+// next number.
+const diskInTheWay = "a disk the database does not know was in the way of the new disk; it is kept. Try again"
+
 func registerRevertRoutes(router chi.Router, store Store, provisioner Provisioner, volumes VolumeStateReader, snapshots SnapshotStateReader, locks *vpcLocks) {
 	const base = "/api/v1/projects/{projectID}/volumes/{volumeID}/revert"
 
@@ -64,7 +69,11 @@ func registerRevertRoutes(router chi.Router, store Store, provisioner Provisione
 			writeError(w, http.StatusConflict, "VOLUME_REVERTING", "the volume is being reverted to a snapshot")
 			return
 		}
-		if st := withVolumeState(r.Context(), volumes, []domain.Volume{v})[0].Status; st != kubevirt.VolumeAvailable {
+		read, ok := volumeStateToChange(r.Context(), w, volumes, v)
+		if !ok {
+			return
+		}
+		if st := read.Status; st != kubevirt.VolumeAvailable {
 			writeError(w, http.StatusConflict, "VOLUME_NOT_AVAILABLE", "the volume is "+st+"; revert it once it is available")
 			return
 		}
@@ -89,6 +98,11 @@ func registerRevertRoutes(router chi.Router, store Store, provisioner Provisione
 			return clusterErr
 		})
 		if err != nil {
+			if errors.Is(clusterErr, kubevirt.ErrMadeElsewhere) {
+				log.Printf("revert volume %s to %s: %v", volumeID, s.ID, err)
+				writeError(w, http.StatusConflict, "REVERT_DISK_IN_THE_WAY", diskInTheWay)
+				return
+			}
 			if clusterErr != nil {
 				log.Printf("revert volume %s to %s: %v", volumeID, s.ID, err)
 				writeError(w, http.StatusBadGateway, "REVERT_FAILED", "the cluster could not start making the volume's new disk")
@@ -172,7 +186,8 @@ func removeStaleDisks(ctx context.Context, store Store, provisioner Provisioner,
 		return
 	}
 	for _, generation := range stale {
-		if generation == v.DiskGeneration || (v.RevertingTo != "" && generation == v.RevertDisk) {
+		// A disk numbered past what the database knows came after it, as after a restored backup.
+		if generation == v.DiskGeneration || (v.RevertingTo != "" && generation == v.RevertDisk) || generation > max(v.DiskGeneration, v.RevertDisk) {
 			continue
 		}
 		if err := provisioner.DeleteVolumeDisk(ctx, v, generation); err != nil {

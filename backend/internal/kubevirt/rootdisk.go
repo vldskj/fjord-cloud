@@ -3,9 +3,12 @@ package kubevirt
 import (
 	"context"
 	"errors"
+	"log"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -76,7 +79,7 @@ func (p *Provisioner) CreateRootRevertDisk(ctx context.Context, vm domain.Virtua
 	if p == nil || p.applier == nil {
 		return errors.New("kubevirt applier is not configured")
 	}
-	return p.applier.Apply(ctx, BuildRootRevertDataVolume(p.namespace, p.storageClassName, p.diskAccessMode, vm))
+	return p.createNewDisk(ctx, BuildRootRevertDataVolume(p.namespace, p.storageClassName, p.diskAccessMode, vm))
 }
 
 // DeleteRootDisk deletes one of a VM's root disks: its DataVolume and its PVC, since CDI may have removed a
@@ -173,9 +176,11 @@ func (r *StatusReader) RootDiskStates(ctx context.Context, vms []domain.VirtualM
 			rs := revertState(byName[RootDiskName(vm.ID, vm.RevertDisk)])
 			st.Revert, st.Message = rs.Revert, rs.Message
 		}
+		current := RootDiskName(vm.ID, vm.RootDiskGeneration)
 		for name := range byName {
 			generation, ok := rootDiskGeneration(vm.ID, name)
-			if !ok || generation == vm.RootDiskGeneration || (vm.RevertingTo != "" && generation == vm.RevertDisk) {
+			if !ok || generation == vm.RootDiskGeneration || (vm.RevertingTo != "" && generation == vm.RevertDisk) ||
+				!rootDiskMayBeStale(vm, name, generation, byName[current] != nil) || keptInTheWay(byName[name]) {
 				continue
 			}
 			st.StaleDisks = append(st.StaleDisks, generation)
@@ -184,4 +189,37 @@ func (r *StatusReader) RootDiskStates(ctx context.Context, vms []domain.VirtualM
 		states[vm.ID] = st
 	}
 	return states, nil
+}
+
+// rootDiskMayBeStale says whether another disk of a VM may be taken for stale, as the database tells. A database
+// restored from a backup can be older than the disks: one numbered past what it knows came after it, and when the
+// VM's current disk is not there, which disk is in use cannot be told. Those are left, and logged.
+func rootDiskMayBeStale(vm domain.VirtualMachine, name string, generation int, currentThere bool) bool {
+	if !currentThere {
+		keptDisks.note(vm.ID, "its current disk "+RootDiskName(vm.ID, vm.RootDiskGeneration)+" is not there; no other disk of it is taken for stale")
+		return false
+	}
+	if generation > max(vm.RootDiskGeneration, vm.RevertDisk) {
+		keptDisks.note(name, "numbered past what the database knows of "+vm.ID+"; left as it is")
+		return false
+	}
+	return true
+}
+
+// keptDisks logs the disks left for not being known to the database, once an hour each: status reads come often.
+var keptDisks = keptDiskLog{told: map[string]time.Time{}}
+
+type keptDiskLog struct {
+	mu   sync.Mutex
+	told map[string]time.Time
+}
+
+func (l *keptDiskLog) note(what, why string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if last, ok := l.told[what]; ok && time.Since(last) < time.Hour {
+		return
+	}
+	l.told[what] = time.Now()
+	log.Printf("disks: %s: %s", what, why)
 }

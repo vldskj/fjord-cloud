@@ -30,7 +30,7 @@ func TestVirtualMachineGoneWaitsForTheVMAndItsInstance(t *testing.T) {
 		{"vm left", []runtime.Object{object("VirtualMachine")}, false},
 		{"none", nil, true},
 	} {
-		reader := &StatusReader{namespace: "fjord-vms", client: dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), c.objects...)}
+		reader := leftReader(c.objects)
 		left, err := reader.VirtualMachineLeft(context.Background(), vm)
 		gone := len(left) == 0
 		if err != nil || gone != c.gone {
@@ -64,17 +64,21 @@ func TestVirtualMachineGoneWaitsForItsDisks(t *testing.T) {
 		{"another vm's disk", []runtime.Object{disk("PersistentVolumeClaim", "platform-web2-rootdisk")}, true},
 		{"none", nil, true},
 	} {
-		scheme := runtime.NewScheme()
-		reader := &StatusReader{namespace: "fjord-vms", client: dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, map[schema.GroupVersionResource]string{
-			{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachines"}:         "VirtualMachineList",
-			{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachineinstances"}: "VirtualMachineInstanceList",
-			{Group: "cdi.kubevirt.io", Version: "v1beta1", Resource: "datavolumes"}:    "DataVolumeList",
-			{Group: "", Version: "v1", Resource: "persistentvolumeclaims"}:             "PersistentVolumeClaimList",
-		}, c.objects...)}
+		reader := leftReader(c.objects)
 		left, err := reader.VirtualMachineLeft(context.Background(), vm)
 		gone := len(left) == 0
 		if err != nil || gone != c.gone {
 			t.Errorf("%s: gone %v, %v; want %v", c.name, gone, err, c.gone)
 		}
 	}
+}
+
+// leftReader reads a cluster holding objects, as VirtualMachineLeft lists it.
+func leftReader(objects []runtime.Object) *StatusReader {
+	return &StatusReader{namespace: "fjord-vms", client: dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachines"}:         "VirtualMachineList",
+		{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachineinstances"}: "VirtualMachineInstanceList",
+		{Group: "cdi.kubevirt.io", Version: "v1beta1", Resource: "datavolumes"}:    "DataVolumeList",
+		{Group: "", Version: "v1", Resource: "persistentvolumeclaims"}:             "PersistentVolumeClaimList",
+	}, objects...)}
 }

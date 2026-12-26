@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -134,6 +135,7 @@ type volumeCalls struct {
 	attached, detached   []string // "vmID/volumeID"
 	order                []string // "attach" and "detach", in the order the cluster saw them
 	createErr, attachErr error
+	detachErr            error
 	// When set, AttachVolume reports on attachStarted and then waits for attachGate.
 	attachStarted, attachGate chan struct{}
 }
@@ -162,12 +164,18 @@ func (p *recordingProvisioner) AttachVolume(_ context.Context, vmID string, v do
 func (p *recordingProvisioner) DetachVolume(_ context.Context, vmID string, volumeID string) error {
 	p.volumes.detached = append(p.volumes.detached, vmID+"/"+volumeID)
 	p.volumes.order = append(p.volumes.order, "detach")
-	return nil
+	return p.volumes.detachErr
 }
 
 type fakeVolumeStates map[string]kubevirt.VolumeState
 
+// unreadableStates, as a key of fakeVolumeStates, makes the cluster's states unreadable.
+const unreadableStates = "!unreadable"
+
 func (f fakeVolumeStates) VolumeStates(_ context.Context, volumes []domain.Volume) (map[string]kubevirt.VolumeState, error) {
+	if _, ok := f[unreadableStates]; ok {
+		return nil, errors.New("cluster down")
+	}
 	out := map[string]kubevirt.VolumeState{}
 	for _, v := range volumes {
 		if st, ok := f[v.ID]; ok {
@@ -497,5 +505,81 @@ func TestCreateVMWithVolumesToMount(t *testing.T) {
 	plan := e.prov.plans[len(e.prov.plans)-1]
 	if !plan.MountVolumes || plan.CloudInit == nil || len(plan.Volumes) != 1 {
 		t.Fatalf("plan: mount %v cloud-init %v volumes %d", plan.MountVolumes, plan.CloudInit, len(plan.Volumes))
+	}
+}
+
+// An attach the cluster answers with an error may still have changed the VM. The volume is taken out of the VM
+// again, and only once that worked is it recorded as not attached; otherwise it stays attached, so that no other
+// VM gets it as well.
+func TestFailedAttachIsUndoneInTheVMFirst(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		detachErr error
+		attached  string
+	}{
+		{"undone", nil, ""},
+		{"not undone", errors.New("cluster down"), "platform-web-01"},
+	} {
+		e := newVolumeEnv()
+		_, body := e.do(t, http.MethodPost, "/volumes", `{"name":"data-01","sizeGiB":1}`)
+		id := body["data"].(map[string]any)["id"].(string)
+		e.states[id] = kubevirt.VolumeState{Status: kubevirt.VolumeAvailable}
+		e.prov.volumes.attachErr, e.prov.volumes.detachErr = errors.New("answered late"), c.detachErr
+		if code, _ := e.do(t, http.MethodPost, "/volumes/"+id+"/attach", `{"vmId":"platform-web-01"}`); code != http.StatusBadGateway {
+			t.Errorf("%s: attach %d", c.name, code)
+		}
+		// And a new volume made to go on the VM at once.
+		if code, _ := e.do(t, http.MethodPost, "/volumes", `{"name":"data-02","sizeGiB":1,"vmId":"platform-web-01"}`); code != http.StatusBadGateway {
+			t.Errorf("%s: create attached %d", c.name, code)
+		}
+		if len(e.prov.volumes.detached) != 2 || e.store.volumes[0].VMID != c.attached || e.store.volumes[1].VMID != c.attached {
+			t.Errorf("%s: detached %v, recorded on %q and %q, want %q", c.name, e.prov.volumes.detached, e.store.volumes[0].VMID, e.store.volumes[1].VMID, c.attached)
+		}
+	}
+}
+
+// When the cluster cannot say what state a volume is in, a request to change it is refused rather than taken for
+// one on an available volume; reading the list goes on as before.
+func TestVolumeChangesWaitForTheClusterToAnswer(t *testing.T) {
+	e := newSnapEnv()
+	vol := e.volume(t, "data-01")
+	snap := e.snapshot(t, "s1", vol)
+	e.snaps.states[snap] = kubevirt.SnapshotState{Status: kubevirt.SnapshotReady}
+	e.states[unreadableStates] = kubevirt.VolumeState{}
+	for _, c := range []struct{ method, path, body string }{
+		{http.MethodPost, "/volumes/" + vol + "/attach", `{"vmId":"platform-web-01"}`},
+		{http.MethodPost, "/snapshots", `{"name":"s2","volumeId":"` + vol + `"}`},
+		{http.MethodPost, "/volumes/" + vol + "/revert", `{"snapshotId":"` + snap + `"}`},
+		{http.MethodDelete, "/volumes/" + vol, ""},
+	} {
+		if code, body := e.do(t, c.method, c.path, c.body); code != http.StatusServiceUnavailable || errCode(body) != "VOLUME_STATE_UNAVAILABLE" {
+			t.Errorf("%s %s: %d %v", c.method, c.path, code, body)
+		}
+	}
+	if len(e.prov.volumes.attached)+len(e.prov.volumes.deleted)+len(e.prov.reverts.created) != 0 || len(e.store.volumes) != 1 {
+		t.Errorf("changed: %+v %+v, %d volumes", e.prov.volumes, e.prov.reverts, len(e.store.volumes))
+	}
+	if code, _ := e.do(t, http.MethodGet, "/volumes", ""); code != http.StatusOK {
+		t.Errorf("list: %d", code)
+	}
+}
+
+// A volume recorded on a VM may be missing from the VM itself, as after a failed undo. Attaching it to that VM again
+// puts it in the VM again; the cluster leaves a volume it has as it is.
+func TestAttachingAgainPutsTheVolumeInTheVM(t *testing.T) {
+	e := newVolumeEnv()
+	_, body := e.do(t, http.MethodPost, "/volumes", `{"name":"data-01","sizeGiB":1}`)
+	id := body["data"].(map[string]any)["id"].(string)
+	e.store.volumes[0].VMID = "platform-web-01"
+	e.states[id] = kubevirt.VolumeState{Status: kubevirt.VolumeInUse}
+	if code, _ := e.do(t, http.MethodPost, "/volumes/"+id+"/attach", `{"vmId":"platform-web-01"}`); code != http.StatusNoContent {
+		t.Fatalf("attach again: %d", code)
+	}
+	if want := []string{"platform-web-01/" + id}; !reflect.DeepEqual(e.prov.volumes.attached, want) {
+		t.Fatalf("attached %v, want %v", e.prov.volumes.attached, want)
+	}
+	e.prov.volumes.attachErr = errors.New("cluster down")
+	if code, _ := e.do(t, http.MethodPost, "/volumes/"+id+"/attach", `{"vmId":"platform-web-01"}`); code != http.StatusBadGateway || e.store.volumes[0].VMID != "platform-web-01" {
+		t.Fatalf("attach again failing: %d, recorded on %q", code, e.store.volumes[0].VMID)
 	}
 }

@@ -34,6 +34,22 @@ func withVolumeState(ctx context.Context, reader VolumeStateReader, volumes []do
 	return applyVolumeStates(volumes, states)
 }
 
+// volumeStateToChange reads the state of a volume a request is to change. When the cluster cannot say, the volume
+// would pass for one in the state the store alone implies, available if detached; so the request is answered 503
+// and false returned.
+func volumeStateToChange(ctx context.Context, w http.ResponseWriter, reader VolumeStateReader, v domain.Volume) (domain.Volume, bool) {
+	var states map[string]kubevirt.VolumeState
+	if reader != nil {
+		var err error
+		if states, err = reader.VolumeStates(ctx, []domain.Volume{v}); err != nil {
+			log.Printf("read the state of volume %s: %v", v.ID, err)
+			writeError(w, http.StatusServiceUnavailable, "VOLUME_STATE_UNAVAILABLE", "the volume's state could not be read from the cluster; try again")
+			return v, false
+		}
+	}
+	return applyVolumeStates([]domain.Volume{v}, states)[0], true
+}
+
 // applyVolumeStates fills in volumes' statuses from states already read; volumes missing from states get
 // the status the store alone implies.
 func applyVolumeStates(volumes []domain.Volume, states map[string]kubevirt.VolumeState) []domain.Volume {
@@ -189,9 +205,20 @@ func writeVolumeError(w http.ResponseWriter, code int, err error) {
 // refuses, the store goes back to detached.
 func attachVolume(ctx context.Context, w http.ResponseWriter, store Store, provisioner Provisioner, reader VolumeStateReader, v domain.Volume, vmID string) bool {
 	if v.VMID == vmID {
+		// Recorded on this VM, it may still be missing from the VM itself, as after an undo that failed. The cluster
+		// leaves a volume the VM has as it is.
+		if err := provisioner.AttachVolume(ctx, vmID, v); err != nil {
+			log.Printf("attach volume %s to %s again: %v", v.ID, vmID, err)
+			writeError(w, http.StatusBadGateway, "VOLUME_ATTACH_FAILED", "failed to attach the volume in the cluster")
+			return false
+		}
 		return true
 	}
-	if state := withVolumeState(ctx, reader, []domain.Volume{v})[0]; v.VMID == "" && state.Status != kubevirt.VolumeAvailable {
+	state, ok := volumeStateToChange(ctx, w, reader, v)
+	if !ok {
+		return false
+	}
+	if v.VMID == "" && state.Status != kubevirt.VolumeAvailable {
 		writeError(w, http.StatusConflict, "VOLUME_NOT_AVAILABLE", "only an available volume can be attached; it is "+state.Status)
 		return false
 	}
@@ -201,13 +228,24 @@ func attachVolume(ctx context.Context, w http.ResponseWriter, store Store, provi
 	}
 	if err := provisioner.AttachVolume(ctx, vmID, v); err != nil {
 		log.Printf("attach volume %s to %s: %v", v.ID, vmID, err)
-		if derr := store.DetachVolume(ctx, v.ProjectID, v.ID); derr != nil {
-			log.Printf("roll back attach of %s: %v", v.ID, derr)
-		}
+		undoAttach(ctx, store, provisioner, v, vmID)
 		writeError(w, http.StatusBadGateway, "VOLUME_ATTACH_FAILED", "failed to attach the volume in the cluster")
 		return false
 	}
 	return true
+}
+
+// undoAttach takes back an attach the cluster answered with an error, which may have changed the VM all the same.
+// Recorded as not attached while it is in the VM, the volume could go to another VM as well; so it is taken out of
+// the VM first, and stays recorded as attached if that fails.
+func undoAttach(ctx context.Context, store Store, provisioner Provisioner, v domain.Volume, vmID string) {
+	if err := provisioner.DetachVolume(ctx, vmID, v.ID); err != nil {
+		log.Printf("roll back attach of %s: take it out of %s: %v; it stays attached", v.ID, vmID, err)
+		return
+	}
+	if err := store.DetachVolume(ctx, v.ProjectID, v.ID); err != nil {
+		log.Printf("roll back attach of %s: %v", v.ID, err)
+	}
 }
 
 // lockVM takes the VM's lock for a volume change, or answers the request and returns false when the client
@@ -303,7 +341,7 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 			}
 			if err := provisioner.AttachVolume(r.Context(), request.VMID, v); err != nil {
 				log.Printf("attach new volume %s to %s: %v", v.ID, request.VMID, err)
-				_ = store.DetachVolume(r.Context(), projectID, v.ID)
+				undoAttach(r.Context(), store, provisioner, v, request.VMID)
 				writeError(w, http.StatusBadGateway, "VOLUME_ATTACH_FAILED", "the volume was created but could not be attached")
 				return
 			}
@@ -332,7 +370,11 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 		}
 		defer unlockNew()
 		// An attached volume is refused by the store below; a detached one only when the cluster is done with it.
-		if state := withVolumeState(r.Context(), reader, []domain.Volume{v})[0]; v.VMID == "" && !deletable(state.Status) {
+		state, ok := volumeStateToChange(r.Context(), w, reader, v)
+		if !ok {
+			return
+		}
+		if v.VMID == "" && !deletable(state.Status) {
 			writeError(w, http.StatusConflict, "VOLUME_BUSY", "the volume is "+state.Status+"; delete it once it is available")
 			return
 		}
