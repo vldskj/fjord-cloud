@@ -7,6 +7,7 @@ import (
 	"maps"
 	"strings"
 
+	"github.com/GehirnInc/crypt/sha512_crypt"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
 
@@ -278,7 +279,7 @@ func buildCloudInitUserData(cloudInit domain.CloudInitConfig) string {
 		b.WriteString("chpasswd:\n")
 		b.WriteString("  expire: false\n")
 		b.WriteString("  list: |\n")
-		fmt.Fprintf(&b, "    %s:%s\n", username, password)
+		fmt.Fprintf(&b, "    %s:%s\n", username, passwordHash(password))
 	}
 	if username != "cirros" {
 		// useradd falls back to /bin/sh, which is dash on Ubuntu and Debian: no line editing, so the console's
@@ -294,6 +295,17 @@ func buildCloudInitUserData(cloudInit domain.CloudInitConfig) string {
 		fmt.Fprintf(&b, "  - [%s]\n", strings.Join(quoted, ", "))
 	}
 	return b.String()
+}
+
+// passwordHash is a password as /etc/shadow has it (SHA-512 crypt), which cloud-init takes in place of one. Whoever
+// reads the Secret or its backup then has to guess it.
+func passwordHash(password string) string {
+	// 20 times the usual rounds, so that a guess costs as much more. A login in a small VM still takes no time.
+	hash, err := sha512_crypt.New().Generate([]byte(password), []byte("$6$rounds=100000$"+rand.Text()[:16]))
+	if err != nil {
+		panic(err) // only for a salt that is none
+	}
+	return hash
 }
 
 func sanitizeCloudInitLine(value string) string {

@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"net/netip"
@@ -51,6 +52,13 @@ func TestVMWithoutSubnet(t *testing.T) {
 	}
 	if found := secrets(); len(found) != 1 || len(found[0].GetOwnerReferences()) != 1 || found[0].GetOwnerReferences()[0].Name != id {
 		t.Errorf("%d first boot secrets of the VM, want one that goes with it", len(found))
+	} else {
+		// Only a hash of the password, which the login below shows to be the right one.
+		encoded, _, _ := unstructured.NestedString(found[0].Object, "data", "userdata")
+		data, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil || strings.Contains(string(data), password) || !strings.Contains(string(data), "ops:$6$") {
+			t.Errorf("first boot data without a hash, or with the password: %v, %d bytes", err, len(data))
+		}
 	}
 	vm, err := e.get(t, gvrVM, vmNamespace, id)
 	if err != nil {

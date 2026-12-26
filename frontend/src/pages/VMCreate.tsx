@@ -510,6 +510,7 @@ export function VMCreate() {
                     id={id}
                     type="password"
                     value={password}
+                    maxLength={128}
                     onChange={(event) => setPassword(event.target.value)}
                     autoComplete="new-password"
                   />

@@ -341,6 +341,18 @@ func TestCreateVirtualMachineRejectsInvalidUsername(t *testing.T) {
 	}
 }
 
+func TestCreateVirtualMachineLimitsThePassword(t *testing.T) {
+	for length, want := range map[int]int{128: http.StatusCreated, 129: http.StatusBadRequest} {
+		router := NewRouterWithProvisioner("test", &fakeCatalogStore{}, &recordingProvisioner{})
+		body, _ := json.Marshal(map[string]any{"name": "web", "imageId": "platform-cirros", "machineTypeId": "small", "cloudInit": map[string]string{"password": strings.Repeat("a", length)}})
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/projects/platform/vms", bytes.NewReader(body)))
+		if rec.Code != want {
+			t.Errorf("%d bytes: %d %s", length, rec.Code, rec.Body)
+		}
+	}
+}
+
 // The browser may leave while a VM is being made, as when its page goes elsewhere. The VM is recorded by then, so
 // it is made in the cluster all the same, not left Provisioning with half its disks.
 func TestCreateVirtualMachineFinishesAfterTheClientLeaves(t *testing.T) {
