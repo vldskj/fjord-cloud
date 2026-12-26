@@ -10,14 +10,36 @@ import (
 )
 
 // SecurityGroupSync has the cluster follow the database in what security groups allow and which VMs have them, after a
-// change that failed halfway. It writes only what differs. Containers are ContainerSync's, load balancers'
-// groups LoadBalancerSync's.
+// change that failed halfway. It writes only what differs. ContainerSync does so for containers, and
+// LoadBalancerSync takes away the group of a load balancer that is being deleted.
 type SecurityGroupSync struct {
 	store       Store
 	provisioner NetworkProvisioner
 	locks       *vpcLocks
 	failures    failureLog
 	bare        map[string]bool // the VMs without groups that were logged
+}
+
+// SecurityGroupsToSync lists the users' groups and the load balancers' own. The sync at start
+// deletes every group it is not given, so an error in either list is one for both.
+func SecurityGroupsToSync(
+	groups func(context.Context) ([]domain.SecurityGroupDetail, error),
+	loadBalancers func(context.Context) ([]domain.LoadBalancer, error),
+) func(context.Context) ([]domain.SecurityGroupDetail, error) {
+	return func(ctx context.Context) ([]domain.SecurityGroupDetail, error) {
+		all, err := groups(ctx)
+		if err != nil {
+			return nil, err
+		}
+		lbs, err := loadBalancers(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, lb := range lbs {
+			all = append(all, lb.SecurityGroup())
+		}
+		return all, nil
+	}
 }
 
 // Run syncs once and then at every interval until ctx ends.
@@ -32,6 +54,12 @@ func (s *SecurityGroupSync) Run(ctx context.Context, every time.Duration) {
 		case <-ticker.C:
 		}
 	}
+}
+
+// Drift says what differs now, and writes nothing.
+func (s *SecurityGroupSync) Drift(ctx context.Context) (domain.SecurityGroupDrift, error) {
+	_, _, drift, err := s.compare(ctx, "", "")
+	return drift, err
 }
 
 func (s *SecurityGroupSync) round(ctx context.Context) {
@@ -76,12 +104,14 @@ func (s *SecurityGroupSync) compare(ctx context.Context, group, vm string) ([]do
 	var groups []domain.SecurityGroupDetail
 	var vms []domain.VMSecurityGroups
 	if vm == "" {
-		all, err := s.store.ListAllSecurityGroups(ctx)
+		all, err := SecurityGroupsToSync(s.store.ListAllSecurityGroups, s.store.ListAllLoadBalancers)(ctx)
 		if err != nil {
 			return nil, nil, domain.SecurityGroupDrift{}, fmt.Errorf("list security groups: %w", err)
 		}
 		for _, g := range all {
-			if group == "" || g.OVNName == group {
+			// The group of a load balancer being deleted has no rules, and may be gone before its record.
+			deleting := g.OfLoadBalancer && len(g.Rules) == 0
+			if !deleting && (group == "" || g.OVNName == group) {
 				groups = append(groups, g)
 			}
 		}
@@ -124,7 +154,8 @@ func (s *SecurityGroupSync) sync(ctx context.Context, networkID, group, vm strin
 		}
 	}
 	for _, v := range vms {
-		if drift.VMs[v.VM.ID] {
+		// Made again in another VPC since, whose lock is not held: the next round's.
+		if drift.VMs[v.VM.ID] && v.Subnet.NetworkID == networkID {
 			log.Printf("security group sync: write the groups of vm %s again", v.VM.ID)
 			return s.provisioner.SetVirtualMachineSecurityGroups(ctx, v.VM, v.Subnet, v.Groups)
 		}

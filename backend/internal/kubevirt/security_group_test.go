@@ -311,7 +311,14 @@ func TestSecurityGroupDrift(t *testing.T) {
 		vm("spoofs", map[string]any{"annotations": map[string]any{sgAnnotation: "a,b"}}),
 		vm("before-groups", map[string]any{}),
 	)
-	for _, g := range []domain.SecurityGroupDetail{detail("kept", ping, out, ssh), detail("more", ssh, ping, out), detail("less", out), detail("no-out", ssh)} {
+	lb := func(name string, ports ...int) domain.SecurityGroupDetail {
+		l := domain.LoadBalancer{ID: name, OVNName: name}
+		for _, port := range ports {
+			l.Listeners = append(l.Listeners, domain.LoadBalancerListener{Port: port, AllowedCIDRs: []string{"0.0.0.0/0"}})
+		}
+		return l.SecurityGroup()
+	}
+	for _, g := range []domain.SecurityGroupDetail{lb("lb-kept", 443, 80), lb("lb-changed", 80), detail("kept", ping, out, ssh), detail("more", ssh, ping, out), detail("less", out), detail("no-out", ssh)} {
 		if _, err := client.Resource(ovnSecurityGroups).Create(context.Background(), group(g), metav1.CreateOptions{}); err != nil {
 			t.Fatal(err)
 		}
@@ -323,14 +330,14 @@ func TestSecurityGroupDrift(t *testing.T) {
 		vms = append(vms, domain.VMSecurityGroups{VM: domain.VirtualMachine{ID: name}, Subnet: domain.Subnet{NADName: "fjord-net-data-web-a"}, Groups: []domain.SecurityGroupRef{{OVNName: "a"}, {OVNName: "b"}}})
 	}
 	vms = append(vms, domain.VMSecurityGroups{VM: domain.VirtualMachine{ID: "before-groups"}, Subnet: domain.Subnet{NADName: "fjord-net-data-web-a"}})
-	groups := []domain.SecurityGroupDetail{detail("kept", ssh, ping, out), detail("more", ssh, out), detail("less", ssh, out), detail("no-out", ssh, out), detail("missing", out)}
+	groups := []domain.SecurityGroupDetail{detail("kept", ssh, ping, out), detail("more", ssh, out), detail("less", ssh, out), detail("no-out", ssh, out), detail("missing", out), lb("lb-kept", 80, 443), lb("lb-changed", 81), lb("lb-missing", 80)}
 
 	got, err := NewNetworkProvisioner("fjord-vms", "", &DynamicApplier{client: client}).SecurityGroupDrift(context.Background(), groups, vms)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := domain.SecurityGroupDrift{
-		Groups: map[string]bool{"more": true, "less": true, "no-out": true, "missing": true},
+		Groups: map[string]bool{"more": true, "less": true, "no-out": true, "missing": true, "lb-changed": true, "lb-missing": true},
 		VMs:    map[string]bool{"definition": true, "instance": true, "pod": true, "bare": true, "spoofs": true},
 	}
 	if !reflect.DeepEqual(got, want) {

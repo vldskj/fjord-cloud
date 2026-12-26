@@ -109,6 +109,44 @@ func TestSecurityGroupSync(t *testing.T) {
 		}
 	})
 
+	t.Run("leaves a vm made again in another vpc", func(t *testing.T) {
+		store, np, loop := newLoop()
+		np.onDrift = func(groups []domain.SecurityGroupDetail, vms []domain.VMSecurityGroups) (domain.SecurityGroupDrift, error) {
+			if len(vms) == 2 { // right after, one of the same name is in a VPC whose lock is not held
+				store.subnets = append(store.subnets, domain.Subnet{ID: "b", ProjectID: "platform", NetworkID: "other"})
+				store.vms[0].SubnetID = "b"
+			}
+			return domain.SecurityGroupDrift{VMs: map[string]bool{"vm-1": true}}, nil
+		}
+		loop.round(context.Background())
+		if len(np.vmGroups) != 0 {
+			t.Errorf("wrote %v without the lock of its vpc", np.vmGroups)
+		}
+	})
+
+	t.Run("writes load balancers' groups, but not of one being deleted", func(t *testing.T) {
+		store, np, loop := newLoop()
+		store.loadBalancers = []domain.LoadBalancer{
+			{ID: "lb-1", ProjectID: "platform", NetworkID: "vpc", OVNName: "fjord-lb-1", Status: "Running"},
+			{ID: "lb-2", ProjectID: "platform", NetworkID: "vpc", OVNName: "fjord-lb-2", Status: domain.LoadBalancerDeleting},
+		}
+		np.onDrift = func(groups []domain.SecurityGroupDetail, _ []domain.VMSecurityGroups) (domain.SecurityGroupDrift, error) {
+			drift := domain.SecurityGroupDrift{Groups: map[string]bool{}}
+			for _, g := range groups {
+				drift.Groups[g.OVNName] = g.OfLoadBalancer
+			}
+			return drift, nil
+		}
+		drift, err := loop.Drift(context.Background())
+		if err != nil || !drift.Groups["fjord-lb-1"] || drift.Groups["fjord-lb-2"] || len(np.appliedGroups) != 0 {
+			t.Errorf("drift %v %v, wrote %v", drift, err, np.appliedGroups)
+		}
+		loop.round(context.Background())
+		if len(np.appliedGroups) != 1 || !reflect.DeepEqual(np.appliedGroups[0], store.loadBalancers[0].SecurityGroup()) {
+			t.Errorf("wrote %+v", np.appliedGroups)
+		}
+	})
+
 	t.Run("a failure does not stop the others", func(t *testing.T) {
 		_, np, loop := newLoop()
 		np.groupErr = errors.New("down") // fails the first write of each kind
@@ -143,4 +181,30 @@ func TestSecurityGroupSync(t *testing.T) {
 		}
 		loop.round(context.Background())
 	})
+}
+
+// The startup sync deletes every group it is not given: a load balancer's would leave its ports open, and a
+// list that could not be read must not pass for an empty one.
+func TestSyncedSecurityGroupsHoldLoadBalancers(t *testing.T) {
+	groups := func(err error) func(context.Context) ([]domain.SecurityGroupDetail, error) {
+		return func(context.Context) ([]domain.SecurityGroupDetail, error) {
+			return []domain.SecurityGroupDetail{{SecurityGroup: domain.SecurityGroup{OVNName: "fjord-sg-1"}}}, err
+		}
+	}
+	lbs := func(err error) func(context.Context) ([]domain.LoadBalancer, error) {
+		return func(context.Context) ([]domain.LoadBalancer, error) {
+			return []domain.LoadBalancer{{OVNName: "fjord-lb-1", Listeners: []domain.LoadBalancerListener{{Port: 80, AllowedCIDRs: []string{"0.0.0.0/0"}}}}}, err
+		}
+	}
+	got, err := SecurityGroupsToSync(groups(nil), lbs(nil))(context.Background())
+	if err != nil || len(got) != 2 || got[0].OVNName != "fjord-sg-1" || got[1].OVNName != "fjord-lb-1" || len(got[1].Rules) != 2 {
+		t.Errorf("groups %+v, %v", got, err)
+	}
+	down := errors.New("database down")
+	if _, err := SecurityGroupsToSync(groups(down), lbs(nil))(context.Background()); !errors.Is(err, down) {
+		t.Errorf("unreadable security groups: %v", err)
+	}
+	if _, err := SecurityGroupsToSync(groups(nil), lbs(down))(context.Background()); !errors.Is(err, down) {
+		t.Errorf("unreadable load balancers: %v", err)
+	}
 }
