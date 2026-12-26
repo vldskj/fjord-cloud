@@ -197,11 +197,14 @@ func (p *Postgres) changeKubernetesCluster(ctx context.Context, projectID, id st
 	return k, tx.Commit(ctx)
 }
 
+// Both changes below fail when the cluster has not the version and number of workers from before any more, as what was
+// checked for them may not hold then.
+
 // UpgradeKubernetesCluster sets the version a cluster is to have, which must be a step up from the one it runs.
 // from is that one, so that two upgrades at once do not add up to two steps.
-func (p *Postgres) UpgradeKubernetesCluster(ctx context.Context, projectID, id, from, version string, versions []string) (domain.KubernetesCluster, error) {
+func (p *Postgres) UpgradeKubernetesCluster(ctx context.Context, projectID, id, from string, workers int, version string, versions []string) (domain.KubernetesCluster, error) {
 	return p.changeKubernetesCluster(ctx, projectID, id, func(tx pgx.Tx, before domain.KubernetesCluster) error {
-		if before.Version != from {
+		if before.Version != from || before.WorkerCount != workers {
 			return ErrKubernetesChanged
 		}
 		if err := domain.CheckKubernetesUpgrade(before.Version, version, versions); err != nil {
@@ -212,12 +215,12 @@ func (p *Postgres) UpgradeKubernetesCluster(ctx context.Context, projectID, id, 
 	})
 }
 
-func (p *Postgres) SetKubernetesWorkerCount(ctx context.Context, projectID, id, from string, count int) (domain.KubernetesCluster, error) {
+func (p *Postgres) SetKubernetesWorkerCount(ctx context.Context, projectID, id, from string, workers, count int) (domain.KubernetesCluster, error) {
 	if err := domain.CheckKubernetesWorkerCount(count); err != nil {
 		return domain.KubernetesCluster{}, err
 	}
 	return p.changeKubernetesCluster(ctx, projectID, id, func(tx pgx.Tx, before domain.KubernetesCluster) error {
-		if before.Version != from { // an upgrade began meanwhile
+		if before.Version != from || before.WorkerCount != workers {
 			return ErrKubernetesChanged
 		}
 		_, err := tx.Exec(ctx, `UPDATE kubernetes_clusters SET worker_count = $2 WHERE id = $1`, id, count)

@@ -32,8 +32,9 @@ const (
 	KubernetesRepairTimeout = 10 * time.Minute
 
 	// kubernetesUpgradeStuck is how long an upgrade may go without a new worker that is ready before it counts as
-	// stuck: one had its time to join, and an old one its time to leave.
-	kubernetesUpgradeStuck = KubernetesJoinTimeout + 2*KubernetesDrainTimeout
+	// stuck. It is counted from when the last one was made, so that one had its time to join and an old one its time
+	// to leave, and the next one had the same.
+	kubernetesUpgradeStuck = 2 * (KubernetesJoinTimeout + KubernetesDrainTimeout)
 
 	// kubernetesWorkerRoom is how many workers a cluster may have for a while, also when fewer are wanted.
 	kubernetesWorkerRoom = 10

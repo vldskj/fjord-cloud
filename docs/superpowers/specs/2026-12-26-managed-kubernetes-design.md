@@ -36,7 +36,7 @@ Kamaji 무료판은 `edge` 릴리스뿐이고 릴리스 노트에 시험·평가
 | 파드 네트워크 | flannel을 넣어 준다. 끄거나 바꾸는 선택은 없다 | 가장 단순하다. 대신 클러스터 안에서 `NetworkPolicy`가 동작하지 않으며, 화면에 적는다 |
 | 워커 OS | Ubuntu 24.04 클라우드 이미지. 첫 부팅 때 containerd와 kubeadm을 설치한다 | 이미지를 따로 만들고 배포하지 않아도 된다. 대신 느리고 인터넷이 필요하다. 전용 이미지는 다음 버전이다 |
 | 워커 크기 | 머신 타입 하나. 2 vCPU, 2GB, 디스크 20GB 이상 | [kubeadm 문서](https://kubernetes.io/docs/setup/production-environment/tools/kubeadm/install-kubeadm/)의 최소 메모리가 2GB다. CPU와 디스크 값은 우리가 정했다 |
-| 워커 수 | 0~255대 | 상품 한도는 두지 않는다(사용자 결정). 255는 파드 대역의 한계다. 노드마다 `100.112.0.0/16`에서 /24를 하나씩 쓰고([flannel 기본값](https://github.com/flannel-io/flannel/blob/master/Documentation/configuration.md)), 업그레이드 때 한 대가 더 필요하다. 11대 이상은 시험하지 않았다. 업그레이드 중에는 바꿀 수 없다(409 `KUBERNETES_UPGRADING`). 다만 준비된 새 워커가 40분 동안 생기지 않은 업그레이드는 줄이는 것만 받는다. 만들기, 늘리기, 업그레이드는 서브넷에 워커 수보다 한 개 많은 주소가 있어야 받는다(409 `KUBERNETES_SUBNET_TOO_SMALL`) |
+| 워커 수 | 0~255대 | 상품 한도는 두지 않는다(사용자 결정). 255는 파드 대역의 한계다. 노드마다 `100.112.0.0/16`에서 /24를 하나씩 쓰고([flannel 기본값](https://github.com/flannel-io/flannel/blob/master/Documentation/configuration.md)), 업그레이드 때 한 대가 더 필요하다. 11대 이상은 시험하지 않았다. 업그레이드 중에는 바꿀 수 없다(409 `KUBERNETES_UPGRADING`). 다만 준비된 새 워커가 70분 동안 생기지 않은 업그레이드는 줄이는 것만 받는다. 만들기, 늘리기, 업그레이드는 서브넷에 주소가 남아 있어야 받는다. 업그레이드에는 한 개가 더 필요하다(409 `KUBERNETES_SUBNET_TOO_SMALL`) |
 | 워커의 정체 | 별도 표에 저장하고 가상 머신 목록에는 보이지 않는다 | 가상 머신 화면에서 끄거나 지우면 클러스터의 워커 수와 어긋난다 |
 | 보안 그룹 | 워커에는 붙이지 않는다. 사용자가 고를 수도 없다 | 사용자가 그룹을 바꿔 파드 통신이 끊기는 일이 없다(6절) |
 | 버전 | 설정으로 정한 목록에서 고른다. 처음은 v1.36.0과 v1.37.0 | 실험한 두 버전이다. Kamaji 26.12.4-edge는 v1.37까지 지원한다 |

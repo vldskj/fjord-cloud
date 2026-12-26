@@ -85,7 +85,7 @@ func (f *fakeKubernetes) CreateKubernetesCluster(_ context.Context, projectID, p
 	f.clusters = append(f.clusters, k)
 	return k, nil
 }
-func (f *fakeKubernetes) UpgradeKubernetesCluster(_ context.Context, projectID, id, from, version string, versions []string) (domain.KubernetesCluster, error) {
+func (f *fakeKubernetes) UpgradeKubernetesCluster(_ context.Context, projectID, id, from string, _ int, version string, versions []string) (domain.KubernetesCluster, error) {
 	return f.change(projectID, id, func(k *domain.KubernetesCluster) error {
 		if f.beforeUpgrade != nil {
 			f.beforeUpgrade(k)
@@ -100,7 +100,7 @@ func (f *fakeKubernetes) UpgradeKubernetesCluster(_ context.Context, projectID, 
 		return nil
 	})
 }
-func (f *fakeKubernetes) SetKubernetesWorkerCount(_ context.Context, projectID, id, from string, count int) (domain.KubernetesCluster, error) {
+func (f *fakeKubernetes) SetKubernetesWorkerCount(_ context.Context, projectID, id, from string, _, count int) (domain.KubernetesCluster, error) {
 	return f.change(projectID, id, func(k *domain.KubernetesCluster) error {
 		if f.beforeUpgrade != nil {
 			f.beforeUpgrade(k)
@@ -372,7 +372,7 @@ func TestKubernetesAddressesUnreadable(t *testing.T) {
 func TestKubernetesStuckUpgradeTakesFewerWorkers(t *testing.T) {
 	f := newKubernetesFixture(t).up()
 	k := &f.k.clusters[0]
-	k.WorkerCount, k.Version, k.UpgradedAt = 2, "v1.37.0", time.Now().Add(-time.Hour)
+	k.WorkerCount, k.Version, k.UpgradedAt = 2, "v1.37.0", time.Now().Add(-2*time.Hour)
 	k.Workers = []domain.KubernetesWorker{
 		{ID: "w1", Version: "v1.36.0", Joined: true, Ready: true, Status: domain.KubernetesWorkerReady},
 		{ID: "w2", Version: "v1.36.0", Joined: true, Ready: true, Status: domain.KubernetesWorkerReady},
@@ -418,20 +418,21 @@ func TestKubernetesSubnetHasRoom(t *testing.T) {
 	if body == clusterBody {
 		t.Fatal("the body has another count")
 	}
-	free(4)
+	free(3)
 	f.expect("POST", "/kubernetes-clusters", body, 409, "KUBERNETES_SUBNET_TOO_SMALL")
 	if len(f.k.clusters) != 0 {
 		t.Error("it is there all the same")
 	}
-	free(5) // three workers, one more for upgrades and the API
+	free(4) // three workers and the API
 	f.expect("POST", "/kubernetes-clusters", body, 201, "")
+	free(6) // its workers are still to come
+	f.expect("POST", "/kubernetes-clusters", strings.Replace(body, "prod", "next", 1), 409, "KUBERNETES_SUBNET_TOO_SMALL")
 	f.k.states["k8s-prod"] = &domain.KubernetesControlPlaneState{Ready: true, Version: "v1.36.0"}
 	for _, id := range []string{"w1", "w2", "w3"} {
 		f.k.clusters[0].Workers = append(f.k.clusters[0].Workers, domain.KubernetesWorker{ID: id, Version: "v1.36.0"})
 	}
-	free(1)
-	f.expect("PUT", clusterPath+"/worker-count", `{"workerCount":4}`, 409, "KUBERNETES_SUBNET_TOO_SMALL")
 	free(0)
+	f.expect("PUT", clusterPath+"/worker-count", `{"workerCount":4}`, 409, "KUBERNETES_SUBNET_TOO_SMALL")
 	f.expect("PUT", clusterPath+"/version", `{"version":"v1.37.0"}`, 409, "KUBERNETES_SUBNET_TOO_SMALL")
 	f.expect("PUT", clusterPath+"/worker-count", `{"workerCount":2}`, 202, "")
 	free(1)

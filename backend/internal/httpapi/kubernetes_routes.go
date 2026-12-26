@@ -67,9 +67,9 @@ type KubernetesStore interface {
 	ListAllKubernetesClusters(ctx context.Context) ([]domain.KubernetesCluster, error)
 	GetKubernetesCluster(ctx context.Context, projectID, id string) (domain.KubernetesCluster, error)
 	CreateKubernetesCluster(ctx context.Context, projectID, privateIP string, limit int, in domain.KubernetesClusterInput) (domain.KubernetesCluster, error)
-	UpgradeKubernetesCluster(ctx context.Context, projectID, id, from, version string, versions []string) (domain.KubernetesCluster, error)
-	// SetKubernetesWorkerCount fails when the version is not from any more.
-	SetKubernetesWorkerCount(ctx context.Context, projectID, id, from string, count int) (domain.KubernetesCluster, error)
+	UpgradeKubernetesCluster(ctx context.Context, projectID, id, from string, workers int, version string, versions []string) (domain.KubernetesCluster, error)
+	// SetKubernetesWorkerCount fails, as an upgrade does, when the version or the number of workers is not what it was.
+	SetKubernetesWorkerCount(ctx context.Context, projectID, id, from string, workers, count int) (domain.KubernetesCluster, error)
 	// MarkKubernetesClusterDeleting comes before DeleteKubernetesCluster, which only removes the record.
 	MarkKubernetesClusterDeleting(ctx context.Context, projectID, id string) (domain.KubernetesCluster, error)
 	DeleteKubernetesCluster(ctx context.Context, id string) error
@@ -244,6 +244,9 @@ func (s kubernetesRoutes) list(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.setState(&clusters[i], state)
+	}
+	// Last, as the list is fine without it.
+	for i := range clusters {
 		s.explainWorkers(ctx, &clusters[i])
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": clusters})
@@ -338,7 +341,7 @@ func (s kubernetesRoutes) createLocked(r *http.Request, request domain.Kubernete
 		return none, kubernetesError("pick an address in "+subnet.ID, err)
 	}
 	// Next to the workers there is the address of the API.
-	if apiErr := s.checkAddresses(ctx, subnet, 1, request.WorkerCount, 0); apiErr != nil {
+	if apiErr := s.checkAddresses(ctx, subnet, "", request.WorkerCount+1); apiErr != nil {
 		return none, apiErr
 	}
 	k, err := s.k.Store.CreateKubernetesCluster(ctx, projectID, privateIP, s.k.MaxClusters, request)
@@ -362,34 +365,45 @@ func (s kubernetesRoutes) createLocked(r *http.Request, request domain.Kubernete
 	return k, nil
 }
 
-// checkAddresses says whether a subnet has the addresses for workers to come, besides others. An upgrade needs one
-// more for a while: without it, it would wait for ever, and could not be stopped.
-func (s kubernetesRoutes) checkAddresses(ctx context.Context, subnet domain.Subnet, others, workers, have int) *apiError {
-	if workers == 0 {
+// checkAddresses says whether a subnet has n free addresses besides those that workers of clusters other than id will
+// take: a cluster gets its workers only once its control plane runs.
+func (s kubernetesRoutes) checkAddresses(ctx context.Context, subnet domain.Subnet, id string, n int) *apiError {
+	if n <= 0 {
 		return nil
 	}
 	used, err := usedAddresses(ctx, s.deps, s.store, subnet)
-	if err == nil {
-		err = kubevirt.CheckSubnetIPs(subnet, used, others+max(0, workers+1-have))
-	}
-	if errors.Is(err, kubevirt.ErrNoSubnetAddress) {
-		return errKubernetesSubnetSmall
-	}
 	if err != nil {
+		log.Printf("look for addresses in %s: %v", subnet.ID, err)
+		return errKubernetesStatus
+	}
+	clusters, err := s.k.Store.ListKubernetesClusters(ctx, subnet.ProjectID)
+	if err != nil {
+		return kubernetesError("list kubernetes clusters", err)
+	}
+	for _, k := range clusters {
+		if k.SubnetID == subnet.ID && k.ID != id && !k.Deleting {
+			n += max(0, k.WorkerCount-len(k.Workers))
+		}
+	}
+	if err := kubevirt.CheckSubnetIPs(subnet, used, n); errors.Is(err, kubevirt.ErrNoSubnetAddress) {
+		return errKubernetesSubnetSmall
+	} else if err != nil {
 		log.Printf("look for addresses in %s: %v", subnet.ID, err)
 		return errKubernetesStatus
 	}
 	return nil
 }
 
-// checkRoom does so for a cluster that there is.
-func (s kubernetesRoutes) checkRoom(ctx context.Context, k domain.KubernetesCluster, workers int) *apiError {
+// checkRoom says whether a cluster that there is can have this many workers.
+func (s kubernetesRoutes) checkRoom(r *http.Request, k domain.KubernetesCluster, workers int) *apiError {
+	ctx, cancel := changeContext(r)
+	defer cancel()
 	subnet, err := s.store.GetSubnet(ctx, k.ProjectID, k.SubnetID)
 	if err != nil {
 		log.Printf("read subnet %s: %v", k.SubnetID, err)
 		return errKubernetesStatus
 	}
-	return s.checkAddresses(ctx, subnet, 0, workers, len(k.Workers))
+	return s.checkAddresses(ctx, subnet, k.ID, workers-len(k.Workers))
 }
 
 func (s kubernetesRoutes) setVersion(w http.ResponseWriter, r *http.Request) {
@@ -419,12 +433,17 @@ func (s kubernetesRoutes) setVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !k.Deleting {
-		if apiErr := s.checkRoom(ctx, k, k.WorkerCount); apiErr != nil {
+		// One more for a while: without it the upgrade would wait for ever, and it cannot be stopped.
+		workers := k.WorkerCount
+		if workers > 0 {
+			workers++
+		}
+		if apiErr := s.checkRoom(r, k, workers); apiErr != nil {
 			apiErr.write(w)
 			return
 		}
 	}
-	k, err = s.k.Store.UpgradeKubernetesCluster(r.Context(), k.ProjectID, k.ID, k.Version, request.Version, s.k.Versions)
+	k, err = s.k.Store.UpgradeKubernetesCluster(r.Context(), k.ProjectID, k.ID, k.Version, k.WorkerCount, request.Version, s.k.Versions)
 	if err == nil {
 		s.sync.setRefused(k.ID, false) // that was about the version before
 	}
@@ -464,12 +483,12 @@ func (s kubernetesRoutes) setWorkerCount(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if !k.Deleting && *request.WorkerCount > k.WorkerCount && *request.WorkerCount <= domain.MaxKubernetesWorkers {
-		if apiErr := s.checkRoom(ctx, k, *request.WorkerCount); apiErr != nil {
+		if apiErr := s.checkRoom(r, k, *request.WorkerCount); apiErr != nil {
 			apiErr.write(w)
 			return
 		}
 	}
-	k, err = s.k.Store.SetKubernetesWorkerCount(r.Context(), k.ProjectID, k.ID, k.Version, *request.WorkerCount)
+	k, err = s.k.Store.SetKubernetesWorkerCount(r.Context(), k.ProjectID, k.ID, k.Version, k.WorkerCount, *request.WorkerCount)
 	s.changed(w, r, "change the workers of", k, err)
 }
 

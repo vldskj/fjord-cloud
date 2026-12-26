@@ -82,25 +82,28 @@ func TestKubernetesClusterLifecycle(t *testing.T) {
 	}
 
 	versions := []string{"v1.37.0", "v1.36.0"}
-	if _, err := db.UpgradeKubernetesCluster(ctx, "data", k.ID, "v1.36.0", "v1.37.0", versions); !errors.Is(err, ErrNotFound) {
+	if _, err := db.UpgradeKubernetesCluster(ctx, "data", k.ID, "v1.36.0", k.WorkerCount, "v1.37.0", versions); !errors.Is(err, ErrNotFound) {
 		t.Errorf("cluster of another project: %v", err)
 	}
-	if got, err := db.UpgradeKubernetesCluster(ctx, "platform", k.ID, "v1.36.0", "v1.37.0", versions); err != nil || got.Version != "v1.37.0" || time.Since(got.UpgradedAt) > time.Minute || !k.UpgradedAt.IsZero() {
+	if got, err := db.UpgradeKubernetesCluster(ctx, "platform", k.ID, "v1.36.0", k.WorkerCount, "v1.37.0", versions); err != nil || got.Version != "v1.37.0" || time.Since(got.UpgradedAt) > time.Minute || !k.UpgradedAt.IsZero() {
 		t.Errorf("upgrade: %+v, %v", got, err)
 	}
-	if _, err := db.UpgradeKubernetesCluster(ctx, "platform", k.ID, "v1.36.0", "v1.37.0", versions); !errors.Is(err, ErrKubernetesChanged) {
+	if _, err := db.UpgradeKubernetesCluster(ctx, "platform", k.ID, "v1.36.0", k.WorkerCount, "v1.37.0", versions); !errors.Is(err, ErrKubernetesChanged) {
 		t.Errorf("the same upgrade at once: %v", err)
 	}
-	if _, err := db.UpgradeKubernetesCluster(ctx, "platform", k.ID, "v1.37.0", "v1.36.0", versions); !errors.Is(err, domain.ErrInvalidKubernetesCluster) {
+	if _, err := db.UpgradeKubernetesCluster(ctx, "platform", k.ID, "v1.37.0", k.WorkerCount, "v1.36.0", versions); !errors.Is(err, domain.ErrInvalidKubernetesCluster) {
 		t.Errorf("downgrade: %v", err)
 	}
-	if got, err := db.SetKubernetesWorkerCount(ctx, "platform", k.ID, "v1.37.0", 0); err != nil || got.WorkerCount != 0 {
+	if got, err := db.SetKubernetesWorkerCount(ctx, "platform", k.ID, "v1.37.0", k.WorkerCount, 0); err != nil || got.WorkerCount != 0 {
 		t.Errorf("no workers: %+v, %v", got, err)
 	}
-	if _, err := db.SetKubernetesWorkerCount(ctx, "platform", k.ID, "v1.36.0", 1); !errors.Is(err, ErrKubernetesChanged) {
+	if _, err := db.SetKubernetesWorkerCount(ctx, "platform", k.ID, "v1.36.0", 0, 1); !errors.Is(err, ErrKubernetesChanged) {
+		t.Errorf("another version: %v", err)
+	}
+	if _, err := db.SetKubernetesWorkerCount(ctx, "platform", k.ID, "v1.37.0", 5, 1); !errors.Is(err, ErrKubernetesChanged) {
 		t.Errorf("workers of a cluster whose upgrade began: %v", err)
 	}
-	if _, err := db.SetKubernetesWorkerCount(ctx, "platform", k.ID, "v1.37.0", -1); !errors.Is(err, domain.ErrInvalidKubernetesCluster) {
+	if _, err := db.SetKubernetesWorkerCount(ctx, "platform", k.ID, "v1.37.0", 0, -1); !errors.Is(err, domain.ErrInvalidKubernetesCluster) {
 		t.Errorf("negative workers: %v", err)
 	}
 	if _, err := db.MarkKubernetesClusterDeleting(ctx, "data", k.ID); !errors.Is(err, ErrNotFound) {
@@ -149,7 +152,7 @@ func TestKubernetesClusterLifecycle(t *testing.T) {
 			t.Errorf("deleting: %+v, %v", got, err)
 		}
 	}
-	if _, err := db.SetKubernetesWorkerCount(ctx, "platform", k.ID, "v1.37.0", 1); !errors.Is(err, ErrKubernetesDeleting) {
+	if _, err := db.SetKubernetesWorkerCount(ctx, "platform", k.ID, "v1.37.0", 0, 1); !errors.Is(err, ErrKubernetesDeleting) {
 		t.Errorf("change while deleting: %v", err)
 	}
 	if err := db.DeleteKubernetesCluster(ctx, k.ID); err != nil {
