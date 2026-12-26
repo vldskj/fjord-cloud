@@ -5,10 +5,10 @@ import { useParams } from "react-router";
 import { api } from "../../api";
 import type { ProjectMember, ProjectSummary } from "../../api";
 import { keys } from "../../app/queries";
-import { fill, formatBytes, formatCpu, formatDateTime } from "../../format";
+import { fill, formatDateTime } from "../../format";
 import { useI18n } from "../../i18n";
 import { Alert, Badge, Button, Card, DescriptionList, Empty, Modal, PageHeader, Spinner, useSelection } from "../../ui";
-import { CheckList } from "./accountParts";
+import { CheckList, usageTexts } from "./accountParts";
 import { ProjectDialog } from "./Projects";
 
 export function ProjectDetail() {
@@ -27,21 +27,22 @@ export function ProjectDetail() {
   if (project.isError || !project.data) {
     return <Alert tone="error">{errorText(project.error)}</Alert>;
   }
-  const { name, description, createdAt, cpuMillis, memoryBytes, diskBytes, contents } = project.data;
+  const { name, description, createdAt, contents } = project.data;
+  const { cpu, memory, disk } = usageTexts(project.data);
   const usage: Array<[string, string | number]> = [
-    [t.vcpu, formatCpu(cpuMillis)],
-    [t.memory, memoryBytes ? formatBytes(memoryBytes) : "0 GiB"],
-    [t.disk, diskBytes ? formatBytes(diskBytes) : "0 GiB"],
-    [t.navVMs, contents.vms],
-    [t.navContainers, contents.containers],
+    [t.vcpu, cpu],
+    [t.memory, memory],
+    [t.disk, disk],
+    [t.navVMs, contents?.vms ?? "—"],
+    [t.navContainers, contents?.containers ?? "—"],
     // Not every console has them.
-    ...(contents.kubernetesClusters > 0 ? [[t.prjKubernetes, contents.kubernetesClusters] as [string, number]] : []),
-    [t.navVolumes, contents.volumes],
-    [t.navSnapshots, contents.snapshots],
-    [t.navImages, contents.images],
-    [t.navVPCs, contents.networks],
-    [t.navLoadBalancers, contents.loadBalancers],
-    [t.navFloatingIps, contents.floatingIps],
+    ...(contents?.kubernetesClusters ? [[t.prjKubernetes, contents.kubernetesClusters] as [string, number]] : []),
+    [t.navVolumes, contents?.volumes ?? "—"],
+    [t.navSnapshots, contents?.snapshots ?? "—"],
+    [t.navImages, contents?.images ?? "—"],
+    [t.navVPCs, contents?.networks ?? "—"],
+    [t.navLoadBalancers, contents?.loadBalancers ?? "—"],
+    [t.navFloatingIps, contents?.floatingIps ?? "—"],
   ];
   return (
     <>

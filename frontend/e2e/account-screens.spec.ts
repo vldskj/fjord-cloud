@@ -403,3 +403,19 @@ test("a project shows what it was given", async ({ page }) => {
   await expect(page.getByRole("alert")).toHaveText("프로젝트를 찾을 수 없습니다");
   await expect(usage).toHaveCount(0);
 });
+
+test("projects of an API that does not count yet are shown, and not deleted", async ({ page }) => {
+  const old = { id: "platform", name: "Platform", description: "", createdAt, memberCount: 1, vmCount: 4, containerCount: 2 };
+  await serve(page, admin, {
+    "GET /admin/projects": () => ({ status: 200, data: [old] }),
+    "GET /admin/projects/platform": () => ({ status: 200, data: old }),
+  });
+  await page.goto("/admin/projects");
+  await expect(page.getByRole("row", { name: "Platform" }).locator("td.num")).toHaveText(["1", "—", "—", "—", "—", "—"]);
+  await page.getByLabel("Platform 선택").check();
+  await expect(page.getByText("1개 선택됨")).toBeVisible();
+  await expect(page.getByRole("button", { name: "삭제", exact: true })).toBeDisabled();
+  await page.getByRole("link", { name: "Platform" }).click();
+  const usage = page.locator("section", { has: page.getByRole("heading", { name: "할당한 자원" }) });
+  await expect(usage.locator("dd")).toHaveText(Array(11).fill("—"));
+});

@@ -5,11 +5,11 @@ import { Link } from "react-router";
 import { api } from "../../api";
 import type { ProjectSummary } from "../../api";
 import { keys } from "../../app/queries";
-import { fill, formatBytes, formatCpu, formatDateTime } from "../../format";
+import { fill, formatDateTime } from "../../format";
 import { useI18n } from "../../i18n";
 import { Alert, Breadcrumbs, Button, Empty, Field, Input, ListCard, Modal, Spinner, useSelection } from "../../ui";
 import { BulkDeleteDialog, useDeleteFailureText } from "../listParts";
-import { useContentsText } from "./accountParts";
+import { usageTexts, useContentsText } from "./accountParts";
 
 const PROJECT_ID = /^(?!public$)[a-z][a-z0-9]{0,19}$/;
 
@@ -39,7 +39,7 @@ export function Projects() {
           <>
             <Button
               icon={Trash2}
-              disabled={selection.picked.length === 0}
+              disabled={selection.picked.length === 0 || selection.picked.some((project) => !project.contents)}
               onClick={() => {
                 setDeleteError("");
                 setDeleting(true);
@@ -106,11 +106,11 @@ export function Projects() {
                       </div>
                     </td>
                     <td className="num">{project.memberCount}</td>
-                    <td className="num">{project.contents.vms}</td>
-                    <td className="num">{project.contents.containers}</td>
-                    <td className="num">{formatCpu(project.cpuMillis)}</td>
-                    <td className="num">{project.memoryBytes ? formatBytes(project.memoryBytes) : "0 GiB"}</td>
-                    <td className="num">{project.diskBytes ? formatBytes(project.diskBytes) : "0 GiB"}</td>
+                    <td className="num">{project.contents?.vms ?? "—"}</td>
+                    <td className="num">{project.contents?.containers ?? "—"}</td>
+                    <td className="num">{usageTexts(project).cpu}</td>
+                    <td className="num">{usageTexts(project).memory}</td>
+                    <td className="num">{usageTexts(project).disk}</td>
                     <td className="muted">{formatDateTime(project.createdAt, language)}</td>
                   </tr>
                 ))}
@@ -124,7 +124,7 @@ export function Projects() {
           noun={t.nounProject}
           message={t.prjDeleteMessage}
           picks={selection.picked.map((project) => {
-            const what = contentsText(project.contents);
+            const what = project.contents ? contentsText(project.contents) : "";
             return { id: project.id, name: project.name, detail: project.id, skip: what && fill(t.prjSkipContents, { what }) };
           })}
           skipTitle={t.prjSkipTitle}

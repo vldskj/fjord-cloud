@@ -1,9 +1,16 @@
 import { Check, Copy } from "lucide-react";
 import { useState } from "react";
-import type { ProjectContents } from "../../api";
+import type { ProjectContents, ProjectSummary } from "../../api";
 import { copyText } from "../../app/clipboard";
+import { formatBytes, formatCpu } from "../../format";
 import { useI18n } from "../../i18n";
 import { Alert, Button, Modal } from "../../ui";
+
+// usageTexts gives the numbers of a project as they are shown, and a dash for what the API did not say.
+export function usageTexts({ cpuMillis, memoryBytes, diskBytes }: ProjectSummary) {
+  const size = (bytes?: number) => (bytes === undefined ? "—" : bytes ? formatBytes(bytes) : "0 GiB");
+  return { cpu: cpuMillis === undefined ? "—" : formatCpu(cpuMillis), memory: size(memoryBytes), disk: size(diskBytes) };
+}
 
 // useContentsText lists what is in a project, as in "가상 머신 3, VPC 1", or gives "" for an empty one.
 export function useContentsText() {

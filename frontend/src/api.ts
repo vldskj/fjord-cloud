@@ -32,11 +32,12 @@ export type User = {
 
 export type ProjectSummary = Project & {
   memberCount: number;
-  // What its VMs, stopped ones too, containers and Kubernetes workers were given.
-  cpuMillis: number;
-  memoryBytes: number;
-  diskBytes: number;
-  contents: ProjectContents;
+  // What its VMs, stopped ones too, containers and Kubernetes workers were given. An API that is still the version
+  // before this console leaves these and the contents out.
+  cpuMillis?: number;
+  memoryBytes?: number;
+  diskBytes?: number;
+  contents?: ProjectContents;
 };
 
 // ProjectContents counts what has to be deleted before a project is.
