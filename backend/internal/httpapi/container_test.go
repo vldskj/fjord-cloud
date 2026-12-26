@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	"github.com/vldskj/fjord-cloud/backend/internal/imageprobe"
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 )
@@ -346,7 +347,7 @@ func newContainerFixture(t *testing.T) containerFixture {
 		return cluster.call(call)
 	}
 	var loop *ContainerSync
-	f.router, f.sync, _, loop, _, _, _ = NewRouterWithSyncs(f.deps)
+	f.router, f.sync, _, loop, _, _, _, _ = NewRouterWithSyncs(f.deps)
 	loop.interval = time.Millisecond
 	t.Cleanup(func() {
 		cluster.mu.Lock()
@@ -813,4 +814,35 @@ func TestContainerLoopFinishesChanges(t *testing.T) {
 	f.cluster.gone("ctr-api")
 	f.loop.round(ctx)
 	f.wantPodCalls("create api nginx:1.28 #2")
+}
+
+type fakeRegistries struct{ asked []string }
+
+func (f *fakeRegistries) CheckRegistry(_ context.Context, registry string) error {
+	f.asked = append(f.asked, registry)
+	if registry == "inside.example" {
+		return imageprobe.ErrBlocked
+	}
+	return nil
+}
+
+func TestContainerImagesComeFromOutside(t *testing.T) {
+	f := newContainerFixture(t)
+	registries := &fakeRegistries{}
+	f.deps.Registries = registries
+	f.router, _, _, _, _, _, _, _ = NewRouterWithSyncs(f.deps)
+	f.expect("POST", "/containers", strings.Replace(apiBody, "nginx:1.27", "inside.example/a", 1), 400, "CONTAINER_IMAGE_BLOCKED")
+	f.expect("POST", "/containers", apiBody, 201, "")
+	f.expect("PUT", apiPath+"/image", `{"image":" inside.example/a"}`, 400, "CONTAINER_IMAGE_BLOCKED")
+	f.settle()
+	// One from before the check, or whose registry has moved inside since.
+	containerMu.Lock()
+	f.store.containers[0].Image = "inside.example/a"
+	containerMu.Unlock()
+	f.expect("POST", apiPath+"/restart", "", 400, "CONTAINER_IMAGE_BLOCKED")
+	f.expect("POST", apiPath+"/stop", "", 202, "")
+	f.expect("POST", apiPath+"/start", "", 400, "CONTAINER_IMAGE_BLOCKED")
+	if len(registries.asked) != 5 || registries.asked[1] != "docker.io" {
+		t.Errorf("asked %v", registries.asked)
+	}
 }

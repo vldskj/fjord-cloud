@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	"github.com/vldskj/fjord-cloud/backend/internal/imageprobe"
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 )
@@ -52,6 +53,8 @@ func containerError(action string, err error) *apiError {
 		return &apiError{http.StatusConflict, "CONTAINER_STOPPED", err.Error()}
 	case errors.Is(err, kubevirt.ErrNoSubnetAddress):
 		return &apiError{http.StatusConflict, "SUBNET_FULL", err.Error()}
+	case errors.Is(err, imageprobe.ErrBlocked):
+		return &apiError{http.StatusBadRequest, "CONTAINER_IMAGE_BLOCKED", "the image address leads to an internal address"}
 	default:
 		log.Printf("%s: %v", action, err)
 		return &apiError{http.StatusInternalServerError, "CONTAINER_FAILED", "the container request failed"}
@@ -98,6 +101,9 @@ func (s containerRoutes) register(router chi.Router) {
 			return s.store.StopContainer(ctx, projectID, id)
 		}))
 		router.Post("/restart", s.change("restart", func(ctx context.Context, projectID, id string, _ *http.Request) (domain.Container, error) {
+			if err := s.checkSavedImage(ctx, projectID, id); err != nil {
+				return domain.Container{}, err
+			}
 			return s.store.RestartContainer(ctx, projectID, id)
 		}))
 		router.Put("/image", s.change("change image of", func(ctx context.Context, projectID, id string, r *http.Request) (domain.Container, error) {
@@ -106,6 +112,9 @@ func (s containerRoutes) register(router chi.Router) {
 			}
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 				return domain.Container{}, errInvalidJSON
+			}
+			if err := s.checkImage(ctx, request.Image); err != nil {
+				return domain.Container{}, err
 			}
 			return s.store.SetContainerImage(ctx, projectID, id, request.Image)
 		}))
@@ -189,6 +198,25 @@ func (s containerRoutes) get(w http.ResponseWriter, r *http.Request) {
 	s.write(w, r, http.StatusOK, c)
 }
 
+// checkImage refuses an image the nodes would have to pull from an internal address.
+func (s containerRoutes) checkImage(ctx context.Context, image string) error {
+	image, err := domain.NormalizeContainerImage(image)
+	if err != nil || s.deps.Registries == nil {
+		return err
+	}
+	return s.deps.Registries.CheckRegistry(ctx, domain.ContainerImageRegistry(image))
+}
+
+// checkSavedImage does so for a container that is about to run again: its image may be from before the check, or its
+// registry's name may lead elsewhere by now.
+func (s containerRoutes) checkSavedImage(ctx context.Context, projectID, id string) error {
+	c, err := s.store.GetContainer(ctx, projectID, id)
+	if err != nil {
+		return err
+	}
+	return s.checkImage(ctx, c.Image)
+}
+
 func (s containerRoutes) create(w http.ResponseWriter, r *http.Request) {
 	if refuseWithoutVPCNetworking(w, s.deps) {
 		return
@@ -204,6 +232,10 @@ func (s containerRoutes) create(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := domain.NormalizeContainerInput(request); err != nil {
 		containerError("check container", err).write(w)
+		return
+	}
+	if err := s.checkImage(r.Context(), request.Image); err != nil {
+		containerError("check container image", err).write(w)
 		return
 	}
 	c, apiErr := s.createLocked(r, request)
@@ -321,6 +353,9 @@ func (s containerRoutes) start(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.change("start", func(ctx context.Context, projectID, id string, _ *http.Request) (domain.Container, error) {
+		if err := s.checkSavedImage(ctx, projectID, id); err != nil {
+			return domain.Container{}, err
+		}
 		return s.store.StartContainer(ctx, projectID, id)
 	})(w, r)
 }

@@ -87,6 +87,15 @@ type recordingNetworkProvisioner struct {
 	dnsCalls     []string
 	dnsErr       error // fails applying and deleting a DNS server
 	releaseErr   error
+
+	onSubnetGuards func(ovnVPCName string) error
+}
+
+func (p *recordingNetworkProvisioner) SyncSubnetGuards(_ context.Context, ovnVPCName string) error {
+	if p.onSubnetGuards == nil {
+		return nil
+	}
+	return p.onSubnetGuards(ovnVPCName)
 }
 
 func (p *recordingNetworkProvisioner) CreateNetwork(_ context.Context, n domain.Network) error {

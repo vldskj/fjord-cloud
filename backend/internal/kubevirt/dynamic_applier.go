@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -386,6 +387,29 @@ func (a *DynamicApplier) SubnetIPState(ctx context.Context, name string, ip stri
 		return false, false, err
 	}
 	return inIPRanges(statusField(subnet, "v4availableIPrange"), ip), inIPRanges(statusField(subnet, "v4usingIPrange"), ip), nil
+}
+
+func (a *DynamicApplier) SetSubnetACLs(ctx context.Context, name string, acls []any) (string, error) {
+	if a == nil || a.client == nil {
+		return "", fmt.Errorf("dynamic client is not configured")
+	}
+	subnet, err := a.client.Resource(ovnSubnets).Get(ctx, name, v1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	// kube-ovn makes a Subnet's rules again whenever the Subnet changes.
+	if current, _, _ := unstructured.NestedSlice(subnet.Object, "spec", "acls"); !reflect.DeepEqual(current, acls) {
+		patch := kubeOVNReference("Subnet", name)
+		patch["spec"] = map[string]any{"acls": acls}
+		if err := a.Patch(ctx, patch); err != nil && !apierrors.IsNotFound(err) {
+			return "", err
+		}
+	}
+	_, problem := subnetStatus(subnet)
+	return problem, nil
 }
 
 // editExcludedIPs changes the addresses kube-ovn does not hand out in a Subnet, starting over when someone else

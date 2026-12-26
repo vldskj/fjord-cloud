@@ -140,6 +140,7 @@ func createSubnet(ctx context.Context, store Store, provisioner NetworkProvision
 		rollbackSubnet(cleanup, store, subnet, func() error {
 			return provisioner.DeleteSubnet(cleanup, network.OVNVPCName, subnet, otherPublic)
 		})
+		closeToGoneSubnet(cleanup, provisioner, network)
 		return domain.Subnet{}, &apiError{http.StatusBadGateway, "SUBNET_PROVISION_FAILED", "failed to provision subnet"}
 	}
 	return subnet, nil

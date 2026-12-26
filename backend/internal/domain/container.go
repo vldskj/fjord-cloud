@@ -315,3 +315,13 @@ var (
 	imagePullReasons = map[string]bool{"ErrImagePull": true, "ImagePullBackOff": true, "InvalidImageName": true, "ImageInspectError": true, "ErrImageNeverPull": true, "RegistryUnavailable": true}
 	startReasons     = map[string]bool{"CreateContainerConfigError": true, "CreateContainerError": true, "RunContainerError": true, "PreCreateHookError": true}
 )
+
+// ContainerImageRegistry is the host an image address is pulled from, with its port, as the container runtime reads
+// the address (github.com/distribution/reference, splitDockerDomain).
+func ContainerImageRegistry(image string) string {
+	first, _, found := strings.Cut(image, "/")
+	if !found || !strings.ContainsAny(first, ".:") && first != "localhost" && first == strings.ToLower(first) {
+		return "docker.io"
+	}
+	return first
+}

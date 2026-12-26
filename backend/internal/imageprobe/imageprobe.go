@@ -48,11 +48,14 @@ var internal = []netip.Prefix{
 type Prober struct {
 	client            *http.Client
 	reserved, allowed []netip.Prefix
+	lookup            func(ctx context.Context, host string) ([]netip.Addr, error)
 }
 
 // New returns a prober that connects only to public addresses outside reserved, and to allowed ones.
 func New(reserved, allowed []netip.Prefix) *Prober {
-	p := &Prober{reserved: reserved, allowed: allowed}
+	p := &Prober{reserved: reserved, allowed: allowed, lookup: func(ctx context.Context, host string) ([]netip.Addr, error) {
+		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	}}
 	// Checked on every connection with the address it goes to, so neither a name that resolves to an internal
 	// address nor a redirect gets around it.
 	dialer := &net.Dialer{Timeout: 10 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {

@@ -32,9 +32,9 @@ type Config struct {
 	EgressMode string
 	// EgressGatewayImage is the node egress gateway image; it needs sh, ip, sysctl and iptables.
 	EgressGatewayImage string
-	// EgressBlockedCIDRs is a comma-separated list of ranges public subnets may not reach through the node
-	// egress gateway, on top of ReservedCIDRs and link-local. The default is every private and shared range,
-	// which covers the node network and anything else the nodes can reach privately.
+	// EgressBlockedCIDRs is a comma-separated list of ranges VMs and containers may not reach outside their VPC,
+	// on top of ReservedCIDRs and link-local. The default is every private and shared range, which covers the node
+	// network and anything else the nodes can reach privately.
 	EgressBlockedCIDRs string
 	// LoadBalancerImage is the HAProxy image load balancers run; it needs sh, nc and awk.
 	LoadBalancerImage string
@@ -193,7 +193,7 @@ func parsePrefixes(name string, list string) ([]netip.Prefix, error) {
 	return prefixes, nil
 }
 
-// EgressBlockedList is the ranges the node egress gateway refuses to forward VPC traffic to: the reserved
+// EgressBlockedList is the ranges VMs and containers in a VPC may not reach outside it, in every egress mode: the reserved
 // ranges (cluster networks), EgressBlockedCIDRs, and link-local, which holds cloud metadata services.
 func (c Config) EgressBlockedList() ([]string, error) {
 	reserved, err := c.ReservedPrefixes()

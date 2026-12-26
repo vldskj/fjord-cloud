@@ -50,6 +50,7 @@ type Store interface {
 	CreateNetwork(ctx context.Context, projectID string, name string, cidr string) (domain.Network, error)
 	DeleteNetwork(ctx context.Context, projectID string, networkID string, clusterDelete func() error) (domain.Network, error)
 	ListSubnets(ctx context.Context, projectID string, networkID string) ([]domain.Subnet, error)
+	ListVPCsWithSubnets(ctx context.Context) (map[string]string, error)
 	GetSubnet(ctx context.Context, projectID string, subnetID string) (domain.Subnet, error)
 	CreateSubnet(ctx context.Context, projectID string, networkID string, name string, cidr string, subnetType string, gateway string) (domain.Subnet, error)
 	DeleteSubnet(ctx context.Context, projectID string, subnetID string, clusterDelete func() error) (domain.Subnet, error)
@@ -150,6 +151,11 @@ type Store interface {
 // ImageProber reads an image's virtual disk size from its URL.
 type ImageProber interface {
 	VirtualSize(ctx context.Context, url string) (int64, error)
+}
+
+// RegistryChecker refuses the registries container images may not come from, with imageprobe.ErrBlocked.
+type RegistryChecker interface {
+	CheckRegistry(ctx context.Context, registry string) error
 }
 
 type Provisioner interface {
@@ -320,6 +326,9 @@ type NetworkProvisioner interface {
 	CreateSubnet(ctx context.Context, ovnVPCName string, subnet domain.Subnet, publicSubnets []domain.Subnet) error
 	// remainingPublicSubnets are the VPC's public subnets left once this one is deleted.
 	DeleteSubnet(ctx context.Context, ovnVPCName string, subnet domain.Subnet, remainingPublicSubnets []domain.Subnet) error
+	// SyncSubnetGuards writes what the subnets of a VPC may reach, as the database has the VPC's subnets now. The
+	// caller holds the VPC lock.
+	SyncSubnetGuards(ctx context.Context, ovnVPCName string) error
 	// ApplySecurityGroup writes a group with all of its rules, replacing what is there.
 	ApplySecurityGroup(ctx context.Context, group domain.SecurityGroupDetail) error
 	DeleteSecurityGroup(ctx context.Context, group domain.SecurityGroup) error
@@ -392,6 +401,7 @@ func (noopNetworkProvisioner) ReleaseVPCDNS(context.Context, domain.VPCDNS) erro
 func (noopNetworkProvisioner) CreateSubnet(context.Context, string, domain.Subnet, []domain.Subnet) error {
 	return nil
 }
+func (noopNetworkProvisioner) SyncSubnetGuards(context.Context, string) error { return nil }
 func (noopNetworkProvisioner) DeleteSubnet(context.Context, string, domain.Subnet, []domain.Subnet) error {
 	return nil
 }
@@ -449,6 +459,8 @@ type Dependencies struct {
 	ReservedCIDRs []netip.Prefix
 	// ImageProber reads image sizes at registration; nil skips it.
 	ImageProber ImageProber
+	// Registries checks where container images come from; nil skips it.
+	Registries RegistryChecker
 	// NetworkStatusReader reports VPCs' and subnets' state in the cluster; nil keeps the stored status.
 	NetworkStatusReader NetworkStatusReader
 	// FloatingIPNetworks lists the attached floating IPs for the loop that finishes attaches; nil runs no loop.
@@ -507,13 +519,14 @@ func NewRouterWithProvisionerStatusReaderAndConsoleStreamer(version string, stor
 }
 
 func NewRouterWithDependencies(deps Dependencies) http.Handler {
-	router, _, _, _, _, _, _ := NewRouterWithSyncs(deps)
+	router, _, _, _, _, _, _, _ := NewRouterWithSyncs(deps)
 	return router
 }
 
-// NewRouterWithSyncs also returns the loops that keep load balancers, DNS servers, containers and Kubernetes clusters up to date. They
+// NewRouterWithSyncs also returns the loops that keep load balancers, DNS servers, containers, Kubernetes clusters
+// and what subnets reach up to date. They
 // share the VPC locks of the router's handlers, so no two change a VPC at the same time.
-func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VPCDNSSync, *ContainerSync, *KubernetesSync, *VMDeleteSync, *FloatingIPSync) {
+func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VPCDNSSync, *ContainerSync, *KubernetesSync, *VMDeleteSync, *SubnetGuardSync, *FloatingIPSync) {
 	version := deps.Version
 	store := deps.Store
 	provisioner := deps.Provisioner
@@ -1488,6 +1501,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			}
 			return
 		}
+		closeToGoneSubnet(r.Context(), networkProvisioner, network)
 		w.WriteHeader(http.StatusNoContent)
 	})
 
@@ -1506,6 +1520,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		kubernetes,
 		&VMDeleteSync{store: store, provisioner: provisioner, reader: statusReader, network: networkProvisioner, vmLocks: vmLocks, locks: locks,
 			failures: failureLog{"vm delete sync", map[string]time.Time{}}},
+		&SubnetGuardSync{store: store, provisioner: networkProvisioner, locks: locks, failures: failureLog{"subnet guard sync", map[string]time.Time{}}},
 		&FloatingIPSync{list: deps.FloatingIPNetworks, ready: deps.NetworkStatusReader, network: networkProvisioner, locks: locks}
 }
 

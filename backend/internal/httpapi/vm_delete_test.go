@@ -42,7 +42,7 @@ func TestDeleteVirtualMachineWaitsForTheCluster(t *testing.T) {
 	held := map[string]bool{"platform-web": true}
 	f.deps.StatusReader = fakeStatusReader{held: held}
 	var loop *VMDeleteSync
-	f.router, _, f.sync, _, _, loop, _ = NewRouterWithSyncs(f.deps)
+	f.router, _, f.sync, _, _, loop, _, _ = NewRouterWithSyncs(f.deps)
 
 	if rec := f.do("DELETE", "/vms/platform-web", ""); rec.Code != http.StatusAccepted {
 		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
@@ -114,7 +114,7 @@ func TestDeleteVirtualMachineWhoseDiskStaysIsTakenOverByTheLoop(t *testing.T) {
 	f.deps.Provisioner = provisioner
 	f.deps.StatusReader = fakeStatusReader{held: map[string]bool{}}
 	var loop *VMDeleteSync
-	f.router, _, f.sync, _, _, loop, _ = NewRouterWithSyncs(f.deps)
+	f.router, _, f.sync, _, _, loop, _, _ = NewRouterWithSyncs(f.deps)
 
 	if rec := f.do("DELETE", "/vms/platform-web", ""); rec.Code != http.StatusAccepted {
 		t.Fatalf("delete: %d %s", rec.Code, rec.Body)

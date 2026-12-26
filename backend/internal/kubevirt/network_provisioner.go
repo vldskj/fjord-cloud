@@ -30,6 +30,8 @@ type NetworkProvisioner struct {
 	dnsLookup func(ctx context.Context, ovnVPCName string) (string, error)
 	// leftovers keeps DeleteLeftoverFloatingIPs from deleting what an attach is just making.
 	leftovers sync.Mutex
+	// guard is what subnets may not reach; nil for no limit.
+	guard *subnetGuard
 }
 
 type nodeEgress struct {
@@ -90,7 +92,15 @@ func (p *NetworkProvisioner) CreateSubnet(ctx context.Context, ovnVPCName string
 	if err != nil {
 		return err
 	}
-	if err := p.applier.Apply(ctx, BuildSubnetResource(p.namespace, ovnVPCName, subnet, reserved...)); err != nil {
+	resource := BuildSubnetResource(p.namespace, ovnVPCName, subnet, reserved...)
+	others, err := p.guardSubnet(ctx, ovnVPCName, subnet, resource)
+	if err != nil {
+		return err
+	}
+	if err := p.applier.Apply(ctx, resource); err != nil {
+		return err
+	}
+	if _, err := p.writeSubnetGuards(ctx, others); err != nil {
 		return err
 	}
 	if err := p.applier.Apply(ctx, BuildNADResource(p.namespace, subnet)); err != nil {

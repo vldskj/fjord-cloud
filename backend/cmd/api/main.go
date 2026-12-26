@@ -111,6 +111,7 @@ func main() {
 			ConsoleStreamer:     consoleStreamer,
 			ReservedCIDRs:       reservedCIDRs,
 			ImageProber:         prober,
+			Registries:          prober,
 			BootLogReader:       bootLogReader,
 			ImageCache:          imageCache,
 			ImageUploader:       uploader,
@@ -151,11 +152,11 @@ func main() {
 				log.Printf("sync security groups: %v", err)
 			}
 			cancelSync()
+			blocked, err := cfg.EgressBlockedList()
+			if err != nil {
+				log.Fatalf("config: %v", err)
+			}
 			if cfg.EgressMode == kubevirt.EgressNode {
-				blocked, err := cfg.EgressBlockedList()
-				if err != nil {
-					log.Fatalf("config: %v", err)
-				}
 				// The DNS servers VPC VMs are given stay reachable even inside a blocked range.
 				networkProvisioner.UseNodeEgress(cfg.EgressGatewayImage, blocked, vmDNSServers)
 				// No external network to look up: public subnets are always available.
@@ -169,6 +170,7 @@ func main() {
 				log.Fatalf("config: %v", err)
 			}
 			deps.FloatingIPNetwork = cfg.OVNExternalNetwork
+			networkProvisioner.UseSubnetGuard(blocked, vmDNSServers, deps.FloatingIPRanges, db.ListSubnetsInside)
 			networkProvisioner.UseFloatingIPs(db.ListNetworkFloatingIPs)
 			deps.FloatingIPNetworks = db.ListFloatingIPNetworks
 			// After the egress mode is set, which decides the gateway. Without a range there may still be
@@ -210,13 +212,15 @@ func main() {
 		var containers *httpapi.ContainerSync
 		var kubernetes *httpapi.KubernetesSync
 		var vmDeletes *httpapi.VMDeleteSync
+		var guards *httpapi.SubnetGuardSync
 		var fipSync *httpapi.FloatingIPSync
-		handler, loadBalancers, dns, containers, kubernetes, vmDeletes, fipSync = httpapi.NewRouterWithSyncs(deps)
+		handler, loadBalancers, dns, containers, kubernetes, vmDeletes, guards, fipSync = httpapi.NewRouterWithSyncs(deps)
 		if cfg.NetworkProvisioningEnabled {
 			go containers.Run(context.Background(), 10*time.Second)
 			go kubernetes.Run(context.Background(), 5*time.Second)
 			go loadBalancers.Run(context.Background(), 15*time.Second)
 			go dns.Run(context.Background(), 5*time.Second)
+			go guards.Run(context.Background(), time.Minute)
 		}
 		go vmDeletes.Run(context.Background(), 5*time.Second)
 		go fipSync.Run(context.Background(), time.Minute)
