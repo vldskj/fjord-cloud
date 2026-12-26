@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
@@ -84,7 +85,7 @@ func TestKubernetesClusterLifecycle(t *testing.T) {
 	if _, err := db.UpgradeKubernetesCluster(ctx, "data", k.ID, "v1.36.0", "v1.37.0", versions); !errors.Is(err, ErrNotFound) {
 		t.Errorf("cluster of another project: %v", err)
 	}
-	if got, err := db.UpgradeKubernetesCluster(ctx, "platform", k.ID, "v1.36.0", "v1.37.0", versions); err != nil || got.Version != "v1.37.0" {
+	if got, err := db.UpgradeKubernetesCluster(ctx, "platform", k.ID, "v1.36.0", "v1.37.0", versions); err != nil || got.Version != "v1.37.0" || time.Since(got.UpgradedAt) > time.Minute || !k.UpgradedAt.IsZero() {
 		t.Errorf("upgrade: %+v, %v", got, err)
 	}
 	if _, err := db.UpgradeKubernetesCluster(ctx, "platform", k.ID, "v1.36.0", "v1.37.0", versions); !errors.Is(err, ErrKubernetesChanged) {

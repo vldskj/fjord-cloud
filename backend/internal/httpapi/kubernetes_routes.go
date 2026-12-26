@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -47,6 +48,8 @@ type KubernetesWorkers interface {
 	Create(ctx context.Context, w kubevirt.KubernetesWorker, join kubevirt.KubernetesWorkerJoin) error
 	// Exists also says whether the making of the VM was finished. One that was not will never join.
 	Exists(ctx context.Context, id string) (vm, disk, finished bool, err error)
+	// WithoutRoom lists the VMs of a cluster that wait for room on a host.
+	WithoutRoom(ctx context.Context, clusterID string) ([]string, error)
 	// Delete asks for a VM and its disk to go. Exists says when they have.
 	Delete(ctx context.Context, id string) error
 }
@@ -195,7 +198,26 @@ func (s kubernetesRoutes) write(w http.ResponseWriter, r *http.Request, status i
 		// The change is saved; its answer should not look like a failure.
 	}
 	s.setState(&k, state)
+	s.explainWorkers(ctx, &k)
 	writeJSON(w, status, map[string]any{"data": k})
+}
+
+// explainWorkers says which workers are still being made for want of room. It is left out when that cannot be read.
+func (s kubernetesRoutes) explainWorkers(ctx context.Context, k *domain.KubernetesCluster) {
+	making := func(w domain.KubernetesWorker) bool { return w.Status == domain.KubernetesWorkerCreating }
+	if !slices.ContainsFunc(k.Workers, making) {
+		return
+	}
+	ids, err := s.k.Workers.WithoutRoom(ctx, k.ID)
+	if err != nil {
+		log.Print(err)
+		return
+	}
+	for i := range k.Workers {
+		if w := &k.Workers[i]; making(*w) && slices.Contains(ids, w.ID) {
+			w.Reason = domain.KubernetesWorkerNoCapacity
+		}
+	}
 }
 
 // setState works out the status. A change that the control plane does not take would otherwise look as if it went on.
@@ -222,6 +244,7 @@ func (s kubernetesRoutes) list(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.setState(&clusters[i], state)
+		s.explainWorkers(ctx, &clusters[i])
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": clusters})
 }
@@ -434,7 +457,9 @@ func (s kubernetesRoutes) setWorkerCount(w http.ResponseWriter, r *http.Request)
 		errKubernetesStatus.write(w)
 		return
 	}
-	if !k.Deleting && k.Upgrading(state) {
+	k.SetState(state)
+	if !k.Deleting && k.WorkerCountChange != domain.KubernetesCountAny &&
+		(k.WorkerCountChange == domain.KubernetesCountNone || *request.WorkerCount > k.WorkerCount) {
 		writeError(w, http.StatusConflict, "KUBERNETES_UPGRADING", "the number of workers cannot change during an upgrade")
 		return
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 
@@ -12,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/yaml"
@@ -123,7 +125,7 @@ func TestKubernetesWorkerImageAndVM(t *testing.T) {
 	ctx := context.Background()
 	w := KubernetesWorker{ID: "k8s-1-w1", ClusterID: "k8s-1", ProjectID: "platform", VPCDNS: true,
 		Size: domain.MachineSize{CPU: 2, MemoryBytes: 2 << 30, RootDiskBytes: 20 << 30}, Subnet: domain.Subnet{NADName: "net-a"}}
-	client := fake.NewSimpleDynamicClient(runtime.NewScheme())
+	client := fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{kubernetesWorkerVMs: "VirtualMachineList"})
 	provisioner := NewProvisioner("fjord-vms", "fast", &DynamicApplier{client: client})
 	provisioner.SetVPCDNSAddress("198.18.0.53")
 	k := NewKubernetesWorkers(provisioner, NewStatusReader("fjord-vms", "fast", client), "https://example.com/a.img")
@@ -167,6 +169,19 @@ func TestKubernetesWorkerImageAndVM(t *testing.T) {
 	}
 	if vm, disk, finished, err := k.Exists(ctx, w.ID); err != nil || !vm || !disk || !finished {
 		t.Errorf("exists %v %v %v %v", vm, disk, finished, err)
+	}
+	if ids, err := k.WithoutRoom(ctx, w.ClusterID); err != nil || len(ids) != 0 {
+		t.Errorf("one that starts: %v %v", ids, err)
+	}
+	_ = unstructured.SetNestedField(vm.Object, "ErrorUnschedulable", "status", "printableStatus")
+	if _, err := client.Resource(kubernetesWorkerVMs).Namespace("fjord-vms").Update(ctx, vm, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if ids, err := k.WithoutRoom(ctx, w.ClusterID); err != nil || !slices.Equal(ids, []string{w.ID}) {
+		t.Errorf("one without room: %v %v", ids, err)
+	}
+	if ids, err := k.WithoutRoom(ctx, "k8s-2"); err != nil || len(ids) != 0 {
+		t.Errorf("another cluster: %v %v", ids, err)
 	}
 	client.PrependReactor("create", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) { return true, nil, errors.New("no") })
 	half := w

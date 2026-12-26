@@ -299,6 +299,7 @@ export type KubernetesWorker = {
   id: string;
   version: string;
   status: string; // Creating | Ready | NotReady | Deleting
+  reason: string; // why it is still Creating: NO_CAPACITY, or empty
   createdAt: string;
 };
 
@@ -311,6 +312,7 @@ export type KubernetesCluster = KubernetesClusterInput & {
   runningVersion: string; // what the API server runs, empty until it is up
   privateIp: string; // of the API, on port 6443
   workerSize: { cpu: number; memoryBytes: number; rootDiskBytes: number };
+  workerCountChange: "any" | "fewer" | "none"; // how the count can change now
   workers: KubernetesWorker[]; // also those that come or go, so there may be more than workerCount
   status: string; // Creating | Running | Upgrading | Error | Deleting
   createdAt: string;

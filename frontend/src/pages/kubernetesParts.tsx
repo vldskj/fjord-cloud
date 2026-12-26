@@ -58,9 +58,7 @@ export function WorkerStatus({ status, unknown }: { status: string; unknown: boo
   );
 }
 
-// isUpgrading holds also while an upgrade is stuck in status Error, as the API does not take a worker count then.
-export const isUpgrading = (k: KubernetesCluster) =>
-  k.runningVersion !== "" && (k.runningVersion !== k.version || k.workers.some((w) => w.status !== "Deleting" && w.version !== k.version));
+export const waitsForRoom = (k: KubernetesCluster) => k.workers.some((w) => w.reason === "NO_CAPACITY");
 
 // clusterFailure explains the status Error. The API's own message is about parts users do not know of.
 export function clusterFailure(t: Messages, k: KubernetesCluster): { title: string; body?: string } | undefined {

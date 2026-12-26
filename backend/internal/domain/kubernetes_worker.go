@@ -10,6 +10,16 @@ const (
 	KubernetesWorkerReady    = "Ready"
 	KubernetesWorkerNotReady = "NotReady"
 	KubernetesWorkerDeleting = "Deleting"
+
+	// KubernetesWorkerNoCapacity is why a worker is still being made: no host has room for its VM.
+	KubernetesWorkerNoCapacity = "NO_CAPACITY"
+)
+
+// How the number of workers can change now.
+const (
+	KubernetesCountAny   = "any"
+	KubernetesCountFewer = "fewer"
+	KubernetesCountNone  = "none"
 )
 
 const (
@@ -21,6 +31,10 @@ const (
 	// KubernetesRepairTimeout is how long a worker may be not ready before another takes its place.
 	KubernetesRepairTimeout = 10 * time.Minute
 
+	// kubernetesUpgradeStuck is how long an upgrade may go without a new worker that is ready before it counts as
+	// stuck: one had its time to join, and an old one its time to leave.
+	kubernetesUpgradeStuck = KubernetesJoinTimeout + 2*KubernetesDrainTimeout
+
 	// kubernetesWorkerRoom is how many workers a cluster may have for a while, also when fewer are wanted.
 	kubernetesWorkerRoom = 10
 )
@@ -30,6 +44,7 @@ type KubernetesWorker struct {
 	ID        string    `json:"id"`
 	Version   string    `json:"version"`
 	Status    string    `json:"status"`
+	Reason    string    `json:"reason"` // why it is still in status Creating, when that is known
 	CreatedAt time.Time `json:"createdAt"`
 
 	// Joined says that its node has been in the cluster, Ready that it was fine when last seen.

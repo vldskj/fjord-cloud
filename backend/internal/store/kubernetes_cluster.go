@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
@@ -45,11 +46,13 @@ CREATE TABLE IF NOT EXISTS kubernetes_clusters (
 );
 -- Whether the pod network was made in the cluster. It is made once: later it is its users'.
 ALTER TABLE kubernetes_clusters ADD COLUMN IF NOT EXISTS has_network boolean NOT NULL DEFAULT false;
+-- When the last upgrade was asked for.
+ALTER TABLE kubernetes_clusters ADD COLUMN IF NOT EXISTS upgraded_at timestamptz;
 `
 
 const kubernetesClusterSelect = `
 SELECT k.id, k.project_id, s.network_id, n.name, k.subnet_id, s.name, k.name, k.version, k.private_ip, k.machine_type_id,
-  k.cpu, k.memory_bytes, k.root_disk_bytes, k.worker_count, k.has_network, k.deleting, k.created_at
+  k.cpu, k.memory_bytes, k.root_disk_bytes, k.worker_count, k.has_network, k.upgraded_at, k.deleting, k.created_at
 FROM kubernetes_clusters k
 JOIN subnets s ON s.id = k.subnet_id
 JOIN networks n ON n.id = s.network_id
@@ -57,8 +60,12 @@ JOIN networks n ON n.id = s.network_id
 
 func scanKubernetesCluster(row pgx.CollectableRow) (domain.KubernetesCluster, error) {
 	var k domain.KubernetesCluster
+	var upgradedAt *time.Time
 	err := row.Scan(&k.ID, &k.ProjectID, &k.NetworkID, &k.NetworkName, &k.SubnetID, &k.SubnetName, &k.Name, &k.Version, &k.PrivateIP,
-		&k.MachineTypeID, &k.WorkerSize.CPU, &k.WorkerSize.MemoryBytes, &k.WorkerSize.RootDiskBytes, &k.WorkerCount, &k.HasNetwork, &k.Deleting, &k.CreatedAt)
+		&k.MachineTypeID, &k.WorkerSize.CPU, &k.WorkerSize.MemoryBytes, &k.WorkerSize.RootDiskBytes, &k.WorkerCount, &k.HasNetwork, &upgradedAt, &k.Deleting, &k.CreatedAt)
+	if upgradedAt != nil {
+		k.UpgradedAt = *upgradedAt
+	}
 	return k, err
 }
 
@@ -200,7 +207,7 @@ func (p *Postgres) UpgradeKubernetesCluster(ctx context.Context, projectID, id, 
 		if err := domain.CheckKubernetesUpgrade(before.Version, version, versions); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `UPDATE kubernetes_clusters SET version = $2 WHERE id = $1`, id, version)
+		_, err := tx.Exec(ctx, `UPDATE kubernetes_clusters SET version = $2, upgraded_at = now() WHERE id = $1`, id, version)
 		return err
 	})
 }

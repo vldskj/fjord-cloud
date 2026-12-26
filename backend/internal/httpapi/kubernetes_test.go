@@ -21,6 +21,7 @@ import (
 
 // fakeKubernetes is the store, the control planes and the links of a test. The loop does not run by itself.
 type fakeKubernetes struct {
+	noRoom   []string // workers that wait for room
 	clusters []domain.KubernetesCluster
 	states   map[string]*domain.KubernetesControlPlaneState
 	missing  bool
@@ -366,6 +367,29 @@ func TestKubernetesAddressesUnreadable(t *testing.T) {
 	f := newKubernetesFixture(t)
 	f.reader.usedErr = errors.New("away")
 	f.expect("POST", "/kubernetes-clusters", clusterBody, 502, "KUBERNETES_PROVISION_FAILED")
+}
+
+func TestKubernetesStuckUpgradeTakesFewerWorkers(t *testing.T) {
+	f := newKubernetesFixture(t).up()
+	k := &f.k.clusters[0]
+	k.WorkerCount, k.Version, k.UpgradedAt = 2, "v1.37.0", time.Now().Add(-time.Hour)
+	k.Workers = []domain.KubernetesWorker{
+		{ID: "w1", Version: "v1.36.0", Joined: true, Ready: true, Status: domain.KubernetesWorkerReady},
+		{ID: "w2", Version: "v1.36.0", Joined: true, Ready: true, Status: domain.KubernetesWorkerReady},
+		{ID: "w3", Version: "v1.37.0", Status: domain.KubernetesWorkerCreating, CreatedAt: time.Now()},
+	}
+	f.k.noRoom = []string{"w3"}
+	f.expect("PUT", clusterPath+"/worker-count", `{"workerCount":1}`, 409, "KUBERNETES_UPGRADING") // the control plane first
+	f.k.states["k8s-prod"].Version = "v1.37.0"
+	f.answers("GET", clusterPath, "", 200, `"reason":"NO_CAPACITY"`)
+	f.answers("GET", "/kubernetes-clusters", "", 200, `"reason":"NO_CAPACITY"`)
+	f.answers("GET", clusterPath, "", 200, `"workerCountChange":"fewer"`)
+	f.expect("PUT", clusterPath+"/worker-count", `{"workerCount":3}`, 409, "KUBERNETES_UPGRADING")
+	f.expect("PUT", clusterPath+"/worker-count", `{"workerCount":1}`, 202, "")
+
+	// One that is ready was made lately, so it goes on.
+	k.Workers[2].Joined, k.Workers[2].Ready = true, true
+	f.expect("PUT", clusterPath+"/worker-count", `{"workerCount":0}`, 409, "KUBERNETES_UPGRADING")
 }
 
 func TestKubernetesSubnetHasRoom(t *testing.T) {

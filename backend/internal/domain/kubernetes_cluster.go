@@ -177,6 +177,8 @@ type KubernetesCluster struct {
 	MachineTypeID string      `json:"machineTypeId"`
 	WorkerSize    MachineSize `json:"workerSize"`
 	WorkerCount   int         `json:"workerCount"`
+	// WorkerCountChange says how the count can change now: any, fewer or none.
+	WorkerCountChange string `json:"workerCountChange"`
 	// Workers are those there are, also ones that come or go.
 	Workers []KubernetesWorker `json:"workers"`
 	Status  string             `json:"status"`
@@ -186,6 +188,8 @@ type KubernetesCluster struct {
 
 	// HasNetwork says that the pod network was made once. After that it is the users'.
 	HasNetwork bool `json:"-"`
+	// UpgradedAt is when the last upgrade was asked for; zero before the first.
+	UpgradedAt time.Time `json:"-"`
 	// Deleting is set once deleting was requested. Such a cluster cannot be changed any more.
 	Deleting bool `json:"-"`
 }
@@ -196,9 +200,33 @@ func (c *KubernetesCluster) Upgrading(state *KubernetesControlPlaneState) bool {
 		slices.ContainsFunc(c.Workers, func(w KubernetesWorker) bool { return w.DeletingAt.IsZero() && w.Version != c.Version }))
 }
 
+// workerCountChange says how the number of workers can change. An upgrade keeps it as it is, but one that is stuck
+// for want of room may go on with fewer: it cannot be stopped, so nothing else would end it.
+func (c *KubernetesCluster) workerCountChange(state *KubernetesControlPlaneState, now time.Time) string {
+	switch {
+	case c.Deleting:
+		return KubernetesCountNone
+	case !c.Upgrading(state):
+		return KubernetesCountAny
+	case state.Version != c.Version:
+		return KubernetesCountNone // the workers' turn has not come
+	}
+	progress := c.UpgradedAt
+	for _, w := range c.Workers {
+		if w.Version == c.Version && w.healthy() && w.CreatedAt.After(progress) {
+			progress = w.CreatedAt
+		}
+	}
+	if now.Sub(progress) > kubernetesUpgradeStuck {
+		return KubernetesCountFewer
+	}
+	return KubernetesCountNone
+}
+
 // SetState works out the status from the control plane, nil when there is none.
 func (c *KubernetesCluster) SetState(state *KubernetesControlPlaneState) {
 	c.Status, c.RunningVersion, c.Message = KubernetesCreating, "", ""
+	c.WorkerCountChange = c.workerCountChange(state, time.Now())
 	if state != nil {
 		c.RunningVersion = state.Version
 	}

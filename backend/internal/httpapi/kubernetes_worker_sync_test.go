@@ -104,6 +104,7 @@ func (f fakeWorkers) Exists(_ context.Context, id string) (vm, disk, finished bo
 	_, ok := f.vms[id]
 	return ok, ok || f.diskStays, ok && !f.unfinished[id], nil
 }
+func (f fakeWorkers) WithoutRoom(context.Context, string) ([]string, error) { return f.noRoom, nil }
 func (f fakeWorkers) Delete(_ context.Context, id string) error {
 	delete(f.vms, id)
 	delete(f.unfinished, id)

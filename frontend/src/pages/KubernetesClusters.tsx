@@ -1,13 +1,13 @@
 import { Boxes, Plus, Search, Trash2 } from "lucide-react";
 import { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router";
 import { ApiError } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { machineTypeMap, useAllMachineTypes, useKubernetesClusters, useKubernetesOn, useVPCNetworking } from "../app/queries";
 import { fill } from "../format";
 import { useI18n } from "../i18n";
 import { Alert, Breadcrumbs, Button, Empty, Input, ListCard, Select, Spinner, useSelection } from "../ui";
-import { clusterFailure, ClusterStatus, clusterStatuses, clusterStatusText, DeleteClustersDialog, useRefreshClusters, workersText } from "./kubernetesParts";
+import { clusterFailure, ClusterStatus, clusterStatuses, clusterStatusText, DeleteClustersDialog, useRefreshClusters, waitsForRoom, workersText } from "./kubernetesParts";
 import { useDeleteFailureText } from "./listParts";
 import { NetworkingOffNotice } from "./networkingOff";
 
@@ -107,7 +107,7 @@ export function KubernetesClusters() {
               </thead>
               <tbody>
                 {visible.map((k) => {
-                  const why = clusterFailure(t, k)?.title;
+                  const why = clusterFailure(t, k)?.title ?? (waitsForRoom(k) ? t.k8sNoCapacityShort : "");
                   return (
                     <tr key={k.id} className={selection.isPicked(k) ? "is-selected" : undefined}>
                       <td className="col-check">

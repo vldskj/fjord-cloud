@@ -7,16 +7,16 @@ import type { Page } from "@playwright/test";
 const createdAt = "2026-12-26T11:14:00Z";
 const GB = 1024 ** 3;
 
-type Worker = { id: string; version: string; status: string; createdAt: string };
+type Worker = { id: string; version: string; status: string; reason: string; createdAt: string };
 type Cluster = Record<string, unknown> & { id: string; name: string; status: string; version: string; workerCount: number; workers: Worker[] };
 
-const worker = (id: string, status = "Ready", version = "v1.36.0"): Worker => ({ id, version, status, createdAt });
+const worker = (id: string, status = "Ready", version = "v1.36.0"): Worker => ({ id, version, status, reason: "", createdAt });
 
 const cluster = (name: string, fields: Partial<Cluster> = {}): Cluster => ({
   id: `k8s-${name}`, projectId: "p", networkId: "net-1", networkName: "app", subnetId: "pub", subnetName: "web", name,
   version: "v1.36.0", runningVersion: "v1.36.0", privateIp: "10.20.1.50", machineTypeId: "small",
   workerSize: { cpu: 2, memoryBytes: 4 * GB, rootDiskBytes: 40 * GB }, workerCount: 2, workers: [worker(`${name}-a`), worker(`${name}-b`)],
-  status: "Running", message: "", createdAt, ...fields,
+  status: "Running", message: "", workerCountChange: "any", createdAt, ...fields,
 });
 
 const shot = async (page: Page, name: string) => {
@@ -83,7 +83,7 @@ async function serve(page: Page, clusters: Cluster[], health: Record<string, unk
     if (found && method === "DELETE") {
       state.clusters = state.clusters.filter((item) => item !== found);
     } else if (found && action === "version") {
-      Object.assign(found, request.postDataJSON(), { status: "Upgrading" });
+      Object.assign(found, request.postDataJSON(), { status: "Upgrading", workerCountChange: "none" });
     } else if (found && action === "worker-count") {
       Object.assign(found, request.postDataJSON());
     }
@@ -224,10 +224,31 @@ test("a cluster's page changes workers, upgrades and hands out the kubeconfig", 
 });
 
 test("a stuck upgrade still locks the worker count", async ({ page }) => {
-  await serve(page, [cluster("prod", { status: "Error", version: "v1.37.0" })]);
+  await serve(page, [cluster("prod", { status: "Error", version: "v1.37.0", workerCountChange: "none" })]);
   await page.goto("/projects/p/kubernetes/k8s-prod");
   await expect(page.getByText("업그레이드하지 못했습니다")).toBeVisible();
   await expect(page.getByRole("button", { name: "워커 수 변경" })).toBeDisabled();
+});
+
+test("an upgrade without room says so, and goes on with fewer workers", async ({ page }) => {
+  const waiting = { ...worker("prod-c", "Creating", "v1.37.0"), reason: "NO_CAPACITY" };
+  const state = await serve(page, [
+    cluster("prod", { status: "Upgrading", version: "v1.37.0", workerCountChange: "fewer", workers: [worker("prod-a"), worker("prod-b"), waiting] }),
+  ]);
+  await page.goto("/projects/p/kubernetes");
+  await expect(page.getByText("실행할 자리가 없음")).toBeVisible();
+  await page.goto("/projects/p/kubernetes/k8s-prod");
+  await expect(page.getByText("새 워커를 띄울 자리가 없습니다")).toBeVisible();
+  await expect(page.getByText("실행할 자리가 없음")).toBeVisible();
+  await shot(page, "no-room");
+  await page.getByRole("button", { name: "워커 수 변경" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("spinbutton").fill("3");
+  await expect(dialog.getByText("줄이기만 할 수 있습니다")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "변경" })).toBeDisabled();
+  await dialog.getByRole("spinbutton").fill("1");
+  await dialog.getByRole("button", { name: "변경" }).click();
+  await expect.poll(() => state.calls).toEqual([{ call: "PUT kubernetes-clusters/k8s-prod/worker-count", body: { workerCount: 1 } }]);
 });
 
 test("workers of a cluster that does not answer are not called ready", async ({ page }) => {

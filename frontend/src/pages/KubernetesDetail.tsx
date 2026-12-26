@@ -2,7 +2,7 @@ import { useMutation } from "@tanstack/react-query";
 import { Download, Trash2 } from "lucide-react";
 import type { FormEvent } from "react";
 import { useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router";
 import { api, ApiError } from "../api";
 import type { KubernetesCluster } from "../api";
 import { projectPath, useProject } from "../app/Layout";
@@ -16,10 +16,10 @@ import {
   ClusterStatus,
   DeleteClustersDialog,
   isApiDown,
-  isUpgrading,
   KubeconfigDialog,
   upgradesOf,
   useRefreshClusters,
+  waitsForRoom,
   workerCountOf,
   workerSizeText,
   WorkerStatus,
@@ -64,7 +64,6 @@ function ClusterPage({ id }: { id: string }) {
   }
   const problem = clusterFailure(t, k);
   const deleting = k.status === "Deleting";
-  const upgrading = isUpgrading(k);
   const upgrades = upgradesOf(k.version, versions);
   const typeName = machineTypes.get(k.machineTypeId)?.name ?? k.machineTypeId;
 
@@ -100,6 +99,11 @@ function ClusterPage({ id }: { id: string }) {
       {problem && (
         <Alert tone="error" title={problem.title}>
           {problem.body}
+        </Alert>
+      )}
+      {waitsForRoom(k) && !deleting && (
+        <Alert tone="warning" title={t.k8sNoCapacity}>
+          {t.ctrNoCapacityBody}
         </Alert>
       )}
       <Card title={t.vpcCreateBasics}>
@@ -144,8 +148,10 @@ function ClusterPage({ id }: { id: string }) {
         }
         actions={
           <>
-            {upgrading && !deleting && <span className="muted small">{t.k8sCountLocked}</span>}
-            <Button size="sm" disabled={upgrading || deleting} onClick={() => setDialog("count")}>
+            {k.workerCountChange !== "any" && !deleting && (
+              <span className="muted small">{k.workerCountChange === "fewer" ? t.k8sCountFewer : t.k8sCountLocked}</span>
+            )}
+            <Button size="sm" disabled={k.workerCountChange === "none" || deleting} onClick={() => setDialog("count")}>
               {t.k8sCountTitle}
             </Button>
           </>
@@ -170,7 +176,12 @@ function ClusterPage({ id }: { id: string }) {
                   <tr key={w.id}>
                     <td className="mono">{w.id}</td>
                     <td>
-                      <WorkerStatus status={w.status} unknown={isApiDown(k)} />
+                      <div className="cell-main">
+                        <span>
+                          <WorkerStatus status={w.status} unknown={isApiDown(k)} />
+                        </span>
+                        {w.reason === "NO_CAPACITY" && <span className="cell-sub">{t.k8sNoCapacityShort}</span>}
+                      </div>
                     </td>
                     <td className="mono">{w.version}</td>
                     <td className="cell-nowrap">{formatDateTime(w.createdAt, language)}</td>
@@ -268,7 +279,9 @@ function WorkerCountDialog({ projectId, k, onClose }: { projectId: string; k: Ku
   const [text, setText] = useState(String(k.workerCount));
   const count = workerCountOf(text);
   const save = useMutation({ mutationFn: (n: number) => api.setKubernetesWorkerCount(projectId, k.id, n), onSuccess: onClose, onSettled: refresh });
-  const valid = count !== undefined && count !== k.workerCount;
+  const onlyFewer = k.workerCountChange === "fewer";
+  const tooMany = onlyFewer && count !== undefined && count > k.workerCount;
+  const valid = count !== undefined && count !== k.workerCount && !tooMany && k.workerCountChange !== "none";
   function submit(event: FormEvent) {
     event.preventDefault();
     if (valid && !save.isPending) {
@@ -291,7 +304,7 @@ function WorkerCountDialog({ projectId, k, onClose }: { projectId: string; k: Ku
       }
     >
       <form id="worker-count-form" onSubmit={submit} className="stack">
-        <Field label={t.k8sWorkerCount} error={count === undefined && t.k8sWorkerCountError}>
+        <Field label={t.k8sWorkerCount} error={count === undefined ? t.k8sWorkerCountError : (tooMany || k.workerCountChange === "none") && (onlyFewer ? t.k8sCountFewer : t.k8sCountLocked)}>
           {(id) => <Input id={id} type="number" min={0} step={1} value={text} disabled={save.isPending} onChange={(event) => setText(event.target.value)} />}
         </Field>
         {count !== undefined && count < k.workerCount && <p style={{ margin: 0 }}>{fill(t.k8sFewer, { n: k.workerCount - count })}</p>}

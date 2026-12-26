@@ -14,6 +14,7 @@ import (
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
@@ -265,6 +266,22 @@ func (k *KubernetesWorkers) Exists(ctx context.Context, id string) (vm, disk, fi
 		return false, false, false, fmt.Errorf("read the disk of worker %s: %w", id, err)
 	}
 	return vm, err == nil, finished, nil
+}
+
+// WithoutRoom lists the workers of a cluster whose VMs no host has room for.
+func (k *KubernetesWorkers) WithoutRoom(ctx context.Context, clusterID string) ([]string, error) {
+	list, err := k.reader.client.Resource(kubernetesWorkerVMs).Namespace(k.provisioner.namespace).
+		List(ctx, metav1.ListOptions{LabelSelector: kubernetesClusterIDLabel + "=" + clusterID})
+	if err != nil {
+		return nil, fmt.Errorf("list the workers of %s: %w", clusterID, err)
+	}
+	var ids []string
+	for i := range list.Items {
+		if statusField(&list.Items[i], "printableStatus") == "ErrorUnschedulable" {
+			ids = append(ids, list.Items[i].GetName())
+		}
+	}
+	return ids, nil
 }
 
 // Delete asks for a worker's VM and disk to go. Exists says when they have.
