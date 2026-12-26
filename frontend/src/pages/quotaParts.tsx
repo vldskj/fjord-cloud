@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { api, ApiError } from "../api";
 import type { ProjectAmounts, QuotaExcess } from "../api";
-import { keys, LIST_REFRESH_MS } from "../app/queries";
+import { keys, LIST_REFRESH_MS, untilLost } from "../app/queries";
 import { quotaText, useI18n } from "../i18n";
 import type { Messages } from "../i18n";
 import { Alert, Badge } from "../ui";
@@ -21,7 +21,7 @@ export function useProjectUsage(projectId: string) {
           throw error;
         },
       ),
-    refetchInterval: LIST_REFRESH_MS,
+    refetchInterval: untilLost(LIST_REFRESH_MS),
     enabled: projectId !== "",
   });
 }

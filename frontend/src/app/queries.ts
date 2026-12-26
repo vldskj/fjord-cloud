@@ -1,5 +1,5 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import type { MachineType, Image, KubernetesCluster, Network, Subnet, Snapshot, VirtualMachine, Volume } from "../api";
 
 // How often lists that reflect cluster state are refreshed.
@@ -215,9 +215,18 @@ export function useContainers(projectId: string) {
   });
 }
 
+// isLost says that what was asked for is gone, or no longer the user's to see.
+export const isLost = (error: unknown) => error instanceof ApiError && (error.status === 404 || error.status === 403);
+
+// untilLost stops a page about one thing from asking for it on a timer once it is lost: it does not come back, and every
+// asking would show the page as loading again. Coming back to the window still asks.
+export function untilLost<T>(interval: number | ((query: { state: { data: T | undefined } }) => number)) {
+  return (query: { state: { data: T | undefined; error: unknown } }) => (isLost(query.state.error) ? false : typeof interval === "number" ? interval : interval(query));
+}
+
 // useContainer refreshes often: a container that ends and starts again changes within seconds.
 export function useContainer(projectId: string, id: string) {
-  return useQuery({ queryKey: keys.container(projectId, id), queryFn: () => api.container(projectId, id), refetchInterval: BUSY_REFRESH_MS });
+  return useQuery({ queryKey: keys.container(projectId, id), queryFn: () => api.container(projectId, id), refetchInterval: untilLost(BUSY_REFRESH_MS) });
 }
 
 // useKubernetesOn says whether this cluster can run Kubernetes clusters, undefined until the API answers.
@@ -248,7 +257,7 @@ export function useKubernetesCluster(projectId: string, id: string) {
   return useQuery({
     queryKey: keys.kubernetesCluster(projectId, id),
     queryFn: () => api.kubernetesCluster(projectId, id),
-    refetchInterval: (query) => (!query.state.data || isKubernetesBusy(query.state.data) ? BUSY_REFRESH_MS : LIST_REFRESH_MS),
+    refetchInterval: untilLost((query) => (!query.state.data || isKubernetesBusy(query.state.data) ? BUSY_REFRESH_MS : LIST_REFRESH_MS)),
   });
 }
 
@@ -257,7 +266,7 @@ export function useLoadBalancer(projectId: string, id: string) {
   return useQuery({
     queryKey: keys.loadBalancer(projectId, id),
     queryFn: () => api.loadBalancer(projectId, id),
-    refetchInterval: BUSY_REFRESH_MS,
+    refetchInterval: untilLost(BUSY_REFRESH_MS),
   });
 }
 

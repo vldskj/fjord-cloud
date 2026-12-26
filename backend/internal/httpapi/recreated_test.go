@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -8,6 +10,7 @@ import (
 	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 )
 
 func TestDeleteMeansTheOneThatWasSeen(t *testing.T) {
@@ -87,6 +90,27 @@ func TestPowerMeansTheVMThatWasSeen(t *testing.T) {
 			if w := ask(createdAt); w.Code != 202 || done() != i+1 {
 				t.Errorf("%s %q: %d %s", action, createdAt, w.Code, w.Body)
 			}
+		}
+	}
+}
+
+type failingVMStore struct {
+	*fakeCatalogStore
+	err error
+}
+
+func (s failingVMStore) GetVirtualMachine(context.Context, string, string) (domain.VirtualMachine, error) {
+	return domain.VirtualMachine{}, s.err
+}
+
+// The console takes a 404 to mean that the VM is gone for good.
+func TestAVMThatCannotBeReadIsNotGone(t *testing.T) {
+	for err, status := range map[error]int{storepkg.ErrNotFound: 404, errors.New("the database is away"): 500} {
+		router := NewRouterWithProvisioner("test", failingVMStore{&fakeCatalogStore{}, err}, &recordingProvisioner{})
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/projects/p/vms/p-vm", nil))
+		if w.Code != status {
+			t.Errorf("%v: %d %s", err, w.Code, w.Body)
 		}
 	}
 }
