@@ -15,7 +15,7 @@ import { MAX_VOLUMES_PER_VM, volumeNameError, volumeSizeError } from "./volumePa
 import { SecurityGroupPicker } from "./securityGroupParts";
 import { limited, quotaExcess, QuotaNote, useProjectUsage } from "./quotaParts";
 
-const unusable = (status: string) => ["Failed", "Missing", "Unavailable"].includes(status);
+const unusable = (status: string) => ["Failed", "Missing", "Unavailable", "Deleting"].includes(status);
 
 export function VMCreate() {
   const { t, statusText, errorText } = useI18n();

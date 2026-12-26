@@ -211,6 +211,11 @@ Undo a deploy with `git revert` on `main`. If that takes a feature with database
 publish it: delete what users made with the feature first, then push a commit whose message has a line
 `Removes-Table: <table>` for each. `deploy/rollback-checks` covers features without tables of their own.
 
+A version from before the subnets' own rules (`spec.acls` of kube-ovn's Subnet) leaves them as they are. After going
+back to one, a subnet added to a VPC can be missing from the rules of the VPC's older subnets, and connections from
+those to it are refused. Deploy a newer version again, which corrects the rules within a minute, or empty `spec.acls`
+of the older subnets, which also takes away what the rules block.
+
 Flux reverts what is changed by hand. To try a branch on this cluster, merge `main` into it, push, wait for CI, and:
 
 ```bash

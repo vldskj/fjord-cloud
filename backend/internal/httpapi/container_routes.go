@@ -275,6 +275,9 @@ func (s containerRoutes) createLocked(r *http.Request, request domain.ContainerI
 	if err != nil {
 		return none, containerError("read subnet "+request.SubnetID, err)
 	}
+	if apiErr := refuseUnusableSubnet(ctx, s.deps, subnet); apiErr != nil {
+		return none, apiErr
+	}
 	privateIP, err := pickSubnetAddress(ctx, s.deps, s.store, subnet)
 	if errors.Is(err, kubevirt.ErrNoSubnetAddress) {
 		return none, containerError("pick an address in "+subnet.ID, err)

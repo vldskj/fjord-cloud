@@ -340,6 +340,9 @@ func (s kubernetesRoutes) createLocked(r *http.Request, request domain.Kubernete
 	if subnet, apiErr = readSubnet(ctx); apiErr != nil {
 		return none, apiErr
 	}
+	if apiErr := refuseUnusableSubnet(ctx, s.deps, subnet); apiErr != nil {
+		return none, apiErr
+	}
 	network, err := s.store.GetNetwork(ctx, projectID, subnet.NetworkID)
 	if err != nil {
 		return none, kubernetesError("read network", fmt.Errorf("%s: %v", subnet.NetworkID, err))

@@ -908,6 +908,10 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 				return
 			}
 			defer unlock()
+			if apiErr := refuseUnusableSubnet(r.Context(), deps, subnet); apiErr != nil {
+				apiErr.write(w)
+				return
+			}
 			if request.PrivateIP != "" {
 				if apiErr := reservePrivateIP(r.Context(), deps, store, networkProvisioner, subnet, request.PrivateIP); apiErr != nil {
 					apiErr.write(w)

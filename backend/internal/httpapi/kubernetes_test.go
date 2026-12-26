@@ -233,6 +233,30 @@ func (f kubernetesFixture) up() kubernetesFixture {
 	return f
 }
 
+func TestNothingNewInAHalfDeletedSubnet(t *testing.T) {
+	bodies := map[string]string{
+		"/load-balancers":      webBody,
+		"/containers":          apiBody,
+		"/kubernetes-clusters": clusterBody,
+		"/vms":                 `{"name":"new","imageId":"i","machineTypeId":"m","subnetId":"platform-app-a"}`,
+	}
+	for _, status := range []string{domain.SubnetDeleting, domain.SubnetMissing} {
+		for path, body := range bodies {
+			var f lbFixture
+			switch path {
+			case "/containers":
+				f = newContainerFixture(t).lbFixture
+			case "/kubernetes-clusters":
+				f = newKubernetesFixture(t).lbFixture
+			default:
+				f = newLBFixture(t, nil)
+			}
+			f.reader.subnetStatus = status
+			f.expect("POST", path, body, 409, "SUBNET_NOT_USABLE")
+		}
+	}
+}
+
 func TestKubernetesClusterLife(t *testing.T) {
 	ctx := context.Background()
 	f := newKubernetesFixture(t)
