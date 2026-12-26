@@ -46,6 +46,24 @@ type recordingApplier struct {
 	listErr  error // fails List
 }
 
+// Create makes resource, failing as the cluster would when one of its name is in existing, unless that one is
+// the same attempt.
+func (a *recordingApplier) Create(_ context.Context, resource map[string]any) error {
+	a.called("create", resource)
+	name := resource["metadata"].(map[string]any)["name"]
+	for _, obj := range a.existing {
+		if obj["kind"] == resource["kind"] && obj["metadata"].(map[string]any)["name"] == name {
+			if sameAttempt(obj, resource) {
+				return nil
+			}
+			return fmt.Errorf("%s %s: %w", resource["kind"], name, ErrMadeElsewhere)
+		}
+	}
+	a.resources = append(a.resources, resource)
+	a.existing = append(a.existing, resource)
+	return nil
+}
+
 // List finds the existing objects of a kind whose labels match selector, given as key=value pairs.
 func (a *recordingApplier) List(_ context.Context, apiVersion, kind, _ string, selector string) ([]map[string]any, error) {
 	if a.listErr != nil {
@@ -59,6 +77,9 @@ func (a *recordingApplier) List(_ context.Context, apiVersion, kind, _ string, s
 		labels, _ := obj["metadata"].(map[string]any)["labels"].(map[string]any)
 		match := true
 		for _, pair := range strings.Split(selector, ",") {
+			if pair == "" {
+				continue
+			}
 			key, value, _ := strings.Cut(pair, "=")
 			if labels[key] != value {
 				match = false

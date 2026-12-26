@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 
@@ -16,6 +17,10 @@ import (
 // disk from the snapshot beside the old one; reading the volume later moves it onto the new disk once that
 // is ready, or ends the revert and keeps the old disk if it failed. Revert takes the volume's lock and then
 // the snapshot's, after any VM lock, like the other volume routes.
+// diskInTheWay answers a revert whose new disk was in the cluster already: it is kept, and the next try takes the
+// next number.
+const diskInTheWay = "a disk the database does not know was in the way of the new disk; it is kept. Try again"
+
 func registerRevertRoutes(router chi.Router, store Store, provisioner Provisioner, volumes VolumeStateReader, snapshots SnapshotStateReader, locks *vpcLocks) {
 	const base = "/api/v1/projects/{projectID}/volumes/{volumeID}/revert"
 
@@ -93,6 +98,11 @@ func registerRevertRoutes(router chi.Router, store Store, provisioner Provisione
 			return clusterErr
 		})
 		if err != nil {
+			if errors.Is(clusterErr, kubevirt.ErrMadeElsewhere) {
+				log.Printf("revert volume %s to %s: %v", volumeID, s.ID, err)
+				writeError(w, http.StatusConflict, "REVERT_DISK_IN_THE_WAY", diskInTheWay)
+				return
+			}
 			if clusterErr != nil {
 				log.Printf("revert volume %s to %s: %v", volumeID, s.ID, err)
 				writeError(w, http.StatusBadGateway, "REVERT_FAILED", "the cluster could not start making the volume's new disk")

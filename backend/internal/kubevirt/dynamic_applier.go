@@ -266,6 +266,40 @@ func (a *DynamicApplier) ListFloatingIPs(ctx context.Context) ([]string, error) 
 	return names, nil
 }
 
+func (a *DynamicApplier) Create(ctx context.Context, resource map[string]any) error {
+	if a == nil || a.client == nil {
+		return fmt.Errorf("dynamic client is not configured")
+	}
+	gvr, namespaced, err := resourceMapping(resource)
+	if err != nil {
+		return err
+	}
+	obj := &unstructured.Unstructured{Object: resource}
+	var resourceClient dynamic.ResourceInterface = a.client.Resource(gvr)
+	if namespaced {
+		resourceClient = a.client.Resource(gvr).Namespace(obj.GetNamespace())
+	}
+	created, err := resourceClient.Create(ctx, obj, v1.CreateOptions{})
+	if err == nil {
+		obj.SetResourceVersion(created.GetResourceVersion())
+		obj.SetUID(created.GetUID())
+		return nil
+	}
+	if !apierrors.IsAlreadyExists(err) {
+		return err
+	}
+	current, err := resourceClient.Get(ctx, obj.GetName(), v1.GetOptions{})
+	if err != nil {
+		return err
+	}
+	if !sameAttempt(current.Object, resource) {
+		return fmt.Errorf("%s %s: %w", gvr.Resource, obj.GetName(), ErrMadeElsewhere)
+	}
+	obj.SetResourceVersion(current.GetResourceVersion())
+	obj.SetUID(current.GetUID())
+	return nil
+}
+
 func (a *DynamicApplier) List(ctx context.Context, apiVersion string, kind string, namespace string, selector string) ([]map[string]any, error) {
 	if a == nil || a.client == nil {
 		return nil, fmt.Errorf("dynamic client is not configured")

@@ -79,7 +79,7 @@ func (p *Provisioner) CreateRootRevertDisk(ctx context.Context, vm domain.Virtua
 	if p == nil || p.applier == nil {
 		return errors.New("kubevirt applier is not configured")
 	}
-	return p.applier.Apply(ctx, BuildRootRevertDataVolume(p.namespace, p.storageClassName, p.diskAccessMode, vm))
+	return p.createNewDisk(ctx, BuildRootRevertDataVolume(p.namespace, p.storageClassName, p.diskAccessMode, vm))
 }
 
 // DeleteRootDisk deletes one of a VM's root disks: its DataVolume and its PVC, since CDI may have removed a
@@ -180,7 +180,7 @@ func (r *StatusReader) RootDiskStates(ctx context.Context, vms []domain.VirtualM
 		for name := range byName {
 			generation, ok := rootDiskGeneration(vm.ID, name)
 			if !ok || generation == vm.RootDiskGeneration || (vm.RevertingTo != "" && generation == vm.RevertDisk) ||
-				!rootDiskMayBeStale(vm, name, generation, byName[current] != nil) {
+				!rootDiskMayBeStale(vm, name, generation, byName[current] != nil) || keptInTheWay(byName[name]) {
 				continue
 			}
 			st.StaleDisks = append(st.StaleDisks, generation)

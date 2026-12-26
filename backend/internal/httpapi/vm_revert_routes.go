@@ -206,6 +206,11 @@ func registerVMRevertRoutes(router chi.Router, store Store, provisioner Provisio
 			return clusterErr
 		})
 		if err != nil {
+			if errors.Is(clusterErr, kubevirt.ErrMadeElsewhere) {
+				log.Printf("revert VM %s to %s: %v", vmID, s.ID, err)
+				writeError(w, http.StatusConflict, "REVERT_DISK_IN_THE_WAY", diskInTheWay)
+				return
+			}
 			if clusterErr != nil {
 				log.Printf("revert VM %s to %s: %v", vmID, s.ID, err)
 				writeError(w, http.StatusBadGateway, "REVERT_FAILED", "the cluster could not start making the virtual machine's new root disk")

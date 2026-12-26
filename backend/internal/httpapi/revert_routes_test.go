@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
 	"testing"
@@ -326,5 +327,23 @@ func TestStaleDisksPastWhatTheDatabaseKnowsStay(t *testing.T) {
 	}
 	if want := []string{rootRef(store.vms[0], 0)}; !reflect.DeepEqual(p.roots.deleted, want) {
 		t.Errorf("root disks deleted %v, want %v", p.roots.deleted, want)
+	}
+}
+
+// A revert's new disk found in the cluster already is kept and the revert refused; the next try takes the next
+// number, so it says to try again.
+func TestRevertWithADiskInTheWaySaysTryAgain(t *testing.T) {
+	e := newSnapEnv()
+	vol, snap := e.readySnapshot(t, "data-01")
+	e.prov.reverts.createErr = fmt.Errorf("x: %w", kubevirt.ErrMadeElsewhere)
+	if code, body := e.revert(t, vol, snap); code != http.StatusConflict || errCode(body) != "REVERT_DISK_IN_THE_WAY" {
+		t.Errorf("volume: %d %v", code, body)
+	}
+	e.stoppedVM()
+	root := e.rootSnapshot(t, "root-1")
+	e.ready(root)
+	e.prov.roots.createErr = fmt.Errorf("x: %w", kubevirt.ErrMadeElsewhere)
+	if code, body := e.vmRevert(t, root); code != http.StatusConflict || errCode(body) != "REVERT_DISK_IN_THE_WAY" {
+		t.Errorf("vm: %d %v", code, body)
 	}
 }
