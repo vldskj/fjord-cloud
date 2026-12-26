@@ -66,6 +66,7 @@ const auditResult = `CASE
   WHEN status = 0 THEN 'unknown'
   WHEN status < 400 THEN 'ok'
   WHEN status IN (401, 403, 429) OR error_code = 'PROJECT_NOT_FOUND' THEN 'refused'
+  WHEN status = 499 THEN 'cancelled'
   ELSE 'failed' END`
 
 func (p *Postgres) ListAudit(ctx context.Context, f domain.AuditFilter) ([]domain.AuditEntry, error) {
