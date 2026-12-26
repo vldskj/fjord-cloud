@@ -48,7 +48,7 @@
 ## 5. 되돌리기
 
 절차는 `deploy/dev/kamaji/README.md`, 실행은 `restore-cluster.sh`, Job은 `restore-cluster.yaml`이다. 스크립트는 멈추기 전에 백업 파일을 확인하고 클러스터 ID를 다시 묻는다. Job이 끝났을 때만 etcd를 다시 켜고, `--undo`로 원래 데이터로 돌아간다. 그 클러스터의 etcd만 멈추고, 같은 볼륨의 다른 폴더에 복구한 뒤 바꿔 넣는다.
-원래 데이터는 `data.lost`로 남긴다. 복구할 때 `--bump-revision`과 `--mark-compacted`를 쓴다
+원래 데이터는 `data.before-<복구 시각>`으로 남긴다. 돌아갈 폴더의 이름은 멈추기 전에 StatefulSet의 주석에 적는다. 이름이 그 복구에 묶여 있어, 그 폴더가 없으면 그 복구는 아무것도 옮기지 않은 것이고 옛 복구의 폴더로 돌아가는 일이 없다. 데이터 폴더는 사람이 `--remove`로 고를 때만 지운다. 복구할 때 `--bump-revision`과 `--mark-compacted`를 쓴다
 ([etcd 재해 복구 문서](https://github.com/etcd-io/website/blob/main/content/en/docs/v3.6/op-guide/recovery.md)). Kamaji와 다른 클러스터는 멈추지 않는다.
 
 백업 뒤에 바뀐 것과 어긋날 수 있다. 백업 뒤에 들어온 워커는 노드가 없으므로 워커 수를 줄였다 늘린다. 백업 뒤에 지운 워커의 노드는 되살아나므로 `kubectl delete node`로 지운다. 그사이 버전을 올렸으면 새 버전의 API
