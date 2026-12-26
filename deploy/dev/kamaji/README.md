@@ -6,7 +6,7 @@ data of every user cluster is in Kamaji's etcd, so a merge or a rollback must no
 
 The API needs no restart when Kamaji is installed later: it looks for the TenantControlPlane CRD each time.
 
-The feature is off until the API has `FJORD_KUBERNETES_VERSIONS`, such as `v1.37.0,v1.36.0`; changing it needs a
+The feature is off until the API has `FJORD_KUBERNETES_VERSIONS`, such as `v1.37.4,v1.36.8`; changing it needs a
 restart. This Kamaji runs versions up to v1.37. `FJORD_KUBERNETES_MAX_CLUSTERS` (default 5) is for all projects
 together.
 
@@ -40,6 +40,10 @@ These are the versions installed on the kvirt cluster (`helm get values` on 2026
 | `quay.io/jetstack/cert-manager-webhook:v1.22.0` | `sha256:22153db422d5069ee492b77d62891e4b8b9ab9dd11f18eaee0ff24d4af89ee5b` |
 | `docker.io/clastix/kamaji:26.12.4-edge` | `sha256:c9dca98417c0c780d37df03d0e904712241bb621c04945f03a4dc62589ee7063` |
 | `quay.io/coreos/etcd:v3.6.12` | `sha256:702d7b4881c6da8e66ae010cb9fb11b20076d4842da63fa2259425e5a351f5b6` |
+
+That etcd is the shared one. Those of user clusters, their backups and `restore-cluster.yaml` use `DefaultEtcdImage` in
+`backend/internal/config/config.go`, by digest. A new one there is for clusters made after that: Fjord does not change
+the etcd or the backup job of a cluster that exists.
 
 Before opening it to users:
 

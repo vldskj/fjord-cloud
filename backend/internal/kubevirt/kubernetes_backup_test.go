@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/yaml"
 
+	"github.com/vldskj/fjord-cloud/backend/internal/config"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
 
@@ -30,6 +31,7 @@ func TestEtcdBackupForReal(t *testing.T) {
 		t.Skip("FJORD_ETCD_TEST_RUNTIME is not set")
 	}
 	const etcd, network = "fjord-etcd-backup-test", "fjord-etcd-backup-test"
+	// The clusters and backups from before the current version.
 	c := &ControlPlanes{namespace: "fjord-kubernetes", etcdImage: "quay.io/coreos/etcd:v3.6.12", shellImage: "docker.io/library/haproxy:3.4.10-alpine"}
 	cp := domain.KubernetesControlPlane{ID: "k8s-1"}
 	try := func(args ...string) (string, error) {
@@ -128,6 +130,12 @@ func TestEtcdBackupForReal(t *testing.T) {
 	if len(files) != etcdBackupsKept || files[0] != "etcd-20200101T000016Z.db.gz" {
 		t.Errorf("%d backups are kept: %v", len(files), files)
 	}
+	run("rm", "-f", etcd)
+	c.etcdImage = config.DefaultEtcdImage
+	start()
+	if value() != "saved" {
+		t.Errorf("after the change of etcd's version: %s", value())
+	}
 	run(append(ctl, "put", "/a", "changed")...)
 	// The check that the backup makes finds a changed file.
 	steps, _, _ := unstructured.NestedSlice(c.buildEtcdBackup(cp), "spec", "jobTemplate", "spec", "template", "spec", "initContainers")
@@ -168,6 +176,24 @@ func TestEtcdBackupForReal(t *testing.T) {
 	}
 	if err := script("k8s-1", "k8s-1", newest); err != nil || value() != "saved" {
 		t.Errorf("restored after undoing: %v, %s", err, value())
+	}
+	// The way back to the version before, in case the new one does not do.
+	run("rm", "-f", etcd)
+	c.etcdImage = "quay.io/coreos/etcd:v3.6.12"
+	start()
+	if value() != "saved" {
+		t.Errorf("back on the version before: %s", value())
+	}
+}
+
+// What saves a backup and what restores it go up together.
+func TestRestoreUsesTheSameEtcd(t *testing.T) {
+	manifest, err := os.ReadFile("../../../deploy/dev/kamaji/restore-cluster.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(manifest), "image: "+config.DefaultEtcdImage+"\n") {
+		t.Errorf("restore-cluster.yaml does not use %s", config.DefaultEtcdImage)
 	}
 }
 
