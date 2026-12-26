@@ -71,6 +71,8 @@ type AccountOptions struct {
 	Cost int
 	// Audit keeps who did what. Without it nothing is kept.
 	Audit AuditStore
+	// ChangesPerMinute is how many changes a user may make in a minute; 0 is changesPerMinute.
+	ChangesPerMinute int
 }
 
 type accounts struct {
@@ -85,6 +87,7 @@ type accounts struct {
 	// hashing limits how many passwords are checked at once, as each takes a core for a good part of a second.
 	hashing chan struct{}
 	changes projectChanges
+	limits  *userLimits
 	// nobody is checked against when there is no such user, so that the answer takes as long.
 	nobody []byte
 }
@@ -108,6 +111,9 @@ func newAccounts(api http.Handler, store AccountStore, options AccountOptions) *
 	if options.Cost == 0 {
 		options.Cost = passwordCost
 	}
+	if options.ChangesPerMinute == 0 {
+		options.ChangesPerMinute = changesPerMinute
+	}
 	nobody, err := bcrypt.GenerateFromPassword([]byte(rand.Text()), options.Cost)
 	if err != nil {
 		panic(err) // only for a cost out of range
@@ -117,6 +123,7 @@ func newAccounts(api http.Handler, store AccountStore, options AccountOptions) *
 		lock:       newLoginLock(options.Now),
 		changeLock: newLoginLock(options.Now),
 		hashing:    make(chan struct{}, 4),
+		limits:     newUserLimits(options.Now, options.ChangesPerMinute),
 	}
 	router := chi.NewRouter()
 	router.Post("/api/v1/auth/login", a.login)
@@ -180,7 +187,9 @@ func (a *accounts) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r = r.WithContext(context.WithValue(r.Context(), accountKey{}, account))
-	a.audited(w, r, account.user, func(w http.ResponseWriter, r *http.Request) { a.serveUser(w, r, account) })
+	a.limited(w, r, account.user, func(w http.ResponseWriter, r *http.Request) {
+		a.audited(w, r, account.user, func(w http.ResponseWriter, r *http.Request) { a.serveUser(w, r, account) })
+	})
 }
 
 // serveUser serves what somebody logged in asks for, if they may have it.

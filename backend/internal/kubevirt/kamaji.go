@@ -140,8 +140,10 @@ func (c *ControlPlanes) Delete(ctx context.Context, id string) (bool, error) {
 	if err := c.resources().Delete(ctx, id, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
 		return false, fmt.Errorf("delete control plane: %w", err)
 	}
-	if state, err := c.State(ctx, id); err != nil || state != nil {
+	if state, err := c.State(ctx, id); err != nil {
 		return false, err
+	} else if state != nil {
+		return false, c.replaceDeadStorage(ctx, id)
 	}
 	return c.deleteStorage(ctx, id)
 }
@@ -196,6 +198,10 @@ func buildTenantControlPlane(namespace string, cp domain.KubernetesControlPlane)
 			"controlPlane": map[string]any{
 				"deployment": map[string]any{
 					"replicas": int64(cp.Replicas),
+					"podAdditionalMetadata": map[string]any{"labels": map[string]any{
+						"app.kubernetes.io/component": "kubernetes-control-plane",
+					}},
+					"topologySpreadConstraints": []any{spreadOverNodes("kubernetes-control-plane")},
 					"resources": map[string]any{
 						"apiServer":         resources("50m", "256Mi", "1Gi"),
 						"controllerManager": resources("20m", "48Mi", "256Mi"),

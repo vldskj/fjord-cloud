@@ -10,7 +10,7 @@ import { isHostOf, parseCidr } from "../cidr";
 import { keys, useAllSubnets, useCustomMachineType, useImages, useMachineTypes, useNetworks, useVPCNetworking, useSecurityGroups } from "../app/queries";
 import { bytesToGib, fill, formatBytes, gibToBytes } from "../format";
 import { statusTone, useI18n } from "../i18n";
-import { Alert, Badge, Button, Card, DescriptionList, Field, IconButton, Input, PageHeader, Select, Tabs, Textarea } from "../ui";
+import { Alert, Badge, Button, Card, DescriptionList, Empty, Field, IconButton, Input, PageHeader, Select, Spinner, Tabs, Textarea } from "../ui";
 import { MAX_VOLUMES_PER_VM, volumeNameError, volumeSizeError } from "./volumeParts";
 import { SecurityGroupPicker } from "./securityGroupParts";
 
@@ -24,10 +24,12 @@ export function VMCreate() {
   const queryClient = useQueryClient();
   const images = useImages(projectId);
   const machineTypes = useMachineTypes();
-  const customSettings = useCustomMachineType().data;
+  const customQuery = useCustomMachineType();
+  const customSettings = customQuery.data;
   const networks = useNetworks(projectId);
   const subnets = useAllSubnets(projectId, networks.data);
   const securityGroups = useSecurityGroups(projectId);
+  const loadError = [images, machineTypes, customQuery, networks, securityGroups].find((query) => query.isError)?.error ?? subnets.error;
 
   const [name, setName] = useState("");
   const [imageId, setImageId] = useState("");
@@ -200,6 +202,7 @@ export function VMCreate() {
         title={t.createTitle}
         subtitle={t.createSubtitle}
       />
+      {loadError && <Alert tone="error">{errorText(loadError)}</Alert>}
       <div className="create-layout">
         <div className="stack">
           <Card title={<Step n={1}>{t.createStepName}</Step>}>
@@ -223,7 +226,7 @@ export function VMCreate() {
               value={bootMode}
               onChange={setBootMode}
             />
-            {!images.isLoading && !choices.some(usable) && <Alert tone="warning">{fromIso ? t.createNoIsos : t.createNoImages}</Alert>}
+            {images.isSuccess && !choices.some(usable) && <Alert tone="warning">{fromIso ? t.createNoIsos : t.createNoImages}</Alert>}
             {groups.map(
               (group) =>
                 group.items.length > 0 && (
@@ -335,6 +338,7 @@ export function VMCreate() {
               </div>
             ) : (
             <div className="table-wrap" role="radiogroup" aria-label={t.createStepMachineType}>
+              {machineTypes.isSuccess && machineTypeList.length === 0 && <Empty title={t.adminMachineTypeEmpty} />}
               <table className="table machine-type-table">
                 <thead>
                   <tr>
@@ -412,8 +416,10 @@ export function VMCreate() {
                   {network && (
                     <div role="radiogroup" aria-label={t.createSubnetLabel}>
                       <div className="choice-group-label">{t.createSubnetLabel}</div>
-                      {vpcSubnets.length === 0 ? (
-                        <Alert tone="warning">{t.createNoSubnets}</Alert>
+                      {subnets.loading ? (
+                        <Spinner label={t.loading} />
+                      ) : vpcSubnets.length === 0 ? (
+                        !subnets.error && <Alert tone="warning">{t.createNoSubnets}</Alert>
                       ) : (
                         <div className="choice-grid">
                           {vpcSubnets.map((item) => (
@@ -550,7 +556,7 @@ export function VMCreate() {
             <div className="stack">
               <DescriptionList
                 items={[
-                  { label: t.name, value: name.trim() || t.createNotChosen },
+                  { label: t.name, value: name.trim() || "—" },
                   fromIso
                     ? { label: t.createInstallIso, value: iso ? iso.name + (driverIso ? ` + ${driverIso.name}` : "") : t.createNotChosen }
                     : { label: t.vmImage, value: image?.name ?? t.createNotChosen },

@@ -116,11 +116,11 @@ test("the list says why, and acts on the containers an action fits", async ({ pa
   await page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "컨테이너" }).click();
   await expect(page.getByRole("heading", { name: "컨테이너", exact: true })).toBeVisible();
   const row = (name: string) => page.getByRole("row").filter({ has: page.getByRole("link", { name, exact: true }) });
-  await expect(row("web")).toContainText("0.5 vCPU · 1 GB");
+  await expect(row("web")).toContainText("0.5 vCPU · 1 GiB");
   await expect(row("web")).toContainText("203.0.113.9");
   await expect(row("api")).toContainText("종료 코드 1, 7번째");
   await expect(row("db-migrate")).toContainText("종료됨종료 코드 0");
-  await expect(row("db-migrate")).toContainText("0.25 vCPU · 1.25 GB");
+  await expect(row("db-migrate")).toContainText("0.25 vCPU · 1.25 GiB");
   await expect(row("worker")).toContainText("이미지를 받지 못함");
 
   await field(page, "상태 필터").selectOption({ label: "오류" });
@@ -168,7 +168,7 @@ test("the create page checks what is typed and sends the command and variables a
   await field(page, "vCPU").fill("0.3");
   await expect(submit).toBeDisabled();
   await field(page, "vCPU").fill("1.25");
-  await field(page, "메모리 (GB)").fill("0.75");
+  await field(page, "메모리 (GiB)").fill("0.75");
   await expect(submit).toBeEnabled();
 
   await field(page, "서브넷").selectOption({ label: "db · 프라이빗 (10.20.2.0/24)" });

@@ -194,8 +194,8 @@ export function VPCCreate() {
             <div className="stack">
               <DescriptionList
                 items={[
-                  { label: t.name, value: name.trim() || t.createNotChosen },
-                  { label: t.vpcCidr, value: cidr.trim() || t.createNotChosen },
+                  { label: t.name, value: name.trim() || "—" },
+                  { label: t.vpcCidr, value: cidr.trim() || "—" },
                   {
                     label: t.vpcSubnets,
                     value: rows.length

@@ -8,7 +8,7 @@ import { machineTypeMap, machineTypeName, keys, LIST_REFRESH_MS, useAllSubnets, 
 import { fill, formatBytes, formatDateTime } from "../format";
 import { statusTone, useI18n } from "../i18n";
 import { ActionMenu, Alert, Badge, Breadcrumbs, Button, Empty, IconButton, Input, ListCard, Select, Spinner, useConfirm, useSelection } from "../ui";
-import { BulkDeleteDialog, useDeleteFailureText } from "./listParts";
+import { BulkDeleteDialog, useDeleteFailureText, StaleAlert } from "./listParts";
 
 type PowerAction = "start" | "stop" | "restart";
 
@@ -110,9 +110,10 @@ export function VMList() {
     <>
       <Breadcrumbs crumbs={[{ label: projectName, to: projectPath(projectId) }, { label: t.navVMs }]} />
       {bulkError && <Alert tone="error">{bulkError}</Alert>}
+      <StaleAlert query={vms} />
       <ListCard
         title={t.vmTitle}
-        count={vms.isSuccess ? all.length : undefined}
+        count={vms.data ? all.length : undefined}
         description={fill(t.vmSubtitle, { project: projectName })}
         actions={
           <>
@@ -167,7 +168,7 @@ export function VMList() {
               onChange={(event) => setStatusFilter(event.target.value)}
             >
               <option value="">
-                {t.vmFilterStatus}: {t.all}
+                {t.volAllStatuses}
               </option>
               {statuses.map((status) => (
                 <option key={status} value={status}>
@@ -182,7 +183,7 @@ export function VMList() {
               onChange={(event) => setVpcFilter(event.target.value)}
             >
               <option value="">
-                {t.vmFilterVpc}: {t.all}
+                {t.subnetAllVpcs}
               </option>
               <option value="-">{t.vmDefaultNetwork}</option>
               {(networks.data ?? []).map((network) => (
@@ -199,7 +200,7 @@ export function VMList() {
       >
         {vms.isLoading ? (
           <Empty title={<Spinner label={t.loading} />} />
-        ) : vms.isError ? (
+        ) : vms.isError && !vms.data ? (
           <div style={{ padding: 16 }}>
             <Alert tone="error">{errorText(vms.error)}</Alert>
           </div>

@@ -8,7 +8,7 @@ import { keys, useContainersOn, useNetworks, useSecurityGroups, useVPCNetworking
 import { fill, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
 import { Alert, Badge, Breadcrumbs, Button, Empty, Input, ListCard, Select, Spinner, useSelection } from "../ui";
-import { BulkDeleteDialog, useDeleteFailureText } from "./listParts";
+import { BulkDeleteDialog, useDeleteFailureText, StaleAlert } from "./listParts";
 import { NetworkingOffNotice } from "./networkingOff";
 import { SecurityGroupCreateDialog, usedBy } from "./securityGroupParts";
 
@@ -46,9 +46,10 @@ export function SecurityGroups() {
       <Breadcrumbs crumbs={[{ label: projectName, to: projectPath(projectId) }, { label: t.navSecurityGroups }]} />
       {!networking && <NetworkingOffNotice />}
       {deleteError && <Alert tone="error">{deleteError}</Alert>}
+      <StaleAlert query={groups} />
       <ListCard
         title={t.navSecurityGroups}
-        count={groups.isSuccess ? all.length : undefined}
+        count={groups.data ? all.length : undefined}
         description={t.sgSubtitle}
         actions={
           <>
@@ -93,7 +94,7 @@ export function SecurityGroups() {
       >
         {groups.isLoading ? (
           <Empty title={<Spinner label={t.loading} />} />
-        ) : groups.isError ? (
+        ) : groups.isError && !groups.data ? (
           <div style={{ padding: 16 }}>
             <Alert tone="error">{errorText(groups.error)}</Alert>
           </div>
@@ -112,7 +113,7 @@ export function SecurityGroups() {
                     <input type="checkbox" aria-label={t.vmSelectAll} checked={selection.allPicked} onChange={selection.toggleAll} />
                   </th>
                   <th>{t.name}</th>
-                  <th>{t.navVPCs}</th>
+                  <th>{t.kindVPC}</th>
                   <th className="num">{t.sgInboundRules}</th>
                   <th className="num">{t.sgOutboundRules}</th>
                   <th className="num">{t.vpcVms}</th>

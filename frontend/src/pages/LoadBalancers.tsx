@@ -8,7 +8,7 @@ import { keys, useLoadBalancers, useNetworks, useVPCNetworking } from "../app/qu
 import { fill } from "../format";
 import { useI18n } from "../i18n";
 import { Alert, Breadcrumbs, Button, Empty, Input, ListCard, Select, Spinner, useSelection } from "../ui";
-import { BulkDeleteDialog, useDeleteFailureText } from "./listParts";
+import { BulkDeleteDialog, useDeleteFailureText, StaleAlert } from "./listParts";
 import { HealthCount, LoadBalancerStatus } from "./loadBalancerParts";
 import { NetworkingOffNotice } from "./networkingOff";
 
@@ -40,9 +40,10 @@ export function LoadBalancers() {
       <Breadcrumbs crumbs={[{ label: projectName, to: projectPath(projectId) }, { label: t.navLoadBalancers }]} />
       {!networking && <NetworkingOffNotice />}
       {deleteError && <Alert tone="error">{deleteError}</Alert>}
+      <StaleAlert query={loadBalancers} />
       <ListCard
         title={t.navLoadBalancers}
-        count={loadBalancers.isSuccess ? all.length : undefined}
+        count={loadBalancers.data ? all.length : undefined}
         actions={
           <>
             <Button
@@ -86,7 +87,7 @@ export function LoadBalancers() {
       >
         {loadBalancers.isLoading ? (
           <Empty title={<Spinner label={t.loading} />} />
-        ) : loadBalancers.isError ? (
+        ) : loadBalancers.isError && !loadBalancers.data ? (
           <div style={{ padding: 16 }}>
             <Alert tone="error">{errorText(loadBalancers.error)}</Alert>
           </div>
@@ -104,10 +105,10 @@ export function LoadBalancers() {
                   </th>
                   <th>{t.name}</th>
                   <th>{t.status}</th>
-                  <th>{t.navVPCs}</th>
+                  <th>{t.kindVPC}</th>
                   <th>{t.detailSubnet}</th>
                   <th>{t.detailIp}</th>
-                  <th>{t.navFloatingIps}</th>
+                  <th>{t.kindFloatingIp}</th>
                   <th>{t.lbListeners}</th>
                   <th>{t.lbHealthyTargets}</th>
                 </tr>

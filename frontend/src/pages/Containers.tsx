@@ -20,7 +20,7 @@ import {
   useRefreshContainers,
 } from "./containerParts";
 import type { ContainerAction } from "./containerParts";
-import { useDeleteFailureText } from "./listParts";
+import { useDeleteFailureText, StaleAlert } from "./listParts";
 import { NetworkingOffNotice } from "./networkingOff";
 
 // Containers lists the containers of the project's VPCs.
@@ -74,9 +74,10 @@ export function Containers() {
       <Breadcrumbs crumbs={[{ label: projectName, to: projectPath(projectId) }, { label: t.navContainers }]} />
       {!networking ? <NetworkingOffNotice /> : on === false && <Alert tone="warning">{t.ctrOff}</Alert>}
       {error && <Alert tone="error">{error}</Alert>}
+      <StaleAlert query={containers} />
       <ListCard
         title={t.navContainers}
-        count={containers.isSuccess ? all.length : undefined}
+        count={containers.data ? all.length : undefined}
         actions={
           <>
             <ActionMenu
@@ -121,7 +122,7 @@ export function Containers() {
       >
         {on === undefined || containers.isLoading ? (
           <Empty title={<Spinner label={t.loading} />} />
-        ) : containers.isError ? (
+        ) : containers.isError && !containers.data ? (
           <div style={{ padding: 16 }}>
             <Alert tone="error">{errorText(containers.error)}</Alert>
           </div>
@@ -143,7 +144,7 @@ export function Containers() {
                   <th>{t.ctrSize}</th>
                   <th>{t.detailSubnet}</th>
                   <th>{t.detailIp}</th>
-                  <th>{t.navFloatingIps}</th>
+                  <th>{t.kindFloatingIp}</th>
                 </tr>
               </thead>
               <tbody>

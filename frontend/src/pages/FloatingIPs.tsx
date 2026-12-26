@@ -10,7 +10,7 @@ import { fill, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
 import { Alert, Breadcrumbs, Button, Empty, Input, ListCard, Spinner, useSelection } from "../ui";
 import { AttachDialog, FloatingIPStatus, useDetachFloatingIP } from "./floatingIPParts";
-import { BulkDeleteDialog, useDeleteFailureText } from "./listParts";
+import { BulkDeleteDialog, useDeleteFailureText, StaleAlert } from "./listParts";
 
 // FloatingIPs lists the project's floating IPs, allocates and releases them, and attaches them to VMs, containers and load
 // balancers.
@@ -41,9 +41,10 @@ export function FloatingIPs() {
       {releaseError && <Alert tone="error">{releaseError}</Alert>}
       {allocate.isError && <Alert tone="error">{errorText(allocate.error)}</Alert>}
       {detach.isError && <Alert tone="error">{errorText(detach.error)}</Alert>}
+      <StaleAlert query={ips} />
       <ListCard
         title={t.navFloatingIps}
-        count={ips.isSuccess ? all.length : undefined}
+        count={ips.data ? all.length : undefined}
         description={t.fipSubtitle}
         actions={
           <>
@@ -72,7 +73,7 @@ export function FloatingIPs() {
       >
         {ips.isLoading ? (
           <Empty title={<Spinner label={t.loading} />} />
-        ) : ips.isError ? (
+        ) : ips.isError && !ips.data ? (
           <div style={{ padding: 16 }}>
             <Alert tone="error">{errorText(ips.error)}</Alert>
           </div>
@@ -92,7 +93,7 @@ export function FloatingIPs() {
                   <th>{t.status}</th>
                   <th>{t.fipTarget}</th>
                   <th>{t.detailIp}</th>
-                  <th>{t.navVPCs}</th>
+                  <th>{t.kindVPC}</th>
                   <th>{t.created}</th>
                   <th className="col-actions">
                     <span className="muted">{t.actions}</span>

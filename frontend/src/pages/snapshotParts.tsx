@@ -46,14 +46,23 @@ export function sourceName(t: Messages, snapshot: Snapshot): string {
   return snapshot.source === "rootdisk" ? fill(t.snapRootOf, { name: snapshot.vmName ?? "" }) : snapshot.volumeName;
 }
 
-// SnapshotSource links to what a snapshot was taken of, or says it was deleted.
-export function SnapshotSource({ projectId, snapshot, volumes, vms }: { projectId: string; snapshot: Snapshot; volumes: Volume[]; vms: VirtualMachine[] }) {
+// sourceKnown says whether the lists tell if what a snapshot was taken of is still there. A deleted VM leaves no ID.
+export function sourceKnown(snapshot: Snapshot, volumes?: Volume[], vms?: VirtualMachine[]): boolean {
+  return snapshot.source === "rootdisk" ? !snapshot.vmId || vms !== undefined : volumes !== undefined;
+}
+
+// SnapshotSource links to what a snapshot was taken of, or says it was deleted. Lists that did not load are undefined:
+// then it is only named.
+export function SnapshotSource({ projectId, snapshot, volumes, vms }: { projectId: string; snapshot: Snapshot; volumes?: Volume[]; vms?: VirtualMachine[] }) {
   const { t } = useI18n();
   const name = sourceName(t, snapshot);
+  if (!sourceKnown(snapshot, volumes, vms)) {
+    return <span>{name}</span>;
+  }
   const to =
     snapshot.source === "rootdisk"
-      ? snapshot.vmId && vms.some((vm) => vm.id === snapshot.vmId) && `vms/${snapshot.vmId}/snapshots`
-      : volumes.some((v) => v.id === snapshot.volumeId) && `volumes/${snapshot.volumeId}`;
+      ? snapshot.vmId && vms?.some((vm) => vm.id === snapshot.vmId) && `vms/${snapshot.vmId}/snapshots`
+      : volumes?.some((v) => v.id === snapshot.volumeId) && `volumes/${snapshot.volumeId}`;
   return to ? <Link to={projectPath(projectId, to)}>{name}</Link> : <span className="muted">{fill(t.snapVolumeGone, { name })}</span>;
 }
 

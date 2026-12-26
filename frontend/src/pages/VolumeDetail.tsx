@@ -60,14 +60,16 @@ export function VolumeDetail() {
   const vm = vms.data?.find((item) => item.id === volume.vmId);
   const vmName = vm?.name ?? volume.vmId ?? "";
   const own = (snapshots.data ?? []).filter((s) => s.volumeId === volume.id);
-  const blocked = snapshotBlockReason(t, volume, vm);
+  const unknown = (query: { isLoading: boolean }) => (query.isLoading ? t.loading : t.loadFailed);
+  const loadError = [vms, ...(snapshotsOn ? [snapshots] : [])].find((query) => query.isError && !query.data)?.error;
+  const blocked = volume.vmId && !vms.data ? unknown(vms) : snapshotBlockReason(t, volume, vm);
   const reverting = volume.status === "Reverting";
-  const revertBlocked = reverting ? undefined : revertBlockReason(t, volume, own);
+  const revertBlocked = reverting ? undefined : snapshots.data ? revertBlockReason(t, volume, own) : unknown(snapshots);
 
   async function onDelete() {
     const ok = await confirm({
       title: fill(t.bulkDeleteTitle, { noun: t.nounVolume, verb: t.delete }),
-      message: `${volume.name} — ${t.volDeleteMessage}${own.length > 0 ? ` ${fill(t.volDeleteSnapshotsLeft, { n: own.length })}` : ""}`,
+      message: `${volume.name} — ${t.volDeleteMessage}${snapshotsOn && !snapshots.data ? ` ${t.volSnapshotsUnknown}` : own.length > 0 ? ` ${fill(t.volDeleteSnapshotsLeft, { n: own.length })}` : ""}`,
       confirmLabel: t.delete,
       cancelLabel: t.cancel,
       danger: true,
@@ -138,6 +140,7 @@ export function VolumeDetail() {
           {t.revertAction}: {revertBlocked}
         </p>
       )}
+      {loadError && <Alert tone="error">{errorText(loadError)}</Alert>}
       {remove.isError && <Alert tone="error">{errorText(remove.error)}</Alert>}
       {cancelRevert.isError && <Alert tone="error">{errorText(cancelRevert.error)}</Alert>}
       {volume.revertError && !reverting && (
@@ -164,7 +167,7 @@ export function VolumeDetail() {
             <div className="stack">
               <DescriptionList
                 items={[
-                  { label: t.nounVm, value: <Link to={projectPath(projectId, `vms/${volume.vmId}/volumes`)}>{vmName}</Link> },
+                  { label: t.kindVM, value: <Link to={projectPath(projectId, `vms/${volume.vmId}/volumes`)}>{vmName}</Link> },
                   { label: t.volVmStatus, value: vm ? statusText(vm.status) : "—" },
                 ]}
               />
@@ -185,10 +188,10 @@ export function VolumeDetail() {
       </div>
 
       {snapshotsOn && (
-        <Card title={`${t.navSnapshots} (${own.length})`} actions={<Link to={projectPath(projectId, "snapshots")}>{t.snapAll}</Link>} flush>
+        <Card title={snapshots.data ? `${t.navSnapshots} (${own.length})` : t.navSnapshots} actions={<Link to={projectPath(projectId, "snapshots")}>{t.snapAll}</Link>} flush>
           {own.length === 0 ? (
             <p className="muted" style={{ margin: 0, padding: 16 }}>
-              {t.snapNone}
+              {snapshots.data ? t.snapNone : unknown(snapshots)}
             </p>
           ) : (
             <div className="table-wrap">

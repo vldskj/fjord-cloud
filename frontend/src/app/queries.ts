@@ -132,7 +132,8 @@ export function useAllSubnets(projectId: string, networks: Network[] | undefined
     subnets.forEach((subnet) => byId.set(subnet.id, subnet));
   });
   // error is the first failed subnet request; its VPC then shows no subnets, so callers that list subnets say so.
-  return { byNetwork, byId, loading: results.some((result) => result.isLoading), error: results.find((result) => result.isError)?.error };
+  // missing: some have never loaded, as opposed to only their refresh having failed.
+  return { byNetwork, byId, missing: results.some((result) => result.isError && !result.data), loading: results.some((result) => result.isLoading), error: results.find((result) => result.isError)?.error };
 }
 
 // useCustomMachineType says whether users may enter a VM size, and up to which size.

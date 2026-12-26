@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
@@ -58,6 +60,102 @@ func TestControlPlaneStorageIsMadeOnce(t *testing.T) {
 	volumes, _, _ := unstructured.NestedSlice(set, "spec", "template", "spec", "volumes")
 	if text := fmt.Sprint(volumes); strings.Contains(text, "ca.key") || !strings.Contains(text, "tls.key") {
 		t.Errorf("the pod gets %s", text)
+	}
+}
+
+// An etcd that cannot start any more must not keep a deleted cluster for ever.
+func TestDeadStorageOfADeletedClusterIsReplaced(t *testing.T) {
+	ctx := context.Background()
+	c := testControlPlanes()
+	cp := domain.KubernetesControlPlane{ID: "k8s-1", ProjectID: "platform", Version: "v1.36.0", PrivateIP: "10.0.0.9", Replicas: 1}
+	if _, err := c.applyStorage(ctx, cp); err != nil {
+		t.Fatal(err)
+	}
+	sets := c.client.Resource(statefulSets).Namespace(c.namespace)
+	made := func(at time.Time) {
+		set, err := sets.Get(ctx, "k8s-1-etcd", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		set.SetCreationTimestamp(metav1.NewTime(at))
+		if _, err := sets.Update(ctx, set, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	made(time.Now().Add(-time.Hour))
+	there := func() bool { _, err := sets.Get(ctx, "k8s-1-etcd", metav1.GetOptions{}); return err == nil }
+	plane := &unstructured.Unstructured{Object: buildTenantControlPlane(c.namespace, cp)}
+	planes := c.resources()
+	if _, err := planes.Create(ctx, plane, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	deleting := func(since time.Duration, store string) {
+		at := metav1.NewTime(time.Now().Add(-since))
+		plane.SetDeletionTimestamp(&at)
+		_ = unstructured.SetNestedField(plane.Object, store, "spec", "dataStore")
+		if _, err := planes.Update(ctx, plane, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	step := func() {
+		t.Helper()
+		if err := c.replaceDeadStorage(ctx, cp.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if step(); !there() {
+		t.Fatal("the storage of a cluster that stays is gone")
+	}
+	deleting(time.Minute, "k8s-1")
+	if step(); !there() {
+		t.Fatal("Kamaji got no time")
+	}
+	deleting(time.Hour/2, "default")
+	if step(); !there() {
+		t.Fatal("touched though the cluster is in the shared one")
+	}
+	deleting(time.Hour/2, "k8s-1")
+	if step(); there() {
+		t.Fatal("the dead storage is still there")
+	}
+	if step(); there() {
+		t.Fatal("made again while the old one's secret is there")
+	}
+	for _, gvr := range []schema.GroupVersionResource{secrets, k8sServices} { // Kubernetes does this
+		if err := c.client.Resource(gvr).Namespace(c.namespace).Delete(ctx, "k8s-1-etcd", metav1.DeleteOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if step(); !there() {
+		t.Fatal("no new storage")
+	}
+	made(time.Now())
+	if step(); !there() {
+		t.Fatal("the new storage is replaced again")
+	}
+	if _, err := c.client.Resource(dataStores).Get(ctx, "k8s-1", metav1.GetOptions{}); err != nil {
+		t.Errorf("Kamaji lost its data store: %v", err)
+	}
+}
+
+func TestStorageThatDoesNotStartIsAFailure(t *testing.T) {
+	ctx := context.Background()
+	c := testControlPlanes()
+	cp := domain.KubernetesControlPlane{ID: "k8s-1", Version: "v1.36.0", PrivateIP: "10.0.0.9"}
+	if err := c.Apply(ctx, cp); !errors.Is(err, ErrControlPlaneStorageStarting) {
+		t.Fatal(err)
+	}
+	sets := c.client.Resource(statefulSets).Namespace(c.namespace)
+	set, err := sets.Get(ctx, "k8s-1-etcd", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	set.SetCreationTimestamp(metav1.NewTime(time.Now().Add(-time.Hour)))
+	if _, err := sets.Update(ctx, set, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Apply(ctx, cp); !errors.Is(err, ErrControlPlaneRefused) {
+		t.Errorf("after an hour: %v", err)
 	}
 }
 

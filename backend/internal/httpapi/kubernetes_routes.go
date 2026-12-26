@@ -657,10 +657,17 @@ func (s *KubernetesSync) round(ctx context.Context) {
 func (s *KubernetesSync) step(ctx context.Context, listed domain.KubernetesCluster) error {
 	lateErr := s.removeLateWorkers(ctx, listed)
 	k, state, err := s.controlPlane(ctx, listed)
-	if err != nil || state == nil || !state.Ready {
+	if err != nil || state == nil {
 		return errors.Join(lateErr, err)
 	}
+	// Also while the control plane is down: a full storage can be why.
 	storageErr := s.keepStorage(ctx, k.ID)
+	if !state.Ready {
+		if state.Version == "" {
+			storageErr = nil // it was only just made
+		}
+		return errors.Join(lateErr, storageErr)
+	}
 	// A cluster that is full takes no word from its nodes either, so they all look broken, and no new one can join.
 	if s.storageOf(k.ID) != domain.KubernetesStorageFull {
 		err = s.workers(ctx, k, state.Version)
@@ -671,12 +678,15 @@ func (s *KubernetesSync) step(ctx context.Context, listed domain.KubernetesClust
 // kubernetesStorageInterval is how often a cluster's storage is looked at.
 const kubernetesStorageInterval = 30 * time.Second
 
+// kubernetesStorageTimeout is short as all clusters wait meanwhile. etcd finishes what it has begun all the same.
+const kubernetesStorageTimeout = 5 * time.Second
+
 func (s *KubernetesSync) keepStorage(ctx context.Context, id string) error {
 	if time.Since(s.storageAsked[id]) < kubernetesStorageInterval {
 		return nil
 	}
 	s.storageAsked[id] = time.Now()
-	ctx, cancel := context.WithTimeout(ctx, kubernetesWorkersTimeout)
+	ctx, cancel := context.WithTimeout(ctx, kubernetesStorageTimeout)
 	defer cancel()
 	storage, err := s.k.ControlPlanes.KeepStorage(ctx, id)
 	if err != nil {

@@ -380,8 +380,15 @@ func deleteLeftoverFloatingIPs(provisioner *kubevirt.NetworkProvisioner, db *sto
 	}
 }
 
+type imageSizes interface {
+	ListImagesWithoutVirtualSize(ctx context.Context) ([]domain.Image, error)
+	SetImageVirtualSize(ctx context.Context, imageID string, virtualSizeBytes int64) error
+	SetImageCacheState(ctx context.Context, imageID, from string, state domain.ImageCacheState) (bool, error)
+}
+
 // backfillImageSizes probes images registered before sizes were recorded, so VM creation can check them.
-func backfillImageSizes(db *store.Postgres, prober *imageprobe.Prober) {
+// One in a format that is not taken any more fails, so that no more VMs are made from it.
+func backfillImageSizes(db imageSizes, prober httpapi.ImageProber) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	images, err := db.ListImagesWithoutVirtualSize(ctx)
@@ -393,6 +400,12 @@ func backfillImageSizes(db *store.Postgres, prober *imageprobe.Prober) {
 		size, err := prober.VirtualSize(ctx, image.SourceURL)
 		if err != nil {
 			log.Printf("image size backfill: %s: %v", image.ID, err)
+			if errors.Is(err, imageprobe.ErrUploadFormat) || errors.Is(err, imageprobe.ErrOtherFiles) {
+				state := domain.ImageCacheState{CacheVolume: image.CacheVolume, CacheStatus: domain.ImageCacheFailed, Status: "Failed", StatusMessage: "쓸 수 없는 형식입니다. qcow2, raw, iso 파일 하나로 다시 등록하세요"}
+				if _, err := db.SetImageCacheState(ctx, image.ID, image.CacheStatus, state); err != nil {
+					log.Printf("image size backfill: %s: save: %v", image.ID, err)
+				}
+			}
 			continue
 		}
 		if err := db.SetImageVirtualSize(ctx, image.ID, size); err != nil {

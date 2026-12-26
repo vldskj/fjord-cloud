@@ -3,13 +3,13 @@ import { Plus, Search, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { api, imageUploadPath } from "../../api";
 import { startUpload, useUploads } from "../../uploads";
-import type { CreateImageRequest, Image } from "../../api";
+import type { ApiError, CreateImageRequest, Image } from "../../api";
 import { BUSY_REFRESH_MS, keys } from "../../app/queries";
 import { fill } from "../../format";
 import { useI18n } from "../../i18n";
 import { Alert, Button, Input, ListCard, useSelection } from "../../ui";
 import { ImageRegisterDialog, ImageTable } from "../imageParts";
-import { BulkDeleteDialog, useDeleteFailureText } from "../listParts";
+import { BulkDeleteDialog, useDeleteFailureText, StaleAlert } from "../listParts";
 
 export function PublicImages() {
   const { t, errorText } = useI18n();
@@ -30,10 +30,17 @@ export function PublicImages() {
     void queryClient.invalidateQueries({ queryKey: ["images"] });
   };
   const uploads = useUploads();
+  const refused = (image: Image, reason: ApiError) => {
+    const why = `${image.name}: ${errorText(reason)}`;
+    setDeleteError(why);
+    void api.admin.deleteImage(image.id)
+      .catch((error: unknown) => setDeleteError(`${why} / ${failureText([{ pick: image, error }])}`))
+      .finally(invalidate);
+  };
   const create = useMutation({
     mutationFn: ({ image, file }: { image: CreateImageRequest; reset: () => void; file?: File }) =>
       file
-        ? startUpload(file, (header) => api.admin.createImage({ ...image, header }), (id) => imageUploadPath(null, id), () => void invalidate())
+        ? startUpload(file, (header) => api.admin.createImage({ ...image, header }), (id) => imageUploadPath(null, id), () => void invalidate(), refused)
         : api.admin.createImage(image),
     onSuccess: (_, { reset }) => {
       reset();
@@ -48,7 +55,7 @@ export function PublicImages() {
 
   return (
     <>
-      {images.isError && <Alert tone="error">{errorText(images.error)}</Alert>}
+      <StaleAlert query={images} />
       {deleteError && <Alert tone="error">{deleteError}</Alert>}
       {uploads.length > 0 && <Alert tone="warning">{t.imgUploadKeepTab}</Alert>}
       <ListCard
@@ -89,6 +96,7 @@ export function PublicImages() {
         <ImageTable
           images={visible}
           loading={images.isLoading}
+          failure={images.isError && !images.data ? errorText(images.error) : undefined}
           empty={query ? t.noMatch : t.imgPublicEmpty}
           usageLabel={t.adminPublicInUse}
           usage={(image) => image.vmCount ?? 0}

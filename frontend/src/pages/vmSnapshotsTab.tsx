@@ -29,9 +29,10 @@ export function SnapshotsTab({ projectId, vm, status }: { projectId: string; vm:
 
   return (
     <div className="stack">
+      {snapshots.isError && <Alert tone="error">{errorText(snapshots.error)}</Alert>}
       {cancel.isError && <Alert tone="error">{errorText(cancel.error)}</Alert>}
       <Card
-        title={`${t.vmRootSnapTitle} (${own.length})`}
+        title={snapshots.data ? `${t.vmRootSnapTitle} (${own.length})` : t.vmRootSnapTitle}
         actions={
           <span className="row">
             {reverting ? (
@@ -61,7 +62,7 @@ export function SnapshotsTab({ projectId, vm, status }: { projectId: string; vm:
           </div>
         ) : own.length === 0 ? (
           <p className="muted" style={{ margin: 0, padding: 16 }}>
-            {t.vmRootSnapNone}
+            {snapshots.data ? t.vmRootSnapNone : t.loadFailed}
           </p>
         ) : (
           <div className="table-wrap">

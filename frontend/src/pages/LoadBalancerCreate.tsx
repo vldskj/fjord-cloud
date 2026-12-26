@@ -110,7 +110,7 @@ export function LoadBalancerCreate() {
                 <Field label={t.name}>
                   {(id) => <Input id={id} value={name} maxLength={63} onChange={(event) => setName(event.target.value)} required autoFocus />}
                 </Field>
-                <Field label={t.navVPCs}>
+                <Field label={t.kindVPC}>
                   {(id) => (
                     <Select
                       id={id}
@@ -143,7 +143,7 @@ export function LoadBalancerCreate() {
                     </Select>
                   )}
                 </Field>
-                <Field label={t.navFloatingIps} hint={!floatingIpsOn ? t.fipOff : subnet && !canHaveIp ? t.lbFipNeedsPublic : undefined}>
+                <Field label={t.kindFloatingIp} hint={!floatingIpsOn ? t.fipOff : subnet && !canHaveIp ? t.lbFipNeedsPublic : undefined}>
                   {(id) => (
                     <Select id={id} value={ip} disabled={!canHaveIp} onChange={(event) => setIp(event.target.value)}>
                       {ipGone && <option value={ip}>{t.createNotChosen}</option>}
@@ -176,6 +176,7 @@ export function LoadBalancerCreate() {
                 draft={draft}
                 errors={checks[index].errors}
                 targets={choices.targets}
+                failed={Boolean(choices.error)}
                 subnets={choices.subnets.byId}
                 loading={!choices.ready && !choices.error}
                 onChange={(patch) => update(draft.key, patch)}
@@ -201,10 +202,10 @@ export function LoadBalancerCreate() {
               <div className="stack">
                 <DescriptionList
                   items={[
-                    { label: t.navVPCs, value: network?.name ?? t.createNotChosen },
+                    { label: t.kindVPC, value: network?.name ?? t.createNotChosen },
                     { label: t.detailSubnet, value: subnet?.name ?? t.createNotChosen },
-                    { label: t.navFloatingIps, value: ipLabel },
-                    { label: t.lbListeners, value: listeners.map((item) => item.port.trim() || "-").join(", ") },
+                    { label: t.kindFloatingIp, value: ipLabel },
+                    { label: t.lbListeners, value: listeners.map((item) => item.port.trim() || "—").join(", ") },
                   ]}
                 />
                 {create.isError && <Alert tone="error">{errorText(create.error)}</Alert>}

@@ -7,20 +7,67 @@ metadata:
   name: fjord-api
   namespace: fjord-system
 ---
+# What belongs to no namespace. Everything else is in a Role of the namespace it is needed in, as a ClusterRole gives
+# it in every one, the database's and Kamaji's too.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: fjord-api
 rules:
+  - apiGroups: ["kubeovn.io"]
+    resources: ["vpcs", "subnets", "vpc-nat-gateways", "iptables-eips", "iptables-snat-rules", "iptables-fip-rules", "security-groups"]
+    verbs: ["get", "list", "create", "update", "patch", "delete"]
+  # Which addresses of a subnet are taken, to pick a load balancer's.
+  - apiGroups: ["kubeovn.io"]
+    resources: ["ips"]
+    verbs: ["list"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses"]
+    verbs: ["get"]
+  # Whether the cluster runs containers: only one with Kata has the RuntimeClass.
+  - apiGroups: ["node.k8s.io"]
+    resources: ["runtimeclasses"]
+    verbs: ["get"]
+  - apiGroups: ["apiextensions.k8s.io"]
+    resources: ["customresourcedefinitions"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["list"]
+  # Kamaji's name for the etcd of a user cluster. It has no namespace, so a Role cannot give this.
+  - apiGroups: ["kamaji.clastix.io"]
+    resources: ["datastores"]
+    verbs: ["get", "create", "delete"]
+---
+# The API's rights in the VM namespace: VMs with their disks, snapshots and networks. Egress gateways
+# (FJORD_EGRESS_MODE=node) and load balancers are Deployments there, a load balancer's config is a ConfigMap, and a
+# running VM's security groups and a load balancer's new config are announced through a pod annotation. The name is
+# from when it was for egress only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: fjord-api-egress
+  namespace: fjord-vms
+rules:
   - apiGroups: ["kubevirt.io"]
-    resources: ["virtualmachines", "virtualmachineinstances"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+    resources: ["virtualmachines"]
+    verbs: ["get", "list", "create", "update", "patch", "delete"]
+  # The patch is for a running VM's security groups.
+  - apiGroups: ["kubevirt.io"]
+    resources: ["virtualmachineinstances"]
+    verbs: ["get", "list", "patch"]
   - apiGroups: ["subresources.kubevirt.io"]
-    resources: ["virtualmachineinstances/console", "virtualmachines/start", "virtualmachines/stop", "virtualmachines/restart"]
-    verbs: ["get", "update", "put"]
+    resources: ["virtualmachineinstances/console"]
+    verbs: ["get"]
+  - apiGroups: ["subresources.kubevirt.io"]
+    resources: ["virtualmachines/stop", "virtualmachines/restart"]
+    verbs: ["update"]
   - apiGroups: ["cdi.kubevirt.io"]
     resources: ["datavolumes"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+    verbs: ["get", "list", "create", "update", "delete"]
   # VM disks are cloned from image cache DataVolumes; CDI checks that the cloner may read the source.
   - apiGroups: ["cdi.kubevirt.io"]
     resources: ["datavolumes/source"]
@@ -28,63 +75,31 @@ rules:
   # Volume snapshots (CSI). A volume made from a snapshot is a DataVolume whose source is the snapshot.
   - apiGroups: ["snapshot.storage.k8s.io"]
     resources: ["volumesnapshots"]
-    verbs: ["get", "list", "watch", "create", "delete"]
-  - apiGroups: ["kubeovn.io"]
-    resources: ["vpcs", "subnets", "vpc-nat-gateways", "iptables-eips", "iptables-snat-rules", "iptables-fip-rules", "security-groups"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-  # Which addresses of a subnet are taken, to pick a load balancer's.
-  - apiGroups: ["kubeovn.io"]
-    resources: ["ips"]
-    verbs: ["get", "list"]
+    verbs: ["get", "list", "create", "delete"]
   - apiGroups: ["k8s.cni.cncf.io"]
     resources: ["network-attachment-definitions"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-  - apiGroups: ["storage.k8s.io"]
-    resources: ["storageclasses"]
-    verbs: ["get", "list", "watch"]
-  # Kamaji's name for the etcd of a user cluster. It is not in a namespace.
-  - apiGroups: ["kamaji.clastix.io"]
-    resources: ["datastores"]
-    verbs: ["get", "create", "delete"]
-  # Whether the cluster runs containers: only one with Kata has the RuntimeClass.
-  - apiGroups: ["node.k8s.io"]
-    resources: ["runtimeclasses"]
-    verbs: ["get"]
-  - apiGroups: ["apiextensions.k8s.io"]
-    resources: ["customresourcedefinitions"]
-    verbs: ["get", "list"]
-  - apiGroups: [""]
-    resources: ["namespaces", "persistentvolumeclaims", "pods", "events", "nodes"]
-    verbs: ["get", "list", "watch"]
+    verbs: ["get", "list", "create", "update", "delete"]
   # An image cache's volume is deleted with the image, also when CDI has already removed its DataVolume.
   - apiGroups: [""]
     resources: ["persistentvolumeclaims"]
-    verbs: ["delete"]
+    verbs: ["get", "list", "delete"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["list"]
   # VM boot logs come from the virt-launcher pod's guest-console-log container, and the state of a load
   # balancer's targets from its pod.
   - apiGroups: [""]
     resources: ["pods/log"]
     verbs: ["get"]
----
-# Rights the API needs only in the VM namespace: egress gateways (FJORD_EGRESS_MODE=node) and load balancers
-# are Deployments there, a load balancer's config is a ConfigMap, and a running VM's security groups and a load
-# balancer's new config are announced through a pod annotation. VM screens and upload tokens are only needed
-# here too.
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: fjord-api-egress
-  namespace: fjord-vms
-rules:
   - apiGroups: ["apps"]
     resources: ["deployments"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+    verbs: ["get", "list", "create", "update", "patch", "delete"]
   - apiGroups: [""]
     resources: ["pods"]
-    verbs: ["patch"]
+    verbs: ["list", "patch"]
   - apiGroups: [""]
     resources: ["configmaps"]
-    verbs: ["get", "list", "create", "update", "patch", "delete"]
+    verbs: ["get", "create", "update", "delete"]
   # A VM's screen, which KubeVirt serves to a GET like its own edit role allows.
   - apiGroups: ["subresources.kubevirt.io"]
     resources: ["virtualmachineinstances/vnc"]
@@ -249,6 +264,9 @@ rules:
   - apiGroups: [""]
     resources: ["services"]
     verbs: ["get", "create"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["get", "delete"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

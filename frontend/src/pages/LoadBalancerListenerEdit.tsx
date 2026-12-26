@@ -94,7 +94,7 @@ function ListenerForm({ lb, listener }: { lb: LoadBalancer; listener?: LoadBalan
         title={title}
         subtitle={
           <>
-            {t.navLoadBalancers} <Link to={detailPath}>{lb.name}</Link>
+            {t.kindLoadBalancer} <Link to={detailPath}>{lb.name}</Link>
           </>
         }
       />
@@ -106,6 +106,7 @@ function ListenerForm({ lb, listener }: { lb: LoadBalancer; listener?: LoadBalan
           draft={draft}
           errors={errors}
           targets={choices.targets}
+          failed={Boolean(choices.error)}
           subnets={choices.subnets.byId}
           loading={!choices.ready && !choices.error}
           onChange={(patch) => setDraft((current) => ({ ...current, ...patch }))}

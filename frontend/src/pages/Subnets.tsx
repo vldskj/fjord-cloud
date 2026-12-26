@@ -8,7 +8,7 @@ import { keys, useAllSubnets, useContainers, useContainersOn, useNetworks, useVM
 import { fill, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
 import { Alert, Badge, Breadcrumbs, Button, Empty, Input, ListCard, Select, Spinner, useSelection } from "../ui";
-import { BulkDeleteDialog, useDeleteFailureText } from "./listParts";
+import { BulkDeleteDialog, useDeleteFailureText, StaleAlert } from "./listParts";
 import { NetworkingOffNotice } from "./networkingOff";
 import { usedBy } from "./securityGroupParts";
 import { NetworkStatus, SubnetAddDialog } from "./subnetParts";
@@ -39,15 +39,16 @@ export function Subnets() {
     ({ subnet }) => (!vpc || subnet.networkId === vpc) && (!query || `${subnet.name} ${subnet.cidr}`.toLowerCase().includes(query)),
   );
   const selection = useSelection(visible, ({ subnet }) => subnet.id);
-  const vmCount = (subnetId: string) => (vms.data ?? []).filter((vm) => vm.subnetId === subnetId).length;
-  const containerCount = (subnetId: string) => (containers.data ?? []).filter((c) => c.subnetId === subnetId).length;
-  const loaded = networks.isSuccess && !subnets.loading && subnets.error === undefined;
+  const vmCount = (subnetId: string) => vms.data?.filter((vm) => vm.subnetId === subnetId).length;
+  const containerCount = (subnetId: string) => containers.data?.filter((c) => c.subnetId === subnetId).length;
+  const loaded = networks.isSuccess && !subnets.loading && !subnets.missing;
 
   return (
     <>
       <Breadcrumbs crumbs={[{ label: projectName, to: projectPath(projectId) }, { label: t.navSubnets }]} />
       {!networking && <NetworkingOffNotice />}
       {deleteError && <Alert tone="error">{deleteError}</Alert>}
+      <StaleAlert query={networks.isError ? networks : { isError: subnets.error !== undefined && !subnets.missing, data: true, error: subnets.error }} />
       <ListCard
         title={t.subnetListTitle}
         count={loaded ? all.length : undefined}
@@ -103,7 +104,7 @@ export function Subnets() {
       >
         {networks.isLoading || subnets.loading ? (
           <Empty title={<Spinner label={t.loading} />} />
-        ) : networks.isError || subnets.error ? (
+        ) : (networks.isError && !networks.data) || subnets.missing ? (
           <div style={{ padding: 16 }}>
             <Alert tone="error">{errorText(networks.error ?? subnets.error)}</Alert>
           </div>
@@ -122,7 +123,7 @@ export function Subnets() {
                     <input type="checkbox" aria-label={t.vmSelectAll} checked={selection.allPicked} onChange={selection.toggleAll} />
                   </th>
                   <th>{t.name}</th>
-                  <th>{t.navVPCs}</th>
+                  <th>{t.kindVPC}</th>
                   <th>{t.subnetType}</th>
                   <th>CIDR</th>
                   <th>{t.subnetGateway}</th>
@@ -156,8 +157,8 @@ export function Subnets() {
                       </td>
                       <td className="mono">{subnet.cidr}</td>
                       <td className="mono">{subnet.gateway}</td>
-                      <td className="num">{vmCount(subnet.id)}</td>
-                      {containersOn && <td className="num">{containerCount(subnet.id)}</td>}
+                      <td className="num">{vmCount(subnet.id) ?? "—"}</td>
+                      {containersOn && <td className="num">{containerCount(subnet.id) ?? "—"}</td>}
                       <td>
                         <NetworkStatus status={subnet.status} message={subnet.statusMessage} />
                       </td>
@@ -188,7 +189,7 @@ export function Subnets() {
           noun={t.nounSubnet}
           message={t.subnetDeleteMessage}
           picks={selection.picked.map(({ subnet, network }) => {
-            const [n, m] = [vmCount(subnet.id), containerCount(subnet.id)];
+            const [n, m] = [vmCount(subnet.id) ?? 0, containerCount(subnet.id) ?? 0];
             return {
               id: subnet.id,
               name: subnet.name,

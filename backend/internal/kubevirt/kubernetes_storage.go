@@ -50,6 +50,13 @@ var (
 	k8sClaims    = schema.GroupVersionResource{Version: "v1", Resource: "persistentvolumeclaims"}
 )
 
+const (
+	// etcdStartTimeout is when an etcd that is still not up counts as a failure.
+	etcdStartTimeout = 10 * time.Minute
+	// etcdDeleteTimeout is how long Kamaji may clean up in the etcd of a deleted cluster.
+	etcdDeleteTimeout = 3 * time.Minute
+)
+
 // ErrControlPlaneStorageStarting is returned by Apply while a new control plane waits for its etcd.
 var ErrControlPlaneStorageStarting = errors.New("the storage of the control plane is starting")
 
@@ -107,7 +114,13 @@ func (c *ControlPlanes) applyStorage(ctx context.Context, cp domain.KubernetesCo
 		return false, err
 	}
 	ready, _, _ := unstructured.NestedInt64(set.Object, "status", "readyReplicas")
-	return ready > 0, nil
+	if ready > 0 {
+		return true, nil
+	}
+	if made := set.GetCreationTimestamp(); !made.IsZero() && time.Since(made.Time) > etcdStartTimeout {
+		return false, fmt.Errorf("etcd is not up after %s", time.Since(made.Time).Round(time.Second))
+	}
+	return false, nil
 }
 
 // ensure returns an object, and makes it when it is not there. It never changes one.
@@ -133,6 +146,10 @@ func (c *ControlPlanes) ensure(ctx context.Context, gvr schema.GroupVersionResou
 // deleteStorage takes away the etcd of a control plane that has gone, with its data, and says whether nothing of it
 // is left. A cluster in the shared etcd has none.
 func (c *ControlPlanes) deleteStorage(ctx context.Context, id string) (bool, error) {
+	return c.deleteStorageObjects(ctx, id, true)
+}
+
+func (c *ControlPlanes) deleteStorageObjects(ctx context.Context, id string, dataStore bool) (bool, error) {
 	gone := true
 	background := metav1.DeletePropagationBackground
 	for _, o := range []struct {
@@ -143,11 +160,15 @@ func (c *ControlPlanes) deleteStorage(ctx context.Context, id string) (bool, err
 	}{
 		{dataStores, "", id, true},
 		{statefulSets, c.namespace, etcdName(id), true},
+		// It goes with the StatefulSet too, but not when that was deleted before Kubernetes made it the owner.
+		{k8sClaims, c.namespace, "data-" + etcdName(id) + "-0", true},
 		// These go by themselves.
 		{secrets, c.namespace, etcdName(id), false},
 		{k8sServices, c.namespace, etcdName(id), false},
-		{k8sClaims, c.namespace, "data-" + etcdName(id) + "-0", false},
 	} {
+		if o.gvr == dataStores && !dataStore {
+			continue
+		}
 		resources := c.client.Resource(o.gvr).Namespace(o.namespace)
 		_, err := resources.Get(ctx, o.name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
@@ -165,6 +186,36 @@ func (c *ControlPlanes) deleteStorage(ctx context.Context, id string) (bool, err
 		}
 	}
 	return gone, nil
+}
+
+// replaceDeadStorage puts an empty etcd in the place of one in which Kamaji does not get done with its cleaning up, such
+// as one that cannot start any more. Kamaji keeps a deleted control plane until it is, and what is in there goes
+// anyway. It takes several calls.
+func (c *ControlPlanes) replaceDeadStorage(ctx context.Context, id string) error {
+	plane, err := c.resources().Get(ctx, id, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read control plane: %w", err)
+	}
+	deleted := plane.GetDeletionTimestamp()
+	store, _, _ := unstructured.NestedString(plane.Object, "spec", "dataStore")
+	if deleted == nil || time.Since(deleted.Time) < etcdDeleteTimeout || store != id {
+		return nil
+	}
+	set, err := c.client.Resource(statefulSets).Namespace(c.namespace).Get(ctx, etcdName(id), metav1.GetOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("read etcd: %w", err)
+	}
+	if err == nil && set.GetCreationTimestamp().After(deleted.Time) {
+		return nil // this is the empty one
+	}
+	if gone, err := c.deleteStorageObjects(ctx, id, false); err != nil || !gone {
+		return err
+	}
+	_, err = c.applyStorage(ctx, domain.KubernetesControlPlane{ID: id, ProjectID: plane.GetLabels()["fjord-cloud.io/project"]})
+	return err
 }
 
 func etcdSelector(id string) map[string]any {
@@ -209,6 +260,7 @@ func (c *ControlPlanes) buildEtcd(cp domain.KubernetesControlPlane) map[string]a
 				"metadata": map[string]any{"labels": etcdLabels(cp)},
 				"spec": map[string]any{
 					"automountServiceAccountToken": false,
+					"topologySpreadConstraints":    []any{spreadOverNodes("kubernetes-etcd")},
 					"containers": []any{map[string]any{
 						"name":            "etcd",
 						"image":           c.etcdImage,
@@ -260,6 +312,15 @@ func (c *ControlPlanes) buildEtcd(cp domain.KubernetesControlPlane) map[string]a
 				},
 			},
 		},
+	}
+}
+
+// spreadOverNodes keeps the pods of all clusters that do the same from ending up on one node, as far as there are others
+// with room.
+func spreadOverNodes(component string) map[string]any {
+	return map[string]any{
+		"maxSkew": int64(1), "topologyKey": "kubernetes.io/hostname", "whenUnsatisfiable": "ScheduleAnyway",
+		"labelSelector": map[string]any{"matchLabels": map[string]any{"app.kubernetes.io/component": component}},
 	}
 }
 

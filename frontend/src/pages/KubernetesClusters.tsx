@@ -8,7 +8,7 @@ import { fill } from "../format";
 import { useI18n } from "../i18n";
 import { Alert, Breadcrumbs, Button, Empty, Input, ListCard, Select, Spinner, useSelection } from "../ui";
 import { clusterFailure, ClusterStatus, clusterStatuses, clusterStatusText, DeleteClustersDialog, useRefreshClusters, waitsForRoom, workersText } from "./kubernetesParts";
-import { useDeleteFailureText } from "./listParts";
+import { useDeleteFailureText, StaleAlert } from "./listParts";
 import { NetworkingOffNotice } from "./networkingOff";
 
 // KubernetesClusters lists the project's Kubernetes clusters.
@@ -37,12 +37,13 @@ export function KubernetesClusters() {
 
   return (
     <>
-      <Breadcrumbs crumbs={[{ label: projectName, to: projectPath(projectId) }, { label: t.navCluster }]} />
+      <Breadcrumbs crumbs={[{ label: projectName, to: projectPath(projectId) }, { label: t.kindClusters }]} />
       {!networking ? <NetworkingOffNotice /> : on === false && <Alert tone="warning">{t.k8sOff}</Alert>}
       {error && <Alert tone="error">{error}</Alert>}
+      <StaleAlert query={clusters} />
       <ListCard
-        title={t.navCluster}
-        count={clusters.isSuccess ? all.length : undefined}
+        title={t.kindClusters}
+        count={clusters.data ? all.length : undefined}
         actions={
           <>
             <Button
@@ -80,7 +81,7 @@ export function KubernetesClusters() {
       >
         {clusters.isLoading ? (
           <Empty title={<Spinner label={t.loading} />} />
-        ) : clusters.isError && !unsupported ? (
+        ) : clusters.isError && !clusters.data && !unsupported ? (
           <div style={{ padding: 16 }}>
             <Alert tone="error">{errorText(clusters.error)}</Alert>
           </div>
@@ -100,7 +101,7 @@ export function KubernetesClusters() {
                   <th>{t.status}</th>
                   <th>{t.k8sVersion}</th>
                   <th>{t.k8sWorkers}</th>
-                  <th>{t.navMachineTypes}</th>
+                  <th>{t.vmMachineType}</th>
                   <th>{t.detailSubnet}</th>
                   <th>{t.k8sApiAddress}</th>
                 </tr>

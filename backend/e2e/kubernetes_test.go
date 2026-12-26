@@ -407,7 +407,8 @@ func TestKubernetesStorageFull(t *testing.T) {
 	}
 	run("a big file", "head -c 900000 /dev/zero | tr '\\0' x > /tmp/big", 10*time.Second)
 	// The database's file can fill up while there is still room in it. Then Fjord brings it back, so filling goes on.
-	const fill = `for i in $(seq 1 40); do kubectl --kubeconfig /tmp/full --request-timeout=30s create configmap big-$(date +%s)-$i --from-file=/tmp/big >/dev/null 2>/tmp/refused || { tail -c 300 /tmp/refused; exit 1; }; done`
+	// The names are counted, so that they can be deleted without listing it all: that is too much for the container.
+	const fill = `n=$(cat /tmp/n 2>/dev/null || echo 0); for i in $(seq 1 40); do n=$((n+1)); echo $n > /tmp/n; kubectl --kubeconfig /tmp/full --request-timeout=30s create configmap big-$n --from-file=/tmp/big >/dev/null 2>/tmp/refused || { tail -c 300 /tmp/refused; exit 1; }; done`
 	started = time.Now()
 	within(t, 25*time.Minute, "a full cluster", func() (bool, string) {
 		_, out := shell.run(fill, 5*time.Minute)
@@ -419,11 +420,14 @@ func TestKubernetesStorageFull(t *testing.T) {
 		t.Errorf("a full cluster takes more: %s", out)
 	}
 	run("the other cluster takes changes", "kubectl --kubeconfig /tmp/other --request-timeout=30s create configmap here --from-literal=a=b", time.Minute)
+	if k := read(ids["full"]); k.Status != "Running" {
+		t.Errorf("the full cluster: %+v", k)
+	}
 	if k := read(ids["other"]); k.Storage != "" || k.Status != "Running" {
 		t.Errorf("the other cluster: %+v", k)
 	}
 
-	run("make room", "kubectl --kubeconfig /tmp/full get configmap -o name | grep /big- | xargs -n 20 kubectl --kubeconfig /tmp/full delete", 10*time.Minute)
+	run("make room", "seq 1 $(cat /tmp/n) | sed s/^/big-/ | xargs -n 20 kubectl --kubeconfig /tmp/full delete configmap --ignore-not-found --wait=false >/dev/null", 10*time.Minute)
 	started = time.Now()
 	within(t, 15*time.Minute, "the cluster to take changes again", func() (bool, string) {
 		rc, out := shell.run("kubectl --kubeconfig /tmp/full --request-timeout=30s create configmap after --from-literal=a=b", time.Minute)

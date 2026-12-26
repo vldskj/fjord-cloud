@@ -67,7 +67,7 @@ export function VolumesTab({
       <Card
         title={
           <span className="row">
-            {t.volDisks} <span className="muted">({attached.length + 1 + cdroms.length})</span>
+            {t.volDisks} <span className="muted">({volumes.data ? attached.length + 1 + cdroms.length : "—"})</span>
           </span>
         }
         description={t.volDisksHint}

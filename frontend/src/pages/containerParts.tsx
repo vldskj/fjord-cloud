@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { api } from "../api";
 import type { Container, RestartPolicy } from "../api";
 import { keys } from "../app/queries";
-import { fill } from "../format";
+import { fill, formatBytes } from "../format";
 import { useI18n } from "../i18n";
 import type { Messages } from "../i18n";
 import { Badge } from "../ui";
@@ -69,7 +69,7 @@ export function containerFailure(t: Messages, c: Container): { title: string; bo
     case "NO_CAPACITY":
       return { title: t.ctrNoCapacity, body: t.ctrNoCapacityBody };
     case "DISK_LIMIT":
-      return { title: fill(t.ctrDiskLimit, { size: formatGB(c.diskBytes) }) };
+      return { title: fill(t.ctrDiskLimit, { size: formatBytes(c.diskBytes) }) };
     case "EVICTED":
       return { title: t.ctrEvicted };
     case "LOST":
@@ -80,14 +80,8 @@ export function containerFailure(t: Messages, c: Container): { title: string; bo
   }
 }
 
-export function formatGB(bytes: number) {
-  const gb = bytes / 1024 ** 3;
-  // Two decimals, as sizes come in quarters.
-  return gb < 1 ? `${Math.round(gb * 1024)} MB` : `${Number(gb.toFixed(2))} GB`;
-}
-
 export function sizeText({ cpuMillis, memoryBytes }: { cpuMillis: number; memoryBytes: number }) {
-  return `${cpuMillis / 1000} vCPU · ${formatGB(memoryBytes)}`;
+  return `${cpuMillis / 1000} vCPU · ${formatBytes(memoryBytes)}`;
 }
 
 export function policyText(t: Messages, policy: RestartPolicy) {

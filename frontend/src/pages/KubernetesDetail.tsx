@@ -7,10 +7,9 @@ import { api, ApiError } from "../api";
 import type { KubernetesCluster } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { machineTypeMap, useAllMachineTypes, useKubernetesCluster, useKubernetesVersions } from "../app/queries";
-import { fill, formatDateTime } from "../format";
+import { fill, formatBytes, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
 import { Alert, Button, Card, DescriptionList, Empty, Field, Input, Modal, PageHeader, Select, Spinner } from "../ui";
-import { formatGB } from "./containerParts";
 import {
   clusterFailure,
   ClusterStatus,
@@ -57,7 +56,7 @@ function ClusterPage({ id }: { id: string }) {
   if (!k) {
     return (
       <>
-        <PageHeader crumbs={[{ label: t.navCluster, to: projectPath(projectId, "kubernetes") }]} title={t.navCluster} />
+        <PageHeader crumbs={[{ label: t.kindClusters, to: projectPath(projectId, "kubernetes") }]} title={t.kindClusters} />
         <Alert tone="error">{detail.error ? errorText(detail.error) : t.k8sNotFound}</Alert>
       </>
     );
@@ -72,7 +71,7 @@ function ClusterPage({ id }: { id: string }) {
       <PageHeader
         crumbs={[
           { label: projectName, to: projectPath(projectId) },
-          { label: t.navCluster, to: projectPath(projectId, "kubernetes") },
+          { label: t.kindClusters, to: projectPath(projectId, "kubernetes") },
           { label: k.name },
         ]}
         title={k.name}
@@ -83,6 +82,7 @@ function ClusterPage({ id }: { id: string }) {
               {t.k8sKubeconfig}
             </Button>
             <Button
+              variant="danger"
               icon={Trash2}
               disabled={deleting}
               onClick={() => {
@@ -157,7 +157,7 @@ function ClusterPage({ id }: { id: string }) {
           <span className="row">
             {t.k8sWorkers}
             <span className="muted small">
-              {typeName} · {workerSizeText(k.workerSize)} · {fill(t.ctrDisk, { size: formatGB(k.workerSize.rootDiskBytes) })}
+              {typeName} · {workerSizeText(k.workerSize)} · {fill(t.ctrDisk, { size: formatBytes(k.workerSize.rootDiskBytes) })}
             </span>
           </span>
         }

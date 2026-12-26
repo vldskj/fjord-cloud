@@ -569,6 +569,16 @@ func TestKubernetesFullClusterKeepsItsWorkers(t *testing.T) {
 	f.answers("GET", clusterPath, "", 200, `"storage":""`)
 }
 
+// A control plane that is down because its storage is full must not hide that, nor keep the storage from being looked at.
+func TestKubernetesStorageOfAControlPlaneThatIsDown(t *testing.T) {
+	f := newKubernetesFixture(t).up()
+	f.k.states["k8s-prod"].Ready = false
+	f.k.storage = domain.KubernetesStorageFull
+	clear(f.loop.storageAsked)
+	f.loop.round(context.Background())
+	f.answers("GET", clusterPath, "", 200, `"storage":"FULL"`)
+}
+
 func TestKubernetesSaysWhyNoWorkerIsMade(t *testing.T) {
 	ctx := context.Background()
 	f := newKubernetesFixture(t).up()

@@ -13,6 +13,7 @@ import {
   RevertDialog,
   rootSnapshotBlockReason,
   SnapshotSource,
+  sourceKnown,
   SnapshotStatus,
   snapshotStatusText,
   storedText,
@@ -69,15 +70,19 @@ export function SnapshotDetail() {
   const made = (volumes.data ?? []).filter((v) => v.sourceSnapshotId === snapshot.id);
   const restoringNow = made.some((v) => v.status === "Creating");
   const revertingNow = [...(volumes.data ?? []), ...(vms.data ?? [])].some((x) => x.revertingTo === snapshot.id);
-  const revertBlocked =
-    !source && !sourceVM
+  const known = sourceKnown(snapshot, volumes.data, vms.data);
+  const sourceQuery = root ? vms : volumes;
+  const loadError = [volumes, vms].find((query) => query.isError && !query.data)?.error;
+  const revertBlocked = !known
+    ? sourceQuery.isLoading ? t.loading : t.loadFailed
+    : !source && !sourceVM
       ? undefined
       : snapshot.status !== "Ready"
         ? t.revertSnapshotNotReady
         : sourceVM
           ? rootSnapshotBlockReason(t, statusText, sourceVM.status)
           : source && revertBlockReason(t, source, [snapshot]);
-  const revertLabel = sourceVM ? t.vmRevertFromSnapshot : t.revertFromSnapshot;
+  const revertLabel = root ? t.vmRevertFromSnapshot : t.revertFromSnapshot;
 
   async function onDelete() {
     const ok = await confirm({
@@ -114,7 +119,7 @@ export function SnapshotDetail() {
             >
               {t.snapRestore}
             </Button>
-            {(source || sourceVM) && (
+            {(!known || source || sourceVM) && (
               <Button icon={History} disabled={Boolean(revertBlocked)} title={revertBlocked} onClick={() => setReverting(true)}>
                 {revertLabel}
               </Button>
@@ -147,6 +152,7 @@ export function SnapshotDetail() {
           {revertLabel}: {revertBlocked}
         </p>
       )}
+      {loadError && <Alert tone="error">{errorText(loadError)}</Alert>}
       {remove.isError && <Alert tone="error">{errorText(remove.error)}</Alert>}
       {snapshot.statusMessage && snapshot.status === "Failed" && <Alert tone="error">{snapshot.statusMessage}</Alert>}
       <div className="grid-2">
@@ -155,7 +161,7 @@ export function SnapshotDetail() {
             items={[
               {
                 label: root ? t.snapSourceVM : t.snapSourceVolume,
-                value: <SnapshotSource projectId={projectId} snapshot={snapshot} volumes={volumes.data ?? []} vms={vms.data ?? []} />,
+                value: <SnapshotSource projectId={projectId} snapshot={snapshot} volumes={volumes.data} vms={vms.data} />,
               },
               { label: t.volSize, value: formatBytes(snapshot.sizeBytes) },
               { label: t.snapStored, value: snapshot.storedBytes ? `${storedText(snapshot)} ${t.snapStoredCompressed}` : "—" },
@@ -168,7 +174,7 @@ export function SnapshotDetail() {
         <Card title={t.snapMadeVolumes}>
           {made.length === 0 ? (
             <p className="muted" style={{ margin: 0 }}>
-              {t.snapMadeNone}
+              {volumes.data ? t.snapMadeNone : volumes.isLoading ? t.loading : t.loadFailed}
             </p>
           ) : (
             <DescriptionList
