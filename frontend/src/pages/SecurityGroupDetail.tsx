@@ -9,7 +9,7 @@ import { keys, LIST_REFRESH_MS, useContainersOn, useVPCNetworking } from "../app
 import { fill } from "../format";
 import { useI18n } from "../i18n";
 import { Alert, Badge, Button, Card, Empty, PageHeader, Spinner, Tabs, useConfirm, useSelection } from "../ui";
-import { BulkDeleteDialog, shownData, StaleAlert, useDeleteFailureText } from "./listParts";
+import { BulkDeleteDialog, StaleAlert, useDeleteFailureText } from "./listParts";
 import { protocolText, rulePeer, rulePort, ruleService, usedBy } from "./securityGroupParts";
 
 // SecurityGroupDetail starts afresh for each group: a rule links to another group's page.
@@ -42,7 +42,7 @@ function GroupPage({ groupId }: { groupId: string }) {
   if (detail.isLoading) {
     return <Empty title={<Spinner label={t.loading} />} />;
   }
-  const group = shownData(detail);
+  const group = detail.data;
   if (!group) {
     return (
       <>

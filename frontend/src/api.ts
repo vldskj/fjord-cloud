@@ -610,11 +610,15 @@ export const api = {
   createVM: (projectId: string, vm: CreateVirtualMachineRequest) =>
     data<VirtualMachine>("POST", `/projects/${projectId}/vms`, vm),
   deleteVM: (projectId: string, vmId: string, createdAt: string) => request<void>("DELETE", `${vmPath(projectId, vmId)}${only(createdAt)}`),
-  startVM: (projectId: string, vmId: string) => request<void>("POST", `${vmPath(projectId, vmId)}/start`),
-  stopVM: (projectId: string, vmId: string) => request<void>("POST", `${vmPath(projectId, vmId)}/stop`),
+  startVM: (projectId: string, vmId: string, createdAt: string) =>
+    request<void>("POST", `${vmPath(projectId, vmId)}/start${only(createdAt)}`),
+  stopVM: (projectId: string, vmId: string, createdAt: string) =>
+    request<void>("POST", `${vmPath(projectId, vmId)}/stop${only(createdAt)}`),
   // Powers a stopping or deleting VM off at once, without waiting for its guest.
-  forceStopVM: (projectId: string, vmId: string) => request<void>("POST", `${vmPath(projectId, vmId)}/force-stop`),
-  restartVM: (projectId: string, vmId: string) => request<void>("POST", `${vmPath(projectId, vmId)}/restart`),
+  forceStopVM: (projectId: string, vmId: string, createdAt: string) =>
+    request<void>("POST", `${vmPath(projectId, vmId)}/force-stop${only(createdAt)}`),
+  restartVM: (projectId: string, vmId: string, createdAt: string) =>
+    request<void>("POST", `${vmPath(projectId, vmId)}/restart${only(createdAt)}`),
   // Takes an ISO out of a stopped VM: CD-ROM 0 holds the install ISO, 1 the driver ISO.
   ejectCdrom: (projectId: string, vmId: string, index: 0 | 1) => request<void>("DELETE", `${vmPath(projectId, vmId)}/cdroms/${index}`),
   console: (projectId: string, vmId: string) => data<ConsoleCapability>("GET", `${vmPath(projectId, vmId)}/console`),

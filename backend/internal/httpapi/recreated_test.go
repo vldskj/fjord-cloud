@@ -55,3 +55,38 @@ func TestDeleteMeansTheOneThatWasSeen(t *testing.T) {
 		}
 	}
 }
+
+func TestPowerMeansTheVMThatWasSeen(t *testing.T) {
+	now := time.Date(2026, 12, 27, 3, 4, 5, 678901000, time.UTC)
+	for _, action := range []string{"start", "stop", "force-stop", "restart"} {
+		p := &recordingProvisioner{}
+		router := NewRouterWithDependencies(Dependencies{
+			Version:      "test",
+			Store:        &fakeCatalogStore{vms: []domain.VirtualMachine{{ID: "p-vm", ProjectID: "p", Name: "vm", CreatedAt: now}}},
+			Provisioner:  p,
+			StatusReader: fakeStatusReader{statuses: map[string]string{"p-vm": "Running"}},
+		})
+		ask := func(createdAt string) *httptest.ResponseRecorder {
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest("POST", "/api/v1/projects/p/vms/p-vm/"+action+createdAt, nil))
+			return w
+		}
+		done := func() int {
+			return len(p.startedVMs) + len(p.stoppedVMs) + len(p.forceStoppedVMs) + len(p.restartedVMs)
+		}
+		if w := ask("?createdAt=yesterday"); w.Code != 400 || errorCode(t, w) != "INVALID_CREATED_AT" {
+			t.Errorf("%s: %d %s", action, w.Code, w.Body)
+		}
+		if w := ask("?createdAt=" + now.Add(-time.Microsecond).Format(time.RFC3339Nano)); w.Code != 409 || errorCode(t, w) != "RECREATED" {
+			t.Errorf("%s: %d %s", action, w.Code, w.Body)
+		}
+		if done() != 0 {
+			t.Errorf("%s reached the other VM", action)
+		}
+		for i, createdAt := range []string{"?createdAt=" + now.Format(time.RFC3339Nano), ""} { // an older console does not say which
+			if w := ask(createdAt); w.Code != 202 || done() != i+1 {
+				t.Errorf("%s %q: %d %s", action, createdAt, w.Code, w.Body)
+			}
+		}
+	}
+}

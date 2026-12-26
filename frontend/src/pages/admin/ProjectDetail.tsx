@@ -12,7 +12,7 @@ import { Limited } from "../quotaParts";
 import { CheckList, usageTexts } from "./accountParts";
 import { ProjectDialog } from "./Projects";
 import { QuotaDialog } from "./QuotaDialog";
-import { shownData, StaleAlert } from "../listParts";
+import { StaleAlert } from "../listParts";
 
 export function ProjectDetail() {
   const { t, language, errorText } = useI18n();
@@ -27,7 +27,7 @@ export function ProjectDetail() {
   if (project.isLoading) {
     return <Empty title={<Spinner label={t.loading} />} />;
   }
-  const shown = shownData(project);
+  const shown = project.data;
   if (!shown) {
     return <Alert tone="error">{errorText(project.error)}</Alert>;
   }

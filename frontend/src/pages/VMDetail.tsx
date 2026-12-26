@@ -16,7 +16,7 @@ import { BootLog, SerialConsole } from "./VMConsole";
 import { SnapshotsTab } from "./vmSnapshotsTab";
 import { VolumesTab } from "./vmVolumesTab";
 import { MakeImageDialog } from "./makeImageDialog";
-import { shownData, StaleAlert } from "./listParts";
+import { StaleAlert } from "./listParts";
 
 const tabValues = ["overview", "network", "volumes", "snapshots", "console", "events"] as const;
 type ConsoleView = "screen" | "serial";
@@ -52,10 +52,8 @@ export function VMDetail() {
   };
   const action = useMutation({
     mutationFn: ({ kind, createdAt }: { kind: VMAction; createdAt: string }) => {
-      if (kind === "delete") {
-        return api.deleteVM(projectId, vmId, createdAt);
-      }
-      return { start: api.startVM, stop: api.stopVM, forceStop: api.forceStopVM, restart: api.restartVM }[kind](projectId, vmId);
+      const call = { start: api.startVM, stop: api.stopVM, forceStop: api.forceStopVM, restart: api.restartVM, delete: api.deleteVM }[kind];
+      return call(projectId, vmId, createdAt);
     },
     onSuccess: (_, { kind }) => {
       if (kind === "delete") {
@@ -72,7 +70,7 @@ export function VMDetail() {
   if (detail.isLoading) {
     return <Empty title={<Spinner label={t.loading} />} />;
   }
-  const shown = shownData(detail);
+  const shown = detail.data;
   if (!shown) {
     return (
       <>

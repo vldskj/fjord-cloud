@@ -10,7 +10,7 @@ import { useI18n } from "../i18n";
 import { revertBlockReason, RevertDialog, snapshotBlockReason, SnapshotStatus, storedText, TakeSnapshotDialog, useSnapshotRefresh } from "./snapshotParts";
 import { AttachToVMDialog, DetachDialog, useVolumeRefresh, VolumeStatus, volumeStatusText } from "./volumeParts";
 import { Alert, Button, Card, DescriptionList, Empty, PageHeader, Spinner, useConfirm } from "../ui";
-import { shownData, StaleAlert } from "./listParts";
+import { StaleAlert } from "./listParts";
 
 export function VolumeDetail() {
   const { t, language, statusText, errorText } = useI18n();
@@ -49,7 +49,7 @@ export function VolumeDetail() {
   if (detail.isLoading) {
     return <Empty title={<Spinner label={t.loading} />} />;
   }
-  const shown = shownData(detail);
+  const shown = detail.data;
   if (!shown) {
     return (
       <>

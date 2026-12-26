@@ -25,7 +25,7 @@ import {
 } from "./containerParts";
 import type { ContainerAction } from "./containerParts";
 import { AttachedAddress, AttachToThisDialog, useDetachFloatingIP } from "./floatingIPParts";
-import { shownData, StaleAlert, useDeleteFailureText } from "./listParts";
+import { StaleAlert, useDeleteFailureText } from "./listParts";
 import { SecurityGroupsDialog } from "./securityGroupParts";
 
 const tabValues = ["overview", "logs", "console"] as const;
@@ -55,7 +55,7 @@ function ContainerPage({ id }: { id: string }) {
   // Left by the create page when the container was made but its floating IP was not attached.
   const location = useLocation();
   const attachError = (location.state as { attachError?: string } | null)?.attachError;
-  const c = shownData(detail);
+  const c = detail.data;
   const attached = Boolean(c?.floatingIp);
   useEffect(() => {
     // Settled once one is attached: the browser would keep the message, and show it again after a detach.
