@@ -25,7 +25,10 @@ async function serve(page: Page, { networking = true, networks = ["one", "two", 
       case "/projects":
         return reply([{ id: "platform", name: "Platform" }]);
       case "/images":
-        return reply([{ id: "cirros", name: "CirrOS", scope: "public", status: "Ready", osType: "linux", minRootDiskBytes: 1 }]);
+        return reply([
+          { id: "cirros", name: "CirrOS", scope: "public", status: "Ready", osType: "linux", minRootDiskBytes: 1 },
+          { id: "win", name: "Windows Server", scope: "public", status: "Ready", osType: "windows", minRootDiskBytes: 1 },
+        ]);
       case "/machine-types":
         return reply([{ id: "small", name: "Small", cpu: 1, memoryBytes: 2 ** 30, rootDiskBytes: 2 ** 31 }]);
       case "/machine-types/custom":
@@ -85,4 +88,27 @@ test("without VPC networking a VM goes on the default network", async ({ page })
   await create(page).click();
   await expect.poll(() => sent.length).toBe(1);
   expect(sent[0].subnetId).toBeUndefined();
+});
+
+test("new volumes are mounted at first boot unless the image cannot", async ({ page }) => {
+  const sent = await serve(page);
+  await page.getByRole("button", { name: "볼륨 추가" }).click();
+  const mount = page.getByRole("switch", { name: "포맷하고 /mnt/<볼륨 이름>에 마운트" });
+  await expect(mount).toBeChecked();
+  if (process.env.SHOTS) {
+    await page.screenshot({ path: `${process.env.SHOTS}/vm-create-volumes.png`, fullPage: true });
+  }
+  await create(page).click();
+  await page.locator(".choice").filter({ hasText: "Windows Server" }).click();
+  await expect(mount).toBeDisabled();
+  await expect(mount).not.toBeChecked();
+  await expect(page.getByText("ISO 설치와 Windows 이미지는 자동으로 마운트하지 못합니다.")).toBeVisible();
+  await create(page).click();
+  await page.locator(".choice").filter({ hasText: "CirrOS" }).click();
+  await page.getByText("포맷하고 /mnt/<볼륨 이름>에 마운트").click();
+  await expect(mount).not.toBeChecked();
+  await create(page).click();
+  await expect.poll(() => sent.length).toBe(3);
+  expect(sent.map((body) => body.mountVolumes)).toEqual([true, undefined, undefined]);
+  expect(sent.map((body) => (body.volumes as unknown[]).length)).toEqual([1, 1, 1]);
 });

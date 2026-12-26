@@ -414,6 +414,8 @@ export type CreateVirtualMachineRequest = {
   };
   // New blank volumes, created and attached with the VM.
   volumes?: NewVolume[];
+  // The first boot formats the new volumes and mounts them under /mnt/<name>.
+  mountVolumes?: boolean;
 };
 
 export type Volume = {
