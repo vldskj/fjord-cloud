@@ -183,31 +183,33 @@ func (s *KubernetesSync) removeWorkers(ctx context.Context, k domain.KubernetesC
 // changeWorkers starts to add and remove workers, and makes the VMs that are missing.
 func (s *KubernetesSync) changeWorkers(ctx context.Context, k domain.KubernetesCluster) error {
 	add, remove := domain.PlanKubernetesWorkers(k, time.Now())
-	leaves := map[string]bool{}
-	for _, id := range remove {
-		if err := s.k.Store.MarkKubernetesWorkerDeleting(ctx, id); err != nil {
-			return err
-		}
-		leaves[id] = true
-	}
+	var ready bool
+	var imageErr error
 	if add > 0 {
 		// Before the record: the time to join runs from there.
-		ready, err := s.k.Workers.ImageReady(ctx)
-		s.setImage(ready, err)
-		if err != nil || !ready {
-			return err
+		ready, imageErr = s.k.Workers.ImageReady(ctx)
+		s.setImage(ready, imageErr)
+	}
+	wait := add > 0 && !ready
+	if wait {
+		add = 0
+	}
+	if add > 0 || len(remove) > 0 {
+		// The user's cluster may have taken long to answer since k was read.
+		changed, err := s.k.Store.ChangeKubernetesWorkers(ctx, k, add, remove)
+		if errors.Is(err, storepkg.ErrKubernetesChanged) || errors.Is(err, storepkg.ErrKubernetesDeleting) {
+			return nil // the next round goes by what is wanted now
 		}
-		for range add {
-			if err := s.k.Store.CreateKubernetesWorker(ctx, k.ID, k.Version); err != nil {
-				return err
-			}
+		if err != nil {
+			return errors.Join(imageErr, err)
 		}
-		if k, err = s.k.Store.GetKubernetesCluster(ctx, k.ProjectID, k.ID); err != nil {
-			return err
-		}
+		k = changed
+	}
+	if wait {
+		return imageErr
 	}
 	for _, w := range k.Workers {
-		if w.Joined || !w.DeletingAt.IsZero() || leaves[w.ID] {
+		if w.Joined || !w.DeletingAt.IsZero() {
 			continue
 		}
 		vm, disk, finished, err := s.k.Workers.Exists(ctx, w.ID)
