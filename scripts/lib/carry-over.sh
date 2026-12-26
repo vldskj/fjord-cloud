@@ -33,6 +33,7 @@ accounts="SELECT u.id, u.password_hash, u.must_change_password, u.role = 'admin'
 into="CREATE TEMP TABLE was (id text, password_hash text, must_change boolean, admin boolean, disabled boolean, deleted boolean, created_at timestamptz, projects text[]);
 CREATE TEMP VIEW pairs AS SELECT u.id, u.password_hash AS now_hash, u.role = 'admin' AS now_admin, u.disabled AS now_disabled, $deleted AS now_deleted, was.*
   FROM users u JOIN was AS was (was_id, password_hash, must_change, admin, disabled, deleted, created_at, projects) ON was_id = u.id AND was.created_at = u.created_at;
+CREATE TEMP VIEW others AS SELECT u.id FROM users u JOIN was ON was.id = u.id AND was.created_at <> u.created_at;
 COPY was"
 
 # As the API makes it; an older backup has none.
@@ -56,26 +57,34 @@ SELECT id || ': ' || what FROM (
   UNION ALL SELECT id, 7, 'was an admin (stays a user)' FROM pairs WHERE admin AND NOT now_admin AND NOT deleted
   UNION ALL SELECT p.id, 8, 'was a member of ' || project || ' (is not added)' FROM pairs p, unnest(p.projects) project
     WHERE EXISTS (SELECT 1 FROM projects WHERE projects.id = project) AND NOT EXISTS (SELECT 1 FROM project_members m WHERE m.user_id = p.id AND m.project_id = project)
-  UNION ALL SELECT u.id, 9, 'is only in the backup (stays as it is)' FROM users u WHERE u.id NOT IN (SELECT id FROM pairs)
+  UNION ALL SELECT u.id, 9, 'is only in the backup (stays as it is)' FROM users u WHERE u.id NOT IN (SELECT id FROM was)
+  UNION ALL SELECT id, 0, 'is another account than before, with the same ID (gets disabled)' FROM others
 ) differences ORDER BY id, n, what;
 SELECT id || ': is not in the backup (is gone)' FROM was WHERE NOT deleted AND id NOT IN (SELECT id FROM users) ORDER BY id;
 SELECT '!no admin could log in with what they had before the restore' WHERE NOT EXISTS (
-  SELECT 1 FROM users u LEFT JOIN pairs p USING (id) WHERE u.role = 'admin' AND NOT u.disabled AND (p.id IS NULL OR p.admin AND NOT p.disabled AND NOT p.deleted));"
+  SELECT 1 FROM users u LEFT JOIN pairs p USING (id) WHERE u.role = 'admin' AND NOT u.disabled AND u.id NOT IN (SELECT id FROM others) AND (p.id IS NULL OR p.admin AND NOT p.disabled AND NOT p.deleted));"
     ;;
   accounts)
     with "$accounts" "$into" "
 UPDATE users u SET disabled = u.disabled OR p.disabled OR p.deleted, role = CASE WHEN p.admin THEN u.role ELSE 'user' END,
   password_hash = CASE WHEN p.deleted THEN u.password_hash ELSE p.password_hash END, must_change_password = CASE WHEN p.deleted THEN u.must_change_password ELSE p.must_change END
   FROM pairs p WHERE p.id = u.id;
+UPDATE users SET disabled = true WHERE id IN (SELECT id FROM others);
 DELETE FROM project_members m USING pairs p WHERE p.id = m.user_id AND m.project_id <> ALL (p.projects);
 DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM users WHERE role = 'admin' AND NOT disabled) THEN RAISE 'no admin is left'; END IF; END \$\$;"
     ;;
   audit)
+    # An entry is written again when what it tells of ends or happens once more. After an earlier restore the same
+    # entries have other numbers.
+    nth='row_number() OVER (PARTITION BY at, user_id, action ORDER BY id) AS nth'
     columns="at, user_id, project_id, project_name, action, target_id, status, error_code, count, detail"
     with "SELECT id, $columns FROM audit_logs" "$log CREATE TEMP TABLE carried (LIKE audit_logs); COPY carried (id, $columns)" "
-INSERT INTO audit_logs ($columns) SELECT $columns FROM carried c
-  WHERE NOT EXISTS (SELECT 1 FROM audit_logs a WHERE a.id = c.id AND a.at = c.at)
-    AND NOT EXISTS (SELECT 1 FROM audit_logs WHERE action = 'database restore' AND target_id = :'before') ORDER BY c.id;
+CREATE TEMP TABLE pairs AS SELECT c.id AS theirs, a.id AS ours
+  FROM (SELECT id, at, user_id, action, $nth FROM carried) c LEFT JOIN (SELECT id, at, user_id, action, $nth FROM audit_logs) a USING (at, user_id, action, nth)
+  WHERE NOT EXISTS (SELECT 1 FROM audit_logs WHERE action = 'database restore' AND target_id = :'before');
+UPDATE audit_logs a SET target_id = c.target_id, status = c.status, error_code = c.error_code, count = c.count, detail = c.detail
+  FROM carried c JOIN pairs ON theirs = c.id WHERE ours = a.id;
+INSERT INTO audit_logs ($columns) SELECT $columns FROM carried WHERE id IN (SELECT theirs FROM pairs WHERE ours IS NULL) ORDER BY id;
 $mark"
     ;;
   mark) printf '%s\n' 'SET client_min_messages = warning;' "$log" "$mark" | sql -d "$restored" -v before="$before" -v backup="$backup" -f - ;;
