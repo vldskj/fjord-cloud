@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -239,8 +241,20 @@ const drainTimeout = 75 * time.Second
 func serve(ctx context.Context, server *http.Server, listener net.Listener, drain time.Duration) error {
 	reads, endReads := context.WithCancel(context.Background())
 	defer endReads()
+	var work underWay
 	handler := server.Handler
 	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			handler.ServeHTTP(w, r)
+			return
+		}
+		if !work.enter() {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"error":{"code":"API_STOPPING","message":"the api is restarting; try again"}}`+"\n")
+			return
+		}
+		defer work.leave()
 		if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions {
 			readCtx, cancel := context.WithCancel(r.Context())
 			defer cancel()
@@ -261,6 +275,12 @@ func serve(ctx context.Context, server *http.Server, listener net.Listener, drai
 	endReads()
 	draining, cancel := context.WithTimeout(context.Background(), drain)
 	defer cancel()
+	// The listener stays open meanwhile, so the health check passes. A Service cuts the connections of a pod
+	// that is not ready, the ones of the changes under way among them.
+	select {
+	case <-work.stop():
+	case <-draining.Done():
+	}
 	if err := server.Shutdown(draining); err != nil {
 		return fmt.Errorf("finish requests under way: %w", err)
 	}
@@ -268,6 +288,46 @@ func serve(ctx context.Context, server *http.Server, listener net.Listener, drai
 		return err
 	}
 	return nil
+}
+
+// underWay counts the requests being served, and turns new ones away once the API is stopping.
+type underWay struct {
+	mu       sync.Mutex
+	n        int
+	stopping bool
+	idle     chan struct{}
+}
+
+func (u *underWay) enter() bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.stopping {
+		return false
+	}
+	u.n++
+	return true
+}
+
+func (u *underWay) leave() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.n--
+	if u.stopping && u.n == 0 {
+		close(u.idle)
+	}
+}
+
+// stop turns new requests away and gives a channel closed when none is left.
+func (u *underWay) stop() <-chan struct{} {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if !u.stopping {
+		u.stopping, u.idle = true, make(chan struct{})
+		if u.n == 0 {
+			close(u.idle)
+		}
+	}
+	return u.idle
 }
 
 // securityGroupsToSync lists the users' groups and the load balancers' own. The sync deletes every group it is
