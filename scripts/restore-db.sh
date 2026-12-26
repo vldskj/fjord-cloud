@@ -2,6 +2,7 @@
 # Puts a backup of the database back on the kvirt cluster. Read docs/database-restore.md first.
 #
 #   ./scripts/restore-db.sh list            the backups there are
+#   ./scripts/restore-db.sh check <file>    try whether the backup loads, beside the running database, and count its rows
 #   ./scripts/restore-db.sh start <file>    stop the console, load the backup and start the API with cleanup off
 #   ./scripts/restore-db.sh targets         what cleanup would delete from the cluster, from the API's log
 #   ./scripts/restore-db.sh disks           volumes and VMs whose disk in the database is not the one in the cluster
@@ -97,9 +98,35 @@ list() {
   s exec "$helper" -- sh -c 'cd /backup && ls -lh *.sql.gz' | awk '{print $NF, $5}'
 }
 
+is_backup() { [[ "$1" =~ ^[A-Za-z0-9._-]+\.sql\.gz$ ]] || fail "name one of the files of: $0 list"; }
+
+# How many rows each table of a database has.
+rows() {
+  s exec -i "$helper" -- env PGOPTIONS='-c default_transaction_read_only=on' psql -X -q -At -F ' ' -v ON_ERROR_STOP=1 -d "$1" <<'SQL'
+SELECT format('SELECT %L, count(*) FROM %I.%I', tablename, schemaname, tablename) FROM pg_tables WHERE schemaname = 'public' ORDER BY 1 \gexec
+SQL
+}
+
+# It changes neither the running database nor the console.
+check() {
+  local file=${1:-} dir
+  is_backup "$file"
+  [ "$(holder)" != "$mark" ] || fail "a restore is under way" # and uses the same pod
+  checked=fjord_check_$(date -u +%Y%m%d%H%M%S)
+  trap 'admin_sql -c "SET client_min_messages = warning" -c "DROP DATABASE IF EXISTS \"$checked\"" || echo "the database $checked is still there; drop it" >&2; helper_down' EXIT
+  helper_up
+  s exec -i "$helper" -- bash -s -- "/backup/$file" "$checked" <scripts/lib/load-backup.sh
+  dir=$(mktemp -d)
+  rows "$checked" >"$dir/backup"
+  rows fjord >"$dir/now"
+  echo "rows by table: in the backup, now"
+  join -a 1 -a 2 -e - -o 0,1.2,2.2 "$dir/backup" "$dir/now" | column -t
+  rm -r "$dir"
+}
+
 start() {
   local file=${1:-} now resume answer
-  [[ "$file" =~ ^[A-Za-z0-9._-]+\.sql\.gz$ ]] || fail "name one of the files of: $0 list"
+  is_backup "$file"
   [ -z "$(holder)" ] || fail "$(holder) holds the cluster"
   knows_cleanup
   echo "This stops the console on $(k config current-context 2>/dev/null || echo "the cluster") and goes back to $file."
@@ -183,10 +210,11 @@ undo() {
 
 case "${1:-}" in
   list) list ;;
+  check) check "${2:-}" ;;
   start) start "${2:-}" ;;
   targets) targets ;;
   disks) disks ;;
   finish) finish ;;
   undo) undo ;;
-  *) sed -n '2,12s/^# \{0,1\}//p' "$0"; exit 1 ;;
+  *) sed -n '2,13s/^# \{0,1\}//p' "$0"; exit 1 ;;
 esac
