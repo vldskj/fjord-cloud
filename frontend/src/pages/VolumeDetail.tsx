@@ -164,7 +164,7 @@ export function VolumeDetail() {
             <div className="stack">
               <DescriptionList
                 items={[
-                  { label: t.nounVm, value: <Link to={projectPath(projectId, `vms/${volume.vmId}/volumes`)}>{vmName}</Link> },
+                  { label: t.kindVM, value: <Link to={projectPath(projectId, `vms/${volume.vmId}/volumes`)}>{vmName}</Link> },
                   { label: t.volVmStatus, value: vm ? statusText(vm.status) : "—" },
                 ]}
               />

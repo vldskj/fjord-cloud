@@ -62,7 +62,7 @@ test("take a snapshot, make a volume from it and delete it", async ({ page, requ
   await page.getByRole("button", { name: "이 스냅샷으로 볼륨 만들기" }).click();
   const restore = page.getByRole("dialog");
   await expect(restore).toContainText("1 GiB");
-  await expect(restore).toContainText("원래 볼륨과 같습니다");
+  await expect(restore).toContainText("원본 볼륨과 같습니다");
   await restore.getByLabel("이름").fill(restoredName);
   await restore.getByRole("button", { name: "만들기", exact: true }).click();
   await expect(page.getByRole("heading", { name: restoredName })).toBeVisible();

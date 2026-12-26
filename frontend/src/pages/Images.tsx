@@ -52,7 +52,6 @@ export function Images() {
   return (
     <>
       <Breadcrumbs crumbs={[{ label: projectName, to: projectPath(projectId) }, { label: t.navImages }]} />
-      {images.isError && <Alert tone="error">{errorText(images.error)}</Alert>}
       {deleteError && <Alert tone="error">{deleteError}</Alert>}
       {uploads.length > 0 && <Alert tone="warning">{t.imgUploadKeepTab}</Alert>}
       <ListCard
@@ -95,8 +94,8 @@ export function Images() {
             value={scope}
             onChange={setScope}
             tabs={[
-              { value: "project", label: `${t.imgProject} ${inScope("project").length}` },
-              { value: "public", label: `${t.imgPublic} ${inScope("public").length}` },
+              { value: "project", label: images.isSuccess ? `${t.imgProject} ${inScope("project").length}` : t.imgProject },
+              { value: "public", label: images.isSuccess ? `${t.imgPublic} ${inScope("public").length}` : t.imgPublic },
             ]}
           />
         }
@@ -110,6 +109,7 @@ export function Images() {
         <ImageTable
           images={visible}
           loading={images.isLoading}
+          failure={images.isError ? errorText(images.error) : undefined}
           empty={query ? t.noMatch : isPublic ? t.imgPublicEmpty : t.imgProjectEmpty}
           usageLabel={t.imgInUse}
           usage={used}

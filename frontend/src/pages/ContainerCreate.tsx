@@ -8,10 +8,10 @@ import type { ContainerInput, RestartPolicy } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { useAllSubnets, useContainersOn, useFloatingIPs, useFloatingIPsOn, useNetworks, useSecurityGroups, useVPCNetworking } from "../app/queries";
 import { splitCommand } from "../command";
-import { fill, gibToBytes } from "../format";
+import { fill, formatBytes, gibToBytes } from "../format";
 import { useI18n } from "../i18n";
 import { Alert, Button, Card, DescriptionList, Field, IconButton, Input, PageHeader, Select, Tabs } from "../ui";
-import { formatGB, imageError, policyText, sizeText, useRefreshContainers } from "./containerParts";
+import { imageError, policyText, sizeText, useRefreshContainers } from "./containerParts";
 import { NetworkingOffNotice } from "./networkingOff";
 import { SecurityGroupPicker } from "./securityGroupParts";
 
@@ -171,7 +171,7 @@ export function ContainerCreate() {
               </div>
             </Card>
 
-            <Card title={t.ctrSize} actions={<span className="muted small">{fill(t.ctrDisk, { size: formatGB(DISK_BYTES) })}</span>}>
+            <Card title={t.ctrSize} actions={<span className="muted small">{fill(t.ctrDisk, { size: formatBytes(DISK_BYTES) })}</span>}>
               <div className="stack">
                 <Tabs
                   label={t.ctrSize}
@@ -187,7 +187,7 @@ export function ContainerCreate() {
                     <Field label={t.vcpu} hint={t.ctrCpuHint} error={!quarters(cpu, 8) && t.ctrCpuHint}>
                       {(id) => <Input id={id} type="number" min={0.25} max={8} step={0.25} value={cpu} onChange={(event) => setCpu(event.target.value)} />}
                     </Field>
-                    <Field label={t.ctrMemoryGB} hint={t.ctrMemoryHint} error={!quarters(memory, 32) && t.ctrMemoryHint}>
+                    <Field label={t.ctrMemoryGiB} hint={t.ctrMemoryHint} error={!quarters(memory, 32) && t.ctrMemoryHint}>
                       {(id) => <Input id={id} type="number" min={0.25} max={32} step={0.25} value={memory} onChange={(event) => setMemory(event.target.value)} />}
                     </Field>
                   </div>
@@ -197,7 +197,7 @@ export function ContainerCreate() {
                       <label className="choice" key={item.cpuMillis}>
                         <input type="radio" name="size" checked={index === preset} onChange={() => setPreset(index)} />
                         <span className="choice-title">{item.cpuMillis / 1000} vCPU</span>
-                        <span className="choice-sub">{fill(t.ctrMemory, { size: formatGB(item.memoryBytes) })}</span>
+                        <span className="choice-sub">{fill(t.ctrMemory, { size: formatBytes(item.memoryBytes) })}</span>
                       </label>
                     ))}
                   </div>
@@ -207,7 +207,7 @@ export function ContainerCreate() {
 
             <Card title={t.navNetwork}>
               <div className="stack">
-                <Field label={t.navVPCs}>
+                <Field label={t.kindVPC}>
                   {(id) => (
                     <Select
                       id={id}
@@ -245,7 +245,7 @@ export function ContainerCreate() {
                     <SecurityGroupPicker groups={vpcGroups} picked={groupIds} onChange={setGroups} />
                   </div>
                 )}
-                <Field label={t.navFloatingIps} hint={!floatingIpsOn ? t.fipOff : subnet && !canHaveIp ? t.lbFipNeedsPublic : undefined}>
+                <Field label={t.kindFloatingIp} hint={!floatingIpsOn ? t.fipOff : subnet && !canHaveIp ? t.lbFipNeedsPublic : undefined}>
                   {(id) => (
                     <Select id={id} value={ip} disabled={!canHaveIp} onChange={(event) => setIp(event.target.value)}>
                       {ipGone && <option value={ip}>{t.createNotChosen}</option>}
@@ -341,11 +341,11 @@ export function ContainerCreate() {
               <div className="stack">
                 <DescriptionList
                   items={[
-                    { label: t.vmImage, value: image.trim() || t.createNotChosen },
-                    { label: t.ctrSize, value: sizeOk ? sizeText(size) : t.createNotChosen },
-                    { label: t.disk, value: formatGB(DISK_BYTES) },
+                    { label: t.vmImage, value: image.trim() || "—" },
+                    { label: t.ctrSize, value: sizeOk ? sizeText(size) : "—" },
+                    { label: t.disk, value: formatBytes(DISK_BYTES) },
                     { label: t.detailSubnet, value: subnet ? `${network?.name} / ${subnet.name}` : t.createNotChosen },
-                    { label: t.navFloatingIps, value: ipLabel },
+                    { label: t.kindFloatingIp, value: ipLabel },
                     { label: t.ctrPolicy, value: policyText(t, policy) },
                   ]}
                 />

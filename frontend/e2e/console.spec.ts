@@ -100,7 +100,7 @@ test("machine type management", async ({ page, request }) => {
     await dialog.getByRole("button", { name: "취소" }).click();
 
     // Rename, then hide it from projects.
-    await row.getByRole("button", { name: `${name} 편집` }).click();
+    await row.getByRole("button", { name: `${name} 수정` }).click();
     await dialog.getByLabel("이름").fill(`${name}-x`);
     await dialog.getByRole("button", { name: "저장" }).click();
     await expect(dialog).toBeHidden();
@@ -323,7 +323,7 @@ test("VM lifecycle with console and boot log", async ({ page, browser, request }
 
     // The VM appears in the list.
     await page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "가상 머신" }).click();
-    await page.getByLabel("이름, ID, 이미지로 검색").fill(name);
+    await page.getByLabel("이름, ID 또는 이미지로 찾기").fill(name);
     await expect(page.getByRole("row", { name: new RegExp(name) })).toContainText("실행 중");
     // The actions menu offers only what applies to the picked VMs.
     await page.getByRole("checkbox", { name: `${name} 선택` }).check();

@@ -201,7 +201,7 @@ export function Layout() {
                   <>
                     <span className="nav-section">{t.navKubernetes}</span>
                     <NavItem to={projectPath(projectId, "kubernetes")} icon={Boxes}>
-                      {t.navCluster}
+                      {t.kindClusters}
                     </NavItem>
                   </>
                 )}

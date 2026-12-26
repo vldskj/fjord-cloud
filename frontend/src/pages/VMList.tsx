@@ -167,7 +167,7 @@ export function VMList() {
               onChange={(event) => setStatusFilter(event.target.value)}
             >
               <option value="">
-                {t.vmFilterStatus}: {t.all}
+                {t.volAllStatuses}
               </option>
               {statuses.map((status) => (
                 <option key={status} value={status}>
@@ -182,7 +182,7 @@ export function VMList() {
               onChange={(event) => setVpcFilter(event.target.value)}
             >
               <option value="">
-                {t.vmFilterVpc}: {t.all}
+                {t.subnetAllVpcs}
               </option>
               <option value="-">{t.vmDefaultNetwork}</option>
               {(networks.data ?? []).map((network) => (

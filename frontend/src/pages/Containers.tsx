@@ -143,7 +143,7 @@ export function Containers() {
                   <th>{t.ctrSize}</th>
                   <th>{t.detailSubnet}</th>
                   <th>{t.detailIp}</th>
-                  <th>{t.navFloatingIps}</th>
+                  <th>{t.kindFloatingIp}</th>
                 </tr>
               </thead>
               <tbody>

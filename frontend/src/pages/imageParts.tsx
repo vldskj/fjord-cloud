@@ -229,6 +229,7 @@ export function ImageRegisterDialog({
 export function ImageTable({
   images,
   loading,
+  failure,
   empty,
   usageLabel,
   usage,
@@ -236,6 +237,7 @@ export function ImageTable({
 }: {
   images: Image[];
   loading: boolean;
+  failure?: string; // why there is no list to show
   empty: string;
   usageLabel?: string;
   usage?: (image: Image) => ReactNode;
@@ -261,6 +263,13 @@ export function ImageTable({
   const sourceText = (image: Image) => (image.sourceKind === "url" ? image.sourceUrl : image.sourceName ?? "");
   if (loading) {
     return <Empty title={<Spinner label={t.loading} />} />;
+  }
+  if (failure) {
+    return (
+      <div style={{ padding: 16 }}>
+        <Alert tone="error">{failure}</Alert>
+      </div>
+    );
   }
   if (images.length === 0) {
     return <Empty title={empty} />;

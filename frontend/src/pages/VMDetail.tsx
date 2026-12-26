@@ -6,7 +6,7 @@ import { api } from "../api";
 import type { VirtualMachineDetail } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { BUSY_REFRESH_MS, isVMBusy, keys, LIST_REFRESH_MS, machineTypeMap, machineTypeName, useAllMachineTypes, useFloatingIPs, useFloatingIPsOn, useImages, useSecurityGroups, useSnapshotsOn, useVPCNetworking } from "../app/queries";
-import { fill, formatBytes, formatDateTime, formatRelative } from "../format";
+import { fill, formatBytes, formatQuantity, formatDateTime, formatRelative } from "../format";
 import { statusTone, useI18n } from "../i18n";
 import { Alert, Badge, Button, Card, DescriptionList, Empty, PageHeader, Segmented, Spinner, Tabs, useConfirm } from "../ui";
 import { AttachToThisDialog, FloatingIPStatus, useDetachFloatingIP } from "./floatingIPParts";
@@ -263,7 +263,7 @@ export function VMDetail() {
                 { label: t.detailIp, value: data.vmiIp },
                 ...(data.network
                   ? [
-                      { label: t.navFloatingIps, value: data.floatingIp?.address },
+                      { label: t.kindFloatingIp, value: data.floatingIp?.address },
                       { label: t.navSecurityGroups, value: (data.securityGroups ?? []).map((group) => group.name).join(", ") || t.sgNone },
                     ]
                   : []),
@@ -280,7 +280,7 @@ export function VMDetail() {
         <VolumesTab
           projectId={projectId}
           vm={vm}
-          rootSize={data.pvcCapacity || formatBytes(vm.rootDiskBytes)}
+          rootSize={formatQuantity(data.pvcCapacity) || formatBytes(vm.rootDiskBytes)}
           imageName={image?.name ?? vm.imageId}
           fromIso={fromIso}
           cdroms={cdroms}
@@ -408,7 +408,7 @@ function NetworkTab({ projectId, data, subnetLabel }: { projectId: string; data:
             { label: t.detailIp, value: data.vmiIp },
             { label: t.detailInternalName, value: data.internalName && <span className="mono">{data.internalName}</span> },
             {
-              label: t.navFloatingIps,
+              label: t.kindFloatingIp,
               value: floatingIp && (
                 <span className="row">
                   <span className="mono">{floatingIp.address}</span>

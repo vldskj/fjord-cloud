@@ -88,6 +88,7 @@ function GroupPage({ groupId }: { groupId: string }) {
         }
         actions={
           <Button
+            variant="danger"
             icon={Trash2}
             disabled={group.isDefault || inUse}
             title={group.isDefault ? t.sgDefaultLocked : inUse ? fill(t.sgInUse, { what: users }) : undefined}

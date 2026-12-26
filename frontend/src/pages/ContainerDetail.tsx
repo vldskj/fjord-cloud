@@ -8,7 +8,7 @@ import type { Container } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { useContainer, useFloatingIPsOn, useSecurityGroups } from "../app/queries";
 import { joinCommand } from "../command";
-import { fill, formatDateTime } from "../format";
+import { fill, formatBytes, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
 import { Alert, Button, Card, DescriptionList, Empty, Field, Input, Modal, PageHeader, Spinner, Tabs } from "../ui";
 import { ContainerConsole, ContainerLogs } from "./ContainerConsole";
@@ -18,7 +18,6 @@ import {
   ContainerActionDialog,
   containerFailure,
   ContainerStatus,
-  formatGB,
   imageError,
   policyText,
   sizeText,
@@ -117,7 +116,7 @@ function ContainerPage({ id }: { id: string }) {
             <Button icon={RotateCw} disabled={!canStop(c)} onClick={() => ask("restart")}>
               {t.vmRestart}
             </Button>
-            <Button icon={Trash2} disabled={c.status === "Deleting"} onClick={() => ask("delete")}>
+            <Button variant="danger" icon={Trash2} disabled={c.status === "Deleting"} onClick={() => ask("delete")}>
               {t.delete}
             </Button>
           </>
@@ -196,7 +195,7 @@ function Overview({ projectId, c }: { projectId: string; c: Container }) {
                 </span>
               ),
             },
-            { label: t.ctrSize, value: `${sizeText(c)} · ${fill(t.ctrDisk, { size: formatGB(c.diskBytes) })}` },
+            { label: t.ctrSize, value: `${sizeText(c)} · ${fill(t.ctrDisk, { size: formatBytes(c.diskBytes) })}` },
             { label: t.ctrPolicy, value: policyText(t, c.restartPolicy) },
             { label: t.ctrCommand, value: c.command.length > 0 ? <span className="mono">{joinCommand(c.command)}</span> : t.ctrCommandDefault },
             { label: t.ctrStarted, value: c.startedAt && formatDateTime(c.startedAt, language) },
@@ -213,7 +212,7 @@ function Overview({ projectId, c }: { projectId: string; c: Container }) {
           items={[
             { label: t.detailIp, value: <span className="mono">{c.privateIp}</span> },
             {
-              label: t.navFloatingIps,
+              label: t.kindFloatingIp,
               value: floatingIp ? (
                 <span className="row">
                   <AttachedAddress projectId={projectId} ip={floatingIp} />

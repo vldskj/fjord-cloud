@@ -129,7 +129,7 @@ export function SecurityGroupCreateDialog({
           <Field label={t.name}>
             {(id) => <Input id={id} value={name} maxLength={63} autoComplete="off" onChange={(event) => setName(event.target.value)} />}
           </Field>
-          <Field label={t.navVPCs} hint={t.sgVpcFixed}>
+          <Field label={t.kindVPC} hint={t.sgVpcFixed}>
             {(id) => (
               <Select id={id} value={networkId} onChange={(event) => setNetworkId(event.target.value)}>
                 {networks.map((network) => (

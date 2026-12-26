@@ -122,7 +122,7 @@ export function Subnets() {
                     <input type="checkbox" aria-label={t.vmSelectAll} checked={selection.allPicked} onChange={selection.toggleAll} />
                   </th>
                   <th>{t.name}</th>
-                  <th>{t.navVPCs}</th>
+                  <th>{t.kindVPC}</th>
                   <th>{t.subnetType}</th>
                   <th>CIDR</th>
                   <th>{t.subnetGateway}</th>

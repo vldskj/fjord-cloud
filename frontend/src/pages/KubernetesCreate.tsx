@@ -6,10 +6,9 @@ import { api } from "../api";
 import type { KubernetesClusterInput } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { useAllSubnets, useKubernetesOn, useKubernetesVersions, useMachineTypes, useNetworks, useVPCNetworking } from "../app/queries";
-import { fill } from "../format";
+import { fill, formatBytes } from "../format";
 import { useI18n } from "../i18n";
 import { Alert, Button, Card, DescriptionList, Field, Input, PageHeader, Select } from "../ui";
-import { formatGB } from "./containerParts";
 import { fitsWorker, useRefreshClusters, workerCountOf, workerSizeText } from "./kubernetesParts";
 import { NetworkingOffNotice } from "./networkingOff";
 
@@ -75,14 +74,14 @@ export function KubernetesCreate() {
   const loadError = networkQuery.error ?? allSubnets.error ?? typeQuery.error;
   const noSubnet = network && !allSubnets.loading && !allSubnets.error && subnets.length === 0;
   const total = (one: number | undefined, text: (n: number) => string) =>
-    one === undefined || workerCount === undefined ? t.createNotChosen : text(one * workerCount);
+    one === undefined || workerCount === undefined ? "—" : text(one * workerCount);
 
   return (
     <form onSubmit={submit} className="stack">
       <PageHeader
         crumbs={[
           { label: projectName, to: projectPath(projectId) },
-          { label: t.navCluster, to: projectPath(projectId, "kubernetes") },
+          { label: t.kindClusters, to: projectPath(projectId, "kubernetes") },
           { label: t.k8sCreate },
         ]}
         title={t.k8sCreate}
@@ -114,7 +113,7 @@ export function KubernetesCreate() {
 
             <Card title={t.navNetwork}>
               <div className="stack">
-                <Field label={t.navVPCs}>
+                <Field label={t.kindVPC}>
                   {(id) => (
                     <Select
                       id={id}
@@ -151,13 +150,13 @@ export function KubernetesCreate() {
             <Card title={t.k8sWorkers} actions={<span className="muted small">Ubuntu 24.04</span>}>
               <div className="stack">
                 {typeQuery.isSuccess && !firstType && <Alert tone="warning">{t.k8sNoType}</Alert>}
-                <div className="size-grid" role="radiogroup" aria-label={t.navMachineTypes}>
+                <div className="size-grid" role="radiogroup" aria-label={t.vmMachineType}>
                   {types.map((item) => (
                     <label className="choice" key={item.id}>
                       <input type="radio" name="machine-type" checked={item === type} disabled={!fitsWorker(item)} onChange={() => setType(item.id)} />
                       <span className="choice-title">{item.name}</span>
                       <span className="choice-sub">{workerSizeText(item)}</span>
-                      <span className="choice-sub">{fitsWorker(item) ? fill(t.ctrDisk, { size: formatGB(item.rootDiskBytes) }) : t.k8sSmallType}</span>
+                      <span className="choice-sub">{fitsWorker(item) ? fill(t.ctrDisk, { size: formatBytes(item.rootDiskBytes) }) : t.k8sSmallType}</span>
                     </label>
                   ))}
                 </div>
@@ -175,11 +174,11 @@ export function KubernetesCreate() {
                   items={[
                     { label: t.k8sVersion, value: version ?? t.createNotChosen },
                     { label: t.detailSubnet, value: subnet ? `${network?.name} / ${subnet.name}` : t.createNotChosen },
-                    { label: t.navMachineTypes, value: type?.name ?? t.createNotChosen },
-                    { label: t.k8sWorkerCount, value: workerCount === undefined ? t.createNotChosen : fill(t.k8sWorkersValue, { n: workerCount }) },
+                    { label: t.vmMachineType, value: type?.name ?? t.createNotChosen },
+                    { label: t.k8sWorkerCount, value: workerCount === undefined ? "—" : fill(t.k8sWorkersValue, { n: workerCount }) },
                     { label: t.k8sTotalCpu, value: total(type?.cpu, String) },
-                    { label: t.k8sTotalMemory, value: total(type?.memoryBytes, formatGB) },
-                    { label: t.k8sTotalDisk, value: total(type?.rootDiskBytes, formatGB) },
+                    { label: t.k8sTotalMemory, value: total(type?.memoryBytes, formatBytes) },
+                    { label: t.k8sTotalDisk, value: total(type?.rootDiskBytes, formatBytes) },
                   ]}
                 />
                 {create.isError && <Alert tone="error">{errorText(create.error)}</Alert>}

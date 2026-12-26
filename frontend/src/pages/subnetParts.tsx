@@ -91,7 +91,7 @@ export function SubnetAddDialog({
         <fieldset className="stack fieldset-plain" disabled={create.isPending}>
         {pickNetwork && (
           <Field
-            label={t.navVPCs}
+            label={t.kindVPC}
             hint={network ? fill(t.subnetVpcHint, { cidr: network.cidr || "-", n: subnetsOf(networkId).length }) : undefined}
           >
             {(id) => (

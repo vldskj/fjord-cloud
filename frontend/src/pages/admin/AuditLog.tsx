@@ -103,7 +103,7 @@ export function AuditLog() {
               <thead>
                 <tr>
                   <th>{t.audTime}</th>
-                  <th>{t.navUsers}</th>
+                  <th>{t.kindUser}</th>
                   <th>{t.audAction}</th>
                   <th>{t.audTarget}</th>
                   <th>{t.project}</th>
@@ -160,7 +160,7 @@ export function AuditLog() {
           <DescriptionList
             items={[
               { label: t.audTime, value: formatDateTime(shown.at, language, true) },
-              { label: t.navUsers, value: userOf(shown, t) },
+              { label: t.kindUser, value: userOf(shown, t) },
               { label: t.project, value: shown.projectName && shown.projectName !== shown.projectId ? `${shown.projectName} (${shown.projectId})` : shown.projectId },
               { label: t.audTarget, value: shown.targetId },
               ...(shown.detail ? [{ label: t.audChange, value: changeOf(shown.detail, t) }] : []),

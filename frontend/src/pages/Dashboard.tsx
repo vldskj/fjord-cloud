@@ -4,10 +4,10 @@ import { projectPath, useProject } from "../app/Layout";
 import { machineTypeMap, machineTypeName, isVMBusy, useAllMachineTypes, useContainers, useContainersOn, useImages, useNetworks, useAllSubnets, useSnapshots, useSnapshotsOn, useVMs, useVolumes } from "../app/queries";
 import { fill, formatBytes, formatRelative } from "../format";
 import { statusTone, useI18n } from "../i18n";
-import { Badge, Button, Card, Empty, PageHeader } from "../ui";
+import { Alert, Badge, Button, Card, Empty, PageHeader, Spinner } from "../ui";
 
 export function Dashboard() {
-  const { t, language, statusText } = useI18n();
+  const { t, language, statusText, errorText } = useI18n();
   const { projectId, projectName } = useProject();
   const navigate = useNavigate();
   const vms = useVMs(projectId);
@@ -23,6 +23,12 @@ export function Dashboard() {
   const snapshots = useSnapshots(projectId, snapshotsOn);
   const storedBytes = (snapshots.data ?? []).reduce((sum, s) => sum + (s.storedBytes ?? 0), 0);
 
+  const loadError =
+    [vms, images, networks, volumes, ...(containersOn ? [containers] : []), ...(snapshotsOn ? [snapshots] : [])].find((query) => query.isError)?.error ??
+    subnets.error;
+  // A list that did not load is not an empty one.
+  const known = (query: { data?: unknown }, text: string) => (query.data === undefined ? "—" : text);
+
   const list = vms.data ?? [];
   const running = list.filter((vm) => vm.status === "Running");
   const stopped = list.filter((vm) => vm.status === "Stopped");
@@ -36,10 +42,10 @@ export function Dashboard() {
   const names = (items: typeof list) => items.map((vm) => vm.name).join(" · ");
 
   const stats = [
-    { label: t.dashTotalVMs, count: list.length, note: projectName, color: "var(--c-text-3)", to: "vms", loading: vms.isLoading },
-    { label: t.dashRunning, count: running.length, note: names(running), color: "var(--c-success)", to: "vms", loading: vms.isLoading },
-    { label: t.dashStopped, count: stopped.length, note: names(stopped), color: "var(--c-border-strong)", to: "vms", loading: vms.isLoading },
-    { label: t.dashAttention, count: attention.length, note: names(attention), color: "var(--c-error)", to: "vms", loading: vms.isLoading },
+    { label: t.dashTotalVMs, count: list.length, note: projectName, color: "var(--c-text-3)", to: "vms", query: vms },
+    { label: t.dashRunning, count: running.length, note: names(running), color: "var(--c-success)", to: "vms", query: vms },
+    { label: t.dashStopped, count: stopped.length, note: names(stopped), color: "var(--c-border-strong)", to: "vms", query: vms },
+    { label: t.dashAttention, count: attention.length, note: names(attention), color: "var(--c-error)", to: "vms", query: vms },
     ...(containersOn
       ? [
           {
@@ -48,7 +54,7 @@ export function Dashboard() {
             note: `${t.ctrStatusRunning} ${(containers.data ?? []).filter((c) => c.status === "Running").length}`,
             color: "var(--c-info)",
             to: "containers",
-            loading: containers.isLoading,
+            query: containers,
           },
         ]
       : []),
@@ -58,7 +64,7 @@ export function Dashboard() {
       note: fill(t.dashVolumesNote, { size: formatBytes(volumeBytes) }),
       color: "var(--c-info)",
       to: "volumes",
-      loading: volumes.isLoading,
+      query: volumes,
     },
     ...(snapshotsOn
       ? [
@@ -68,7 +74,7 @@ export function Dashboard() {
             note: fill(t.dashSnapshotsNote, { size: formatBytes(storedBytes) }),
             color: "var(--c-info)",
             to: "snapshots",
-            loading: snapshots.isLoading,
+            query: snapshots,
           },
         ]
       : []),
@@ -103,6 +109,8 @@ export function Dashboard() {
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .slice(0, 6);
 
+  const pending = (loading: boolean) => (loading ? <Spinner label={t.loading} /> : t.loadFailed);
+
   return (
     <>
       <PageHeader
@@ -123,6 +131,8 @@ export function Dashboard() {
         }
       />
 
+      {loadError && <Alert tone="error">{errorText(loadError)}</Alert>}
+
       <section className="stat-grid" aria-label={t.navVMs}>
         {stats.map((stat) => (
           <Link key={stat.label} to={projectPath(projectId, stat.to)} className="stat">
@@ -130,9 +140,9 @@ export function Dashboard() {
               <span className="stat-dot" style={{ background: stat.color }} aria-hidden />
               {stat.label}
             </span>
-            <span className="stat-value">{stat.loading ? "–" : stat.count}</span>
-            <span className="stat-note" title={stat.note}>
-              {stat.note || " "}
+            <span className="stat-value">{stat.query.isLoading ? "–" : known(stat.query, String(stat.count))}</span>
+            <span className="stat-note" title={stat.query.data ? stat.note : undefined}>
+              {(stat.query.data && stat.note) || " "}
             </span>
           </Link>
         ))}
@@ -145,7 +155,7 @@ export function Dashboard() {
           flush
         >
           {attention.length === 0 ? (
-            <Empty title={t.dashAttentionEmpty} />
+            <Empty title={vms.data ? t.dashAttentionEmpty : pending(vms.isLoading)} />
           ) : (
             <ul className="attention-list">
               {attention.map((vm) => {
@@ -177,18 +187,18 @@ export function Dashboard() {
 
         <Card title={t.dashUsage} actions={<Badge>{t.dashQuotaUnset}</Badge>}>
           <div className="usage-grid">
-            <Usage label={t.vcpu} value={String(cpu)} note={t.dashUsageRunning} />
-            <Usage label={t.memory} value={formatBytes(memory) || "0 GiB"} note={t.dashUsageRunning} />
-            <Usage label={t.disk} value={formatBytes(disk) || "0 GiB"} note={fill(t.dashUsageDisks, { n: list.length })} />
-            <Usage label={t.kindVPC} value={String(networks.data?.length ?? 0)} note={fill(t.dashUsageSubnets, { n: subnetCount })} />
-            <Usage label={t.navImages} value={String(projectImages.length)} note={t.dashUsageImages} />
+            <Usage label={t.vcpu} value={known(vms, String(cpu))} note={t.dashUsageRunning} />
+            <Usage label={t.memory} value={known(vms, formatBytes(memory))} note={t.dashUsageRunning} />
+            <Usage label={t.disk} value={known(vms, formatBytes(disk))} note={vms.data ? fill(t.dashUsageDisks, { n: list.length }) : ""} />
+            <Usage label={t.kindVPC} value={known(networks, String(networks.data?.length))} note={networks.data && !subnets.loading && !subnets.error ? fill(t.dashUsageSubnets, { n: subnetCount }) : ""} />
+            <Usage label={t.navImages} value={known(images, String(projectImages.length))} note={t.dashUsageImages} />
           </div>
         </Card>
       </div>
 
       <Card title={t.dashRecent} actions={<Link to={projectPath(projectId, "vms")}>{t.viewAll}</Link>} flush>
         {recent.length === 0 ? (
-          <Empty title={t.vmEmpty} />
+          <Empty title={vms.data && networks.data && images.data ? t.vmEmpty : pending(vms.isLoading || networks.isLoading || images.isLoading)} />
         ) : (
           <div className="table-wrap">
             <table className="table">
