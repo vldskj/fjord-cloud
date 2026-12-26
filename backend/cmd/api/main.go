@@ -214,13 +214,15 @@ func main() {
 		var vmDeletes *httpapi.VMDeleteSync
 		var guards *httpapi.SubnetGuardSync
 		var fipSync *httpapi.FloatingIPSync
-		handler, loadBalancers, dns, containers, kubernetes, vmDeletes, guards, fipSync = httpapi.NewRouterWithSyncs(deps)
+		var groups *httpapi.SecurityGroupSync
+		handler, loadBalancers, dns, containers, kubernetes, vmDeletes, guards, fipSync, groups = httpapi.NewRouterWithSyncs(deps)
 		if cfg.NetworkProvisioningEnabled {
 			go containers.Run(context.Background(), 10*time.Second)
 			go kubernetes.Run(context.Background(), 5*time.Second)
 			go loadBalancers.Run(context.Background(), 15*time.Second)
 			go dns.Run(context.Background(), 5*time.Second)
 			go guards.Run(context.Background(), time.Minute)
+			go groups.Run(context.Background(), time.Minute)
 		}
 		go vmDeletes.Run(context.Background(), 5*time.Second)
 		go fipSync.Run(context.Background(), time.Minute)

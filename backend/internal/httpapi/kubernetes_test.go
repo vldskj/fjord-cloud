@@ -201,7 +201,7 @@ func newKubernetesFixture(t *testing.T) kubernetesFixture {
 		d.Kubernetes = &Kubernetes{Store: k, ControlPlanes: k, Tenants: k, Workers: fakeWorkers{k}, Links: k, Versions: []string{"v1.37.0", "v1.36.0"}, MaxClusters: 2}
 	})
 	var loop *KubernetesSync
-	f.router, _, _, _, loop, _, _, _ = NewRouterWithSyncs(f.deps)
+	f.router, _, _, _, loop, _, _, _, _ = NewRouterWithSyncs(f.deps)
 	return kubernetesFixture{f, k, loop}
 }
 

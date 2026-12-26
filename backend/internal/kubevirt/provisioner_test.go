@@ -152,6 +152,14 @@ func (a *recordingApplier) ListSecurityGroups(context.Context) ([]string, error)
 	return a.securityGroups, nil
 }
 
+func (a *recordingApplier) SecurityGroupSpecs(context.Context) (map[string]map[string]any, error) {
+	return nil, nil
+}
+
+func (a *recordingApplier) VMAnnotations(context.Context, string) (map[string][]map[string]string, error) {
+	return nil, nil
+}
+
 func (a *recordingApplier) SetVirtualMachineRunStrategy(_ context.Context, _ string, _ string, runStrategy string) error {
 	a.runStrategies = append(a.runStrategies, runStrategy)
 	a.calls = append(a.calls, "run strategy "+runStrategy)

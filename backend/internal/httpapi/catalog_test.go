@@ -50,6 +50,7 @@ type fakeCatalogStore struct {
 	vmGroupsErr         error
 	removeTargetErr     error // returned after the targets are removed
 	groupErr            error // creating or deleting a group, or adding a rule
+	listGroupsErr       error // ListAllSecurityGroups
 	snapshots           []domain.Snapshot
 	containers          []domain.Container // under containerMu
 	progressSeen        []int              // image progress values recorded, under fakeImageMu

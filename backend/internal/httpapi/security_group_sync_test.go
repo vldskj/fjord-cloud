@@ -1,0 +1,129 @@
+package httpapi
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+)
+
+func (s *fakeCatalogStore) ListAllSecurityGroups(context.Context) ([]domain.SecurityGroupDetail, error) {
+	return append([]domain.SecurityGroupDetail{}, s.groups...), s.listGroupsErr
+}
+
+func (s *fakeCatalogStore) ListAllVMSecurityGroups(context.Context) ([]domain.VMSecurityGroups, error) {
+	var out []domain.VMSecurityGroups
+	for _, vm := range s.vms {
+		for _, subnet := range s.subnets {
+			if subnet.ID == vm.SubnetID {
+				out = append(out, domain.VMSecurityGroups{VM: vm, Subnet: subnet, Groups: s.vmGroups[vm.ID]})
+			}
+		}
+	}
+	return out, nil
+}
+
+func (p *recordingNetworkProvisioner) SecurityGroupDrift(_ context.Context, groups []domain.SecurityGroupDetail, vms []domain.VMSecurityGroups) (domain.SecurityGroupDrift, error) {
+	if p.onDrift == nil {
+		return domain.SecurityGroupDrift{}, nil
+	}
+	return p.onDrift(groups, vms)
+}
+
+func TestSecurityGroupSync(t *testing.T) {
+	web := domain.SecurityGroupDetail{SecurityGroup: domain.SecurityGroup{ID: "sg-web", ProjectID: "platform", NetworkID: "vpc", OVNName: "fjord-sg-web"}}
+	db := domain.SecurityGroupDetail{SecurityGroup: domain.SecurityGroup{ID: "sg-db", ProjectID: "platform", NetworkID: "vpc", OVNName: "fjord-sg-db"}}
+	newLoop := func() (*fakeCatalogStore, *recordingNetworkProvisioner, *SecurityGroupSync) {
+		store := &fakeCatalogStore{
+			groups:   []domain.SecurityGroupDetail{web, db},
+			subnets:  []domain.Subnet{{ID: "a", ProjectID: "platform", NetworkID: "vpc"}},
+			vms:      []domain.VirtualMachine{{ID: "vm-1", ProjectID: "platform", SubnetID: "a"}, {ID: "vm-2", ProjectID: "platform", SubnetID: "a"}},
+			vmGroups: map[string][]domain.SecurityGroupRef{"vm-1": {{OVNName: "fjord-sg-web"}}, "vm-2": {{OVNName: "fjord-sg-db"}}},
+		}
+		np := &recordingNetworkProvisioner{}
+		_, _, _, _, _, _, _, _, loop := NewRouterWithSyncs(Dependencies{Version: "test", Store: store, NetworkProvisioner: np})
+		return store, np, loop
+	}
+	locked := func(loop *SecurityGroupSync) bool {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+		defer cancel()
+		unlock, err := loop.locks.lock(ctx, "vpc")
+		if err == nil {
+			unlock()
+		}
+		return err != nil
+	}
+
+	t.Run("writes only what differs, once", func(t *testing.T) {
+		_, np, loop := newLoop()
+		drift := domain.SecurityGroupDrift{Groups: map[string]bool{"fjord-sg-db": true}, VMs: map[string]bool{"vm-1": true}}
+		np.onDrift = func(groups []domain.SecurityGroupDetail, vms []domain.VMSecurityGroups) (domain.SecurityGroupDrift, error) {
+			if one := len(groups)+len(vms) == 1; one != locked(loop) {
+				t.Errorf("%d groups and %d vms compared, locked: %v", len(groups), len(vms), !one)
+			}
+			return drift, nil
+		}
+		loop.round(context.Background())
+		if len(np.appliedGroups) != 1 || np.appliedGroups[0].ID != "sg-db" || !reflect.DeepEqual(np.vmGroups, [][]string{{"fjord-sg-web"}}) {
+			t.Fatalf("wrote groups %v, vms %v", np.appliedGroups, np.vmGroups)
+		}
+		drift = domain.SecurityGroupDrift{}
+		loop.round(context.Background())
+		if len(np.appliedGroups) != 1 || len(np.vmGroups) != 1 {
+			t.Errorf("wrote again: groups %v, vms %v", np.appliedGroups, np.vmGroups)
+		}
+	})
+
+	t.Run("leaves a change that was under way", func(t *testing.T) {
+		_, np, loop := newLoop()
+		np.onDrift = func(groups []domain.SecurityGroupDetail, vms []domain.VMSecurityGroups) (domain.SecurityGroupDrift, error) {
+			if len(groups)+len(vms) == 1 { // done by the time the lock is free
+				return domain.SecurityGroupDrift{}, nil
+			}
+			return domain.SecurityGroupDrift{Groups: map[string]bool{"fjord-sg-web": true}, VMs: map[string]bool{"vm-1": true, "vm-2": true}}, nil
+		}
+		loop.round(context.Background())
+		if len(np.appliedGroups) != 0 || len(np.vmGroups) != 0 {
+			t.Errorf("wrote groups %v, vms %v", np.appliedGroups, np.vmGroups)
+		}
+	})
+
+	t.Run("writes what the database has under the lock", func(t *testing.T) {
+		store, np, loop := newLoop()
+		np.onDrift = func(groups []domain.SecurityGroupDetail, vms []domain.VMSecurityGroups) (domain.SecurityGroupDrift, error) {
+			if len(vms) == 2 { // a request changes them right after
+				store.vmGroups["vm-1"] = []domain.SecurityGroupRef{{OVNName: "fjord-sg-db"}}
+			}
+			return domain.SecurityGroupDrift{VMs: map[string]bool{"vm-1": true}}, nil
+		}
+		loop.round(context.Background())
+		if !reflect.DeepEqual(np.vmGroups, [][]string{{"fjord-sg-db"}}) {
+			t.Errorf("wrote %v", np.vmGroups)
+		}
+	})
+
+	t.Run("a failure does not stop the others", func(t *testing.T) {
+		_, np, loop := newLoop()
+		np.groupErr = errors.New("down") // fails the first write of each kind
+		np.onDrift = func([]domain.SecurityGroupDetail, []domain.VMSecurityGroups) (domain.SecurityGroupDrift, error) {
+			return domain.SecurityGroupDrift{Groups: map[string]bool{"fjord-sg-web": true, "fjord-sg-db": true}, VMs: map[string]bool{"vm-1": true, "vm-2": true}}, nil
+		}
+		loop.round(context.Background())
+		if len(np.appliedGroups) != 2 || len(np.vmGroups) != 2 || len(loop.failures.logged) != 2 {
+			t.Errorf("groups %v, vms %v, failures %v", np.appliedGroups, np.vmGroups, loop.failures.logged)
+		}
+	})
+
+	t.Run("writes nothing without the database", func(t *testing.T) {
+		store, np, loop := newLoop()
+		store.listGroupsErr = errors.New("down")
+		np.onDrift = func([]domain.SecurityGroupDetail, []domain.VMSecurityGroups) (domain.SecurityGroupDrift, error) {
+			t.Error("compared")
+			return domain.SecurityGroupDrift{}, nil
+		}
+		loop.round(context.Background())
+	})
+}

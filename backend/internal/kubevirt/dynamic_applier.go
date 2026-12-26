@@ -479,6 +479,58 @@ func (a *DynamicApplier) ListSecurityGroups(ctx context.Context) ([]string, erro
 	return names, nil
 }
 
+func (a *DynamicApplier) SecurityGroupSpecs(ctx context.Context) (map[string]map[string]any, error) {
+	if a == nil || a.client == nil {
+		return nil, fmt.Errorf("dynamic client is not configured")
+	}
+	list, err := a.client.Resource(ovnSecurityGroups).List(ctx, v1.ListOptions{LabelSelector: securityGroupSelector})
+	if err != nil {
+		return nil, err
+	}
+	specs := make(map[string]map[string]any, len(list.Items))
+	for i := range list.Items {
+		specs[list.Items[i].GetName()], _, _ = unstructured.NestedMap(list.Items[i].Object, "spec")
+	}
+	return specs, nil
+}
+
+func (a *DynamicApplier) VMAnnotations(ctx context.Context, namespace string) (map[string][]map[string]string, error) {
+	if a == nil || a.client == nil {
+		return nil, fmt.Errorf("dynamic client is not configured")
+	}
+	vms, err := a.client.Resource(kubernetesWorkerVMs).Namespace(namespace).List(ctx, v1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	instances, err := a.client.Resource(vmInstances).Namespace(namespace).List(ctx, v1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	pods, err := a.client.Resource(corePods).Namespace(namespace).List(ctx, v1.ListOptions{LabelSelector: vmIDLabel})
+	if err != nil {
+		return nil, err
+	}
+	all := make(map[string][]map[string]string, len(vms.Items))
+	for i := range vms.Items {
+		template, _, _ := unstructured.NestedStringMap(vms.Items[i].Object, "spec", "template", "metadata", "annotations")
+		all[vms.Items[i].GetName()] = []map[string]string{template}
+	}
+	add := func(id string, annotations map[string]string) {
+		if len(all[id]) > 0 { // else its definition is gone
+			all[id] = append(all[id], annotations)
+		}
+	}
+	for i := range instances.Items {
+		add(instances.Items[i].GetName(), instances.Items[i].GetAnnotations())
+	}
+	for i := range pods.Items {
+		if phase := statusField(&pods.Items[i], "phase"); phase != "Succeeded" && phase != "Failed" {
+			add(pods.Items[i].GetLabels()[vmIDLabel], pods.Items[i].GetAnnotations())
+		}
+	}
+	return all, nil
+}
+
 func (a *DynamicApplier) SetVirtualMachineRunStrategy(ctx context.Context, namespace string, name string, runStrategy string) error {
 	if a == nil || a.client == nil {
 		return fmt.Errorf("dynamic client is not configured")

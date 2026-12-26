@@ -129,6 +129,8 @@ type Container struct {
 type ContainerPod struct {
 	Generation  int
 	Terminating bool
+	// SecurityGroups are the OVN names of the groups on its port.
+	SecurityGroups []string
 	// Failed is set when the pod was ended from outside, by an eviction for example, and will not run again.
 	Failed        bool
 	FailureReason string
