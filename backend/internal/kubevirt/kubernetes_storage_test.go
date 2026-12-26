@@ -25,6 +25,7 @@ import (
 	"k8s.io/client-go/dynamic/fake"
 	kubetesting "k8s.io/client-go/testing"
 
+	"github.com/vldskj/fjord-cloud/backend/internal/config"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
 
@@ -256,7 +257,7 @@ func TestKeepEtcdForReal(t *testing.T) {
 	if runtime == "" {
 		t.Skip("FJORD_ETCD_TEST_RUNTIME is not set")
 	}
-	const image, name = "quay.io/coreos/etcd:v3.6.12", "fjord-etcd-test"
+	const image, name = config.DefaultEtcdImage, "fjord-etcd-test"
 	c := &ControlPlanes{namespace: "fjord-kubernetes", etcdImage: image}
 	cp := domain.KubernetesControlPlane{ID: "k8s-1"}
 	data, err := newEtcdCertificates(c.etcdHost(cp.ID), time.Now())

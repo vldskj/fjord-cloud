@@ -10,6 +10,10 @@ import (
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
 
+// DefaultEtcdImage is what saves and checks the backups of user clusters too. deploy/dev/kamaji/restore-cluster.yaml
+// restores with the same.
+const DefaultEtcdImage = "quay.io/coreos/etcd:v3.6.18@sha256:e7cdad1d740f7bc56a7a7e74fcb25a69da77cf73794d9c196023c9d848fc084f"
+
 type Config struct {
 	Addr        string
 	Version     string
@@ -104,7 +108,7 @@ func Load() Config {
 		KubernetesNamespace:        env("FJORD_KUBERNETES_NAMESPACE", "fjord-kubernetes"),
 		KubernetesVersions:         env("FJORD_KUBERNETES_VERSIONS", ""),
 		KubernetesMaxClusters:      env("FJORD_KUBERNETES_MAX_CLUSTERS", "5"),
-		KubernetesEtcdImage:        env("FJORD_KUBERNETES_ETCD_IMAGE", "quay.io/coreos/etcd:v3.6.12"),
+		KubernetesEtcdImage:        env("FJORD_KUBERNETES_ETCD_IMAGE", DefaultEtcdImage),
 		KubernetesWorkerImage:      env("FJORD_KUBERNETES_WORKER_IMAGE", "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img"),
 		VPCDNSImage:                env("FJORD_VPC_DNS_IMAGE", "registry.k8s.io/coredns/coredns:v1.12.1"),
 		VPCDNSAddress:              env("FJORD_VPC_DNS_ADDRESS", "198.18.0.53"),

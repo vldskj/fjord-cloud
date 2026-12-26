@@ -32,7 +32,7 @@ spec:
             - name: data
               mountPath: /var/run/etcd
         - name: restore
-          image: quay.io/coreos/etcd:v3.6.12
+          image: quay.io/coreos/etcd:v3.6.18@sha256:e7cdad1d740f7bc56a7a7e74fcb25a69da77cf73794d9c196023c9d848fc084f
           securityContext: *root
           # The names are those in backend/internal/kubevirt/kubernetes_storage.go. The revision goes up, so that nobody
           # who watches takes old data for new.
