@@ -26,6 +26,14 @@ func TestLeadIsHeldByOneAtATime(t *testing.T) {
 	if err != nil || idle != "10" {
 		t.Fatalf("keepalive idle %q %v", idle, err)
 	}
+	// With data on its way to a dead node, retransmission decides, not keepalives: minutes without this.
+	var userTimeout string
+	lead.mu.Lock()
+	err = lead.conn.QueryRow(ctx, `SHOW tcp_user_timeout`).Scan(&userTimeout)
+	lead.mu.Unlock()
+	if err != nil || userTimeout != "25000" {
+		t.Fatalf("tcp_user_timeout %q %v", userTimeout, err)
+	}
 	got := make(chan *Leadership, 1)
 	go func() {
 		l, err := second.Lead(ctx, 50*time.Millisecond)
@@ -39,12 +47,17 @@ func TestLeadIsHeldByOneAtATime(t *testing.T) {
 		t.Fatal("a second API led while the first did")
 	case <-time.After(500 * time.Millisecond):
 	}
+	released := time.Now()
 	lead.Release()
 	var next *Leadership
 	select {
 	case next = <-got:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the second API did not lead after the first let go")
+	}
+	// One that had to wait gives the one before it time to notice it no longer leads.
+	if waited := time.Since(released); waited < leadSettle(50*time.Millisecond) {
+		t.Fatalf("led %v after the lock was let go, before the last leader could have noticed", waited)
 	}
 	select {
 	case <-next.Lost():
