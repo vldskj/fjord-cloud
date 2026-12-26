@@ -31,6 +31,9 @@ finishing() {
   [ -n "$mark" ]
 }
 not_finishing() { ! finishing || fail "finish has begun and may have changed the cluster already; go on with: $0 finish"; }
+# Whether the database from before, $1, was put aside. A start that was cut off may not have come to that.
+swapped() { [ -n "$1" ] && ! is_database "fjord_restored_${1#fjord_before_}"; }
+carry() { s exec -i deploy/fjord-postgres -- env PGUSER=fjord bash -s -- "$@" <scripts/lib/carry-over.sh; }
 held() { [ "$(holder)" = "$mark" ] || fail "no restore is under way"; }
 
 helper=fjord-postgres-restore
@@ -174,11 +177,13 @@ start() {
   helper_up
   has_room "$file" 2 # itself and the copy that the API looks at
   stop_console
-  s annotate deploy/fjord-api fjord-cloud.io/database-before-restore- fjord-cloud.io/restore-finishing- >/dev/null # of an earlier restore
+  s annotate deploy/fjord-api fjord-cloud.io/database-before-restore- fjord-cloud.io/restore-finishing- fjord-cloud.io/restored-backup- >/dev/null # of an earlier restore
   now=$(date -u +%Y%m%d%H%M%S)
   s exec -i "$helper" -- bash -s -- "/backup/$file" "fjord_restored_$now" <scripts/lib/load-backup.sh
+  # Everybody has to log in again. An older backup may have no such table.
+  admin_sql -d "fjord_restored_$now" -c "DO \$\$ BEGIN IF to_regclass('public.sessions') IS NOT NULL THEN TRUNCATE sessions; END IF; END \$\$"
   # First where to go back to: undo works whether or not the names were changed.
-  s annotate deploy/fjord-api "fjord-cloud.io/database-before-restore=fjord_before_$now" >/dev/null
+  s annotate deploy/fjord-api "fjord-cloud.io/database-before-restore=fjord_before_$now" "fjord-cloud.io/restored-backup=$file" >/dev/null
   swap "fjord_before_$now" "fjord_restored_$now"
   echo "the database from before is fjord_before_$now now"
   start_api
@@ -186,8 +191,11 @@ start() {
   targets
 }
 
-# The last thing the API said about how complete its list is; empty before it has looked.
-summary() { s logs deploy/fjord-api -c api --tail=-1 | grep 'read only: the list is' | tail -n 1 || true; }
+# The last thing the API said about how complete its list is; empty before it has looked. Only what begins a message
+# counts, as others may have the same words in them.
+said='^[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} read only: '
+summary() { s logs deploy/fjord-api -c api --tail=-1 | grep -E "${said}the list is " | sed -E "s#$said##" | tail -n 1 || true; }
+complete() { [[ "$1" == 'the list is complete: '* ]]; }
 read_only() { [ "$(s get deploy fjord-api -o 'jsonpath={.spec.template.spec.containers[?(@.name=="api")].env[?(@.name=="FJORD_READ_ONLY")].value}')" = on ]; }
 
 targets() {
@@ -198,14 +206,14 @@ targets() {
   echo "waiting until the API has looked at everything, which takes over a minute"
   for _ in $(seq 1 90); do
     last=$(summary)
-    [[ "$last" != *'the list is complete'* ]] || break
+    ! complete "$last" || break
     sleep "${FJORD_POLL_SECONDS:-2}"
   done
-  s logs deploy/fjord-api -c api --tail=-1 | grep 'read only: would' || true
+  s logs deploy/fjord-api -c api --tail=-1 | grep -E "${said}would " || true
   echo "== disks"
   disks
   echo "== ${last:-the API has not looked at everything yet; see its log}" | sed 's/ || cannot be done: /\n== cannot be done, as what it needs is gone or does not work:\n   /; s/ | /\n   /g'
-  [[ "$last" == *'the list is complete'* ]] || fail "this list is not complete; look at the API's log"
+  complete "$last" || fail "this list is not complete; look at the API's log"
   echo "Now read docs/database-restore.md on what these mean. finish does all of it, and what it deletes is gone for good."
 }
 
@@ -233,16 +241,49 @@ disks() {
   rm -r "$dir"
 }
 
+# The backup has the accounts as they were then. This asks what to do about it, and sets accounts to the answer.
+ask_accounts() { # <the database from before>
+  local differences line
+  accounts=leave
+  if ! is_database "$1" || ! differences=$(carry show "$1" fjord); then
+    echo "The accounts cannot be compared with those from before the restore. If only the connection failed, stop and try again."
+    echo "Else whoever was disabled, deleted or got another password since the backup can log in as they could then."
+    read -rp "Type leave to go on with the accounts of the backup: " answer
+    [ "$answer" = leave ] || fail "nothing was changed"
+    return
+  fi
+  [ -n "$differences" ] || return 0
+  echo "Accounts that were otherwise before the restore:"
+  while IFS= read -r line; do echo "  ${line#!}"; done <<<"$differences"
+  if [[ $'\n'"$differences" == *$'\n!'* ]]; then
+    read -rp "So they can only stay as they are in the backup. Type leave for that: " answer
+  else
+    echo "carry takes from them what they did not have: who was disabled or deleted gets disabled, and passwords, roles and"
+    echo "projects do not go back. leave keeps the accounts of the backup."
+    read -rp "Type carry or leave: " answer
+    [ "$answer" != carry ] || accounts=carry
+  fi
+  [ "$answer" = "$accounts" ] || fail "nothing was changed"
+}
+
+# The log goes on where it was, with the restore in it. A damaged one must not keep the rest from being used.
+carry_log() { # <the database from before>
+  local file
+  file=$(s get deploy fjord-api -o 'jsonpath={.metadata.annotations.fjord-cloud\.io/restored-backup}') || file=
+  if is_database "$1" && carry audit "$1" fjord "$file"; then return; fi
+  echo "The audit log since the backup could not be added. Save it from $1 before you delete that database." >&2
+  carry mark "$1" fjord "$file" || echo "The audit log does not say that there was a restore." >&2
+}
+
 finish() {
-  local resume old last answer
+  local resume old last answer accounts=leave
   held
   old=$(before)
   if finishing; then
     echo "going on with the finish that has begun"
   elif read_only; then
     last=$(summary)
-    [[ "$last" == *'the list is complete'* ]] || fail "the API has not looked at everything; see: $0 targets"
-    last=${last#*read only: }
+    complete "$last" || fail "the API has not looked at everything; see: $0 targets"
     echo "${last%% || cannot be done: *}"
     if [[ "$last" == *' || cannot be done: '* ]]; then
       echo "These cannot be done, as what they need is gone or does not work:"
@@ -250,13 +291,17 @@ finish() {
       read -rp "docs/database-restore.md says what to do about them afterwards. Type yes when you have read them: " answer
       [ "$answer" = yes ] || fail "nothing was changed"
     fi
+    ! swapped "$old" || ask_accounts "$old"
     read -rp "The API will do that now, and what it deletes is gone for good. Type finish to go on: " answer
     [ "$answer" = finish ] || fail "nothing was changed"
+    # The API that runs has a copy, so nothing uses these yet.
+    [ "$accounts" = leave ] || carry accounts "$old" fjord || fail "the accounts could not be changed; the console stays off"
   elif [ -n "$old" ] && is_database "$old"; then
     fail "nobody has looked at what the restored database would change; see: $0 look"
   fi
   s annotate deploy/fjord-api --overwrite fjord-cloud.io/restore-finishing=true >/dev/null
   stop_api
+  ! swapped "$old" || carry_log "$old"
   server_sql -c 'SET client_min_messages = warning' -c 'DROP DATABASE IF EXISTS fjord_look'
   s set env deploy/fjord-api -c api FJORD_READ_ONLY- >/dev/null
   s scale deploy/fjord-api deploy/fjord-web --replicas=1 >/dev/null
@@ -270,6 +315,7 @@ finish() {
   if [ -n "$old" ] && is_database "$old"; then
     echo "The database from before is still there as $old."
   fi
+  ! swapped "$old" || echo "Everybody has to log in again."
   echo "The console is back."
 }
 
