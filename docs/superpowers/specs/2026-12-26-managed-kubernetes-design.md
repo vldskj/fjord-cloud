@@ -161,4 +161,15 @@ API가 스스로 하는 전체 흐름을 `backend/e2e/kubernetes_test.go`의 `Te
 - 지운 뒤 `fjord-vms`와 `fjord-kubernetes`에 VM, 디스크, Secret이 남지 않았다. Kamaji etcd의 지표 `etcd_debugging_mvcc_keys_total`은 0이었다. 키 목록과 etcd 사용자·역할은 직접 보지 않았다.
 - 지우는 중에 "delete link ... context deadline exceeded"가 로그에 한 번 남았고, 다음 차례에 저절로 풀렸다.
 
+화면까지 붙인 커밋 a8fc88f를 2026-12-27 01:15~01:43에 140.99에서 다시 확인했다. `TestKubernetes`는 14분 46초 만에 통과했다. 동시에 실제 화면에서 `frontend/e2e/kubernetes.spec.ts`로 한 번 돌린 결과는 이렇다(워커 2 vCPU·2GB).
+
+| 화면에서 한 일 | 걸린 시간 |
+|---|---|
+| 워커 1대인 클러스터 만들기(다른 클러스터와 동시에) | 4분 11초 |
+| 워커 1대 → 2대 | 2분 54초 |
+| 워커 2대인 클러스터 업그레이드 | 8분 13초 |
+| 지우기 | 1분 29초 |
+
+클러스터가 있는 프로젝트의 삭제는 409 `PROJECT_NOT_EMPTY`로 거절됐다. 받은 kubeconfig의 서버 주소는 화면의 API 주소와 같았다.
+
 확인하지 못한 것: 다른 물리 노드에 있는 워커 사이의 파드 통신, 고장 난 워커의 자동 교체(단위 시험만 했다), 복제본 2개, 노드가 죽었을 때, 클러스터가 많을 때.

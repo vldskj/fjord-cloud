@@ -54,9 +54,11 @@ test("navigation and admin mode", async ({ page }) => {
   await expect(nav.getByRole("link", { name: "백업" })).toHaveCount(0);
 
   // Admin pages appear only in admin mode.
-  await expect(nav.getByRole("link", { name: "클러스터" })).toHaveCount(0);
+  // Kubernetes has a link of the same name.
+  const cluster = nav.locator('a[href="/admin/cluster"]');
+  await expect(cluster).toHaveCount(0);
   await page.getByRole("switch", { name: "관리자 모드" }).check({ force: true });
-  await nav.getByRole("link", { name: "클러스터" }).click();
+  await cluster.click();
   await expect(page.getByRole("heading", { name: "구성 요소 점검" })).toBeVisible();
   await expect(page.getByRole("cell", { name: "kube-ovn-vpc" })).toBeVisible();
   await nav.getByRole("link", { name: "머신 타입" }).click();
