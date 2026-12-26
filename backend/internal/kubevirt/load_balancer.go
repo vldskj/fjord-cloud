@@ -44,7 +44,6 @@ func (p *NetworkProvisioner) lookUpReservedIPs(ctx context.Context, subnet domai
 func (p *NetworkProvisioner) patchReservedIPs(ctx context.Context, ovnVPCName string, subnet domain.Subnet, reserved []string) error {
 	spec := BuildSubnetResource(p.namespace, ovnVPCName, subnet, reserved...)["spec"].(map[string]any)
 	patch := kubeOVNReference("Subnet", subnet.OVNSubnetName)
-	// Nothing to reserve gives a null, which removes the field.
 	patch["spec"] = map[string]any{"excludeIps": spec["excludeIps"]}
 	return p.applier.Patch(ctx, patch)
 }

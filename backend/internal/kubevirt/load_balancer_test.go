@@ -110,10 +110,10 @@ func TestSubnetKeepsLoadBalancerAddresses(t *testing.T) {
 		ips  []string
 		want any
 	}{
-		{"public", nil, []any{"10.0.0.254", "10.0.0.253"}},
-		{"public", []string{"10.0.0.252", "10.0.0.251"}, []any{"10.0.0.254", "10.0.0.253", "10.0.0.252", "10.0.0.251"}},
-		{"private", nil, nil},
-		{"private", []string{"10.0.0.252"}, []any{"10.0.0.252"}},
+		{"public", nil, []any{"10.0.0.1", "10.0.0.253", "10.0.0.254"}},
+		{"public", []string{"10.0.0.252", "10.0.0.251"}, []any{"10.0.0.1", "10.0.0.251", "10.0.0.252", "10.0.0.253", "10.0.0.254"}},
+		{"private", nil, []any{"10.0.0.1"}},
+		{"private", []string{"10.0.0.252"}, []any{"10.0.0.1", "10.0.0.252"}},
 	} {
 		applier := &recordingApplier{}
 		subnet := lbSubnet(tc.kind)
@@ -123,9 +123,6 @@ func TestSubnetKeepsLoadBalancerAddresses(t *testing.T) {
 		if got := excludeIPs(applier.resources[0]); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s subnet with %v: excludeIps %v, want %v", tc.kind, tc.ips, got, tc.want)
 		}
-	}
-	if _, ok := BuildSubnetResource("fjord-vms", "fjord-vpc-x", lbSubnet("private"))["spec"].(map[string]any)["excludeIps"]; ok {
-		t.Error("a private subnet without load balancers must be written as before, without excludeIps")
 	}
 }
 
@@ -184,7 +181,7 @@ func TestApplyLoadBalancerOrder(t *testing.T) {
 	}; !reflect.DeepEqual(applier.calls, want) {
 		t.Fatalf("calls\n got %v\nwant %v", applier.calls, want)
 	}
-	if got, want := excludeIPs(applier.patchedResources[0]), []any{"10.0.0.250", "10.0.0.252"}; !reflect.DeepEqual(got, want) {
+	if got, want := excludeIPs(applier.patchedResources[0]), []any{"10.0.0.1", "10.0.0.250", "10.0.0.252"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("excludeIps %v, want %v", got, want)
 	}
 	if got := applier.resources[1]["data"].(map[string]any)["haproxy.cfg"]; got != BuildLoadBalancerConfig(lb) {
@@ -198,7 +195,7 @@ func TestApplyLoadBalancerOrder(t *testing.T) {
 	if err := lbProvisioner(again, "10.0.0.252").ApplyLoadBalancer(context.Background(), lb, subnet, "fjord-vpc-x"); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := excludeIPs(again.patchedResources[0]), []any{"10.0.0.252"}; !reflect.DeepEqual(got, want) {
+	if got, want := excludeIPs(again.patchedResources[0]), []any{"10.0.0.1", "10.0.0.252"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("excludeIps of a saved load balancer %v, want %v", got, want)
 	}
 	if first == "" || hash(again) != first {
@@ -243,16 +240,16 @@ func TestDeleteLoadBalancerWaitsForPod(t *testing.T) {
 	}; !reflect.DeepEqual(applier.calls, want) {
 		t.Fatalf("calls\n got %v\nwant %v", applier.calls, want)
 	}
-	if got, want := excludeIPs(applier.patchedResources[0]), []any{"10.0.0.254", "10.0.0.253", "10.0.0.250"}; !reflect.DeepEqual(got, want) {
+	if got, want := excludeIPs(applier.patchedResources[0]), []any{"10.0.0.1", "10.0.0.250", "10.0.0.253", "10.0.0.254"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("excludeIps %v, want %v", got, want)
 	}
 
-	// The last one of a private subnet leaves it as it was: a null in a merge patch removes the field.
+	// The last one of a private subnet leaves only the subnet's gateway, which kube-ovn puts there itself.
 	applier = &recordingApplier{}
 	if err := lbProvisioner(applier, "10.0.0.252").DeleteLoadBalancer(ctx, lb, lbSubnet("private"), "fjord-vpc-x"); err != nil {
 		t.Fatal(err)
 	}
-	if raw, _ := json.Marshal(applier.patchedResources[0]["spec"]); string(raw) != `{"excludeIps":null}` {
+	if raw, _ := json.Marshal(applier.patchedResources[0]["spec"]); string(raw) != `{"excludeIps":["10.0.0.1"]}` {
 		t.Errorf("patch %s", raw)
 	}
 
