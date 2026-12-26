@@ -22,8 +22,9 @@ import (
 func testControlPlanes(objects ...runtime.Object) *ControlPlanes {
 	client := fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
 		tenantControlPlanes: "TenantControlPlaneList", crds: "CustomResourceDefinitionList", secrets: "SecretList",
+		statefulSets: "StatefulSetList", dataStores: "DataStoreList", k8sServices: "ServiceList", k8sClaims: "PersistentVolumeClaimList",
 	}, objects...)
-	return &ControlPlanes{client: client, namespace: "fjord-kubernetes"}
+	return &ControlPlanes{client: client, namespace: "fjord-kubernetes", etcdImage: "etcd"}
 }
 
 func TestControlPlanesAvailable(t *testing.T) {
@@ -44,6 +45,15 @@ func TestControlPlaneLife(t *testing.T) {
 	if state, err := c.State(ctx, cp.ID); state != nil || err != nil {
 		t.Fatalf("before: %v, %v", state, err)
 	}
+	for range 2 { // the control plane waits for its etcd
+		if err := c.Apply(ctx, cp); !errors.Is(err, ErrControlPlaneStorageStarting) {
+			t.Fatalf("without storage: %v", err)
+		}
+	}
+	if state, err := c.State(ctx, cp.ID); state != nil || err != nil {
+		t.Errorf("there before its storage: %v, %v", state, err)
+	}
+	storageIsUp(t, c, cp.ID)
 	if err := c.Apply(ctx, cp); err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +67,10 @@ func TestControlPlaneLife(t *testing.T) {
 	if kind, _, _ := unstructured.NestedString(made.Object, "spec", "controlPlane", "service", "serviceType"); kind != "ClusterIP" {
 		t.Errorf("service type %q: a control plane must not be reachable from outside", kind)
 	}
-	// What Kamaji fills in has to survive an upgrade.
+	if store, _, _ := unstructured.NestedString(made.Object, "spec", "dataStore"); store != cp.ID {
+		t.Errorf("data store %q", store)
+	}
+	// What is there has to survive an upgrade, also the shared data store of an older cluster.
 	_ = unstructured.SetNestedField(made.Object, "default", "spec", "dataStore")
 	if _, err := c.resources().Update(ctx, made, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
@@ -72,10 +85,29 @@ func TestControlPlaneLife(t *testing.T) {
 	if version != "v1.37.0" || store != "default" {
 		t.Errorf("after the upgrade: version %q, data store %q", version, store)
 	}
-	for range 2 {
-		if err := c.Delete(ctx, cp.ID); err != nil {
+	// Everything goes, and the storage only after the control plane.
+	c.client.(*fake.FakeDynamicClient).ClearActions()
+	for _, gone := range []bool{false, false} { // what belongs to the StatefulSet goes later
+		if got, err := c.Delete(ctx, cp.ID); err != nil || got != gone {
+			t.Fatalf("deleted: %v, %v", got, err)
+		}
+	}
+	var deleted []string
+	for _, a := range c.client.(*fake.FakeDynamicClient).Actions() {
+		if a.GetVerb() == "delete" && !slices.Contains(deleted, a.GetResource().Resource) {
+			deleted = append(deleted, a.GetResource().Resource)
+		}
+	}
+	if want := []string{"tenantcontrolplanes", "datastores", "statefulsets"}; !slices.Equal(deleted, want) {
+		t.Errorf("deleted %v, want %v", deleted, want)
+	}
+	for _, gvr := range []schema.GroupVersionResource{secrets, k8sServices} { // Kubernetes does this
+		if err := c.client.Resource(gvr).Namespace(c.namespace).Delete(ctx, etcdName(cp.ID), metav1.DeleteOptions{}); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if gone, err := c.Delete(ctx, cp.ID); !gone || err != nil {
+		t.Errorf("still there: %v, %v", gone, err)
 	}
 	if state, err := c.State(ctx, cp.ID); state != nil || err != nil {
 		t.Errorf("after: %v, %v", state, err)

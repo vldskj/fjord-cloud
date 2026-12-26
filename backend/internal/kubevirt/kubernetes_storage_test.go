@@ -1,0 +1,222 @@
+package kubevirt
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+)
+
+func storageIsUp(t *testing.T, c *ControlPlanes, id string) {
+	t.Helper()
+	sets := c.client.Resource(statefulSets).Namespace(c.namespace)
+	set, err := sets.Get(context.Background(), etcdName(id), metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = unstructured.SetNestedField(set.Object, int64(1), "status", "readyReplicas")
+	if _, err := sets.Update(context.Background(), set, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The certificates must stay as they are: etcd and the API server have them already.
+func TestControlPlaneStorageIsMadeOnce(t *testing.T) {
+	ctx := context.Background()
+	c := testControlPlanes()
+	cp := domain.KubernetesControlPlane{ID: "k8s-1", ProjectID: "platform"}
+	read := func() string {
+		if _, err := c.applyStorage(ctx, cp); err != nil {
+			t.Fatal(err)
+		}
+		secret, err := c.client.Resource(secrets).Namespace(c.namespace).Get(ctx, "k8s-1-etcd", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		key, _, _ := unstructured.NestedString(secret.Object, "data", "ca.key")
+		return key
+	}
+	if first := read(); first == "" || read() != first {
+		t.Error("the CA changed")
+	}
+	set := c.buildEtcd(cp)
+	volumes, _, _ := unstructured.NestedSlice(set, "spec", "template", "spec", "volumes")
+	if text := fmt.Sprint(volumes); strings.Contains(text, "ca.key") || !strings.Contains(text, "tls.key") {
+		t.Errorf("the pod gets %s", text)
+	}
+}
+
+func TestKeepEtcd(t *testing.T) {
+	const quota, mib = int64(100 << 20), int64(1 << 20)
+	for _, c := range []struct {
+		name        string
+		size, inUse int64 // MiB
+		alarm       bool
+		want        string
+		calls       []string
+	}{
+		{"mostly empty", 5, 4, false, "", nil},
+		{"nearly full", 85, 82, false, "HIGH", nil},
+		{"full", 100, 99, true, "FULL", nil},
+		{"full, and users made room", 100, 40, true, "", []string{"defragment", "disarm"}},
+		{"full, and a little room", 100, 85, true, "HIGH", []string{"defragment", "disarm"}},
+		{"defragmented by someone else", 40, 40, true, "", []string{"disarm"}},
+		{"much freed room", 50, 10, false, "", []string{"defragment"}},
+	} {
+		var calls []string
+		size := c.size
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			out := map[string]any{}
+			switch what := filepath.Base(r.URL.Path); {
+			case what == "status":
+				out = map[string]any{"header": map[string]any{"member_id": "42"}, "dbSize": fmt.Sprint(size * mib), "dbSizeInUse": fmt.Sprint(c.inUse * mib), "dbSizeQuota": fmt.Sprint(quota)}
+			case what == "defragment":
+				size = c.inUse
+				calls = append(calls, what)
+			case strings.Contains(string(body), "DEACTIVATE"):
+				if !strings.Contains(string(body), `"memberID":"42"`) {
+					t.Errorf("%s: disarms %s", c.name, body)
+				}
+				calls = append(calls, "disarm")
+			case c.alarm:
+				out["alarms"] = []any{map[string]any{"memberID": "42", "alarm": "NOSPACE"}}
+			}
+			_ = json.NewEncoder(w).Encode(out)
+		}))
+		got, err := keepEtcd(context.Background(), server.Client(), server.URL)
+		server.Close()
+		if err != nil || got != c.want || !slices.Equal(calls, c.calls) {
+			t.Errorf("%s: %q, %v, calls %v; want %q, %v", c.name, got, err, calls, c.want, c.calls)
+		}
+	}
+}
+
+// TestKeepEtcdForReal fills an etcd that runs with our own command line and certificates, and brings it back. It needs
+// FJORD_ETCD_TEST_RUNTIME, a program such as podman that runs containers.
+func TestKeepEtcdForReal(t *testing.T) {
+	runtime := os.Getenv("FJORD_ETCD_TEST_RUNTIME")
+	if runtime == "" {
+		t.Skip("FJORD_ETCD_TEST_RUNTIME is not set")
+	}
+	const image, name = "quay.io/coreos/etcd:v3.6.12", "fjord-etcd-test"
+	c := &ControlPlanes{namespace: "fjord-kubernetes", etcdImage: image}
+	cp := domain.KubernetesControlPlane{ID: "k8s-1"}
+	data, err := newEtcdCertificates(c.etcdHost(cp.ID), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for _, file := range []string{"ca.crt", "tls.crt", "tls.key"} {
+		content, _ := base64.StdEncoding.DecodeString(data[file].(string))
+		if err := os.WriteFile(filepath.Join(dir, file), content, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	containers, _, _ := unstructured.NestedSlice(c.buildEtcd(cp), "spec", "template", "spec", "containers")
+	args := []string{"run", "-d", "--rm", "--name", name, "--read-only", "--cap-drop=ALL", "--tmpfs", "/var/run/etcd:mode=0755", "-p", "127.0.0.1::2379", "-v", dir + ":/pki:ro", image}
+	for _, a := range containers[0].(map[string]any)["command"].([]any) {
+		if arg := a.(string); strings.HasPrefix(arg, "--quota") {
+			args = append(args, "--quota-backend-bytes=16777216")
+		} else {
+			args = append(args, arg)
+		}
+	}
+	run := func(args ...string) string {
+		out, err := exec.Command(runtime, args...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	run(args...)
+	t.Cleanup(func() { _ = exec.Command(runtime, "rm", "-f", name).Run() })
+	address := run("port", name, "2379")
+	url := "https://localhost:" + address[strings.LastIndex(address, ":")+1:]
+	client, err := etcdClient(&unstructured.Unstructured{Object: map[string]any{"data": data}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keep := func() string {
+		t.Helper()
+		var got string
+		var err error
+		for range 30 {
+			if got, err = keepEtcd(context.Background(), client, url); err == nil {
+				return got
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		t.Fatal(err)
+		return ""
+	}
+	if got := keep(); got != "" {
+		t.Errorf("empty: %q", got)
+	}
+	if response, err := (&http.Client{Transport: &http.Transport{TLSClientConfig: client.Transport.(*http.Transport).TLSClientConfig.Clone()}}).Post(url+"/v3/kv/range", "application/json", strings.NewReader(`{"key":"YQ=="}`)); err != nil || response.StatusCode != 200 {
+		t.Errorf("with a certificate: %v", err)
+	}
+	bare := client.Transport.(*http.Transport).TLSClientConfig.Clone()
+	bare.Certificates = nil
+	if _, err := (&http.Client{Transport: &http.Transport{TLSClientConfig: bare}}).Post(url+"/v3/kv/range", "application/json", strings.NewReader(`{"key":"YQ=="}`)); err == nil {
+		t.Error("etcd lets in who has no certificate")
+	}
+	post := func(path, body string) (int, string) {
+		response, err := client.Post(url+path, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = response.Body.Close() }()
+		answer, _ := io.ReadAll(response.Body)
+		return response.StatusCode, string(answer)
+	}
+	value := base64.StdEncoding.EncodeToString(make([]byte, 900000))
+	put := func(i int) int {
+		key := base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf("/t/%02d", i)))
+		status, _ := post("/v3/kv/put", `{"key":"`+key+`","value":"`+value+`"}`)
+		return status
+	}
+	// The file can be full while much of it is free. Such an etcd comes back at once, so this goes on until it does not.
+	n, got := 0, ""
+	for n < 40 && got != domain.KubernetesStorageFull {
+		if put(n) == http.StatusOK {
+			n++
+		} else {
+			got = keep()
+		}
+	}
+	if got != domain.KubernetesStorageFull || put(n) == http.StatusOK {
+		t.Fatalf("after %d writes: %q", n, got)
+	}
+	from, to := base64.StdEncoding.EncodeToString([]byte("/t/")), base64.StdEncoding.EncodeToString([]byte("/t0"))
+	_, answer := post("/v3/kv/deleterange", `{"key":"`+from+`","range_end":"`+to+`"}`)
+	var deleted struct {
+		Header struct {
+			Revision string `json:"revision"`
+		} `json:"header"`
+	}
+	if err := json.Unmarshal([]byte(answer), &deleted); err != nil {
+		t.Fatal(err)
+	}
+	if status, answer := post("/v3/kv/compaction", `{"revision":"`+deleted.Header.Revision+`","physical":true}`); status != 200 { // etcd does this every five minutes
+		t.Fatal(answer)
+	}
+	if got := keep(); got != "" || put(0) != http.StatusOK {
+		t.Errorf("does not take writes after there is room: %q", got)
+	}
+}

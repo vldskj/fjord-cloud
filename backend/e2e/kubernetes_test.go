@@ -22,6 +22,11 @@ const kubernetesNamespace = "fjord-kubernetes"
 
 var gvrControlPlane = schema.GroupVersionResource{Group: "kamaji.clastix.io", Version: "v1alpha1", Resource: "tenantcontrolplanes"}
 
+var (
+	gvrDataStore   = schema.GroupVersionResource{Group: "kamaji.clastix.io", Version: "v1alpha1", Resource: "datastores"}
+	gvrStatefulSet = schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "statefulsets"}
+)
+
 type kubernetesView struct {
 	ID             string `json:"id"`
 	Status         string `json:"status"`
@@ -30,6 +35,7 @@ type kubernetesView struct {
 	RunningVersion string `json:"runningVersion"`
 	PrivateIP      string `json:"privateIp"`
 	WorkerCount    int    `json:"workerCount"`
+	Storage        string `json:"storage"`
 	Workers        []struct {
 		ID      string `json:"id"`
 		Version string `json:"version"`
@@ -55,7 +61,7 @@ func (c lbCluster) kubernetesTraces(t *testing.T, id string) []string {
 		namespace string
 		gvr       schema.GroupVersionResource
 	}{
-		{kubernetesNamespace, gvrControlPlane}, {kubernetesNamespace, gvrDeployment}, {vmNamespace, gvrDeployment}, {vmNamespace, gvrConfigMap},
+		{"", gvrDataStore}, {kubernetesNamespace, gvrStatefulSet}, {kubernetesNamespace, gvrControlPlane}, {kubernetesNamespace, gvrDeployment}, {vmNamespace, gvrDeployment}, {vmNamespace, gvrConfigMap},
 		{vmNamespace, gvrVM}, {vmNamespace, gvrVMI}, {vmNamespace, gvrDV},
 	} {
 		list, err := c.kube.Resource(o.gvr).Namespace(o.namespace).List(ctx, metav1.ListOptions{})
@@ -89,6 +95,22 @@ func (c lbCluster) kubernetesTraces(t *testing.T, id string) []string {
 		}
 	}
 	return found
+}
+
+// writeKubeconfig puts a kubeconfig into a container in pieces, as a terminal takes no long lines.
+func writeKubeconfig(t *testing.T, shell interface {
+	run(command string, timeout time.Duration) (int, string)
+}, config []byte, file string) {
+	t.Helper()
+	shell.run("stty -echo; mkdir -p /root/.kube; rm -f /tmp/c", 10*time.Second) // so that a failing test does not print it
+	for part := range slices.Chunk([]byte(base64.StdEncoding.EncodeToString(config)), 1000) {
+		if rc, _ := shell.run("printf %s "+string(part)+" >> /tmp/c", 10*time.Second); rc != 0 {
+			t.Fatal("could not write the kubeconfig")
+		}
+	}
+	if rc, _ := shell.run("base64 -d /tmp/c > "+file+" && rm /tmp/c", 10*time.Second); rc != 0 {
+		t.Fatal("could not write the kubeconfig")
+	}
 }
 
 // TestKubernetes takes a user's cluster through its life: a first worker while the API restarts, kubectl from a
@@ -201,14 +223,7 @@ func TestKubernetes(t *testing.T) {
 		return out
 	}
 	run("get kubectl", "wget -qO /usr/local/bin/kubectl https://dl.k8s.io/release/"+first+"/bin/linux/amd64/kubectl && chmod +x /usr/local/bin/kubectl", 3*time.Minute)
-	config := base64.StdEncoding.EncodeToString(e.download(t, path+"/kubeconfig"))
-	shell.run("stty -echo; mkdir -p /root/.kube", 10*time.Second) // so that a failing test does not print it
-	for part := range slices.Chunk([]byte(config), 1000) {
-		if rc, _ := shell.run("printf %s "+string(part)+" >> /tmp/c", 10*time.Second); rc != 0 {
-			t.Fatal("could not write the kubeconfig")
-		}
-	}
-	run("write the kubeconfig", "base64 -d /tmp/c > /root/.kube/config", 10*time.Second)
+	writeKubeconfig(t, shell, e.download(t, path+"/kubeconfig"), "/root/.kube/config")
 	kubectl := func(what, args string) string {
 		t.Helper()
 		return run(what, "kubectl --request-timeout=30s "+args, 2*time.Minute)
@@ -312,4 +327,108 @@ func (e *env) member(t *testing.T, id, project string) *env {
 	theirs := &env{api: e.api, kube: e.kube, session: session}
 	theirs.mustCall(t, http.MethodPut, "/auth/password", map[string]string{"current": made.Data.TemporaryPassword, "new": fmt.Sprintf("e2e-%d", time.Now().UnixNano())}, http.StatusNoContent, nil)
 	return theirs
+}
+
+// TestKubernetesStorageFull fills up one user cluster and looks at another meanwhile, and then makes room again. It has
+// no workers, so it needs no VM.
+func TestKubernetesStorageFull(t *testing.T) {
+	e := newEnv(t)
+	var health struct {
+		Versions []string `json:"kubernetesVersions"`
+	}
+	e.call(t, http.MethodGet, "/health", nil, &health)
+	if len(health.Versions) == 0 {
+		t.Skip("the cluster offers no Kubernetes")
+	}
+	const project, base = "platform", "/projects/platform"
+	c := containers{newLBCluster(t, e), t, base}
+	name := fmt.Sprintf("full%d", time.Now().Unix()%100000)
+	var machine struct {
+		Data struct{ ID string } `json:"data"`
+	}
+	e.mustCall(t, http.MethodPost, "/admin/machine-types", map[string]any{
+		"name": name, "cpu": 2, "memoryBytes": 2 << 30, "rootDiskBytes": 20 << 30,
+	}, http.StatusCreated, &machine)
+	t.Cleanup(func() { e.tryDelete("/admin/machine-types/" + machine.Data.ID) })
+	network, octet := project+"-"+name, 201+2*rand.Intn(20)
+	t.Cleanup(func() { e.deleteNetwork(t, base+"/networks/"+network) })
+	t.Cleanup(func() { e.deleteSubnets(t, base+"/networks/"+network+"/subnets") })
+	t.Cleanup(func() { c.deleteAll(network) })
+	e.mustCall(t, http.MethodPost, base+"/networks", map[string]any{
+		"name": name, "cidr": fmt.Sprintf("10.%d.0.0/16", octet),
+		"subnets": []map[string]string{{"name": "a", "cidr": fmt.Sprintf("10.%d.1.0/24", octet), "type": "public"}},
+	}, http.StatusCreated, nil)
+
+	clusters := base + "/kubernetes-clusters"
+	read := func(id string) kubernetesView {
+		var out struct {
+			Data kubernetesView `json:"data"`
+		}
+		_, _ = e.request(http.MethodGet, clusters+"/"+id, nil, &out)
+		return out.Data
+	}
+	ids := map[string]string{}
+	started := time.Now()
+	for _, which := range []string{"full", "other"} {
+		var made struct {
+			Data kubernetesView `json:"data"`
+		}
+		e.mustCall(t, http.MethodPost, clusters, map[string]any{
+			"name": name + "-" + which, "version": health.Versions[0], "subnetId": network + "-a", "machineTypeId": machine.Data.ID, "workerCount": 0,
+		}, http.StatusCreated, &made)
+		id := made.Data.ID
+		ids[which] = id
+		t.Cleanup(func() {
+			if e.deleteUntilGoneIn(t, clusters+"/"+id, 10*time.Minute) {
+				within(t, 2*time.Minute, "nothing left of "+which, func() (bool, string) {
+					traces := c.kubernetesTraces(t, id)
+					return len(traces) == 0, fmt.Sprint(traces)
+				})
+			}
+		})
+	}
+	for which, id := range ids {
+		within(t, 5*time.Minute, which+" to run", func() (bool, string) { k := read(id); return k.Status == "Running", fmt.Sprintf("%+v", k) })
+		t.Logf("%s runs after %s", which, time.Since(started).Round(time.Second))
+	}
+
+	shell := c.shell(c.wait(c.create(name, network+"-a", nil).ID, "Running").ID)
+	run := func(what, command string, timeout time.Duration) string {
+		t.Helper()
+		rc, out := shell.run(command, timeout)
+		if rc != 0 {
+			t.Fatalf("%s: %d: %s", what, rc, out)
+		}
+		return out
+	}
+	run("get kubectl", "wget -qO /usr/local/bin/kubectl https://dl.k8s.io/release/"+health.Versions[0]+"/bin/linux/amd64/kubectl && chmod +x /usr/local/bin/kubectl", 3*time.Minute)
+	for which, id := range ids {
+		writeKubeconfig(t, shell, e.download(t, clusters+"/"+id+"/kubeconfig"), "/tmp/"+which)
+	}
+	run("a big file", "head -c 900000 /dev/zero | tr '\\0' x > /tmp/big", 10*time.Second)
+	// The database's file can fill up while there is still room in it. Then Fjord brings it back, so filling goes on.
+	const fill = `for i in $(seq 1 40); do kubectl --kubeconfig /tmp/full --request-timeout=30s create configmap big-$(date +%s)-$i --from-file=/tmp/big >/dev/null 2>/tmp/refused || { tail -c 300 /tmp/refused; exit 1; }; done`
+	started = time.Now()
+	within(t, 25*time.Minute, "a full cluster", func() (bool, string) {
+		_, out := shell.run(fill, 5*time.Minute)
+		k := read(ids["full"])
+		return k.Storage == "FULL", k.Storage + " " + out
+	})
+	t.Logf("full after %s", time.Since(started).Round(time.Second))
+	if rc, out := shell.run("kubectl --kubeconfig /tmp/full --request-timeout=30s create configmap one-more --from-literal=a=b", time.Minute); rc == 0 {
+		t.Errorf("a full cluster takes more: %s", out)
+	}
+	run("the other cluster takes changes", "kubectl --kubeconfig /tmp/other --request-timeout=30s create configmap here --from-literal=a=b", time.Minute)
+	if k := read(ids["other"]); k.Storage != "" || k.Status != "Running" {
+		t.Errorf("the other cluster: %+v", k)
+	}
+
+	run("make room", "kubectl --kubeconfig /tmp/full get configmap -o name | grep /big- | xargs -n 20 kubectl --kubeconfig /tmp/full delete", 10*time.Minute)
+	started = time.Now()
+	within(t, 15*time.Minute, "the cluster to take changes again", func() (bool, string) {
+		rc, out := shell.run("kubectl --kubeconfig /tmp/full --request-timeout=30s create configmap after --from-literal=a=b", time.Minute)
+		return rc == 0, out
+	})
+	t.Logf("takes changes %s after the deletions", time.Since(started).Round(time.Second))
+	within(t, 2*time.Minute, "no word of a full cluster", func() (bool, string) { k := read(ids["full"]); return k.Storage == "", k.Storage })
 }

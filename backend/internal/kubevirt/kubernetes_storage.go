@@ -34,9 +34,11 @@ import (
 const (
 	etcdPort        = 2379
 	etcdMetricsPort = 2381
-	// etcdQuota is what a cluster can store. The volume is larger, as etcd must stop before the disk is full.
-	etcdQuota  = int64(2) << 30
-	etcdVolume = "4Gi"
+	// etcdQuota is what a cluster can store. The API server keeps most of it in memory, so more would take that server
+	// down before etcd is full, and then nobody could delete anything. The volume is larger, as etcd must stop
+	// before the disk is full.
+	etcdQuota  = int64(512) << 20
+	etcdVolume = "2Gi"
 	// etcdCertificateLife is long because nothing renews these certificates.
 	etcdCertificateLife = 10 * 365 * 24 * time.Hour
 )
@@ -226,10 +228,13 @@ func (c *ControlPlanes) buildEtcd(cp domain.KubernetesControlPlane) map[string]a
 							// The API server compacts too, but not while etcd is full.
 							"--auto-compaction-mode=periodic", "--auto-compaction-retention=5m",
 							"--quota-backend-bytes=" + strconv.FormatInt(etcdQuota, 10),
+							// etcd keeps the last changes in memory for members that fell behind, 5000 or more unless told
+							// otherwise. There are none, and with big values that took more memory than it has.
+							"--snapshot-count=100", "--snapshot-catchup-entries=20",
 						},
 						"startupProbe":   probe("/readyz", 2, 150),
 						"readinessProbe": probe("/readyz", 5, 3),
-						"livenessProbe":  probe("/livez", 10, 6),
+						"livenessProbe":  probe("/livez", 10, 30), // it does not answer while it is defragmented
 						"securityContext": map[string]any{
 							"allowPrivilegeEscalation": false,
 							"readOnlyRootFilesystem":   true,

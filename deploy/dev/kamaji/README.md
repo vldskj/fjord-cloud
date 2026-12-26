@@ -41,6 +41,6 @@ Before opening it to users:
 
 - Kamaji's free releases are `edge` ones, meant for testing and evaluation.
 - There is no backup of etcd yet.
-- All clusters share one etcd. One that fills it up stops writes for all of them, and nothing limits a single
-  cluster yet.
+- Every cluster made since has an etcd of its own in `fjord-kubernetes` (512 MiB of data, a 2 GiB volume), so one that
+  fills it up stops only itself. The `kamaji-etcd` of this chart is for the clusters from before, if any.
 - `helm uninstall kamaji` deletes etcd's volume with these values, and with it every user cluster.

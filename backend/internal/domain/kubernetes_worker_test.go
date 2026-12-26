@@ -104,3 +104,15 @@ func TestPlanKubernetesUpgradeEnds(t *testing.T) {
 	}
 	t.Error("does not end")
 }
+
+// A worker that goes still has its address, and another comes in its place.
+func TestKubernetesAddressesToCome(t *testing.T) {
+	now := time.Now()
+	c := KubernetesCluster{Version: "v1.36.0", WorkerCount: 3, Workers: []KubernetesWorker{
+		{ID: "a", Version: "v1.36.0", Joined: true, Ready: true}, {ID: "b", Version: "v1.36.0", DeletingAt: now}, {ID: "c", Version: "v1.36.0", DeletingAt: now},
+	}}
+	add, _ := PlanKubernetesWorkers(c, now)
+	if n := c.AddressesToCome(func(string) bool { return true }); n != 2 || n != add {
+		t.Errorf("%d addresses to come, %d workers planned", n, add)
+	}
+}
