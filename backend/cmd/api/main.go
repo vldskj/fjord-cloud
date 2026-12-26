@@ -170,6 +170,7 @@ func main() {
 			}
 			deps.FloatingIPNetwork = cfg.OVNExternalNetwork
 			networkProvisioner.UseFloatingIPs(db.ListNetworkFloatingIPs)
+			deps.FloatingIPNetworks = db.ListFloatingIPNetworks
 			// After the egress mode is set, which decides the gateway. Without a range there may still be
 			// attached addresses from before it was removed.
 			syncCtx, cancelSync = context.WithTimeout(context.Background(), time.Minute)
@@ -209,7 +210,8 @@ func main() {
 		var containers *httpapi.ContainerSync
 		var kubernetes *httpapi.KubernetesSync
 		var vmDeletes *httpapi.VMDeleteSync
-		handler, loadBalancers, dns, containers, kubernetes, vmDeletes = httpapi.NewRouterWithSyncs(deps)
+		var fipSync *httpapi.FloatingIPSync
+		handler, loadBalancers, dns, containers, kubernetes, vmDeletes, fipSync = httpapi.NewRouterWithSyncs(deps)
 		if cfg.NetworkProvisioningEnabled {
 			go containers.Run(context.Background(), 10*time.Second)
 			go kubernetes.Run(context.Background(), 5*time.Second)
@@ -217,6 +219,7 @@ func main() {
 			go dns.Run(context.Background(), 5*time.Second)
 		}
 		go vmDeletes.Run(context.Background(), 5*time.Second)
+		go fipSync.Run(context.Background(), time.Minute)
 		log.Printf("kubevirt provisioning enabled: namespace=%s storageClass=%s", cfg.KubeVirtNamespace, cfg.KubeVirtStorageClassName)
 	}
 

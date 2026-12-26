@@ -451,6 +451,8 @@ type Dependencies struct {
 	ImageProber ImageProber
 	// NetworkStatusReader reports VPCs' and subnets' state in the cluster; nil keeps the stored status.
 	NetworkStatusReader NetworkStatusReader
+	// FloatingIPNetworks lists the attached floating IPs for the loop that finishes attaches; nil runs no loop.
+	FloatingIPNetworks FloatingIPNetworks
 	// OVNExternalNetwork names the kube-ovn external network public subnets egress through.
 	OVNExternalNetwork string
 	// FloatingIPRanges are the addresses floating IPs are allocated from; none turns them off.
@@ -505,13 +507,13 @@ func NewRouterWithProvisionerStatusReaderAndConsoleStreamer(version string, stor
 }
 
 func NewRouterWithDependencies(deps Dependencies) http.Handler {
-	router, _, _, _, _, _ := NewRouterWithSyncs(deps)
+	router, _, _, _, _, _, _ := NewRouterWithSyncs(deps)
 	return router
 }
 
 // NewRouterWithSyncs also returns the loops that keep load balancers, DNS servers, containers and Kubernetes clusters up to date. They
 // share the VPC locks of the router's handlers, so no two change a VPC at the same time.
-func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VPCDNSSync, *ContainerSync, *KubernetesSync, *VMDeleteSync) {
+func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VPCDNSSync, *ContainerSync, *KubernetesSync, *VMDeleteSync, *FloatingIPSync) {
 	version := deps.Version
 	store := deps.Store
 	provisioner := deps.Provisioner
@@ -1503,7 +1505,8 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		containers,
 		kubernetes,
 		&VMDeleteSync{store: store, provisioner: provisioner, reader: statusReader, network: networkProvisioner, vmLocks: vmLocks, locks: locks,
-			failures: failureLog{"vm delete sync", map[string]time.Time{}}}
+			failures: failureLog{"vm delete sync", map[string]time.Time{}}},
+		&FloatingIPSync{list: deps.FloatingIPNetworks, ready: deps.NetworkStatusReader, network: networkProvisioner, locks: locks}
 }
 
 var linuxUsername = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
