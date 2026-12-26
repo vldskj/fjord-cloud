@@ -2,6 +2,7 @@ package kubevirt
 
 import (
 	"context"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -124,5 +125,105 @@ func TestVPCDNSIsWrittenOnlyWhenDifferent(t *testing.T) {
 	}
 	if err := p.ApplyVPCDNS(ctx, d, records); err == nil {
 		t.Error("took a server that is being deleted for a good one")
+	}
+}
+
+// Two loops write a load balancer's pod: one its config, the other the network guard. Each writes only what is not
+// there, takes nothing of the other's away, and neither changes the Deployment, which would restart the pod.
+func TestGuardAndConfigShareLoadBalancerPods(t *testing.T) {
+	ctx := context.Background()
+	lb, subnet := testLoadBalancer(), lbSubnet("private")
+	lb.NetworkID, subnet.NetworkID = "platform-web", "platform-web"
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{corePods: "PodList"},
+		&unstructured.Unstructured{Object: kubeOVNReference("Subnet", subnet.OVNSubnetName)})
+	plain := lbProvisioner(&DynamicApplier{client: client})
+	guarded := withNetworkGuard(lbProvisioner(&DynamicApplier{client: client}))
+	guarded.UseSubnetGuard([]string{"10.0.0.0/8"}, nil, nil, nil)
+	groups := nadProvider("fjord-vms", subnet) + ".kubernetes.io/security_groups"
+	const hash = "fjord-cloud.io/config-hash"
+	pods := client.Resource(corePods).Namespace("fjord-vms")
+
+	deployment := func() map[string]any {
+		t.Helper()
+		d, err := client.Resource(deployments).Namespace("fjord-vms").Get(ctx, lb.OVNName, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d.Object["spec"].(map[string]any)
+	}
+	// startPod does what the Deployment does when its pod is gone.
+	startPod := func(name string) {
+		t.Helper()
+		meta := deployment()["template"].(map[string]any)["metadata"].(map[string]any)
+		pod := clusterObject("v1", "Pod", "fjord-vms", name, meta["labels"].(map[string]any), map[string]any{"phase": "Running"})
+		annotations := map[string]string{}
+		for key, value := range meta["annotations"].(map[string]any) {
+			annotations[key] = value.(string)
+		}
+		pod.SetAnnotations(annotations)
+		if _, err := pods.Create(ctx, pod, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	annotations := func(name string) map[string]string {
+		t.Helper()
+		pod, err := pods.Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pod.GetAnnotations()
+	}
+	// patches runs one of the loops and says how many pods and subnets that wrote.
+	patches := func(run func() error) (n int) {
+		t.Helper()
+		client.ClearActions()
+		if err := run(); err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range client.Actions() {
+			if a.GetVerb() == "patch" && slices.Contains([]string{"pods", "subnets"}, a.GetResource().Resource) {
+				n++
+			}
+		}
+		return n
+	}
+	config := func() error { return guarded.ApplyLoadBalancer(ctx, lb, subnet, "vpc") }
+	guard := func() error { return guarded.GuardLoadBalancerPods(ctx, []domain.LoadBalancer{lb}) }
+	both := lb.OVNName + ",fjord-guard-platform-web"
+
+	if err := plain.ApplyLoadBalancer(ctx, lb, subnet, "vpc"); err != nil {
+		t.Fatal(err)
+	}
+	startPod("old")
+	before := deployment()
+	if err := plain.ApplyLoadBalancer(ctx, lb, subnet, "vpc"); err != nil {
+		t.Fatal(err)
+	}
+	if got := annotations("old"); got[groups] != lb.OVNName || got[hash] == "" {
+		t.Fatalf("before the guard: %v", got)
+	}
+	if n := patches(guard); n != 1 || annotations("old")[groups] != both || annotations("old")[hash] == "" {
+		t.Errorf("the guard's loop: %d patches, %v", n, annotations("old"))
+	}
+	if n := patches(config) + patches(guard); n != 0 {
+		t.Errorf("%d patches with nothing to change", n)
+	}
+
+	if err := pods.Delete(ctx, "old", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	startPod("new")
+	if n := patches(guard); n != 1 || annotations("new")[groups] != both {
+		t.Errorf("a new pod: %d patches, %v", n, annotations("new"))
+	}
+	lb.Listeners[0].TargetPort = 9090
+	if n := patches(config); n != 1 || annotations("new")[groups] != both || annotations("new")[hash] == "" {
+		t.Errorf("another config: %d patches, %v", n, annotations("new"))
+	}
+	if n := patches(config) + patches(guard); n != 0 {
+		t.Errorf("%d patches with nothing to change", n)
+	}
+	if !reflect.DeepEqual(deployment(), before) {
+		t.Error("the deployment changed")
 	}
 }
