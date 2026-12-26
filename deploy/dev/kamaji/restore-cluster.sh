@@ -177,6 +177,13 @@ start_cluster() {
   delete_jobs
 }
 
+# say_accounts comes last, as the data that is back has the accounts of its time.
+say_accounts() {
+  echo
+  echo "Accounts of members who have left came back with the data. Fjord takes them away within a minute."
+  echo "Check that the cluster's page in the console shows no warning before you tell its users."
+}
+
 k get "sts/$id-etcd" "cronjob/$id-etcd-backup" -o name >/dev/null
 case $action in list | unlock) ;; *) take_lock ;; esac
 undo="Etcd of $id may be stopped. To go back to the data from before: $0 --undo $id"
@@ -216,6 +223,7 @@ SH
   start_cluster
   echo "Restored $id from $what. Now delete the nodes of workers that are gone: see README.md."
   echo "To go back to the data from before: $0 --undo $id"
+  say_accounts
   ;;
 undo)
   active=$(running)
@@ -242,6 +250,7 @@ echo "Etcd has the data of $to again."
 SH
     start_cluster
     echo "$id has the data of $to. If that was wrong: $0 --undo $id data.undone-$now"
+    say_accounts
   elif [[ -n $what ]]; then
     fail "There is no $what."
   elif there data; then
@@ -262,6 +271,7 @@ finish)
   run_job "$id-etcd-restore"
   start_cluster
   echo "Restored $id. Now delete the nodes of workers that are gone: see README.md."
+  say_accounts
   ;;
 list)
   look list

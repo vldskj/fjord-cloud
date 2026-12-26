@@ -114,7 +114,5 @@ days. Fjord deletes the account when they lose the project. The administrator's 
 nobody and has no rights: Fjord keeps the ClusterRoleBinding `kubeadm:cluster-admins` there and empty, and works with
 `super-admin.svc`. It goes on for the clusters there are when `FJORD_KUBERNETES_VERSIONS` is empty.
 
-A Fjord version from before this needs the rights of that certificate. The new table `kubernetes_access` makes
-`scripts/kvirt.sh done` refuse to go back to one. If it has to be, delete the clusters first, or give the rights back in each:
-`kubectl patch clusterrolebinding kubeadm:cluster-admins --type merge -p '{"subjects":[{"apiGroup":"rbac.authorization.k8s.io","kind":"Group","name":"kubeadm:cluster-admins"}]}'`
-with the kubeconfig `super-admin.conf` of the Secret `<cluster ID>-admin-kubeconfig`.
+A Fjord version from before this needs the rights of that certificate, so `scripts/kvirt.sh done` refuses to go back to one
+while there is a user cluster (`deploy/rollback-checks/kubernetes-access.sql`). Delete the clusters first.
