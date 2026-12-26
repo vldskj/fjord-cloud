@@ -62,8 +62,22 @@ kvirt 클러스터(`deploy/kvirt`)의 데이터베이스를 백업 파일로 되
 6. 바꿀 것의 목록과, 볼륨과 가상 머신마다 디스크 번호를 비교한 결과를 보여 줍니다. 1분 넘게 걸립니다.
 
 `the list is complete`가 있어야 모든 작업이 한 번씩 돈 목록입니다. `the list is NOT complete`이면 뒤에 적힌 까닭을 해결하고
-`look`으로 다시 만듭니다. 새로 만든 것이 켜지기를 기다렸다가 하는 일은 목록에 나오지 않습니다. 예를 들어 쿠버네티스 클러스터의
-버전을 올린 다음에 하는 일이 그렇습니다.
+`look`으로 다시 만듭니다. `finish`는 목록이 완전할 때만 됩니다.
+
+다음은 목록에 나오지 않습니다. `finish` 뒤에 이어서 일어납니다.
+
+- 새로 만든 것이 켜지기를 기다렸다가 하는 일. 예를 들어 쿠버네티스 클러스터의 버전을 올린 다음에 하는 일입니다.
+- 지운 것이 없어지기를 기다렸다가 하는 일. 예를 들어 삭제 중인 가상 머신이 꺼진 다음에 그 디스크를 지우는 일입니다.
+
+### `cannot be done`
+
+확인은 했지만 필요한 것이 없거나 고장 나서 할 수 없는 일입니다. `finish`를 막지는 않으며, 읽었는지 한 번 더 묻습니다.
+
+- **`not found`**: 백업 뒤에 지운 VPC, 서브넷, 로드 밸런서처럼 데이터베이스에만 있는 것입니다. SQL로 지우지 말고, `finish` 뒤에
+  콘솔에서 평소처럼 삭제합니다. 가상 머신, 로드 밸런서, 서브넷, VPC의 차례로 지웁니다. 지울 때까지 API는 1분마다 다시 해 보고
+  실패를 로그에 남깁니다. 다른 것에는 영향이 없습니다.
+- **`the user's own cluster cannot be looked at`**: 사용자의 쿠버네티스 클러스터가 응답하지 않습니다. 그 클러스터에서 무엇을 바꿀지는
+  목록에 없습니다. `finish`를 하기 전에 그 프로젝트의 사용자에게 알립니다.
 
 ## 목록 보는 법
 
@@ -91,11 +105,22 @@ SQL은 `kubectl -n fjord-system exec -it deploy/fjord-postgres -- psql -U fjord 
    ```
 
 2. `./scripts/restore-db.sh disks`가 데이터베이스의 디스크, 클러스터에 있는 디스크, 그것을 쓰는 가상 머신을 보여 줍니다.
-   데이터베이스를 `used by VM`이 붙은 디스크에 맞춥니다. 디스크 이름 끝의 `-r<번호>`가 번호이고, 없으면 0입니다.
+   데이터베이스를 `used by VM`이 붙은 디스크에 맞춥니다. 디스크 이름 끝의 `-r<번호>`가 번호이고, 없으면 0입니다. 볼륨은 그 디스크를
+   쓰는 가상 머신에 연결된 것으로도 적습니다.
 
    ```sql
-   UPDATE volumes SET disk_generation = <번호>, revert_disk = <번호>, reverting_to = NULL WHERE id = '<볼륨 ID>';
-   UPDATE virtual_machines SET root_disk_generation = <번호>, revert_disk = <번호>, reverting_to = NULL WHERE id = '<가상 머신 ID>';
+   UPDATE virtual_machines SET root_disk_generation = <번호>, revert_disk = GREATEST(revert_disk, <번호>), reverting_to = NULL, revert_error = NULL
+     WHERE id = '<가상 머신 ID>' AND status <> 'Deleting';
+   UPDATE volumes v SET vm_id = m.id, disk_generation = <번호>, revert_disk = GREATEST(v.revert_disk, <번호>), reverting_to = NULL, revert_error = NULL
+     FROM virtual_machines m WHERE m.id = '<가상 머신 ID>' AND m.project_id = v.project_id AND v.id = '<볼륨 ID>' AND (v.vm_id IS NULL OR v.vm_id = m.id);
+   ```
+
+   `UPDATE 0`이 나오면 기록이 없거나, 프로젝트가 다르거나, 다른 가상 머신에 연결되었다고 적힌 것입니다. 까닭을 알 때까지 `finish`를
+   하지 마세요. 가상 머신 하나에 볼륨은 8개까지입니다. 데이터베이스에는 연결되었다고 적혔지만 가상 머신과 그 실행 중인 인스턴스가
+   모두 쓰지 않는 볼륨은 연결을 지웁니다.
+
+   ```sql
+   UPDATE volumes SET vm_id = NULL WHERE id = '<볼륨 ID>';
    ```
 
    붙어 있지 않은 볼륨은 가장 큰 번호가 마지막으로 되돌린 디스크입니다. 확실하지 않으면 `finish`를 하지 말고 디스크를
@@ -134,6 +159,8 @@ SQL을 실행한 뒤에는 `psql`을 닫고 `./scripts/restore-db.sh look`으로
 - **`start`가 중간에 멈췄을 때**: `the database from before is ...`가 나오기 전이면 데이터베이스는 그대로입니다. `finish`를
   하면 원래대로 켜집니다. 그 줄이 나온 뒤라면 `finish`가 거절됩니다. 복구를 이어서 하려면 `look`을, 그만두려면 `undo`를 합니다.
   쓰지 않은 `fjord_restored_<시각>` 데이터베이스가 남을 수 있으니 아래처럼 지웁니다.
+- **`finish`가 중간에 멈췄을 때**: 이미 클러스터를 바꾸기 시작했을 수 있습니다. `finish`를 다시 하면 이어서 끝냅니다. 이때는
+  `undo`, `look`, `targets`를 쓸 수 없습니다.
 - **복구한 것이 원하던 때가 아닐 때**: `undo`를 하면 복구하기 전의 데이터베이스로 돌아갑니다. 이때도 API는 읽기 전용이니
   목록을 확인하고 `finish`를 합니다. `finish` 뒤에는 `undo`를 쓸 수 없습니다. 그때는 이미 지워진 것이 있을 수 있습니다.
 - `is being accessed by other users`가 나오면 다른 곳에서 데이터베이스에 접속해 있는 것입니다. 이름은 바뀌지 않았습니다.

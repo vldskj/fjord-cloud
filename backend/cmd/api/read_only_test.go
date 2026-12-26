@@ -68,7 +68,8 @@ func (c *fakeCluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(200, c.objects[path])
 	}
 	status := func(code int, reason string) {
-		reply(code, map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": reason, "code": code})
+		reply(code, map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": reason, "code": code,
+			"details": map[string]any{"name": path[strings.LastIndex(path, "/")+1:]}})
 	}
 	at := strings.Split(strings.Trim(path, "/"), "/")
 	head := 3
@@ -201,6 +202,23 @@ func (c *fakeCluster) edit(t *testing.T, end string, change func(object map[stri
 	t.Fatalf("the cluster has no %s", end)
 }
 
+// removeAll takes away every object that names one of ids.
+func (c *fakeCluster) removeAll(t *testing.T, ids ...string) {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	was := len(c.objects)
+	for path, object := range c.objects {
+		raw, _ := json.Marshal(object)
+		if slices.ContainsFunc(ids, func(id string) bool { return strings.Contains(path+string(raw), id) }) {
+			delete(c.objects, path)
+		}
+	}
+	if len(c.objects) == was {
+		t.Fatalf("the cluster has nothing of %v", ids)
+	}
+}
+
 func (c *fakeCluster) remove(t *testing.T, end string) {
 	t.Helper()
 	c.mu.Lock()
@@ -306,6 +324,18 @@ func (a *runningAPI) do(method, path, body string) map[string]any {
 	var out struct{ Data map[string]any }
 	_ = json.Unmarshal(raw, &out)
 	return out.Data
+}
+
+func (a *runningAPI) ask(method, path string) (int, string) {
+	a.t.Helper()
+	request, _ := http.NewRequest(method, a.base+path, nil)
+	answer, err := a.client.Do(request)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	defer answer.Body.Close()
+	raw, _ := io.ReadAll(answer.Body)
+	return answer.StatusCode, string(raw)
 }
 
 // contents is all that is in a database but for who logged in.
@@ -420,6 +450,9 @@ func TestReadOnlyTellsWhatWouldChange(t *testing.T) {
 	going := id(api.do("POST", project+"/load-balancers", `{"name":"going","subnetId":"`+subnet+`","listeners":[{"port":80,"targetPort":80}]}`))
 	balancer := id(api.do("POST", project+"/load-balancers", `{"name":"lb","subnetId":"`+subnet+`","listeners":[{"port":80,"targetPort":80}]}`))
 	api.do("PUT", project+"/floating-ips/"+id(address)+"/target", `{"type":"load_balancer","id":"`+balancer+`"}`)
+	goneNetwork := api.do("POST", project+"/networks", `{"name":"gone","cidr":"10.60.0.0/16"}`)["id"].(string)
+	goneSubnet := api.do("POST", project+"/networks/"+goneNetwork+"/subnets", `{"name":"pub","cidr":"10.60.0.0/24","type":"public"}`)["id"].(string)
+	goneBalancer := id(api.do("POST", project+"/load-balancers", `{"name":"gone","subnetId":"`+goneSubnet+`","listeners":[{"port":80,"targetPort":80}]}`))
 	time.Sleep(20 * time.Second) // until the loops did their part
 	api.stop()
 	sql(`UPDATE images SET cache_status = 'Failed'`) // there is no CDI here to finish them
@@ -444,6 +477,9 @@ func TestReadOnlyTellsWhatWouldChange(t *testing.T) {
 		o["spec"].(map[string]any)["ingressRules"] = []any{}
 	})
 
+	// This VPC was deleted since.
+	cluster.removeAll(t, goneNetwork, goneBalancer)
+
 	cluster.takeWrites()
 	before := contents(t, database)
 	api = startAPI(t, database, kubeconfig, "FJORD_READ_ONLY=on")
@@ -462,6 +498,11 @@ func TestReadOnlyTellsWhatWouldChange(t *testing.T) {
 	if !strings.Contains(out, "read only: the list is complete") || strings.Contains(out, "NOT complete") {
 		t.Errorf("the list is not complete:\n%s", out)
 	}
+	for _, what := range []string{"dns sync: [^|]*" + goneNetwork, "load balancer sync: [^|]*" + goneBalancer} {
+		if !regexp.MustCompile("cannot be done: .*" + what).MatchString(out) {
+			t.Errorf("does not say that %s cannot be done:\n%s", what, out)
+		}
+	}
 	var told []string
 	for _, line := range regexp.MustCompile(`would (create|change|delete) [A-Z]\S* ([^\s:]+)`).FindAllStringSubmatch(out, -1) {
 		told = append(told, line[1]+" "+line[2])
@@ -472,8 +513,19 @@ func TestReadOnlyTellsWhatWouldChange(t *testing.T) {
 	api = startAPI(t, database, kubeconfig)
 	api.do("GET", project+"/volumes", "") // which removes the disks no volume uses
 	time.Sleep(75 * time.Second)
+	did := cluster.takeWrites()
+	// What is only in the database can be deleted as always.
+	for _, path := range []string{"/load-balancers/" + goneBalancer, "/networks/" + goneNetwork + "/subnets/" + goneSubnet, "/networks/" + goneNetwork} {
+		status, answer := 0, ""
+		for deadline := time.Now().Add(60 * time.Second); status != 204 && status != 404 && time.Now().Before(deadline); time.Sleep(time.Second) {
+			status, answer = api.ask("DELETE", project+path)
+		}
+		if status != 204 && status != 404 {
+			t.Errorf("delete %s, which the cluster does not have: %d %s", path, status, answer)
+		}
+	}
 	api.stop()
-	if did := cluster.takeWrites(); !slices.Equal(did, slices.Compact(told)) {
+	if !slices.Equal(did, slices.Compact(told)) {
 		t.Errorf("told of\n%s\n\nand did\n%s\n\n%s", strings.Join(told, "\n"), strings.Join(did, "\n"), out)
 	}
 }

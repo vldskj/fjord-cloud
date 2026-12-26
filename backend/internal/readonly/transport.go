@@ -30,8 +30,32 @@ func Wrap(cfg *rest.Config, tenant bool) *rest.Config {
 		return cfg
 	}
 	cfg.ContentType, cfg.AcceptContentTypes = "application/json", "application/json" // which transport can read
-	cfg.Wrap(func(next http.RoundTripper) http.RoundTripper { return transport{m, next, tenant} })
+	cfg.Wrap(func(next http.RoundTripper) http.RoundTripper {
+		if tenant {
+			next = tenantAnswers{next}
+		}
+		return transport{m, next, tenant}
+	})
 	return cfg
+}
+
+// tenantAnswers tells when a user's cluster does not work, or does not let us in any more.
+type tenantAnswers struct{ next http.RoundTripper }
+
+func (t tenantAnswers) RoundTrip(r *http.Request) (*http.Response, error) {
+	response, err := t.next.RoundTrip(r)
+	why := ""
+	switch {
+	case err != nil:
+		why = "it does not answer"
+	case response.StatusCode >= 500 || response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden:
+		why = fmt.Sprintf("it answers %d", response.StatusCode)
+		response.Body.Close()
+	default:
+		return response, nil
+	}
+	return refuse(r, &apierrors.StatusError{ErrStatus: metav1.Status{Status: metav1.StatusFailure, Code: http.StatusServiceUnavailable,
+		Reason: reasonTenantFails, Message: "the user's own cluster cannot be looked at: " + why}})
 }
 
 // transport sends on what reads. A change it answers as the cluster would, and remembers what the object would be, so

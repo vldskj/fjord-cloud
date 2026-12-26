@@ -24,6 +24,13 @@ fail() { echo "restore-db.sh: $*" >&2; exit 1; }
 mark=database-restore
 holder() { flux get -o 'jsonpath={.metadata.annotations.fjord-cloud\.io/trial}'; }
 before() { s get deploy fjord-api -o 'jsonpath={.metadata.annotations.fjord-cloud\.io/database-before-restore}'; }
+# A finish that has begun may have changed the cluster, so it can only be gone on with.
+finishing() {
+  local mark
+  mark=$(s get deploy fjord-api -o 'jsonpath={.metadata.annotations.fjord-cloud\.io/restore-finishing}') || fail "cannot tell whether finish has begun"
+  [ -n "$mark" ]
+}
+not_finishing() { ! finishing || fail "finish has begun and may have changed the cluster already; go on with: $0 finish"; }
 held() { [ "$(holder)" = "$mark" ] || fail "no restore is under way"; }
 
 helper=fjord-postgres-restore
@@ -167,7 +174,7 @@ start() {
   helper_up
   has_room "$file" 2 # itself and the copy that the API looks at
   stop_console
-  s annotate deploy/fjord-api fjord-cloud.io/database-before-restore- >/dev/null # of an earlier restore
+  s annotate deploy/fjord-api fjord-cloud.io/database-before-restore- fjord-cloud.io/restore-finishing- >/dev/null # of an earlier restore
   now=$(date -u +%Y%m%d%H%M%S)
   s exec -i "$helper" -- bash -s -- "/backup/$file" "fjord_restored_$now" <scripts/lib/load-backup.sh
   # First where to go back to: undo works whether or not the names were changed.
@@ -186,6 +193,7 @@ read_only() { [ "$(s get deploy fjord-api -o 'jsonpath={.spec.template.spec.cont
 targets() {
   local _ last
   held
+  not_finishing
   read_only || fail "the API is not read only; make the list with: $0 look"
   echo "waiting until the API has looked at everything, which takes over a minute"
   for _ in $(seq 1 90); do
@@ -196,7 +204,7 @@ targets() {
   s logs deploy/fjord-api -c api --tail=-1 | grep 'read only: would' || true
   echo "== disks"
   disks
-  echo "== ${last:-the API has not looked at everything yet; see its log}"
+  echo "== ${last:-the API has not looked at everything yet; see its log}" | sed 's/ || cannot be done: /\n== cannot be done, as what it needs is gone or does not work:\n   /; s/ | /\n   /g'
   [[ "$last" == *'the list is complete'* ]] || fail "this list is not complete; look at the API's log"
   echo "Now read docs/database-restore.md on what these mean. finish does all of it, and what it deletes is gone for good."
 }
@@ -204,6 +212,7 @@ targets() {
 # The API works on a copy of the database, so it does not see what was changed since it started.
 look() {
   held
+  not_finishing
   stop_api
   start_api
   targets
@@ -228,15 +237,25 @@ finish() {
   local resume old last answer
   held
   old=$(before)
-  if read_only; then
+  if finishing; then
+    echo "going on with the finish that has begun"
+  elif read_only; then
     last=$(summary)
     [[ "$last" == *'the list is complete'* ]] || fail "the API has not looked at everything; see: $0 targets"
-    echo "${last#*read only: }"
+    last=${last#*read only: }
+    echo "${last%% || cannot be done: *}"
+    if [[ "$last" == *' || cannot be done: '* ]]; then
+      echo "These cannot be done, as what they need is gone or does not work:"
+      sed 's/^/  /; s/ | /\n  /g' <<<"${last#* || cannot be done: }"
+      read -rp "docs/database-restore.md says what to do about them afterwards. Type yes when you have read them: " answer
+      [ "$answer" = yes ] || fail "nothing was changed"
+    fi
     read -rp "The API will do that now, and what it deletes is gone for good. Type finish to go on: " answer
     [ "$answer" = finish ] || fail "nothing was changed"
   elif [ -n "$old" ] && is_database "$old"; then
     fail "nobody has looked at what the restored database would change; see: $0 look"
   fi
+  s annotate deploy/fjord-api --overwrite fjord-cloud.io/restore-finishing=true >/dev/null
   stop_api
   server_sql -c 'SET client_min_messages = warning' -c 'DROP DATABASE IF EXISTS fjord_look'
   s set env deploy/fjord-api -c api FJORD_READ_ONLY- >/dev/null
@@ -247,6 +266,7 @@ finish() {
   resume=$(flux get -o 'jsonpath={.metadata.annotations.fjord-cloud\.io/trial-resume}')
   [ "$resume" != true ] || flux patch --type=merge -p '{"spec":{"suspend":false}}' >/dev/null
   flux annotate fjord-cloud.io/trial- fjord-cloud.io/trial-resume- >/dev/null
+  s annotate deploy/fjord-api fjord-cloud.io/restore-finishing- >/dev/null # last: start takes it away as well
   if [ -n "$old" ] && is_database "$old"; then
     echo "The database from before is still there as $old."
   fi
@@ -256,6 +276,7 @@ finish() {
 undo() {
   local old
   held
+  not_finishing
   old=$(before)
   [ -n "$old" ] || fail "no database was put aside; finish gives the console back"
   trap helper_down EXIT

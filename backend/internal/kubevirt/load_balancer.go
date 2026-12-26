@@ -13,10 +13,11 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	"github.com/vldskj/fjord-cloud/backend/internal/readonly"
 )
 
 // ErrNoSubnetAddress is returned when a subnet has no free address for a load balancer or container.
-var ErrNoSubnetAddress = errors.New("the subnet has no free address")
+var ErrNoSubnetAddress = readonly.Impossible(errors.New("the subnet has no free address"))
 
 // loadBalancerIDLabel is on a load balancer's objects and pod.
 const loadBalancerIDLabel = "fjord-cloud.io/load-balancer-id"

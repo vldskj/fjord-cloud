@@ -28,6 +28,9 @@ func TestCopyForLooking(t *testing.T) {
 		t.Fatal(err)
 	}
 	at.Path = "/" + name
+	query := at.Query()
+	query.Set("pool_max_conns", "3")
+	at.RawQuery = query.Encode()
 	databaseURL := at.String()
 	db, err := NewPostgres(databaseURL)
 	if err != nil {

@@ -2,10 +2,11 @@ package store
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"net/url"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // CopySuffix ends the name of the copy that CopyForLooking makes. scripts/restore-db.sh deletes it.
@@ -16,12 +17,15 @@ const CopySuffix = "_look"
 func CopyForLooking(ctx context.Context, databaseURL string) (string, error) {
 	at, err := url.Parse(databaseURL)
 	if err != nil || len(at.Path) < 2 {
-		return "", fmt.Errorf("the database URL names no database") // the error could hold the password
+		return "", errors.New("the database URL names no database") // the error could hold the password
 	}
 	name := at.Path[1:]
-	admin := *at
-	admin.Path = "/postgres"
-	conn, err := pgx.Connect(ctx, admin.String())
+	pool, err := pgxpool.ParseConfig(databaseURL) // which knows the options of the pool, too
+	if err != nil {
+		return "", errors.New("the database URL cannot be read")
+	}
+	pool.ConnConfig.Database = "postgres"
+	conn, err := pgx.ConnectConfig(ctx, pool.ConnConfig)
 	if err != nil {
 		return "", err
 	}

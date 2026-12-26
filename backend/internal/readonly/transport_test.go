@@ -12,6 +12,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -176,6 +177,46 @@ func TestTheListIsCompleteOnceEveryLoopLooked(t *testing.T) {
 	Summarize()
 	Summarize()
 	wantLines(t, out, "the list is complete: would create 0, change 0, delete 0, call 0\n")
+	gone := apierrors.NewNotFound(schema.GroupResource{Group: "kubeovn.io", Resource: "subnets"}, "a")
+	Failures("a", map[string]error{"lb 1": fmt.Errorf("apply: %w", gone), "lb 2": Impossible(errors.New("full"))})
+	Summarize()
+	wantLines(t, out, "the list is complete: would create 0, change 0, delete 0, call 0 || cannot be done: a: lb 1: apply: "+gone.Error()+" | a: lb 2: full\n")
+	noSuchKind := apierrors.NewGenericServerResponse(404, "get", schema.GroupResource{Resource: "subnets"}, "a", "404 page not found", 0, true)
+	for _, err := range []error{noSuchKind, errors.Join(gone, errors.New("timeout"))} {
+		Round("a", err)
+		Summarize()
+		if lines := strings.Split(strings.TrimSpace(out.String()), "\n"); !strings.Contains(lines[len(lines)-1], "NOT complete: a: ") {
+			t.Errorf("%v: %s", err, lines[len(lines)-1])
+		}
+	}
+}
+
+// A user can break their own cluster, which must not keep the database from being restored.
+func TestAUsersBrokenClusterIsNotUnseen(t *testing.T) {
+	enabled(t, "a")
+	answers := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500) }))
+	defer answers.Close()
+	silent := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	defer silent.Close()
+	dead := httptest.NewServer(nil)
+	dead.Close()
+	for _, url := range []string{answers.URL, silent.URL, dead.URL} {
+		for _, tenant := range []bool{true, false} {
+			client, err := dynamic.NewForConfig(Wrap(&rest.Config{Host: url, Timeout: time.Second}, tenant))
+			if err != nil {
+				t.Fatal(err)
+			}
+			nodes := client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "nodes"})
+			_, get := nodes.Get(context.Background(), "n", metav1.GetOptions{})
+			_, list := nodes.List(context.Background(), metav1.ListOptions{})
+			remove := nodes.Delete(context.Background(), "n", metav1.DeleteOptions{})
+			for _, err := range []error{get, list, remove} {
+				if err == nil || isImpossible(err) != tenant {
+					t.Errorf("%s, a user's %v: %v", url, tenant, err)
+				}
+			}
+		}
+	}
 }
 
 func TestOffLeavesTheClientAlone(t *testing.T) {
