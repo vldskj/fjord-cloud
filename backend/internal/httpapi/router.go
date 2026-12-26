@@ -62,6 +62,8 @@ type Store interface {
 	ListVolumes(ctx context.Context, projectID string) ([]domain.Volume, error)
 	GetVolume(ctx context.Context, projectID string, id string) (domain.Volume, error)
 	DeleteVolume(ctx context.Context, projectID string, id string, clusterDelete func(domain.Volume) error) error
+	GrowVolume(ctx context.Context, projectID string, id string, sizeBytes int64) (domain.Volume, error)
+	ListAllVolumes(ctx context.Context) ([]domain.Volume, error)
 	AttachVolume(ctx context.Context, projectID string, volumeID string, vmID string) error
 	DetachVolume(ctx context.Context, projectID string, volumeID string) error
 	ListVolumesOfVM(ctx context.Context, projectID string, vmID string) ([]domain.Volume, error)
@@ -173,6 +175,8 @@ type Provisioner interface {
 	SetVirtualMachineDNS(ctx context.Context, vm domain.VirtualMachine, vpcDNS bool) error
 	CreateVolume(ctx context.Context, v domain.Volume) error
 	DeleteVolume(ctx context.Context, v domain.Volume) error
+	// GrowVolumeDisks asks the cluster for the size of each volume whose disk asks for less; never for less.
+	GrowVolumeDisks(ctx context.Context, volumes []domain.Volume) error
 	// VolumeDisksUnknown and RootDisksUnknown name and log the disks a delete leaves for not being known to the
 	// database, as after a restored backup. They never fail.
 	VolumeDisksUnknown(ctx context.Context, v domain.Volume) []string
@@ -271,6 +275,7 @@ func (noopProvisioner) SetVirtualMachineDNS(context.Context, domain.VirtualMachi
 }
 
 func (noopProvisioner) CreateVolume(context.Context, domain.Volume) error                 { return nil }
+func (noopProvisioner) GrowVolumeDisks(context.Context, []domain.Volume) error            { return nil }
 func (noopProvisioner) DeleteVolume(context.Context, domain.Volume) error                 { return nil }
 func (noopProvisioner) VolumeDisksUnknown(context.Context, domain.Volume) []string        { return nil }
 func (noopProvisioner) RootDisksUnknown(context.Context, domain.VirtualMachine) []string  { return nil }
@@ -498,6 +503,8 @@ type Dependencies struct {
 	ImageUploadMaxBytes int64
 	// VolumeStateReader works out volumes' status from the cluster; nil reports them from the store alone.
 	VolumeStateReader VolumeStateReader
+	// VolumeGrowth says whether volumes' disks can grow; nil says they cannot.
+	VolumeGrowth VolumeGrowthReader
 	// SnapshotStateReader reads snapshots from the cluster; nil turns snapshots off.
 	SnapshotStateReader SnapshotStateReader
 	// Containers runs containers; nil turns them off.
@@ -588,6 +595,8 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			"publicSubnets": publicSubnetsAvailable(r.Context(), deps),
 			// The console hides floating IPs when this is false.
 			"floatingIps": floatingIPsAvailable(r.Context(), deps),
+			// The console offers to grow volumes only when this is true.
+			"volumeGrowth": volumeGrowthAvailable(r.Context(), deps.VolumeGrowth),
 			// The console hides snapshots when this is false.
 			"snapshots": snapshotsAvailable(r.Context(), deps.SnapshotStateReader),
 			// The console hides containers when this is false.
@@ -1274,6 +1283,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 	router.With(ownPages).Get("/api/v1/projects/{projectID}/vms/{vmID}/vnc", streamWhileRunning(consoleStreamer.StreamVirtualMachineScreen))
 
 	registerVolumeRoutes(router, store, provisioner, deps.VolumeStateReader, deps.SnapshotStateReader, vmLocks)
+	registerVolumeGrowthRoute(router, store, provisioner, deps.VolumeStateReader, deps.VolumeGrowth, vmLocks)
 	registerSnapshotRoutes(router, store, provisioner, deps.SnapshotStateReader, deps.VolumeStateReader, vmLocks)
 	registerRevertRoutes(router, store, provisioner, deps.VolumeStateReader, deps.SnapshotStateReader, vmLocks)
 	registerVMRevertRoutes(router, store, provisioner, deps.SnapshotStateReader, vmLocks)

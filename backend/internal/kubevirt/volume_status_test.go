@@ -3,6 +3,7 @@ package kubevirt
 import (
 	"context"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -113,6 +114,8 @@ var volumeLists = map[schema.GroupVersionResource]string{
 	{Group: "cdi.kubevirt.io", Version: "v1beta1", Resource: "datavolumes"}:    "DataVolumeList",
 	{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachineinstances"}: "VirtualMachineInstanceList",
 	{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachines"}:         "VirtualMachineList",
+	{Version: "v1", Resource: "persistentvolumeclaims"}:                        "PersistentVolumeClaimList",
+	{Group: "cdi.kubevirt.io", Version: "v1beta1", Resource: "cdiconfigs"}:     "CDIConfigList",
 }
 
 // A database restored from a backup older than a revert has a volume on disk 0, which the revert deleted, and
@@ -146,5 +149,63 @@ func TestAVolumeAVMUsesIsNotMissing(t *testing.T) {
 	}
 	if st := states["platform-v3"]; st.Status != VolumeMissing {
 		t.Errorf("nobody's: %+v", st)
+	}
+}
+
+// A volume whose disk asks for less than its size, or has been given less than it asks for, is growing; what the
+// cluster says against it is passed on. Growing does not change what the volume is otherwise.
+func TestVolumeStatesSayWhenADiskIsGrowing(t *testing.T) {
+	want := claimBytes(40<<30, 0.06)
+	pvc := func(volumeID string, request, capacity int64, condition map[string]any) *unstructured.Unstructured {
+		status := map[string]any{"capacity": map[string]any{"storage": strconv.FormatInt(capacity, 10)}}
+		if condition != nil {
+			status["conditions"] = []any{condition}
+		}
+		return &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim",
+			"metadata": map[string]any{"name": VolumeDataVolumeName(volumeID), "namespace": "fjord-vms"},
+			"spec":     map[string]any{"resources": map[string]any{"requests": map[string]any{"storage": strconv.FormatInt(request, 10)}}},
+			"status":   status}}
+	}
+	config := &unstructured.Unstructured{Object: cdiConfig(map[string]any{"global": "0.06"})}
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), volumeLists, config,
+		dvObject("asked", "Succeeded"), pvc("asked", claimBytes(20<<30, 0.06), claimBytes(20<<30, 0.06), nil),
+		dvObject("given", "Succeeded"), pvc("given", want, claimBytes(20<<30, 0.06), nil),
+		dvObject("grown", "Succeeded"), pvc("grown", want, want, nil),
+		dvObject("refused", "Succeeded"), pvc("refused", want, claimBytes(20<<30, 0.06),
+			map[string]any{"type": "ControllerResizeError", "status": "True", "message": "no room on the server"}))
+	r := NewStatusReader("fjord-vms", "kvirt", client)
+	var volumes []domain.Volume
+	for _, id := range []string{"asked", "given", "grown", "refused"} {
+		volumes = append(volumes, domain.Volume{ID: id, SizeBytes: 40 << 30})
+	}
+	states, err := r.VolumeStates(context.Background(), volumes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, growing := range map[string]bool{"asked": true, "given": true, "grown": false, "refused": true} {
+		if st := states[id]; st.Growing != growing || st.Status != VolumeAvailable {
+			t.Errorf("%s: %+v, want growing %v", id, st, growing)
+		}
+	}
+	if states["refused"].GrowMessage != "no room on the server" || states["given"].GrowMessage != "" {
+		t.Errorf("messages %q %q", states["refused"].GrowMessage, states["given"].GrowMessage)
+	}
+}
+
+// Disks can grow only where the storage class lets them.
+func TestVolumeGrowthOnlyWhereTheStorageClassAllowsIt(t *testing.T) {
+	class := func(name string, allow any) *unstructured.Unstructured {
+		sc := map[string]any{"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass", "metadata": map[string]any{"name": name}, "provisioner": "x"}
+		if allow != nil {
+			sc["allowVolumeExpansion"] = allow
+		}
+		return &unstructured.Unstructured{Object: sc}
+	}
+	client := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), class("grows", true), class("fixed", false), class("unsaid", nil))
+	for name, want := range map[string]bool{"grows": true, "fixed": false, "unsaid": false, "gone": false, "": false} {
+		got, _ := NewStatusReader("fjord-vms", name, client).VolumeGrowthSupported(context.Background())
+		if got != want {
+			t.Errorf("%q: %v, want %v", name, got, want)
+		}
 	}
 }

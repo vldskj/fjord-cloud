@@ -24,6 +24,8 @@ type recordingProvisioner struct {
 	onCreate        func() // runs before a VM, volume or snapshot is made
 	deleteErr       error  // of volumes and snapshots
 	volumes         volumeCalls
+	grown           []domain.Volume // what GrowVolumeDisks was asked, volume by volume
+	growErr         error
 	unknownAsked    []string // "volume <id>" and "vm <id>", each time a delete asked for disks the database does not know
 	snaps           snapshotCalls
 	reverts         revertCalls

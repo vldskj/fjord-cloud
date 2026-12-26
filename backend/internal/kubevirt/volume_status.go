@@ -2,6 +2,7 @@ package kubevirt
 
 import (
 	"context"
+	"log"
 	"slices"
 	"sort"
 	"strconv"
@@ -39,6 +40,11 @@ type VolumeState struct {
 	Message string
 	// Revert says how a revert's new disk turned out, for the caller to finish or end the revert.
 	Revert string
+	// Growing says the volume's disk asks for less than its size, or has been given less than it asks for;
+	// GrowMessage is what the cluster says against it, if anything. The size the guest sees cannot be read: KubeVirt
+	// grows a disk no further than its storage has room for.
+	Growing     bool
+	GrowMessage string
 	// StaleDisks are the generations of disks the volume has in the cluster but neither uses nor is making:
 	// an old disk whose removal failed, or the disk of a revert the cluster refused halfway.
 	StaleDisks []int
@@ -77,6 +83,19 @@ func (r *StatusReader) VolumeStates(ctx context.Context, volumes []domain.Volume
 	for i := range vmList.Items {
 		vms[i] = &vmList.Items[i]
 	}
+	claims, err := r.client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "persistentvolumeclaims"}).
+		Namespace(r.namespace).List(ctx, v1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	claimByName := make(map[string]map[string]any, len(claims.Items))
+	for i := range claims.Items {
+		claimByName[claims.Items[i].GetName()] = claims.Items[i].Object
+	}
+	overhead, overheadErr := r.fileSystemOverhead(ctx)
+	if overheadErr != nil {
+		log.Printf("volume states: %v; a disk asking for less than its size is taken for grown", overheadErr)
+	}
 	states := make(map[string]VolumeState, len(volumes))
 	for _, v := range volumes {
 		var st VolumeState
@@ -84,6 +103,9 @@ func (r *StatusReader) VolumeStates(ctx context.Context, volumes []domain.Volume
 			st = revertState(byName[VolumeClaimName(v.ID, v.RevertDisk)])
 		} else {
 			st = volumeState(v, byName[VolumeClaimName(v.ID, v.DiskGeneration)], vmis, vms)
+		}
+		if pvc, ok := claimByName[VolumeClaimName(v.ID, v.DiskGeneration)]; ok {
+			st.Growing, st.GrowMessage = diskGrowth(v, pvc, overhead, overheadErr == nil)
 		}
 		st.StaleDisks = staleDisks(v, byVolume[volumeHash(v.ID)])
 		states[v.ID] = st

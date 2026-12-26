@@ -25,6 +25,10 @@ type Volume struct {
 	// Status and StatusMessage come from the cluster; the store leaves them empty.
 	Status        string `json:"status,omitempty"`
 	StatusMessage string `json:"statusMessage,omitempty"`
+	// Growing says the cluster has not given the volume's disk its size yet; GrowMessage is what it says against it.
+	// SizeBytes is what the volume was asked to have. How large the disk the guest sees has become cannot be read.
+	Growing     bool   `json:"growing,omitempty"`
+	GrowMessage string `json:"growMessage,omitempty"`
 	// DevicePath is where an attached volume shows up inside the guest.
 	DevicePath string `json:"devicePath,omitempty"`
 	// SourceSnapshotID is the snapshot the volume was made from, if any.

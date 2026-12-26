@@ -68,6 +68,7 @@ const names: Record<string, [ko: string, en: string]> = {
   "POST /projects/{projectID}/volumes": ["볼륨 만들기", "Create volume"],
   "POST /projects/{projectID}/volumes/{volumeID}/attach": ["볼륨 붙이기", "Attach volume"],
   "POST /projects/{projectID}/volumes/{volumeID}/detach": ["볼륨 떼기", "Detach volume"],
+  "POST /projects/{projectID}/volumes/{volumeID}/grow": ["볼륨 크기 늘리기", "Grow volume"],
   "DELETE /projects/{projectID}/volumes/{volumeID}": ["볼륨 삭제", "Delete volume"],
   "POST /projects/{projectID}/volumes/{volumeID}/revert": ["볼륨 되돌리기", "Revert volume"],
   "DELETE /projects/{projectID}/volumes/{volumeID}/revert": ["볼륨 되돌리기 취소", "Cancel volume revert"],

@@ -57,6 +57,7 @@ func applyVolumeStates(volumes []domain.Volume, states map[string]kubevirt.Volum
 		v := &volumes[i]
 		if st, ok := states[v.ID]; ok {
 			v.Status, v.StatusMessage = st.Status, st.Message
+			v.Growing, v.GrowMessage = st.Growing, st.GrowMessage
 		} else if v.RevertingTo != "" {
 			v.Status = kubevirt.VolumeReverting
 		} else if v.VMID != "" {
@@ -179,6 +180,8 @@ func writeVolumeError(w http.ResponseWriter, code int, err error) {
 		writeError(w, code, "VOLUME_PROVISION_FAILED", err.Error())
 	case errors.Is(err, storepkg.ErrVolumeNameInvalid):
 		writeError(w, http.StatusBadRequest, "INVALID_VOLUME_NAME", err.Error())
+	case errors.Is(err, storepkg.ErrVolumeNotLarger):
+		writeError(w, http.StatusBadRequest, "VOLUME_SIZE_NOT_LARGER", err.Error())
 	case errors.Is(err, storepkg.ErrVolumeSizeOutOfRange):
 		writeError(w, http.StatusBadRequest, "VOLUME_SIZE_OUT_OF_RANGE", err.Error())
 	case errors.Is(err, storepkg.ErrVolumeNameTaken):

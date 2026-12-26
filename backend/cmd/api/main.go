@@ -91,6 +91,9 @@ func main() {
 		imageCache := kubevirt.NewImageCache(cfg.KubeVirtNamespace, cfg.KubeVirtStorageClassName, cfg.KubeVirtDiskAccessMode, applier, statusReader, db,
 			httpapi.NewImageSnapshotSource(db, statusReader)).WithUploads(uploads, time.Now())
 		go imageCache.Run(context.Background(), 15*time.Second)
+		// A volume grown in the database whose disk was not asked for the size yet is asked again.
+		go httpapi.NewVolumeGrowSync(db, kubevirt.NewProvisioner(cfg.KubeVirtNamespace, cfg.KubeVirtStorageClassName, applier)).
+			Run(context.Background(), 30*time.Second)
 		provisioner := kubevirt.NewProvisioner(cfg.KubeVirtNamespace, cfg.KubeVirtStorageClassName, applier)
 		vmDNSServers, err := cfg.VMDNSServerList()
 		if err != nil {
@@ -119,6 +122,7 @@ func main() {
 			ImageUploadMaxBytes: uploadMaxBytes,
 			// The status reader also works out volumes' status.
 			VolumeStateReader: statusReader,
+			VolumeGrowth:      statusReader,
 			// And snapshots'; /api/v1/health reports whether the cluster serves them.
 			SnapshotStateReader: statusReader,
 		}
