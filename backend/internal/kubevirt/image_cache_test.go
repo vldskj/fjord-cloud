@@ -585,10 +585,15 @@ func TestImageCacheLeavesWhatIsNotACache(t *testing.T) {
 			CacheVolume: domain.ImageCacheVolumeName(c.imageID), SourceURL: "https://example.com/web", VirtualSizeBytes: &size}}}
 		applier := &recordingApplier{}
 		cache := NewImageCache("fjord-vms", "kv", "ReadWriteMany", applier, NewStatusReader("fjord-vms", "kv", client), store, fakeSnapshotSource{})
+		// The image cannot get its cache, so it fails and says why rather than waiting.
 		reconcileErr := cache.ReconcileOnce(context.Background())
+		st := store.states[c.imageID]
+		if reconcileErr != nil || st.CacheStatus != domain.ImageCacheFailed || st.Status != "Failed" || !strings.Contains(st.StatusMessage, "is not an image cache") {
+			t.Errorf("%s: reconcile %v, state %+v", c.name, reconcileErr, st)
+		}
 		deleteErr := cache.Delete(context.Background(), c.imageID)
-		if reconcileErr == nil || deleteErr == nil || len(applier.deletedResources) != 0 || len(applier.resources) != 0 {
-			t.Errorf("%s: reconcile %v, delete %v; deleted %v, applied %d", c.name, reconcileErr, deleteErr, applier.deletedResources, len(applier.resources))
+		if deleteErr == nil || len(applier.deletedResources) != 0 || len(applier.resources) != 0 {
+			t.Errorf("%s: delete %v; deleted %v, applied %d", c.name, deleteErr, applier.deletedResources, len(applier.resources))
 		}
 	}
 }
