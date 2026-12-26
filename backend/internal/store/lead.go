@@ -31,6 +31,12 @@ func (p *Postgres) Lead(ctx context.Context, every time.Duration) (*Leadership, 
 		return nil, err
 	}
 	conn := pooled.Hijack() // the pool must not hand it out or close it
+	// Postgres lets go of the lock when it learns the connection is dead. A node that dies without closing it
+	// would otherwise keep the lock for the two hours of default keepalives: now it goes after about 25 seconds.
+	if _, err := conn.Exec(ctx, `SET tcp_keepalives_idle = 10; SET tcp_keepalives_interval = 5; SET tcp_keepalives_count = 3`); err != nil {
+		_ = conn.Close(context.Background())
+		return nil, err
+	}
 	logged := false
 	for {
 		var got bool

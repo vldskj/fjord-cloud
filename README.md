@@ -282,7 +282,8 @@ changes, and the locks that keep changes apart are each process's own: a new API
 server back into a subnet the old one was deleting. So an API first takes a Postgres advisory lock on a connection
 of its own (`backend/internal/store/lead.go`), and applies the schema, starts its loops and listens only then; until
 then it is not ready. When that connection fails, Postgres lets the lock go, and the API exits at once rather than
-change things beside another.
+change things beside another. The connection asks Postgres for short keepalives, so the lock of a node that died
+goes after about 25 seconds, not two hours.
 
 ### When no admin can log in
 

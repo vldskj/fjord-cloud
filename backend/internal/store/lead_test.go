@@ -18,6 +18,14 @@ func TestLeadIsHeldByOneAtATime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A node that dies without closing the connection must not keep the lock for the hours of default keepalives.
+	var idle string
+	lead.mu.Lock()
+	err = lead.conn.QueryRow(ctx, `SHOW tcp_keepalives_idle`).Scan(&idle)
+	lead.mu.Unlock()
+	if err != nil || idle != "10" {
+		t.Fatalf("keepalive idle %q %v", idle, err)
+	}
 	got := make(chan *Leadership, 1)
 	go func() {
 		l, err := second.Lead(ctx, 50*time.Millisecond)
