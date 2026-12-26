@@ -458,6 +458,7 @@ func TestReadOnlyTellsWhatWouldChange(t *testing.T) {
 	sql(`INSERT INTO containers (id, project_id, subnet_id, name, image, cpu_millis, memory_bytes, private_ip, restart_policy, command, env)
 		VALUES ('ctr-gone', 'platform', $1, 'gone', 'nginx:1', 500, 536870912, '10.60.0.77', 'always', '{}', '[]')`, goneSubnet)
 	sql(`INSERT INTO container_security_groups (container_id, security_group_id) VALUES ('ctr-gone', $1)`, goneGroup)
+	sql(`INSERT INTO load_balancer_targets (load_balancer_id, port, vm_id) VALUES ($1, 80, $2)`, goneBalancer, goneVM)
 	time.Sleep(20 * time.Second) // until the loops did their part
 	api.stop()
 	sql(`UPDATE images SET cache_status = 'Failed'`) // there is no CDI here to finish them
@@ -519,8 +520,8 @@ func TestReadOnlyTellsWhatWouldChange(t *testing.T) {
 	api.do("GET", project+"/volumes", "") // which removes the disks no volume uses
 	time.Sleep(75 * time.Second)
 	did := cluster.takeWrites()
-	// What is only in the database can be deleted as always.
-	for _, path := range []string{"/vms/" + goneVM, "/containers/ctr-gone", "/load-balancers/" + goneBalancer, "/networks/" + goneNetwork + "/subnets/" + goneSubnet, "/networks/" + goneNetwork} {
+	// What is only in the database can be deleted as always, in the order docs/database-restore.md gives.
+	for _, path := range []string{"/load-balancers/" + goneBalancer, "/vms/" + goneVM, "/containers/ctr-gone", "/networks/" + goneNetwork + "/subnets/" + goneSubnet, "/networks/" + goneNetwork} {
 		status, answer := 0, ""
 		for deadline := time.Now().Add(60 * time.Second); status != 204 && status != 404 && time.Now().Before(deadline); time.Sleep(time.Second) {
 			status, answer = api.ask("DELETE", project+path)

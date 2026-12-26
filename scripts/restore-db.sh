@@ -75,7 +75,11 @@ admin_sql() { s exec -i "$helper" -- psql -X -q -At -v ON_ERROR_STOP=1 -v VERBOS
 
 # Beside PostgreSQL itself.
 server_sql() { s exec deploy/fjord-postgres -- psql -X -q -At -v ON_ERROR_STOP=1 -U fjord -d postgres "$@"; }
-is_database() { [ "$(server_sql -c "SELECT count(*) FROM pg_database WHERE datname = '$1'")" = 1 ]; }
+is_database() {
+  local count
+  count=$(server_sql -c "SELECT count(*) FROM pg_database WHERE datname = '$1'") || fail "cannot tell which databases there are"
+  [ "$count" = 1 ]
+}
 
 # A full volume would stop the running database too. $2 is how many databases of the backup's size have to fit.
 has_room() {
@@ -106,9 +110,10 @@ stop_console() {
 stop_api() {
   s scale deploy/fjord-api --replicas=0 >/dev/null
   # The API finishes changes under way first.
-  local _
+  local _ pods
   for _ in $(seq 1 90); do
-    [ -n "$(s get pods -l app.kubernetes.io/name=fjord-api -o name)" ] || return 0
+    pods=$(s get pods -l app.kubernetes.io/name=fjord-api -o name) || fail "cannot tell whether the API has stopped"
+    [ -n "$pods" ] || return 0
     sleep "${FJORD_POLL_SECONDS:-2}"
   done
   fail "the API does not stop"
@@ -196,7 +201,11 @@ start() {
 said='^[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} read only: '
 summary() { s logs deploy/fjord-api -c api --tail=-1 | grep -E "${said}the list is " | sed -E "s#$said##" | tail -n 1 || true; }
 complete() { [[ "$1" == 'the list is complete: '* ]]; }
-read_only() { [ "$(s get deploy fjord-api -o 'jsonpath={.spec.template.spec.containers[?(@.name=="api")].env[?(@.name=="FJORD_READ_ONLY")].value}')" = on ]; }
+read_only() {
+  local value
+  value=$(s get deploy fjord-api -o 'jsonpath={.spec.template.spec.containers[?(@.name=="api")].env[?(@.name=="FJORD_READ_ONLY")].value}') || fail "cannot tell whether the API is read only"
+  [ "$value" = on ]
+}
 
 targets() {
   local _ last
@@ -282,13 +291,13 @@ finish() {
   if finishing; then
     echo "going on with the finish that has begun"
   elif read_only; then
+    # The database may have been changed since the last look.
+    echo "looking once more"
+    look
     last=$(summary)
     complete "$last" || fail "the API has not looked at everything; see: $0 targets"
-    echo "${last%% || cannot be done: *}"
     if [[ "$last" == *' || cannot be done: '* ]]; then
-      echo "These cannot be done, as what they need is gone or does not work:"
-      sed 's/^/  /; s/ | /\n  /g' <<<"${last#* || cannot be done: }"
-      read -rp "docs/database-restore.md says what to do about them afterwards. Type yes when you have read them: " answer
+      read -rp "docs/database-restore.md says what to do afterwards about what cannot be done. Type yes when you have read that: " answer
       [ "$answer" = yes ] || fail "nothing was changed"
     fi
     ! swapped "$old" || ask_accounts "$old"
