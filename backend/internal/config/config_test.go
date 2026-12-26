@@ -222,3 +222,16 @@ func TestKubernetes(t *testing.T) {
 		t.Error("took a limit that is no number")
 	}
 }
+
+func TestCleanupIsOnUnlessOff(t *testing.T) {
+	for value, off := range map[string]bool{"": false, "on": false, "off": true} {
+		t.Setenv("FJORD_CLEANUP", value)
+		if s, err := Load().Cleanup(); err != nil || s.IsOff() != off {
+			t.Errorf("%q: off %v, %v", value, s.IsOff(), err)
+		}
+	}
+	t.Setenv("FJORD_CLEANUP", "false")
+	if _, err := Load().Cleanup(); err == nil {
+		t.Error("a value that is neither on nor off is taken")
+	}
+}

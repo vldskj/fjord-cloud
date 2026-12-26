@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vldskj/fjord-cloud/backend/internal/cleanup"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 )
@@ -169,5 +170,20 @@ func TestDeleteVirtualMachineMarksWithTimeOfItsOwn(t *testing.T) {
 	}
 	if provisioner.deleted.IsZero() || store.marked.IsZero() || store.marked.Equal(provisioner.deleted) {
 		t.Fatalf("marked under the delete's deadline: delete %v, mark %v", provisioner.deleted, store.marked)
+	}
+}
+
+// In a restored database a VM may be marked that was deleted since, and made again under the same name.
+func TestCleanupOffLeavesVMsMarkedDeleting(t *testing.T) {
+	f := newDNSFixture("a")
+	f.store.vms = []domain.VirtualMachine{{ID: "platform-web", ProjectID: "platform", Name: "web", SubnetID: "a", Status: domain.VirtualMachineDeleting}}
+	provisioner := &disksLeftProvisioner{}
+	f.deps.Provisioner, f.deps.Cleanup = provisioner, cleanup.Off()
+	f.deps.StatusReader = fakeStatusReader{held: map[string]bool{}}
+	var loop *VMDeleteSync
+	_, _, _, _, _, loop, _, _ = NewRouterWithSyncs(f.deps)
+	loop.round(context.Background())
+	if len(f.store.vms) != 1 || len(provisioner.deletedVMs) != 0 {
+		t.Fatalf("%+v, %d deletes", f.store.vms, len(provisioner.deletedVMs))
 	}
 }

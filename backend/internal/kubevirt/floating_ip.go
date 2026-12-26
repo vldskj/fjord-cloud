@@ -279,7 +279,7 @@ func (p *NetworkProvisioner) DeleteLeftoverFloatingIPs(ctx context.Context, list
 	}
 	var errs []error
 	for _, name := range existing {
-		if known[name] {
+		if known[name] || p.cleanup.Holds("floating ip %s, which the database does not have attached", name) {
 			continue
 		}
 		log.Printf("deleting leftover floating ip %s", name)

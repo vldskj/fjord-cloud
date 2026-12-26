@@ -178,6 +178,9 @@ func (r *StatusReader) RootDiskStates(ctx context.Context, vms []domain.VirtualM
 			if !ok || generation == vm.RootDiskGeneration || (vm.RevertingTo != "" && generation == vm.RevertDisk) {
 				continue
 			}
+			if r.cleanup.Holds("root disk %s of VM %s, which has disk %d in the database", name, vm.ID, vm.RootDiskGeneration) {
+				continue
+			}
 			st.StaleDisks = append(st.StaleDisks, generation)
 		}
 		sort.Ints(st.StaleDisks)

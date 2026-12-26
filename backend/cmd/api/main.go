@@ -24,6 +24,10 @@ import (
 
 func main() {
 	cfg := config.Load()
+	held, err := cfg.Cleanup()
+	if err != nil {
+		log.Fatalf("config: %v", err)
+	}
 	db, err := store.NewPostgres(cfg.DatabaseURL)
 	if err != nil {
 		log.Fatalf("database setup failed: %v", err)
@@ -89,7 +93,18 @@ func main() {
 		}
 		uploads := httpapi.NewUploadTable()
 		imageCache := kubevirt.NewImageCache(cfg.KubeVirtNamespace, cfg.KubeVirtStorageClassName, cfg.KubeVirtDiskAccessMode, applier, statusReader, db,
-			httpapi.NewImageSnapshotSource(db, statusReader)).WithUploads(uploads, time.Now())
+			httpapi.NewImageSnapshotSource(db, statusReader)).WithUploads(uploads, time.Now()).WithCleanup(held)
+		statusReader.UseCleanup(held)
+		statusReader.UseBackups(cfg.BackupCronJob)
+		// unseen has what could not be looked at for the list of what cleanup would delete.
+		var unseen []error
+		if held.IsOff() {
+			log.Printf("cleanup is off: what would be deleted from the cluster is only logged")
+			for range 2 { // the first round may only find out where an image stands
+				unseen = append(unseen, reportHeld(imageCache.ReconcileOnce))
+			}
+			unseen = append(unseen, reportHeld(func(ctx context.Context) error { return readDisks(ctx, db, statusReader) }))
+		}
 		go imageCache.Run(context.Background(), 15*time.Second)
 		provisioner := kubevirt.NewProvisioner(cfg.KubeVirtNamespace, cfg.KubeVirtStorageClassName, applier)
 		vmDNSServers, err := cfg.VMDNSServerList()
@@ -121,6 +136,7 @@ func main() {
 			VolumeStateReader: statusReader,
 			// And snapshots'; /api/v1/health reports whether the cluster serves them.
 			SnapshotStateReader: statusReader,
+			Cleanup:             held,
 		}
 		accountOptions.ProjectLeftovers = func(ctx context.Context, projectID string) ([]string, error) {
 			return statusReader.ProjectLeftovers(ctx, cfg.KubernetesNamespace, projectID)
@@ -130,6 +146,7 @@ func main() {
 				log.Fatalf("config: %v", err)
 			}
 			networkProvisioner := kubevirt.NewNetworkProvisioner(cfg.KubeVirtNamespace, cfg.OVNExternalNetwork, applier)
+			networkProvisioner.UseCleanup(held)
 			deps.NetworkProvisioner = networkProvisioner
 			deps.NetworkStatusReader = statusReader
 			// Before anything writes a subnet's reserved addresses, which would otherwise lose those of load
@@ -150,6 +167,7 @@ func main() {
 			syncCtx, cancelSync := context.WithTimeout(context.Background(), time.Minute)
 			if err := networkProvisioner.SyncSecurityGroups(syncCtx, securityGroupsToSync(db.ListAllSecurityGroups, db.ListAllLoadBalancers)); err != nil {
 				log.Printf("sync security groups: %v", err)
+				unseen = append(unseen, err)
 			}
 			cancelSync()
 			blocked, err := cfg.EgressBlockedList()
@@ -178,6 +196,7 @@ func main() {
 			syncCtx, cancelSync = context.WithTimeout(context.Background(), time.Minute)
 			if err := networkProvisioner.SyncFloatingIPs(syncCtx, db.ListFloatingIPNetworks); err != nil {
 				log.Printf("sync floating ips: %v", err)
+				unseen = append(unseen, err)
 			}
 			cancelSync()
 			// Containers need a VPC: the default pod network leads to the cluster.
@@ -221,6 +240,14 @@ func main() {
 			go loadBalancers.Run(context.Background(), 15*time.Second)
 			go dns.Run(context.Background(), 5*time.Second)
 			go guards.Run(context.Background(), time.Minute)
+		}
+		if held.IsOff() {
+			deleting, err := db.ListDeletingVirtualMachines(context.Background())
+			if err := errors.Join(append(unseen, err)...); err != nil {
+				log.Printf("cleanup is off: NOT everything could be looked at, so the list is not complete: %v", err)
+			} else {
+				log.Printf("cleanup is off: looked at everything; %d things would be deleted", held.Held()+len(deleting))
+			}
 		}
 		go vmDeletes.Run(context.Background(), 5*time.Second)
 		go fipSync.Run(context.Background(), time.Minute)
@@ -374,6 +401,36 @@ func securityGroupsToSync(
 		}
 		return all, nil
 	}
+}
+
+// reportHeld looks for what cleanup would delete, which logs it.
+func reportHeld(look func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	return look(ctx)
+}
+
+// readDisks reads the disks of all volumes and VMs, which otherwise happens only when somebody looks at them.
+func readDisks(ctx context.Context, db *store.Postgres, reader *kubevirt.StatusReader) error {
+	projects, err := db.ListProjects(ctx)
+	if err != nil {
+		return fmt.Errorf("read disks: %w", err)
+	}
+	var errs []error
+	for _, project := range projects {
+		volumes, err := db.ListVolumes(ctx, project.ID)
+		if err == nil {
+			_, err = reader.VolumeStates(ctx, volumes)
+		}
+		vms, vmErr := db.ListVirtualMachines(ctx, project.ID)
+		if vmErr == nil {
+			_, vmErr = reader.RootDiskStates(ctx, vms)
+		}
+		if err := errors.Join(err, vmErr); err != nil {
+			errs = append(errs, fmt.Errorf("read disks of project %s: %w", project.ID, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // deleteLeftoverFloatingIPs keeps removing floating IPs from the cluster that the database does not have.

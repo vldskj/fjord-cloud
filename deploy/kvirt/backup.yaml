@@ -1,4 +1,5 @@
-# Database backups: one before every API start, because a starting API changes the schema, and one a day.
+# Database backups: one before every API start, because a starting API changes the schema, and one every six
+# hours. docs/database-restore.md is about putting one back.
 # They are on the same NFS server as the database, so they do not survive losing that server.
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -19,7 +20,7 @@ metadata:
   name: fjord-postgres-backup
   namespace: fjord-system
 data:
-  # $1 names the kind of backup; the newest 30 of each kind are kept.
+  # $1 names the kind of backup, and the newest $2 of the kind are kept.
   backup.sh: |
     set -eu
     umask 077
@@ -27,8 +28,8 @@ data:
     # Make room first: on a full volume the write below fails, and the API would stay down.
     trap 'rm -f "$file.part"' EXIT
     find /backup -name '*.part' -mmin +60 -exec rm -f {} +
-    ls -1 /backup | grep "^$1-.*\.sql\.gz\$" | sort -r | tail -n +30 | sed 's|^|/backup/|' | xargs -r rm -f --
-    # The audit log grows without end and an API start does not change what is in it. The daily backup has it.
+    ls -1 /backup | grep "^$1-.*\.sql\.gz\$" | sort -r | tail -n "+$2" | sed 's|^|/backup/|' | xargs -r rm -f --
+    # The audit log grows without end and an API start does not change what is in it. The scheduled backups have it.
     without=
     [ "$1" != before-start ] || without=--exclude-table-data=audit_logs
     pg_dump --no-password $without > /tmp/dump.sql
@@ -42,11 +43,12 @@ metadata:
   name: fjord-postgres-backup
   namespace: fjord-system
 spec:
-  schedule: "0 18 * * *" # 03:00 in Korea
+  schedule: "0 */6 * * *" # 03:00, 09:00, 15:00 and 21:00 in Korea
   concurrencyPolicy: Forbid
   jobTemplate:
     spec:
       backoffLimit: 2
+      activeDeadlineSeconds: 1800 # one that hangs must not keep the next from running
       template:
         metadata:
           labels:
@@ -56,7 +58,8 @@ spec:
           containers:
             - name: backup
               image: postgres:16-alpine
-              command: ["sh", "/scripts/backup.sh", "daily"]
+              # 30 days of them. The name is from when there was one a day.
+              command: ["sh", "/scripts/backup.sh", "daily", "120"]
               env:
                 - name: PGHOST
                   value: fjord-postgres
@@ -81,3 +84,29 @@ spec:
             - name: scripts
               configMap:
                 name: fjord-postgres-backup
+---
+# The API shows administrators when the last scheduled backup succeeded.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: fjord-api-backup-status
+  namespace: fjord-system
+rules:
+  - apiGroups: ["batch"]
+    resources: ["cronjobs"]
+    resourceNames: ["fjord-postgres-backup"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: fjord-api-backup-status
+  namespace: fjord-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: fjord-api-backup-status
+subjects:
+  - kind: ServiceAccount
+    name: fjord-api
+    namespace: fjord-system

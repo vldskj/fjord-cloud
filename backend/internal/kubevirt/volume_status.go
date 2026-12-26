@@ -75,7 +75,11 @@ func (r *StatusReader) VolumeStates(ctx context.Context, volumes []domain.Volume
 		} else {
 			st = volumeState(v, byName[VolumeClaimName(v.ID, v.DiskGeneration)], vmis)
 		}
-		st.StaleDisks = staleDisks(v, byVolume[volumeHash(v.ID)])
+		for _, generation := range staleDisks(v, byVolume[volumeHash(v.ID)]) {
+			if !r.cleanup.Holds("disk %s of volume %s (%s in project %s), which has disk %d in the database", VolumeClaimName(v.ID, generation), v.ID, v.Name, v.ProjectID, v.DiskGeneration) {
+				st.StaleDisks = append(st.StaleDisks, generation)
+			}
+		}
 		states[v.ID] = st
 	}
 	return states, nil

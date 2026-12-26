@@ -4,6 +4,7 @@ import (
 	"context"
 	"strconv"
 	"strings"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -12,6 +13,7 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/vldskj/fjord-cloud/backend/internal/cleanup"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
 
@@ -20,8 +22,17 @@ type StatusReader struct {
 	storageClassName string
 	client           dynamic.Interface
 	// pods reads load balancer pods and their logs, which the dynamic client cannot.
-	pods kubernetes.Interface
+	pods    kubernetes.Interface
+	cleanup *cleanup.Switch
+	// backups is the CronJob that backs up the database, as "namespace/name"; empty when there is none.
+	backups string
 }
+
+// UseCleanup lets cleanup be held back: disks no volume and no VM uses are then not reported as stale.
+func (r *StatusReader) UseCleanup(s *cleanup.Switch) { r.cleanup = s }
+
+// UseBackups names the CronJob that backs up the database, as "namespace/name", for GetPreflight.
+func (r *StatusReader) UseBackups(cronJob string) { r.backups = cronJob }
 
 func NewStatusReader(namespace string, storageClassName string, client dynamic.Interface) *StatusReader {
 	return &StatusReader{namespace: namespace, storageClassName: storageClassName, client: client}
@@ -206,6 +217,12 @@ func (r *StatusReader) GetPreflight(ctx context.Context) (domain.PreflightResult
 	} else {
 		checks = append(checks, domain.PreflightCheck{Name: "kube-ovn-nat-gateway", Status: "OK", Message: "kube-ovn VPC NAT gateway CRD is available"})
 	}
+	if r.backups != "" {
+		checks = append(checks, r.backupCheck(ctx))
+	}
+	if r.cleanup.IsOff() {
+		checks = append(checks, domain.PreflightCheck{Name: "cleanup", Status: "Warning", Message: "FJORD_CLEANUP is off: nothing is cleaned up in the cluster"})
+	}
 	status := "OK"
 	for _, check := range checks {
 		if check.Status == "Failed" {
@@ -217,6 +234,29 @@ func (r *StatusReader) GetPreflight(ctx context.Context) (domain.PreflightResult
 		}
 	}
 	return domain.PreflightResult{Status: status, Checks: checks}, nil
+}
+
+// backupLate is when the last database backup counts as too old: one every six hours, two of which failed.
+const backupLate = 13 * time.Hour
+
+func (r *StatusReader) backupCheck(ctx context.Context) domain.PreflightCheck {
+	check := domain.PreflightCheck{Name: "databaseBackup", Status: "Warning"}
+	namespace, name, _ := strings.Cut(r.backups, "/")
+	job, err := r.client.Resource(schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "cronjobs"}).Namespace(namespace).Get(ctx, name, v1.GetOptions{})
+	if err != nil {
+		check.Message = err.Error()
+		return check
+	}
+	last, err := time.Parse(time.RFC3339, statusField(job, "lastSuccessfulTime"))
+	if err != nil {
+		check.Message = "No scheduled database backup has succeeded yet"
+		return check
+	}
+	check.Message = "Last scheduled database backup: " + last.UTC().Format("2006-01-02 15:04 UTC")
+	if time.Since(last) < backupLate {
+		check.Status = "OK"
+	}
+	return check
 }
 
 func (r *StatusReader) objectCheck(ctx context.Context, gvr schema.GroupVersionResource, namespace string, name string, label string) domain.PreflightCheck {

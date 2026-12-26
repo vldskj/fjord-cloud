@@ -9,6 +9,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
+	"github.com/vldskj/fjord-cloud/backend/internal/cleanup"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
 
@@ -30,6 +31,7 @@ type NetworkProvisioner struct {
 	dnsLookup func(ctx context.Context, ovnVPCName string) (string, error)
 	// leftovers keeps DeleteLeftoverFloatingIPs from deleting what an attach is just making.
 	leftovers sync.Mutex
+	cleanup   *cleanup.Switch
 	// guard is what subnets may not reach; nil for no limit.
 	guard *subnetGuard
 }
