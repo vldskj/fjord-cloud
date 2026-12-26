@@ -261,6 +261,15 @@ func TestSecurityGroupSync(t *testing.T) {
 		if !strings.Contains(logged.String(), "fjord-guard-open, the port of w-1") || strings.Contains(logged.String(), "all 2 security groups") {
 			t.Errorf("still behind: %s", logged.String())
 		}
+		logged.Reset()
+		pending = []string{"fjord-sg-new", "the port of w-1"}
+		loop.round(context.Background())
+		loop.failures.logged = map[string]time.Time{} // as if an hour had passed
+		pending = []string{"fjord-sg-newer", "the port of w-1"}
+		loop.round(context.Background())
+		if strings.Contains(logged.String(), "new") {
+			t.Errorf("names what was just made: %s", logged.String())
+		}
 		pending = nil
 		loop.round(context.Background())
 		if !strings.Contains(logged.String(), "all 2 security groups") {
@@ -271,13 +280,14 @@ func TestSecurityGroupSync(t *testing.T) {
 	t.Run("keeps a failure under the name of its own group", func(t *testing.T) {
 		_, np, loop := newLoop()
 		loop.pause, loop.wait = time.Millisecond, time.Millisecond
-		asked := 0
+		asked, behind := 0, []string{"fjord-sg-web"}
 		np.handled = func(context.Context) (bool, error) { asked++; return false, nil }
 		np.onDrift = func([]domain.SecurityGroupDetail, []domain.VMSecurityGroups) (domain.SecurityGroupDrift, error) {
 			drift := domain.SecurityGroupDrift{Groups: map[string]bool{"fjord-sg-web": true, "fjord-sg-db": true}}
 			for _, g := range np.appliedGroups {
 				delete(drift.Groups, g.OVNName)
 			}
+			drift.Pending = behind
 			return drift, nil
 		}
 		loop.round(context.Background())
@@ -292,8 +302,13 @@ func TestSecurityGroupSync(t *testing.T) {
 		}
 		asked = 0
 		loop.round(context.Background())
-		if asked != 0 {
-			t.Error("still waits for the group it gave up")
+		if _, web := loop.failures.logged["security group sg-web"]; asked != 0 || !web {
+			t.Errorf("waited %d times for the group it gave up, failures %v", asked, loop.failures.logged)
+		}
+		behind = nil
+		loop.round(context.Background())
+		if len(loop.failures.logged) != 0 || len(loop.givenUp) != 0 {
+			t.Errorf("done, but failures %v", loop.failures.logged)
 		}
 	})
 

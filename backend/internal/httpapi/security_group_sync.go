@@ -25,16 +25,20 @@ type SecurityGroupSync struct {
 	// is done with it, for which wait is the longest, and after a pause.
 	wait, pause time.Duration
 	unhandled   *unhandledGroup
-	pending     bool // the last round found the network behind
-	complete    bool // the last round found nothing left to do
+	givenUp     map[string]string // the IDs of groups that are no longer waited for, by OVN name, until the network has them
+	pending     []string          // what the network was behind with in the last round
+	complete    bool              // the last round found nothing left to do
 }
 
 // unhandledGroup is the last group written, while the network is not done with it.
 type unhandledGroup struct {
 	id      string
+	ovnName string
 	handled func(context.Context) (bool, error)
 	rounds  int
 }
+
+var errNotTakenOver = errors.New("the network has not taken it over yet")
 
 // syncUnhandledRounds is how many rounds the other groups wait for one that the network does not get done with: it may
 // need one of them.
@@ -118,8 +122,19 @@ func (s *SecurityGroupSync) round(ctx context.Context) {
 		if err := s.awaitUnhandled(ctx); err != nil {
 			failures["security group "+id] = err
 			if s.unhandled.rounds > syncUnhandledRounds {
-				s.unhandled = nil // it stays in drift.Pending
+				if s.givenUp == nil {
+					s.givenUp = map[string]string{}
+				}
+				s.givenUp[s.unhandled.ovnName] = s.unhandled.id
+				s.unhandled = nil
 			}
+		}
+	}
+	for name, id := range s.givenUp {
+		if drift.Groups[name] || slices.Contains(drift.Pending, name) {
+			failures["security group "+id] = errNotTakenOver
+		} else {
+			delete(s.givenUp, name)
 		}
 	}
 	await()
@@ -146,13 +161,21 @@ func (s *SecurityGroupSync) round(ctx context.Context) {
 		failures["load balancers' pods"] = err
 	}
 	// A group that was just made is behind for a moment.
-	if s.pending && len(drift.Pending) > 0 {
-		failures["what the network has not taken over"] = errors.New(strings.Join(drift.Pending, ", "))
+	var late []string
+	for _, what := range drift.Pending {
+		if slices.Contains(s.pending, what) {
+			late = append(late, what)
+		}
 	}
-	s.pending = len(drift.Pending) > 0
-	complete := !s.pending && differ == 0 && len(drift.VMs) == 0 && s.unhandled == nil && len(failures) == 0
+	if len(late) > 0 {
+		failures["what the network has not taken over"] = errors.New(strings.Join(late, ", "))
+	}
+	s.pending = drift.Pending
+	complete := len(drift.Pending) == 0 && differ == 0 && len(drift.VMs) == 0 && s.unhandled == nil && len(failures) == 0
+	// Said of the rules in OVN and of what the VMs ask for. Whether their ports have joined the groups, and what
+	// containers have, is not looked at.
 	if complete && !s.complete {
-		log.Printf("security group sync: all %d security groups are in the cluster as they should be, and on the ports of all VMs", len(groups))
+		log.Printf("security group sync: all %d security groups are in the cluster as they should be, and set on all VMs", len(groups))
 	}
 	s.complete = complete
 }
@@ -179,7 +202,7 @@ func (s *SecurityGroupSync) awaitUnhandled(ctx context.Context) error {
 			return err
 		}
 		if !time.Now().Before(until) {
-			return errors.New("the network has not taken it over yet")
+			return errNotTakenOver
 		}
 	}
 }
@@ -250,7 +273,7 @@ func (s *SecurityGroupSync) sync(ctx context.Context, networkID, group, vm strin
 			log.Printf("security group sync: write group %s again", g.ID)
 			handled, err := s.provisioner.ReplaceSecurityGroup(ctx, g)
 			if err == nil && handled != nil {
-				s.unhandled = &unhandledGroup{id: g.ID, handled: handled}
+				s.unhandled = &unhandledGroup{id: g.ID, ovnName: g.OVNName, handled: handled}
 			}
 			return err
 		}
