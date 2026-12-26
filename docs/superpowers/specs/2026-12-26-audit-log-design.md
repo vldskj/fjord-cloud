@@ -1,7 +1,7 @@
 # 감사 로그 설계
 
 작성일: 2026-12-26 (기준 코드 main 3de5195)
-상태: 초안. 사용자 검토 전. 화면은 캔버스에서 정한 뒤 5절에 적는다.
+상태: 기록은 main에 있다(1c21e22). 화면은 2026-12-26 사용자가 시안을 승인했다.
 
 ## 1. 목표
 
@@ -41,7 +41,8 @@ audit_logs
   target_id    text                 -- 경로의 ID, 만들기는 응답의 data.id. 다른 자원에 딸린 것은 "VPC/서브넷"처럼 잇고, 멤버 추가는 넣은 사용자들
   status       int                  -- HTTP 상태. 0은 끝을 기록하지 못한 것
   error_code   text                 -- 예: ADMIN_REQUIRED
-  count        int NOT NULL DEFAULT 1
+  count        int NOT NULL DEFAULT 1,
+  detail       text                 -- 사용자를 만들거나 고칠 때 바뀐 것: name, role:admin, disabled:true. 검사한 값만 넣고 이름은 값 없이 적는다
 ```
 
 - `users`와 `projects`를 외래 키로 가리키지 않는다. 나중에 지우는 기능이 생겨도 기록은 남아야 한다.
@@ -66,17 +67,20 @@ audit_logs
 
 ## 5. 조회
 
-`GET /api/v1/admin/audit-logs`: 관리자만. 최신순, `before`(id)로 이어 읽기, 사용자와 프로젝트와 기간으로 거르기. 화면을 정한 뒤 거기에 맞춘다.
+`GET /api/v1/admin/audit-logs`: 관리자만. 최신순, `before`(id)로 이어 읽기, 50줄씩. `projectId`, `result`, `since`로 거르고 `q`로 사용자와 대상을 찾는다.
+
+- 결과는 저장하지 않고 읽을 때 정한다. 성공은 400 미만, 거절은 401, 403, 429와 `PROJECT_NOT_FOUND`, 나머지는 실패다. 끝을 기록하지 못한 줄(0)은 "알 수 없음"이다.
+- 화면은 관리자 메뉴의 계정 아래 "작업 기록"이다. 작업 이름은 `frontend/src/auditActions.ts`에 있고, 새 경로의 이름이 빠지면 `TestScreenKnowsEveryAuditedRoute`가 실패한다.
 
 ## 6. 배포와 되돌리기
 
 - 새 표 하나만 더한다. 이전 버전으로 돌아가도 이 표를 읽지 않으므로 동작에는 영향이 없다.
 - 시험하면 기록이 반드시 생기고, `scripts/kvirt.sh done`은 새 표에 줄이 있으면 거절한다. 시험을 끝내는 방법을 배포를 맡은 쪽과 먼저 정한다.
 
-## 7. 사용자가 정할 것
+## 7. 사용자가 정한 것 (2026-12-26)
 
-- 보관 기간: 1년을 제안한다.
-- 프로젝트 멤버도 자기 프로젝트의 기록을 볼지: 처음에는 관리자만으로 제안한다.
+- 1년 동안 보관한다.
+- 처음에는 관리자만 본다.
 
 ## 8. 접속 IP
 

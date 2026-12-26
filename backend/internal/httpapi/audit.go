@@ -10,6 +10,8 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,15 +22,17 @@ import (
 type AuditStore interface {
 	// StartAudit writes what is about to happen, so that it is known also when the API dies on the way.
 	StartAudit(ctx context.Context, entry domain.AuditEntry) (int64, error)
-	FinishAudit(ctx context.Context, id int64, targetID string, status int, errorCode string) error
+	FinishAudit(ctx context.Context, id int64, end domain.AuditEntry) error
 	// CountAudit writes something that is over. The same again within a minute only raises the count.
 	CountAudit(ctx context.Context, entry domain.AuditEntry) error
+	ListAudit(ctx context.Context, filter domain.AuditFilter) ([]domain.AuditEntry, error)
 }
 
 const (
 	auditTimeout = 5 * time.Second
 	// auditMaxAnswer is how much of an answer is looked at for its ID or error code.
 	auditMaxAnswer = 64 << 10
+	auditPage      = 50
 )
 
 // audited serves a request of somebody logged in and writes it to the audit log when it is a change, lets them in
@@ -69,6 +73,7 @@ func (a *accounts) audited(w http.ResponseWriter, r *http.Request, user domain.U
 	}
 	made, code := answer.read()
 	made = cmp.Or(made, answer.target)
+	entry.Status, entry.ErrorCode, entry.Detail = answer.statusOrOK(), code, answer.detail
 	if entry.TargetID == "" {
 		entry.TargetID = made
 	} else if answer.status == http.StatusCreated && made != "" {
@@ -76,7 +81,7 @@ func (a *accounts) audited(w http.ResponseWriter, r *http.Request, user domain.U
 	}
 	ending, cancel := context.WithTimeout(ctx, auditTimeout)
 	defer cancel()
-	if err := a.options.Audit.FinishAudit(ending, id, entry.TargetID, answer.statusOrOK(), code); err != nil {
+	if err := a.options.Audit.FinishAudit(ending, id, entry); err != nil {
 		log.Printf("audit end of %s by %s: %v", entry.Action, entry.UserID, err)
 	}
 }
@@ -174,6 +179,7 @@ type auditedWriter struct {
 	status int
 	start  []byte
 	target string
+	detail string
 }
 
 // auditTarget says what a request was about when neither its path nor its answer does. It must be known to exist, as
@@ -182,6 +188,45 @@ func auditTarget(w http.ResponseWriter, id string) {
 	if audited, ok := w.(*auditedWriter); ok {
 		audited.target = id
 	}
+}
+
+// auditDetail says what a change was to. Like auditTarget it takes only what has been checked, and never a secret.
+func auditDetail(w http.ResponseWriter, detail ...string) {
+	if audited, ok := w.(*auditedWriter); ok {
+		audited.detail = strings.Join(detail, " ")
+	}
+}
+
+// listAudit answers with a page of the log, and whether there is more after it.
+func (a *accounts) listAudit(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	filter := domain.AuditFilter{ProjectID: query.Get("projectId"), Result: query.Get("result"), Search: strings.TrimSpace(query.Get("q")), Limit: auditPage + 1}
+	var badBefore, badSince error
+	if before := query.Get("before"); before != "" {
+		filter.Before, badBefore = strconv.ParseInt(before, 10, 64)
+	}
+	if since := query.Get("since"); since != "" {
+		filter.Since, badSince = time.Parse(time.RFC3339, since)
+	}
+	if badBefore != nil || filter.Before < 0 || badSince != nil || !slices.Contains([]string{"", "ok", "refused", "failed"}, filter.Result) {
+		writeError(w, http.StatusBadRequest, "INVALID_AUDIT_FILTER", "before is an entry's id, since a time, and result ok, refused or failed")
+		return
+	}
+	// What the database cannot take is in no entry either.
+	filter.ProjectID, filter.Search = auditID(filter.ProjectID), auditID(filter.Search)
+	entries, err := a.options.Audit.ListAudit(r.Context(), filter)
+	if err != nil {
+		accountsUnavailable(w, "list the audit log", err)
+		return
+	}
+	more := len(entries) > auditPage
+	if more {
+		entries = entries[:auditPage]
+	}
+	if entries == nil {
+		entries = []domain.AuditEntry{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": map[string]any{"entries": entries, "more": more}})
 }
 
 func (w *auditedWriter) WriteHeader(status int) {
