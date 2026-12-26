@@ -103,6 +103,9 @@ SQL은 `kubectl -n fjord-system exec -it deploy/fjord-postgres -- psql -U fjord 
 2와 3을 고친 뒤에는 API를 다시 시작하고(`kubectl -n fjord-system rollout restart deploy/fjord-api`), `targets`로 목록에서
 빠졌는지 확인합니다.
 
+`finish` 뒤에도 `disks`를 다시 실행합니다. 어느 것이 맞는지 분명하지 않은 디스크는 API가 남겨 둘 수 있으니, 확인하고 필요 없는
+것은 직접 지웁니다.
+
 ## 잘못됐을 때
 
 - **`start`가 중간에 멈췄을 때**: `the database from before is ...`가 나오기 전이면 데이터베이스는 그대로입니다. `finish`를
