@@ -1,25 +1,31 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Plus } from "lucide-react";
+import { Maximize2, Plus } from "lucide-react";
 import { useState } from "react";
 import { api } from "../api";
 import { Link } from "react-router";
 import type { VirtualMachine, Volume } from "../api";
 import { projectPath } from "../app/Layout";
-import { keys, useVolumes } from "../app/queries";
+import { keys, useDiskGrowthOn, useVolumes } from "../app/queries";
 import { fill, formatBytes } from "../format";
 import { useI18n } from "../i18n";
 import { AttachVolumeDialog, DetachDialog, MAX_VOLUMES_PER_VM, MountGuide, VolumeStatus } from "./volumeParts";
 import { Alert, Badge, Button, Card, Spinner, useConfirm } from "../ui";
+import { GrowDiskDialog } from "./growParts";
 
 // A CD-ROM of a VM installed from an ISO: 0 holds the install ISO, 1 the driver ISO.
 export type Cdrom = { index: 0 | 1; name: string; sizeBytes?: number };
 
 // VolumesTab lists a VM's root disk and attached volumes, with where each shows up in the guest.
-// rootImport is the root disk's image import progress while it is not done yet.
+// rootImport is the root disk's image import progress while it is not done yet. rootGrowing says the cluster has not
+// given the root disk the VM's size yet; rootBusy is why the VM's disk cannot change now.
 export function VolumesTab({
   projectId,
   vm,
   rootSize,
+  rootGrowing,
+  rootGrowMessage,
+  rootBusy,
+  onRootGrown,
   imageName,
   rootImport,
   fromIso,
@@ -29,6 +35,10 @@ export function VolumesTab({
   projectId: string;
   vm: VirtualMachine;
   rootSize: string;
+  rootGrowing: boolean;
+  rootGrowMessage?: string;
+  rootBusy?: string;
+  onRootGrown: () => void;
   imageName: string;
   rootImport: string;
   fromIso: boolean;
@@ -58,6 +68,9 @@ export function VolumesTab({
   }
   const volumes = useVolumes(projectId);
   const [attaching, setAttaching] = useState(false);
+  const [growing, setGrowing] = useState(false);
+  const growthOn = useDiskGrowthOn();
+  const growBlocked = !growthOn ? t.growOff : rootGrowing ? t.growBusy : rootImport ? t.growRootNotMade : rootBusy;
   const [detaching, setDetaching] = useState<Volume | undefined>();
   const attached = (volumes.data ?? []).filter((v) => v.vmId === vm.id);
   const full = attached.length >= MAX_VOLUMES_PER_VM;
@@ -81,6 +94,13 @@ export function VolumesTab({
         {eject.isError && (
           <div style={{ padding: 16 }}>
             <Alert tone="error">{errorText(eject.error)}</Alert>
+          </div>
+        )}
+        {rootGrowing && rootGrowMessage && (
+          <div style={{ padding: 16 }}>
+            <Alert tone="warning" title={t.growFailedTitle}>
+              {rootGrowMessage}
+            </Alert>
           </div>
         )}
         {volumes.isError && (
@@ -112,13 +132,21 @@ export function VolumesTab({
                     <Badge tone="info" dot>
                       {t.detailDiskImport} · {rootImport}
                     </Badge>
+                  ) : rootGrowing ? (
+                    <Badge tone="info" dot>
+                      {t.growing}
+                    </Badge>
                   ) : (
                     <Badge>{t.volStatusInUse}</Badge>
                   )}
                 </td>
-                <td className="num">{rootSize}</td>
+                <td className="num">{rootGrowing && rootSize !== formatBytes(vm.rootDiskBytes) ? `${rootSize} → ${formatBytes(vm.rootDiskBytes)}` : rootSize}</td>
                 <td className="mono small">/dev/vda</td>
-                <td />
+                <td className="num">
+                  <Button size="sm" variant="ghost" icon={Maximize2} disabled={Boolean(growBlocked)} title={growBlocked} onClick={() => setGrowing(true)}>
+                    {t.growAction}
+                  </Button>
+                </td>
               </tr>
               {cdroms.map((cd) => (
                 <tr key={`cdrom-${cd.index}`}>
@@ -176,6 +204,16 @@ export function VolumesTab({
 
       {attaching && <AttachVolumeDialog projectId={projectId} vm={vm} volumes={volumes.data ?? []} onClose={() => setAttaching(false)} />}
       {detaching && <DetachDialog projectId={projectId} volume={detaching} vmName={vm.name} onClose={() => setDetaching(undefined)} />}
+      {growing && (
+        <GrowDiskDialog
+          name={`${vm.name} ${t.volRootDisk}`}
+          sizeBytes={vm.rootDiskBytes}
+          guest={t.growRootGuest}
+          grow={(sizeGiB) => api.growRootDisk(projectId, vm.id, sizeGiB)}
+          onDone={onRootGrown}
+          onClose={() => setGrowing(false)}
+        />
+      )}
     </div>
   );
 }

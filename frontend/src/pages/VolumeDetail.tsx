@@ -1,15 +1,16 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Camera, HardDrive, History, Link2, Link2Off, Trash2, X } from "lucide-react";
+import { Camera, HardDrive, History, Link2, Link2Off, Maximize2, Trash2, X } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { api } from "../api";
 import { projectPath, useProject } from "../app/Layout";
-import { BUSY_REFRESH_MS, isVolumeBusy, keys, LIST_REFRESH_MS, untilLost, useSnapshots, useSnapshotsOn, useVMs, useVolumes } from "../app/queries";
+import { BUSY_REFRESH_MS, isVolumeBusy, keys, LIST_REFRESH_MS, untilLost, useDiskGrowthOn, useSnapshots, useSnapshotsOn, useVMs, useVolumes } from "../app/queries";
 import { fill, formatBytes, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
 import { revertBlockReason, RevertDialog, snapshotBlockReason, SnapshotStatus, storedText, TakeSnapshotDialog, useSnapshotRefresh } from "./snapshotParts";
 import { AttachToVMDialog, DetachDialog, useVolumeRefresh, VolumeStatus, volumeStatusText } from "./volumeParts";
-import { Alert, Button, Card, DescriptionList, Empty, PageHeader, Spinner, useConfirm } from "../ui";
+import { Alert, Badge, Button, Card, DescriptionList, Empty, PageHeader, Spinner, useConfirm } from "../ui";
+import { GrowDiskDialog } from "./growParts";
 import { StaleAlert } from "./listParts";
 
 export function VolumeDetail() {
@@ -21,14 +22,17 @@ export function VolumeDetail() {
   const refresh = useVolumeRefresh(projectId);
   const vms = useVMs(projectId);
   const volumes = useVolumes(projectId);
-  const [dialog, setDialog] = useState<"" | "attach" | "detach" | "snapshot" | "revert">("");
+  const [dialog, setDialog] = useState<"" | "attach" | "detach" | "snapshot" | "revert" | "grow">("");
+  const growthOn = useDiskGrowthOn();
   const snapshotRefresh = useSnapshotRefresh(projectId);
   const snapshotsOn = useSnapshotsOn();
   const snapshots = useSnapshots(projectId, snapshotsOn);
   const detail = useQuery({
     queryKey: [...keys.volumes(projectId), volumeId],
     queryFn: () => api.volume(projectId, volumeId),
-    refetchInterval: untilLost((query) => (isVolumeBusy(query.state.data?.status ?? "") ? BUSY_REFRESH_MS : LIST_REFRESH_MS)),
+    refetchInterval: untilLost((query) =>
+      isVolumeBusy(query.state.data?.status ?? "") || query.state.data?.growing ? BUSY_REFRESH_MS : LIST_REFRESH_MS,
+    ),
   });
   const cancelRevert = useMutation({
     mutationFn: () => api.cancelRevert(projectId, volumeId),
@@ -67,6 +71,13 @@ export function VolumeDetail() {
   const blocked = volume.vmId && !vms.data ? unknown(vms) : snapshotBlockReason(t, volume, vm);
   const reverting = volume.status === "Reverting";
   const revertBlocked = reverting ? undefined : snapshots.data ? revertBlockReason(t, volume, own) : unknown(snapshots);
+  const growBlocked = !growthOn
+    ? t.growOff
+    : volume.growing
+      ? t.growBusy
+      : volume.status !== "Available" && volume.status !== "InUse"
+        ? t.growNeedsState
+        : undefined;
 
   async function onDelete() {
     const ok = await confirm({
@@ -109,6 +120,9 @@ export function VolumeDetail() {
                 {t.revertAction}
               </Button>
             )}
+            <Button icon={Maximize2} disabled={Boolean(growBlocked)} title={growBlocked} onClick={() => setDialog("grow")}>
+              {t.growAction}
+            </Button>
             {volume.vmId ? (
               <Button icon={Link2Off} onClick={() => setDialog("detach")}>
                 {t.volDetach}
@@ -143,7 +157,17 @@ export function VolumeDetail() {
           {t.revertAction}: {revertBlocked}
         </p>
       )}
+      {growBlocked && (
+        <p className="muted small" style={{ margin: "-8px 0 0", textAlign: "right" }}>
+          {t.growAction}: {growBlocked}
+        </p>
+      )}
       {loadError && <Alert tone="error">{errorText(loadError)}</Alert>}
+      {volume.growing && volume.growMessage && (
+        <Alert tone="warning" title={t.growFailedTitle}>
+          {volume.growMessage}
+        </Alert>
+      )}
       {remove.isError && <Alert tone="error">{errorText(remove.error)}</Alert>}
       {cancelRevert.isError && <Alert tone="error">{errorText(cancelRevert.error)}</Alert>}
       {volume.revertError && !reverting && (
@@ -159,7 +183,19 @@ export function VolumeDetail() {
         <Card title={t.volInfo}>
           <DescriptionList
             items={[
-              { label: t.volSize, value: formatBytes(volume.sizeBytes) },
+              {
+                label: t.volSize,
+                value: volume.growing ? (
+                  <span className="row">
+                    {formatBytes(volume.sizeBytes)}
+                    <Badge tone="info" dot>
+                      {t.growing}
+                    </Badge>
+                  </span>
+                ) : (
+                  formatBytes(volume.sizeBytes)
+                ),
+              },
               { label: t.status, value: volumeStatusText(t, volume.status) },
               { label: t.created, value: formatDateTime(volume.createdAt, language) },
               { label: "ID", value: <span className="mono">{volume.id}</span> },
@@ -232,6 +268,19 @@ export function VolumeDetail() {
       {dialog === "snapshot" && <TakeSnapshotDialog projectId={projectId} volume={volume} onClose={() => setDialog("")} />}
       {dialog === "attach" && (
         <AttachToVMDialog projectId={projectId} volume={volume} vms={vms.data ?? []} volumes={volumes.data ?? []} onClose={() => setDialog("")} />
+      )}
+      {dialog === "grow" && (
+        <GrowDiskDialog
+          name={volume.name}
+          sizeBytes={volume.sizeBytes}
+          guest={t.growVolumeGuest}
+          grow={(sizeGiB) => api.growVolume(projectId, volume.id, sizeGiB)}
+          onDone={() => {
+            refresh();
+            void detail.refetch();
+          }}
+          onClose={() => setDialog("")}
+        />
       )}
       {dialog === "detach" && <DetachDialog projectId={projectId} volume={volume} vmName={vmName} onClose={() => setDialog("")} />}
     </>

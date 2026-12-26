@@ -43,7 +43,9 @@ export function VMDetail() {
   const detail = useQuery({
     queryKey: keys.vm(projectId, vmId),
     queryFn: () => api.vm(projectId, vmId),
-    refetchInterval: untilLost((query) => (isVMBusy(query.state.data?.runtimeStatus ?? "") ? BUSY_REFRESH_MS : LIST_REFRESH_MS)),
+    refetchInterval: untilLost((query) =>
+      isVMBusy(query.state.data?.runtimeStatus ?? "") || query.state.data?.rootDiskGrowing ? BUSY_REFRESH_MS : LIST_REFRESH_MS,
+    ),
   });
 
   const refresh = () => {
@@ -291,6 +293,10 @@ export function VMDetail() {
           projectId={projectId}
           vm={vm}
           rootSize={formatQuantity(data.pvcCapacity) || formatBytes(vm.rootDiskBytes)}
+          rootGrowing={Boolean(data.rootDiskGrowing)}
+          rootGrowMessage={data.rootDiskGrowMessage}
+          rootBusy={reverting ? t.errorVM_REVERTING : deleting ? t.errorVM_DELETING : undefined}
+          onRootGrown={refresh}
           imageName={image?.name ?? vm.imageId}
           fromIso={fromIso}
           cdroms={cdroms}

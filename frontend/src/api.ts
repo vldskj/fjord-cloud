@@ -11,6 +11,8 @@ export type HealthResponse = {
   floatingIps?: boolean;
   // True when the cluster serves volume snapshots. Absent from older APIs, which means false.
   snapshots?: boolean;
+  // True when the storage class lets volumes and root disks grow. Absent from older APIs, which means false.
+  volumeGrowth?: boolean;
   // True when the cluster can run containers. Absent from older APIs, which means false.
   containers?: boolean;
   // True when the cluster can run Kubernetes clusters, of these versions, newest first. Absent from older APIs.
@@ -226,6 +228,8 @@ export type VirtualMachineDetail = {
   dataVolumeStatus: string;
   pvcPhase: string;
   pvcCapacity: string;
+  rootDiskGrowing?: boolean; // the cluster has not given the root disk rootDiskBytes yet
+  rootDiskGrowMessage?: string; // what the cluster says against growing it
   consoleAvailable: boolean;
   subnet?: Subnet;
   network?: Network;
@@ -454,6 +458,8 @@ export type Volume = {
   sourceSnapshotId?: string; // the snapshot it was made from
   revertingTo?: string; // the snapshot it is being reverted to
   revertError?: string; // why the last revert failed
+  growing?: boolean; // the cluster has not given the disk sizeBytes yet
+  growMessage?: string; // what the cluster says against growing it
   createdAt: string;
 };
 
@@ -685,6 +691,11 @@ export const api = {
   attachVolume: (projectId: string, volumeId: string, vmId: string) =>
     request<void>("POST", `/projects/${projectId}/volumes/${volumeId}/attach`, { vmId }),
   detachVolume: (projectId: string, volumeId: string) => request<void>("POST", `/projects/${projectId}/volumes/${volumeId}/detach`),
+  // A disk only grows, never shrinks. The answer is 202, read as nothing: the page loads the disk again.
+  growVolume: (projectId: string, volumeId: string, sizeGiB: number) =>
+    request<void>("POST", `/projects/${projectId}/volumes/${volumeId}/grow`, { sizeGiB }),
+  growRootDisk: (projectId: string, vmId: string, sizeGiB: number) =>
+    request<void>("POST", `/projects/${projectId}/vms/${vmId}/grow-root-disk`, { sizeGiB }),
   // A volume made from a snapshot has the snapshot's size.
   createVolumeFromSnapshot: (projectId: string, input: { name: string; snapshotId: string; vmId?: string }) =>
     data<Volume>("POST", `/projects/${projectId}/volumes`, input),

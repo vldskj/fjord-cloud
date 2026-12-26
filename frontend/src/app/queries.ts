@@ -286,6 +286,11 @@ export function useSnapshots(projectId: string, enabled = true) {
   });
 }
 
+// useDiskGrowthOn says whether this cluster's storage lets disks grow; off until the API says so.
+export function useDiskGrowthOn() {
+  return useHealth().data?.volumeGrowth === true;
+}
+
 function useHealth() {
   return useQuery({ queryKey: keys.health, queryFn: api.health, refetchInterval: 30000, retry: 0 });
 }
