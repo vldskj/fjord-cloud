@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -158,6 +159,39 @@ func TestChangesMeanTheVMThatWasSeen(t *testing.T) {
 			t.Errorf("%s: a refused request reached the cluster", c.path)
 		}
 		f.expect("PUT", c.path+seen(c.param, now), c.body, 200, "")
+	}
+}
+
+// remadeVMStore has the VM made again after it was read for the first time.
+type remadeVMStore struct {
+	Store
+	reads int
+}
+
+func (s *remadeVMStore) GetVirtualMachine(ctx context.Context, projectID, id string) (domain.VirtualMachine, error) {
+	vm, err := s.Store.GetVirtualMachine(ctx, projectID, id)
+	if s.reads++; s.reads > 1 {
+		vm.CreatedAt = vm.CreatedAt.Add(time.Second)
+	}
+	return vm, err
+}
+
+func TestAVMMadeAgainWhileARequestWaits(t *testing.T) {
+	now := time.Date(2026, 12, 27, 3, 4, 5, 678901000, time.UTC)
+	at := url.QueryEscape(now.Format(time.RFC3339Nano))
+	f := newFloatingIPFixture(t, func(d *Dependencies) { d.Store = &remadeVMStore{Store: d.Store} })
+	f.store.vms[0].CreatedAt = now
+	f.expect("PUT", "/vms/platform-vm/security-groups?createdAt="+at, `{"securityGroupIds":["sg-web"]}`, 409, "RECREATED")
+	if len(f.provisioner.vmGroups) != 0 {
+		t.Errorf("the new VM got the groups: %v", f.provisioner.vmGroups)
+	}
+
+	e := newSnapEnv()
+	e.store.vms[0].CreatedAt = now
+	w := httptest.NewRecorder()
+	NewRouterWithDependencies(Dependencies{Version: "test", Store: &remadeVMStore{Store: e.store}, Provisioner: e.prov}).ServeHTTP(w, httptest.NewRequest("POST", "/api/v1/projects/platform/volumes?vmCreatedAt="+at, strings.NewReader(`{"name":"v","sizeGiB":1,"vmId":"`+testVM+`"}`)))
+	if w.Code != 409 || errorCode(t, w) != "VOLUME_VM_RECREATED" || len(e.store.volumes) != 1 || e.store.volumes[0].VMID != "" {
+		t.Errorf("%d %s %+v", w.Code, w.Body, e.store.volumes)
 	}
 }
 

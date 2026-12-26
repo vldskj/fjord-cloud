@@ -307,7 +307,8 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 				writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
 				return
 			}
-			if refuseOtherVM(w, r, "vmCreatedAt", vm) {
+			if meant, _ := timeParam(w, r, "vmCreatedAt"); !meant.IsZero() && !meant.Equal(vm.CreatedAt) {
+				writeError(w, http.StatusConflict, "VOLUME_VM_RECREATED", "the volume was created but not attached: "+storepkg.ErrRecreated.Error())
 				return
 			}
 			if err := store.AttachVolume(r.Context(), projectID, v.ID, request.VMID); err != nil {

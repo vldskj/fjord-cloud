@@ -335,22 +335,8 @@ func (s securityGroupRoutes) setVirtualMachineGroups(w http.ResponseWriter, r *h
 		writeError(w, http.StatusBadRequest, "SECURITY_GROUP_REQUIRED", "a virtual machine needs at least one security group")
 		return
 	}
-	vm, err := s.store.GetVirtualMachine(r.Context(), projectID, vmID)
-	if err != nil {
-		writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
-		return
-	}
-	if refuseOtherVM(w, r, "createdAt", vm) || !refuseWhileVMDeleting(w, vm) {
-		return
-	}
-	if vm.SubnetID == "" {
-		writeError(w, http.StatusBadRequest, "INVALID_SECURITY_GROUP", "security groups apply only to virtual machines on a vpc subnet")
-		return
-	}
-	subnet, err := s.store.GetSubnet(r.Context(), projectID, vm.SubnetID)
-	if err != nil {
-		log.Printf("read subnet %s of VM %s: %v", vm.SubnetID, vmID, err)
-		writeError(w, http.StatusInternalServerError, "SUBNET_LOOKUP_FAILED", "failed to look up subnet")
+	_, subnet, ok := s.vmForGroups(r.Context(), w, r, projectID, vmID)
+	if !ok {
 		return
 	}
 	unlock := s.lock(w, r, subnet.NetworkID)
@@ -360,6 +346,16 @@ func (s securityGroupRoutes) setVirtualMachineGroups(w http.ResponseWriter, r *h
 	defer unlock()
 	ctx, cancel := changeContext(r)
 	defer cancel()
+	// Read again under the lock: the VM may have been made again meanwhile, elsewhere too.
+	lockedNetwork := subnet.NetworkID
+	vm, subnet, ok := s.vmForGroups(ctx, w, r, projectID, vmID)
+	if !ok {
+		return
+	}
+	if subnet.NetworkID != lockedNetwork {
+		writeError(w, http.StatusServiceUnavailable, "NETWORK_BUSY", "the virtual machine was just replaced; try again")
+		return
+	}
 	before, err := s.store.ListVirtualMachineSecurityGroups(ctx, projectID, vmID)
 	if err != nil {
 		securityGroupError("list VM security groups", err).write(w)
@@ -391,6 +387,29 @@ func (s securityGroupRoutes) setVirtualMachineGroups(w http.ResponseWriter, r *h
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": groups})
+}
+
+// vmForGroups reads the VM whose groups a request changes, and its subnet. When it reports false, it has answered.
+func (s securityGroupRoutes) vmForGroups(ctx context.Context, w http.ResponseWriter, r *http.Request, projectID, vmID string) (domain.VirtualMachine, domain.Subnet, bool) {
+	vm, err := s.store.GetVirtualMachine(ctx, projectID, vmID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
+		return vm, domain.Subnet{}, false
+	}
+	if refuseOtherVM(w, r, "createdAt", vm) || !refuseWhileVMDeleting(w, vm) {
+		return vm, domain.Subnet{}, false
+	}
+	if vm.SubnetID == "" {
+		writeError(w, http.StatusBadRequest, "INVALID_SECURITY_GROUP", "security groups apply only to virtual machines on a vpc subnet")
+		return vm, domain.Subnet{}, false
+	}
+	subnet, err := s.store.GetSubnet(ctx, projectID, vm.SubnetID)
+	if err != nil {
+		log.Printf("read subnet %s of VM %s: %v", vm.SubnetID, vmID, err)
+		writeError(w, http.StatusInternalServerError, "SUBNET_LOOKUP_FAILED", "failed to look up subnet")
+		return vm, subnet, false
+	}
+	return vm, subnet, true
 }
 
 // applyNetworkSecurityGroups writes a new VPC's groups, its default one, to the cluster.
