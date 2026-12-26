@@ -3,7 +3,7 @@ import { Play, RotateCw, Square, Trash2 } from "lucide-react";
 import type { FormEvent } from "react";
 import { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
-import { api, ApiError } from "../api";
+import { api } from "../api";
 import type { Container } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { useContainer, useFloatingIPsOn, useSecurityGroups } from "../app/queries";
@@ -25,7 +25,7 @@ import {
 } from "./containerParts";
 import type { ContainerAction } from "./containerParts";
 import { AttachedAddress, AttachToThisDialog, useDetachFloatingIP } from "./floatingIPParts";
-import { useDeleteFailureText } from "./listParts";
+import { shownData, StaleAlert, useDeleteFailureText } from "./listParts";
 import { SecurityGroupsDialog } from "./securityGroupParts";
 
 const tabValues = ["overview", "logs", "console"] as const;
@@ -55,9 +55,7 @@ function ContainerPage({ id }: { id: string }) {
   // Left by the create page when the container was made but its floating IP was not attached.
   const location = useLocation();
   const attachError = (location.state as { attachError?: string } | null)?.attachError;
-  // The query keeps its last data once the container is gone.
-  const gone = detail.error instanceof ApiError && detail.error.status === 404;
-  const c = gone ? undefined : detail.data;
+  const c = shownData(detail);
   const attached = Boolean(c?.floatingIp);
   useEffect(() => {
     // Settled once one is attached: the browser would keep the message, and show it again after a detach.
@@ -122,6 +120,7 @@ function ContainerPage({ id }: { id: string }) {
           </>
         }
       />
+      <StaleAlert query={detail} />
       {failure && <Alert tone="error">{failure}</Alert>}
       {start.isError && <Alert tone="error">{errorText(start.error)}</Alert>}
       {attachError && !attached && (

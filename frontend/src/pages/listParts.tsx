@@ -1,9 +1,16 @@
 import { useState } from "react";
+import { ApiError } from "../api";
 import { fill } from "../format";
 import { useI18n } from "../i18n";
 import { Alert, Button, Modal } from "../ui";
 
-// StaleAlert says that rows in sight are the last that loaded, when only loading them again failed.
+// shownData is what the page of one thing shows: what loaded last, also when only loading it again failed, until the API
+// says that it is gone or no longer the user's to see. A query keeps its last data in both cases.
+export function shownData<T>({ data, error }: { data?: T; error: unknown }): T | undefined {
+  return error instanceof ApiError && (error.status === 404 || error.status === 403) ? undefined : data;
+}
+
+// StaleAlert says that what is in sight is what loaded last, when only loading them again failed.
 export function StaleAlert({ query }: { query: { isError: boolean; data?: unknown; error: unknown } }) {
   const { t, errorText } = useI18n();
   return query.isError && query.data !== undefined ? (

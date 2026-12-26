@@ -3,7 +3,7 @@ import { Download, Trash2 } from "lucide-react";
 import type { FormEvent } from "react";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
-import { api, ApiError } from "../api";
+import { api } from "../api";
 import type { KubernetesCluster } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { machineTypeMap, useAllMachineTypes, useKubernetesCluster, useKubernetesVersions } from "../app/queries";
@@ -23,7 +23,7 @@ import {
   workerSizeText,
   WorkerStatus,
 } from "./kubernetesParts";
-import { useDeleteFailureText } from "./listParts";
+import { shownData, StaleAlert, useDeleteFailureText } from "./listParts";
 
 // The same for every cluster; the API has them in domain/kubernetes_cluster.go.
 const POD_RANGE = "100.112.0.0/16";
@@ -45,9 +45,7 @@ function ClusterPage({ id }: { id: string }) {
   const failureText = useDeleteFailureText();
   const [dialog, setDialog] = useState<"upgrade" | "count" | "kubeconfig" | "delete">();
   const [failure, setFailure] = useState("");
-  // The query keeps its last data once the cluster is gone.
-  const gone = detail.error instanceof ApiError && detail.error.status === 404;
-  const k = gone ? undefined : detail.data;
+  const k = shownData(detail);
   const close = () => setDialog(undefined);
 
   if (detail.isLoading) {
@@ -95,6 +93,7 @@ function ClusterPage({ id }: { id: string }) {
           </>
         }
       />
+      <StaleAlert query={detail} />
       {failure && <Alert tone="error">{failure}</Alert>}
       {problem && (
         <Alert tone="error" title={problem.title}>

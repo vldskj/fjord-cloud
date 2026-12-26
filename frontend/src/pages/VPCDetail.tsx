@@ -9,7 +9,7 @@ import { fill } from "../format";
 import { statusTone, useI18n } from "../i18n";
 import { Alert, Badge, Button, Card, Empty, PageHeader, Spinner, useConfirm, useSelection } from "../ui";
 import { ContainerStatus } from "./containerParts";
-import { BulkDeleteDialog, useDeleteFailureText } from "./listParts";
+import { BulkDeleteDialog, StaleAlert, useDeleteFailureText } from "./listParts";
 import { usedBy } from "./securityGroupParts";
 import { NetworkStatus, SubnetAddDialog } from "./subnetParts";
 
@@ -101,11 +101,12 @@ export function VPCDetail() {
         }
         subtitle={network.cidr ? `${network.cidr} · ${t.vpcIsolated}` : t.vpcLegacy}
         actions={
-          <Button variant="danger" icon={Trash2} loading={deleteVPC.isPending} onClick={removeVPC}>
+          <Button variant="danger" icon={Trash2} disabled={groups.isLoading} loading={deleteVPC.isPending} onClick={removeVPC}>
             {t.vpcDelete}
           </Button>
         }
       />
+      <StaleAlert query={networks} />
       {loadError && <Alert tone="error">{errorText(loadError)}</Alert>}
       {deleteVPC.isError && <Alert tone="error">{errorText(deleteVPC.error)}</Alert>}
 

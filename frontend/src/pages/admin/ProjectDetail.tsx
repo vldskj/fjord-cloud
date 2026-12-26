@@ -12,6 +12,7 @@ import { Limited } from "../quotaParts";
 import { CheckList, usageTexts } from "./accountParts";
 import { ProjectDialog } from "./Projects";
 import { QuotaDialog } from "./QuotaDialog";
+import { shownData, StaleAlert } from "../listParts";
 
 export function ProjectDetail() {
   const { t, language, errorText } = useI18n();
@@ -26,11 +27,12 @@ export function ProjectDetail() {
   if (project.isLoading) {
     return <Empty title={<Spinner label={t.loading} />} />;
   }
-  if (project.isError || !project.data) {
+  const shown = shownData(project);
+  if (!shown) {
     return <Alert tone="error">{errorText(project.error)}</Alert>;
   }
-  const { name, description, createdAt, contents, usage: amounts, quota } = project.data;
-  const { cpu, memory, disk } = usageTexts(project.data);
+  const { name, description, createdAt, contents, usage: amounts, quota } = shown;
+  const { cpu, memory, disk } = usageTexts(shown);
   const usage: Array<[string, string | number]> = [
     [t.vcpu, cpu],
     [t.memory, memory],
@@ -60,6 +62,7 @@ export function ProjectDetail() {
         crumbs={[{ label: t.navAccounts }, { label: t.navProjects, to: "/admin/projects" }, { label: name }]}
         actions={<Button onClick={() => setDialog("edit")}>{t.usrEdit}</Button>}
       />
+      <StaleAlert query={project} />
       <Card>
         <DescriptionList
           items={[
@@ -163,10 +166,10 @@ export function ProjectDetail() {
           </div>
         )}
       </Card>
-      {dialog === "edit" && <ProjectDialog project={project.data} onClose={close} />}
-      {dialog === "quota" && amounts && quota && <QuotaDialog project={project.data} usage={amounts} quota={quota} onClose={close} />}
-      {dialog === "add" && <AddMembers project={project.data} members={all} onClose={close} />}
-      {dialog === "remove" && <RemoveMembers project={project.data} picks={selection.picked} onClose={close} />}
+      {dialog === "edit" && <ProjectDialog project={shown} onClose={close} />}
+      {dialog === "quota" && amounts && quota && <QuotaDialog project={shown} usage={amounts} quota={quota} onClose={close} />}
+      {dialog === "add" && <AddMembers project={shown} members={all} onClose={close} />}
+      {dialog === "remove" && <RemoveMembers project={shown} picks={selection.picked} onClose={close} />}
     </>
   );
 }

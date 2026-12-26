@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { ApiError } from "../api";
 import type { BalancingAlgorithm, LoadBalancer, LoadBalancerListener, LoadBalancerListenerInput, LoadBalancerTarget, Subnet } from "../api";
 import { useAllSubnets, useContainers, useContainersOn, useNetworks, useVMs } from "../app/queries";
 import { formatCidr, parseCidr } from "../cidr";
@@ -46,11 +45,6 @@ export function HealthCount({ lb, listeners }: { lb: LoadBalancer; listeners: Lo
       {healthy} / {targets.length}
     </span>
   );
-}
-
-// currentLoadBalancer is the loaded load balancer, or undefined once it is deleted: the query keeps its last data.
-export function currentLoadBalancer({ data, error }: { data?: LoadBalancer; error: unknown }) {
-  return error instanceof ApiError && error.status === 404 ? undefined : data;
 }
 
 // ListenerDraft is a listener as it is being typed.

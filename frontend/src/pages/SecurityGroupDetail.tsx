@@ -9,7 +9,7 @@ import { keys, LIST_REFRESH_MS, useContainersOn, useVPCNetworking } from "../app
 import { fill } from "../format";
 import { useI18n } from "../i18n";
 import { Alert, Badge, Button, Card, Empty, PageHeader, Spinner, Tabs, useConfirm, useSelection } from "../ui";
-import { BulkDeleteDialog, useDeleteFailureText } from "./listParts";
+import { BulkDeleteDialog, shownData, StaleAlert, useDeleteFailureText } from "./listParts";
 import { protocolText, rulePeer, rulePort, ruleService, usedBy } from "./securityGroupParts";
 
 // SecurityGroupDetail starts afresh for each group: a rule links to another group's page.
@@ -42,7 +42,8 @@ function GroupPage({ groupId }: { groupId: string }) {
   if (detail.isLoading) {
     return <Empty title={<Spinner label={t.loading} />} />;
   }
-  if (!detail.data) {
+  const group = shownData(detail);
+  if (!group) {
     return (
       <>
         <PageHeader crumbs={[{ label: t.navSecurityGroups, to: projectPath(projectId, "security-groups") }]} title={groupId} />
@@ -50,7 +51,6 @@ function GroupPage({ groupId }: { groupId: string }) {
       </>
     );
   }
-  const group = detail.data;
   const vms = group.vms ?? [];
   const containers = group.containers ?? [];
   const inUse = vms.length + containers.length > 0;
@@ -99,6 +99,7 @@ function GroupPage({ groupId }: { groupId: string }) {
           </Button>
         }
       />
+      <StaleAlert query={detail} />
       {remove.isError && <Alert tone="error">{errorText(remove.error)}</Alert>}
       <Tabs
         label={group.name}

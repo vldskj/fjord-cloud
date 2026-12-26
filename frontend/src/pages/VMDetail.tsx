@@ -16,6 +16,7 @@ import { BootLog, SerialConsole } from "./VMConsole";
 import { SnapshotsTab } from "./vmSnapshotsTab";
 import { VolumesTab } from "./vmVolumesTab";
 import { MakeImageDialog } from "./makeImageDialog";
+import { shownData, StaleAlert } from "./listParts";
 
 const tabValues = ["overview", "network", "volumes", "snapshots", "console", "events"] as const;
 type ConsoleView = "screen" | "serial";
@@ -71,7 +72,8 @@ export function VMDetail() {
   if (detail.isLoading) {
     return <Empty title={<Spinner label={t.loading} />} />;
   }
-  if (detail.isError || !detail.data) {
+  const shown = shownData(detail);
+  if (!shown) {
     return (
       <>
         <PageHeader crumbs={[{ label: t.navVMs, to: projectPath(projectId, "vms") }]} title={vmId} />
@@ -80,7 +82,7 @@ export function VMDetail() {
     );
   }
 
-  const data = detail.data;
+  const data = shown;
   const events = data.events ?? [];
   const vm = data.virtualMachine;
   const status = data.runtimeStatus || vm.status;
@@ -215,6 +217,7 @@ export function VMDetail() {
           </>
         }
       />
+      <StaleAlert query={detail} />
       {makingImage && <MakeImageDialog projectId={projectId} vm={{ ...vm, status }} onClose={() => setMakingImage(false)} />}
       {action.isError && <Alert tone="error">{errorText(action.error)}</Alert>}
       {vm.revertError && !reverting && (

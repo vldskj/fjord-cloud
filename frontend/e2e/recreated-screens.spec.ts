@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 // A VM that is deleted and made again under the same name has the same ID. What is confirmed is the one that was in sight.
 test("deleting means the VM that was in sight, also when another takes its place meanwhile", async ({ page }) => {
   const first = "2026-12-27T01:02:03.456789+09:00";
-  const vm = { id: "p-web", projectId: "p", name: "web", status: "Running", runtimeStatus: "Running", imageId: "", subnetId: "", createdAt: first, cpu: 1, memoryBytes: 2 ** 30, rootDiskBytes: 2 ** 30, osType: "linux", firmware: "bios", events: [], volumes: [], conditions: [] };
+  const vm = { id: "p-web", projectId: "p", name: "web", status: "Running", imageId: "", subnetId: "", createdAt: first, cpu: 1, memoryBytes: 2 ** 30, rootDiskBytes: 2 ** 30, osType: "linux", firmware: "bios" };
   const asked: Array<string | null> = [];
   let lists = 0;
   await page.addInitScript(() => window.localStorage.setItem("fjord-language", "ko"));
@@ -26,7 +26,7 @@ test("deleting means the VM that was in sight, also when another takes its place
         return ok([vm]);
       case "/projects/p/vms/p-web":
         lists++;
-        return ok(vm);
+        return ok({ virtualMachine: vm, runtimeStatus: "Running", events: [] });
     }
     return ok([]);
   });
