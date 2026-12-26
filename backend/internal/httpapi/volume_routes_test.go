@@ -168,7 +168,13 @@ func (p *recordingProvisioner) DetachVolume(_ context.Context, vmID string, volu
 
 type fakeVolumeStates map[string]kubevirt.VolumeState
 
+// unreadableStates, as a key of fakeVolumeStates, makes the cluster's states unreadable.
+const unreadableStates = "!unreadable"
+
 func (f fakeVolumeStates) VolumeStates(_ context.Context, volumes []domain.Volume) (map[string]kubevirt.VolumeState, error) {
+	if _, ok := f[unreadableStates]; ok {
+		return nil, errors.New("cluster down")
+	}
 	out := map[string]kubevirt.VolumeState{}
 	for _, v := range volumes {
 		if st, ok := f[v.ID]; ok {
@@ -528,5 +534,31 @@ func TestFailedAttachIsUndoneInTheVMFirst(t *testing.T) {
 		if len(e.prov.volumes.detached) != 2 || e.store.volumes[0].VMID != c.attached || e.store.volumes[1].VMID != c.attached {
 			t.Errorf("%s: detached %v, recorded on %q and %q, want %q", c.name, e.prov.volumes.detached, e.store.volumes[0].VMID, e.store.volumes[1].VMID, c.attached)
 		}
+	}
+}
+
+// When the cluster cannot say what state a volume is in, a request to change it is refused rather than taken for
+// one on an available volume; reading the list goes on as before.
+func TestVolumeChangesWaitForTheClusterToAnswer(t *testing.T) {
+	e := newSnapEnv()
+	vol := e.volume(t, "data-01")
+	snap := e.snapshot(t, "s1", vol)
+	e.snaps.states[snap] = kubevirt.SnapshotState{Status: kubevirt.SnapshotReady}
+	e.states[unreadableStates] = kubevirt.VolumeState{}
+	for _, c := range []struct{ method, path, body string }{
+		{http.MethodPost, "/volumes/" + vol + "/attach", `{"vmId":"platform-web-01"}`},
+		{http.MethodPost, "/snapshots", `{"name":"s2","volumeId":"` + vol + `"}`},
+		{http.MethodPost, "/volumes/" + vol + "/revert", `{"snapshotId":"` + snap + `"}`},
+		{http.MethodDelete, "/volumes/" + vol, ""},
+	} {
+		if code, body := e.do(t, c.method, c.path, c.body); code != http.StatusServiceUnavailable || errCode(body) != "VOLUME_STATE_UNAVAILABLE" {
+			t.Errorf("%s %s: %d %v", c.method, c.path, code, body)
+		}
+	}
+	if len(e.prov.volumes.attached)+len(e.prov.volumes.deleted)+len(e.prov.reverts.created) != 0 || len(e.store.volumes) != 1 {
+		t.Errorf("changed: %+v %+v, %d volumes", e.prov.volumes, e.prov.reverts, len(e.store.volumes))
+	}
+	if code, _ := e.do(t, http.MethodGet, "/volumes", ""); code != http.StatusOK {
+		t.Errorf("list: %d", code)
 	}
 }

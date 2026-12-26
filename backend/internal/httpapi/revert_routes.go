@@ -64,7 +64,11 @@ func registerRevertRoutes(router chi.Router, store Store, provisioner Provisione
 			writeError(w, http.StatusConflict, "VOLUME_REVERTING", "the volume is being reverted to a snapshot")
 			return
 		}
-		if st := withVolumeState(r.Context(), volumes, []domain.Volume{v})[0].Status; st != kubevirt.VolumeAvailable {
+		read, ok := volumeStateToChange(r.Context(), w, volumes, v)
+		if !ok {
+			return
+		}
+		if st := read.Status; st != kubevirt.VolumeAvailable {
 			writeError(w, http.StatusConflict, "VOLUME_NOT_AVAILABLE", "the volume is "+st+"; revert it once it is available")
 			return
 		}
