@@ -87,3 +87,39 @@ func TestFloatingIPSyncGivesEachVPCItsOwnTime(t *testing.T) {
 		t.Fatalf("calls %v, want %v", np.floatingIPCalls, want)
 	}
 }
+
+// stuckAddress never finishes the attach of one address until its context ends.
+type stuckAddress struct {
+	recordingNetworkProvisioner
+	stuck string
+}
+
+func (p *stuckAddress) AttachFloatingIP(ctx context.Context, vpc string, f domain.FloatingIP, public []domain.Subnet) error {
+	if f.Target.PrivateIP == p.stuck {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	if ctx.Err() != nil {
+		return ctx.Err() // as the cluster client does
+	}
+	return p.recordingNetworkProvisioner.AttachFloatingIP(ctx, vpc, f, public)
+}
+
+// An address whose attach hangs does not keep the VPC's other addresses waiting round after round: each round
+// starts one further on.
+func TestFloatingIPSyncStartsEachRoundFurtherOn(t *testing.T) {
+	fip := func(id, ip string) domain.FloatingIP {
+		return domain.FloatingIP{ID: id, Target: &domain.FloatingIPTarget{OVNName: "fjord-" + id, PrivateIP: ip, NetworkID: "app"}}
+	}
+	list := func(context.Context) ([]domain.FloatingIPNetwork, error) {
+		return []domain.FloatingIPNetwork{{Network: domain.Network{ID: "app", OVNVPCName: "vpc-app"}, PublicSubnets: []domain.Subnet{{ID: "app-a"}},
+			FloatingIPs: []domain.FloatingIP{fip("fip-1", "10.0.0.1"), fip("fip-2", "10.0.0.2")}}}, nil
+	}
+	np := &stuckAddress{stuck: "10.0.0.1"}
+	s := &FloatingIPSync{list: list, ready: readyFloatingIPs{}, network: np, locks: &vpcLocks{}, perVPC: 50 * time.Millisecond}
+	s.round(context.Background())
+	s.round(context.Background())
+	if want := []string{"attach 10.0.0.2 vpc-app app-a"}; !reflect.DeepEqual(np.floatingIPCalls, want) {
+		t.Fatalf("calls %v, want %v", np.floatingIPCalls, want)
+	}
+}

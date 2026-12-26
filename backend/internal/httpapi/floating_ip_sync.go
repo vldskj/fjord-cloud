@@ -29,6 +29,9 @@ type FloatingIPSync struct {
 	// perVPC bounds the work on one VPC, waiting for its lock included, so that one whose cluster objects do not
 	// answer neither holds the rest up nor keeps its lock most of the time. Zero means floatingIPSyncPerVPC.
 	perVPC time.Duration
+	// rounds counts the rounds, so that each starts a VPC's addresses one further on than the last: one whose
+	// attach hangs then uses up the VPC's time only every so often, not every round.
+	rounds int
 }
 
 // floatingIPSyncPerVPC is how long the loop works on one VPC in a round.
@@ -51,12 +54,16 @@ func (s *FloatingIPSync) Run(ctx context.Context, every time.Duration) {
 }
 
 func (s *FloatingIPSync) round(ctx context.Context) {
-	ready, err := s.ready.ReadyFloatingIPs(ctx)
+	s.rounds++
+	// The first reads have a limit too, so that a cluster or database that does not answer does not stop the loop.
+	listCtx, cancel := context.WithTimeout(ctx, changeTimeout)
+	defer cancel()
+	ready, err := s.ready.ReadyFloatingIPs(listCtx)
 	if err != nil {
 		log.Printf("floating ip sync: read the cluster: %v", err)
 		return
 	}
-	networks, err := s.list(ctx)
+	networks, err := s.list(listCtx)
 	if err != nil {
 		log.Printf("floating ip sync: list: %v", err)
 		return
@@ -102,7 +109,8 @@ func (s *FloatingIPSync) finish(ctx context.Context, networkID string, ready map
 		if n.Network.ID != networkID {
 			continue
 		}
-		for _, f := range n.FloatingIPs {
+		for i := range n.FloatingIPs {
+			f := n.FloatingIPs[(i+s.rounds)%len(n.FloatingIPs)]
 			if f.Target == nil || ready[f.Target.OVNName] {
 				continue
 			}
