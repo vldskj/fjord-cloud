@@ -91,3 +91,15 @@ func (p *Provisioner) keepDisk(ctx context.Context, name string, err error) erro
 	}
 	return err
 }
+
+func metadataOf(obj map[string]any, key string) map[string]any {
+	meta, _ := obj["metadata"].(map[string]any)
+	values, _ := meta[key].(map[string]any)
+	return values
+}
+
+func nameOf(obj map[string]any) string {
+	meta, _ := obj["metadata"].(map[string]any)
+	name, _ := meta["name"].(string)
+	return name
+}

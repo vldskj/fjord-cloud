@@ -125,8 +125,7 @@ func TestKubernetesWorkerImageAndVM(t *testing.T) {
 	ctx := context.Background()
 	w := KubernetesWorker{ID: "k8s-1-w1", ClusterID: "k8s-1", ProjectID: "platform", VPCDNS: true,
 		Size: domain.MachineSize{CPU: 2, MemoryBytes: 2 << 30, RootDiskBytes: 20 << 30}, Subnet: domain.Subnet{NADName: "net-a"}}
-	client := fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{kubernetesWorkerVMs: "VirtualMachineList",
-		{Group: "cdi.kubevirt.io", Version: "v1beta1", Resource: "datavolumes"}: "DataVolumeList", {Version: "v1", Resource: "persistentvolumeclaims"}: "PersistentVolumeClaimList"})
+	client := fake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{kubernetesWorkerVMs: "VirtualMachineList"})
 	provisioner := NewProvisioner("fjord-vms", "fast", &DynamicApplier{client: client})
 	provisioner.SetVPCDNSAddress("198.18.0.53")
 	k := NewKubernetesWorkers(provisioner, NewStatusReader("fjord-vms", "fast", client), "https://example.com/a.img")

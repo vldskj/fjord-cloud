@@ -121,3 +121,18 @@ func TestDynamicCreateTellsAttemptsApart(t *testing.T) {
 		t.Errorf("no attempt: %v", err)
 	}
 }
+// clusterDisk is a DataVolume (or claim, for kind PersistentVolumeClaim) as the cluster lists it.
+func clusterDisk(kind, name string, labels, annotations map[string]any) map[string]any {
+	apiVersion := "cdi.kubevirt.io/v1beta1"
+	if kind == "PersistentVolumeClaim" {
+		apiVersion = "v1"
+	}
+	meta := map[string]any{"name": name, "namespace": "fjord-vms"}
+	if labels != nil {
+		meta["labels"] = labels
+	}
+	if annotations != nil {
+		meta["annotations"] = annotations
+	}
+	return map[string]any{"apiVersion": apiVersion, "kind": kind, "metadata": meta}
+}

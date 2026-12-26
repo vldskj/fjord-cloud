@@ -454,20 +454,7 @@ func (r *StatusReader) VirtualMachineLeft(ctx context.Context, vm domain.Virtual
 		{"VirtualMachine", schema.GroupVersionResource{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachines"}, vm.ID},
 		{"VirtualMachineInstance", schema.GroupVersionResource{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachineinstances"}, vm.ID},
 	}
-	// And any root disk numbered past what the database knows, as DeleteVirtualMachine deletes them.
-	var listed []map[string]any
-	for _, gvr := range []schema.GroupVersionResource{
-		{Group: "cdi.kubevirt.io", Version: "v1beta1", Resource: "datavolumes"}, {Version: "v1", Resource: "persistentvolumeclaims"},
-	} {
-		list, err := r.client.Resource(gvr).Namespace(r.namespace).List(ctx, v1.ListOptions{LabelSelector: managedSelector})
-		if err != nil {
-			return nil, err
-		}
-		for i := range list.Items {
-			listed = append(listed, list.Items[i].Object)
-		}
-	}
-	for _, name := range withNames(vmDiskNames(vm), rootDisksIn(vm, listed)) {
+	for _, name := range vmDiskNames(vm) {
 		objects = append(objects,
 			object{"DataVolume", schema.GroupVersionResource{Group: "cdi.kubevirt.io", Version: "v1beta1", Resource: "datavolumes"}, name},
 			object{"PersistentVolumeClaim", schema.GroupVersionResource{Version: "v1", Resource: "persistentvolumeclaims"}, name})

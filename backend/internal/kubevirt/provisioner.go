@@ -134,10 +134,8 @@ func (p *Provisioner) DeleteVirtualMachine(ctx context.Context, vm domain.Virtua
 	if err := p.applier.Delete(ctx, resources.VirtualMachine); err != nil {
 		return err
 	}
-	// And any root disk numbered past what the database knows, as after a restored backup.
-	listed, err := p.listDisks(ctx, managedSelector)
-	errs := []error{err}
-	for _, name := range withNames(vmDiskNames(vm), rootDisksIn(vm, listed)) {
+	var errs []error
+	for _, name := range vmDiskNames(vm) {
 		errs = append(errs, p.deleteDisk(ctx, name))
 	}
 	if err := errors.Join(errs...); err != nil {
