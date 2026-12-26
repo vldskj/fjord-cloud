@@ -369,6 +369,7 @@ function NetworkTab({ projectId, data, subnetLabel }: { projectId: string; data:
   const { ask, detach } = useDetachFloatingIP(projectId);
   const queryClient = useQueryClient();
   const [dialog, setDialog] = useState<"groups" | "floatingIp">();
+  const [seenAt, setSeenAt] = useState(""); // when the VM was made, as it was when the dialog was opened
   const { network, subnet, floatingIp, virtualMachine: vm } = data;
   if (!network) {
     return (
@@ -395,7 +396,14 @@ function NetworkTab({ projectId, data, subnetLabel }: { projectId: string; data:
         title={t.detailTabNetwork}
         actions={
           <>
-            <Button disabled={!networking || !groups.isSuccess} title={networking ? undefined : t.networkingOffTitle} onClick={() => setDialog("groups")}>
+            <Button
+              disabled={!networking || !groups.isSuccess}
+              title={networking ? undefined : t.networkingOffTitle}
+              onClick={() => {
+                setSeenAt(vm.createdAt);
+                setDialog("groups");
+              }}
+            >
               {t.sgChange}
             </Button>
             {floatingIp ? (
@@ -446,7 +454,7 @@ function NetworkTab({ projectId, data, subnetLabel }: { projectId: string; data:
         <SecurityGroupsDialog
           groups={vpcGroups}
           current={attached.map((group) => group.id)}
-          save={(ids) => api.setVMSecurityGroups(projectId, vm.id, ids)}
+          save={(ids) => api.setVMSecurityGroups(projectId, vm.id, ids, seenAt)}
           onSaved={() => {
             void queryClient.invalidateQueries({ queryKey: keys.vm(projectId, vm.id) });
             void queryClient.invalidateQueries({ queryKey: keys.securityGroups(projectId) });
@@ -454,7 +462,7 @@ function NetworkTab({ projectId, data, subnetLabel }: { projectId: string; data:
           onClose={() => setDialog(undefined)}
         />
       )}
-      {dialog === "floatingIp" && <AttachToThisDialog projectId={projectId} target={{ type: "vm", id: vm.id }} onClose={() => setDialog(undefined)} />}
+      {dialog === "floatingIp" && <AttachToThisDialog projectId={projectId} target={{ type: "vm", id: vm.id }} vm={vm} onClose={() => setDialog(undefined)} />}
     </>
   );
 }

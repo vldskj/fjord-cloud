@@ -127,6 +127,9 @@ func (s *fakeCatalogStore) listeners(in []domain.LoadBalancerListenerInput) ([]d
 			if !slices.ContainsFunc(s.vms, func(vm domain.VirtualMachine) bool { return vm.ID == id && vm.SubnetID != "" }) {
 				return nil, storepkg.ErrLoadBalancerTarget
 			}
+			if at, ok := l.VMCreatedAt[id]; ok && !slices.ContainsFunc(s.vms, func(vm domain.VirtualMachine) bool { return vm.ID == id && vm.CreatedAt.Equal(at) }) {
+				return nil, storepkg.ErrRecreated
+			}
 			targets = append(targets, domain.LoadBalancerTarget{VMID: id, VMName: id, Status: "unknown"})
 		}
 		for _, id := range l.ContainerIDs {
@@ -411,6 +414,7 @@ func TestLoadBalancerRoutes(t *testing.T) {
 		{"PUT", listeners, `{`, 400, "INVALID_JSON"},
 		{"PUT", listeners, `{"listeners":[]}`, 400, "INVALID_LOAD_BALANCER_REQUEST"},
 		{"PUT", listeners, `{"listeners":[{"port":80,"targetPort":80,"vmIds":["none"]}]}`, 400, "INVALID_LOAD_BALANCER_TARGET"},
+		{"PUT", listeners, `{"listeners":[{"port":80,"targetPort":80,"vmIds":["platform-vm"],"vmCreatedAt":{"platform-vm":"2020-01-01T00:00:00Z"}}]}`, 409, "RECREATED"},
 		{"PUT", "/load-balancers/none/listeners", `{"listeners":[{"port":80,"targetPort":80}]}`, 404, "LOAD_BALANCER_NOT_FOUND"},
 		{"GET", "/load-balancers/none", "", 404, "LOAD_BALANCER_NOT_FOUND"},
 		{"DELETE", "/load-balancers/none", "", 404, "LOAD_BALANCER_NOT_FOUND"},

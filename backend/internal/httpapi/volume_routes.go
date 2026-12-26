@@ -309,8 +309,12 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 		}
 		projectID := chi.URLParam(r, "projectID")
 		if request.VMID != "" {
-			if _, err := store.GetVirtualMachine(r.Context(), projectID, request.VMID); err != nil {
+			vm, err := store.GetVirtualMachine(r.Context(), projectID, request.VMID)
+			if err != nil {
 				writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
+				return
+			}
+			if refuseOtherVM(w, r, "vmCreatedAt", vm) {
 				return
 			}
 		}
@@ -335,6 +339,16 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 				return
 			}
 			defer unlock()
+			// Read it again under the lock: it may have been made again while the volume was made.
+			vm, err := store.GetVirtualMachine(r.Context(), projectID, request.VMID)
+			if err != nil {
+				writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
+				return
+			}
+			if meant, _ := timeParam(w, r, "vmCreatedAt"); !meant.IsZero() && !meant.Equal(vm.CreatedAt) {
+				writeError(w, http.StatusConflict, "VOLUME_VM_RECREATED", "the volume was created but not attached: "+storepkg.ErrRecreated.Error())
+				return
+			}
 			if err := store.AttachVolume(r.Context(), projectID, v.ID, request.VMID); err != nil {
 				writeVolumeError(w, 0, err)
 				return
@@ -425,8 +439,12 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 		if v.VMID != request.VMID && !refuseWhileSnapshotting(w, r, store, snapshots, projectID, []string{v.ID}) {
 			return
 		}
-		if _, err := store.GetVirtualMachine(r.Context(), projectID, request.VMID); err != nil {
+		vm, err := store.GetVirtualMachine(r.Context(), projectID, request.VMID)
+		if err != nil {
 			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
+			return
+		}
+		if refuseOtherVM(w, r, "vmCreatedAt", vm) {
 			return
 		}
 		if v.VMID != "" && v.VMID != request.VMID {

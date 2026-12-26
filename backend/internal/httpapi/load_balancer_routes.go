@@ -34,6 +34,8 @@ func loadBalancerError(action string, err error) *apiError {
 		return &apiError{http.StatusBadRequest, "INVALID_LOAD_BALANCER_REQUEST", err.Error()}
 	case errors.Is(err, storepkg.ErrLoadBalancerTarget):
 		return &apiError{http.StatusBadRequest, "INVALID_LOAD_BALANCER_TARGET", err.Error()}
+	case errors.Is(err, storepkg.ErrRecreated):
+		return &apiError{http.StatusConflict, "RECREATED", err.Error()}
 	case errors.Is(err, storepkg.ErrLoadBalancerNameTaken):
 		return &apiError{http.StatusConflict, "LOAD_BALANCER_NAME_TAKEN", err.Error()}
 	case errors.Is(err, storepkg.ErrLoadBalancerDeleting):

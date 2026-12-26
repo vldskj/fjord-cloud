@@ -116,7 +116,7 @@ func takeRootDiskSnapshot(w http.ResponseWriter, r *http.Request, store Store, p
 		writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
 		return domain.Snapshot{}, false
 	}
-	if !refuseWhileVMReverting(w, vm) || !refuseUnlessHalted(w, r, reader, vm) || !refuseUnlessRootDiskReady(w, r, reader, vm) {
+	if refuseOtherVM(w, r, "vmCreatedAt", vm) || !refuseWhileVMReverting(w, vm) || !refuseUnlessHalted(w, r, reader, vm) || !refuseUnlessRootDiskReady(w, r, reader, vm) {
 		return domain.Snapshot{}, false
 	}
 	unlockNew, ok := lockKey(w, r, locks, newKey("snapshot", projectID, name))
@@ -166,6 +166,9 @@ func registerVMRevertRoutes(router chi.Router, store Store, provisioner Provisio
 		vm, err := store.GetVirtualMachine(r.Context(), projectID, vmID)
 		if err != nil {
 			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
+			return
+		}
+		if refuseOtherVM(w, r, "createdAt", vm) {
 			return
 		}
 		unlockSnap, ok := lockKey(w, r, locks, "snapshot/"+request.SnapshotID)
@@ -238,6 +241,9 @@ func registerVMRevertRoutes(router chi.Router, store Store, provisioner Provisio
 		vm, err := store.GetVirtualMachine(r.Context(), projectID, vmID)
 		if err != nil {
 			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
+			return
+		}
+		if refuseOtherVM(w, r, "createdAt", vm) {
 			return
 		}
 		if vm.RevertingTo == "" {

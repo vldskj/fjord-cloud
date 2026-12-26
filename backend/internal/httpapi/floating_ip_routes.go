@@ -203,6 +203,16 @@ func (s floatingIPRoutes) attach(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "NETWORK_BUSY", "the target was just replaced; try again")
 		return
 	}
+	if request.Type == domain.FloatingIPTargetVM {
+		vm, err := s.store.GetVirtualMachine(ctx, projectID, target.ID)
+		if err != nil {
+			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
+			return
+		}
+		if refuseOtherVM(w, r, "vmCreatedAt", vm) {
+			return
+		}
+	}
 	network, err := s.store.GetNetwork(ctx, projectID, subnet.NetworkID)
 	if err != nil {
 		floatingIPError("read network "+subnet.NetworkID, errors.New(err.Error())).write(w)

@@ -10,6 +10,7 @@ import { useI18n } from "../i18n";
 import type { Messages } from "../i18n";
 import { Alert, Badge, Button, Field, Input, Modal, Select } from "../ui";
 import type { Tone } from "../ui";
+import { useFirstSeen } from "./listParts";
 import { MAX_VOLUMES_PER_VM, volumeNameError, volumeStatusText } from "./volumeParts";
 
 export function snapshotStatusText(t: Messages, status: string): string {
@@ -113,10 +114,13 @@ export function rootSnapshotBlockReason(t: Messages, statusText: (status: string
 export function TakeSnapshotDialog({ projectId, volume, vm, onClose }: { projectId: string; volume?: Volume; vm?: VirtualMachine; onClose: () => void }) {
   const { t, errorText } = useI18n();
   const refresh = useSnapshotRefresh(projectId);
+  const seenAt = useFirstSeen([vm]);
   const [name, setName] = useState(() => defaultSnapshotName(vm?.name ?? volume?.name ?? ""));
   const take = useMutation({
     mutationFn: () =>
-      vm ? api.createRootDiskSnapshot(projectId, { name: name.trim(), vmId: vm.id }) : api.createSnapshot(projectId, { name: name.trim(), volumeId: volume?.id ?? "" }),
+      vm
+        ? api.createRootDiskSnapshot(projectId, { name: name.trim(), vmId: vm.id }, seenAt(vm.id))
+        : api.createSnapshot(projectId, { name: name.trim(), volumeId: volume?.id ?? "" }),
     onSuccess: () => {
       refresh();
       onClose();
@@ -167,10 +171,11 @@ export function RestoreSnapshotDialog({
 }) {
   const { t, statusText, errorText } = useI18n();
   const refresh = useSnapshotRefresh(projectId);
+  const seenAt = useFirstSeen(vms);
   const [name, setName] = useState("");
   const [vmId, setVmId] = useState("");
   const create = useMutation({
-    mutationFn: () => api.createVolumeFromSnapshot(projectId, { name: name.trim(), snapshotId: snapshot.id, vmId: vmId || undefined }),
+    mutationFn: () => api.createVolumeFromSnapshot(projectId, { name: name.trim(), snapshotId: snapshot.id, vmId: vmId || undefined }, seenAt(vmId)),
     onSuccess: (volume) => {
       refresh();
       onCreated(volume);
@@ -253,13 +258,15 @@ export function RevertDialog({
 }) {
   const { t, language, errorText } = useI18n();
   const refresh = useSnapshotRefresh(projectId);
+  const seenAt = useFirstSeen([vm]);
   const ready = snapshots
     .filter((s) => (vm ? s.source === "rootdisk" && s.vmId === vm.id : s.source !== "rootdisk" && s.volumeId === volume?.id) && s.status === "Ready")
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const [snapshotId, setSnapshotId] = useState(initial ?? ready[0]?.id ?? "");
   const picked = ready.find((s) => s.id === snapshotId);
   const revert = useMutation({
-    mutationFn: async (): Promise<unknown> => (vm ? api.revertVM(projectId, vm.id, snapshotId) : api.revertVolume(projectId, volume?.id ?? "", snapshotId)),
+    mutationFn: async (): Promise<unknown> =>
+      vm ? api.revertVM(projectId, vm.id, snapshotId, seenAt(vm.id)) : api.revertVolume(projectId, volume?.id ?? "", snapshotId),
     onSuccess: () => {
       refresh();
       onClose();

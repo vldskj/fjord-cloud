@@ -323,7 +323,11 @@ export type LoadBalancerListener = {
   targets: LoadBalancerTarget[];
 };
 
-export type LoadBalancerListenerInput = Omit<LoadBalancerListener, "targets"> & { vmIds: string[]; containerIds: string[] };
+export type LoadBalancerListenerInput = Omit<LoadBalancerListener, "targets"> & {
+  vmIds: string[];
+  containerIds: string[];
+  vmCreatedAt?: Record<string, string>; // which VMs are meant, by ID
+};
 
 export type LoadBalancer = {
   id: string;
@@ -566,6 +570,8 @@ const containerPath = (projectId: string, id: string) => `/projects/${projectId}
 // only makes a delete mean the one that was seen. VMs, images, VPCs and subnets that are deleted and made again under the
 // same name have the same ID.
 const only = (createdAt: string) => `?createdAt=${encodeURIComponent(createdAt)}`;
+// onlyVM is the same for a VM that the body names.
+const onlyVM = (createdAt?: string) => (createdAt ? `?vmCreatedAt=${encodeURIComponent(createdAt)}` : "");
 
 export const api = {
   projectUsage: (projectId: string) => data<ProjectUsage>("GET", `/projects/${projectId}/usage`),
@@ -603,7 +609,8 @@ export const api = {
     request<void>("DELETE", `/projects/${projectId}/networks/${networkId}/subnets/${subnetId}${only(createdAt)}`),
 
   images: (projectId: string) => data<Image[]>("GET", `/projects/${projectId}/images`),
-  createImage: (projectId: string, image: CreateImageRequest) => data<Image>("POST", `/projects/${projectId}/images`, image),
+  createImage: (projectId: string, image: CreateImageRequest, vmCreatedAt?: string) =>
+    data<Image>("POST", `/projects/${projectId}/images${onlyVM(vmCreatedAt)}`, image),
   deleteImage: (projectId: string, imageId: string, createdAt: string) =>
     request<void>("DELETE", `/projects/${projectId}/images/${imageId}${only(createdAt)}`),
 
@@ -622,7 +629,8 @@ export const api = {
   restartVM: (projectId: string, vmId: string, createdAt: string) =>
     request<void>("POST", `${vmPath(projectId, vmId)}/restart${only(createdAt)}`),
   // Takes an ISO out of a stopped VM: CD-ROM 0 holds the install ISO, 1 the driver ISO.
-  ejectCdrom: (projectId: string, vmId: string, index: 0 | 1) => request<void>("DELETE", `${vmPath(projectId, vmId)}/cdroms/${index}`),
+  ejectCdrom: (projectId: string, vmId: string, index: 0 | 1, createdAt: string) =>
+    request<void>("DELETE", `${vmPath(projectId, vmId)}/cdroms/${index}${only(createdAt)}`),
   console: (projectId: string, vmId: string) => data<ConsoleCapability>("GET", `${vmPath(projectId, vmId)}/console`),
   bootLog: (projectId: string, vmId: string) => data<{ log: string }>("GET", `${vmPath(projectId, vmId)}/console/log`),
 
@@ -636,8 +644,8 @@ export const api = {
     data<SecurityGroupRule[]>("POST", `/projects/${projectId}/security-groups/${groupId}/rules`, { rules }),
   deleteSecurityGroupRule: (projectId: string, groupId: string, ruleId: string) =>
     request<void>("DELETE", `/projects/${projectId}/security-groups/${groupId}/rules/${ruleId}`),
-  setVMSecurityGroups: (projectId: string, vmId: string, securityGroupIds: string[]) =>
-    data<SecurityGroupRef[]>("PUT", `${vmPath(projectId, vmId)}/security-groups`, { securityGroupIds }),
+  setVMSecurityGroups: (projectId: string, vmId: string, securityGroupIds: string[], createdAt: string) =>
+    data<SecurityGroupRef[]>("PUT", `${vmPath(projectId, vmId)}/security-groups${only(createdAt)}`, { securityGroupIds }),
 
   kubernetesClusters: (projectId: string) => data<KubernetesCluster[]>("GET", `/projects/${projectId}/kubernetes-clusters`),
   kubernetesCluster: (projectId: string, id: string) => data<KubernetesCluster>("GET", kubernetesPath(projectId, id)),
@@ -672,22 +680,22 @@ export const api = {
   floatingIps: (projectId: string) => data<FloatingIP[]>("GET", `/projects/${projectId}/floating-ips`),
   allocateFloatingIp: (projectId: string) => data<FloatingIP>("POST", `/projects/${projectId}/floating-ips`),
   releaseFloatingIp: (projectId: string, id: string) => request<void>("DELETE", `/projects/${projectId}/floating-ips/${id}`),
-  attachFloatingIp: (projectId: string, id: string, target: { type: FloatingIPTargetType; id: string }) =>
-    data<FloatingIP>("PUT", `/projects/${projectId}/floating-ips/${id}/target`, target),
+  attachFloatingIp: (projectId: string, id: string, target: { type: FloatingIPTargetType; id: string }, vmCreatedAt?: string) =>
+    data<FloatingIP>("PUT", `/projects/${projectId}/floating-ips/${id}/target${onlyVM(vmCreatedAt)}`, target),
   detachFloatingIp: (projectId: string, id: string) => data<FloatingIP>("DELETE", `/projects/${projectId}/floating-ips/${id}/target`),
 
   volumes: (projectId: string) => data<Volume[]>("GET", `/projects/${projectId}/volumes`),
   volume: (projectId: string, volumeId: string) => data<Volume>("GET", `/projects/${projectId}/volumes/${volumeId}`),
   // vmId attaches the new volume right away.
-  createVolume: (projectId: string, volume: NewVolume & { vmId?: string }) =>
-    data<Volume>("POST", `/projects/${projectId}/volumes`, volume),
+  createVolume: (projectId: string, volume: NewVolume & { vmId?: string }, vmCreatedAt?: string) =>
+    data<Volume>("POST", `/projects/${projectId}/volumes${onlyVM(vmCreatedAt)}`, volume),
   deleteVolume: (projectId: string, volumeId: string) => request<void>("DELETE", `/projects/${projectId}/volumes/${volumeId}`),
-  attachVolume: (projectId: string, volumeId: string, vmId: string) =>
-    request<void>("POST", `/projects/${projectId}/volumes/${volumeId}/attach`, { vmId }),
+  attachVolume: (projectId: string, volumeId: string, vmId: string, vmCreatedAt?: string) =>
+    request<void>("POST", `/projects/${projectId}/volumes/${volumeId}/attach${onlyVM(vmCreatedAt)}`, { vmId }),
   detachVolume: (projectId: string, volumeId: string) => request<void>("POST", `/projects/${projectId}/volumes/${volumeId}/detach`),
   // A volume made from a snapshot has the snapshot's size.
-  createVolumeFromSnapshot: (projectId: string, input: { name: string; snapshotId: string; vmId?: string }) =>
-    data<Volume>("POST", `/projects/${projectId}/volumes`, input),
+  createVolumeFromSnapshot: (projectId: string, input: { name: string; snapshotId: string; vmId?: string }, vmCreatedAt?: string) =>
+    data<Volume>("POST", `/projects/${projectId}/volumes${onlyVM(vmCreatedAt)}`, input),
   snapshots: (projectId: string) => data<Snapshot[]>("GET", `/projects/${projectId}/snapshots`),
   snapshot: (projectId: string, snapshotId: string) => data<Snapshot>("GET", `/projects/${projectId}/snapshots/${snapshotId}`),
   createSnapshot: (projectId: string, input: { name: string; volumeId: string }) =>
@@ -696,11 +704,12 @@ export const api = {
   revertVolume: (projectId: string, volumeId: string, snapshotId: string) =>
     request<Volume>("POST", `/projects/${projectId}/volumes/${volumeId}/revert`, { snapshotId }),
   cancelRevert: (projectId: string, volumeId: string) => request<void>("DELETE", `/projects/${projectId}/volumes/${volumeId}/revert`),
-  createRootDiskSnapshot: (projectId: string, input: { name: string; vmId: string }) =>
-    data<Snapshot>("POST", `/projects/${projectId}/snapshots`, input),
-  revertVM: (projectId: string, vmId: string, snapshotId: string) =>
-    request<VirtualMachine>("POST", `${vmPath(projectId, vmId)}/revert`, { snapshotId }),
-  cancelVMRevert: (projectId: string, vmId: string) => request<void>("DELETE", `${vmPath(projectId, vmId)}/revert`),
+  createRootDiskSnapshot: (projectId: string, input: { name: string; vmId: string }, vmCreatedAt?: string) =>
+    data<Snapshot>("POST", `/projects/${projectId}/snapshots${onlyVM(vmCreatedAt)}`, input),
+  revertVM: (projectId: string, vmId: string, snapshotId: string, createdAt?: string) =>
+    request<VirtualMachine>("POST", `${vmPath(projectId, vmId)}/revert${createdAt ? only(createdAt) : ""}`, { snapshotId }),
+  cancelVMRevert: (projectId: string, vmId: string, createdAt: string) =>
+    request<void>("DELETE", `${vmPath(projectId, vmId)}/revert${only(createdAt)}`),
 
   admin: {
     machineTypes: () => data<MachineType[]>("GET", "/admin/machine-types"),

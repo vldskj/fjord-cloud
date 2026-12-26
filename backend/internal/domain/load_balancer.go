@@ -93,6 +93,9 @@ type LoadBalancerListenerInput struct {
 	AllowedCIDRs []string `json:"allowedCidrs"`
 	VMIDs        []string `json:"vmIds"`
 	ContainerIDs []string `json:"containerIds"`
+	// VMCreatedAt says for VMIDs which VM is meant, as another may have been made under the same ID. One that is not in
+	// it means whichever there is.
+	VMCreatedAt map[string]time.Time `json:"vmCreatedAt,omitempty"`
 }
 
 // NormalizeListeners validates listeners and fills their defaults: round robin, any source address, host bits
