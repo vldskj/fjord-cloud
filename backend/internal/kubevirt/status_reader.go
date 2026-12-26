@@ -439,13 +439,27 @@ func stringField(obj *unstructured.Unstructured, field string) string {
 }
 
 // VirtualMachineGone tells whether the cluster has let a deleted VM go: neither the VirtualMachine nor its instance
-// is left. Until then the VM may still be running, and can be forced off.
+// is left, nor any of its disks, as a DataVolume or a claim. Until then the VM may still be running, and can be forced
+// off, and its disks still take their room, which its project's quota counts until the row goes.
 func (r *StatusReader) VirtualMachineGone(ctx context.Context, vm domain.VirtualMachine) (bool, error) {
 	if r == nil || r.client == nil {
 		return true, nil
 	}
-	for _, resource := range []string{"virtualmachines", "virtualmachineinstances"} {
-		_, err := r.get(ctx, schema.GroupVersionResource{Group: "kubevirt.io", Version: "v1", Resource: resource}, vm.ID)
+	type object struct {
+		resource schema.GroupVersionResource
+		name     string
+	}
+	left := []object{
+		{schema.GroupVersionResource{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachines"}, vm.ID},
+		{schema.GroupVersionResource{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachineinstances"}, vm.ID},
+	}
+	for _, name := range vmDiskNames(vm) {
+		left = append(left,
+			object{schema.GroupVersionResource{Group: "cdi.kubevirt.io", Version: "v1beta1", Resource: "datavolumes"}, name},
+			object{schema.GroupVersionResource{Version: "v1", Resource: "persistentvolumeclaims"}, name})
+	}
+	for _, o := range left {
+		_, err := r.get(ctx, o.resource, o.name)
 		if err == nil {
 			return false, nil
 		}
