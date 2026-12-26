@@ -1,5 +1,5 @@
-import type { QuotaExcess, QuotaResource } from "./api";
-import { fill, formatBytes, formatCpu } from "./format";
+import type { Maintenance, QuotaExcess, QuotaResource } from "./api";
+import { fill, formatBytes, formatCpu, formatDateTime } from "./format";
 import { createContext, createElement, useContext, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import type { Tone } from "./ui";
@@ -737,6 +737,8 @@ const ko = {
   errorKUBERNETES_LIMIT_REACHED: "지금은 클러스터를 더 만들 수 없습니다. 관리자에게 문의하세요",
   errorKUBERNETES_DELETING: "삭제 중인 클러스터는 바꿀 수 없습니다",
   errorKUBERNETES_NOT_RUNNING: "클러스터가 실행 중일 때만 할 수 있습니다",
+  errorKUBERNETES_MAINTENANCE: "관리자가 {since}부터 클러스터를 점검하고 있습니다. 끝난 뒤 다시 시도하세요",
+  k8sMaintenanceAdmin: "{since}부터 {script}가 이 클러스터에서 작업하고 있습니다. 이미 멈춘 작업이면 deploy/dev/kamaji/README.md의 --unlock을 보세요",
   errorKUBERNETES_UPGRADING: "업그레이드 중에는 워커 수를 바꿀 수 없습니다",
   errorKUBERNETES_UNAVAILABLE: "여기서는 쿠버네티스 클러스터를 만들 수 없습니다",
   errorKUBERNETES_STATUS_UNAVAILABLE: "클러스터 상태를 읽지 못했습니다. 잠시 뒤 다시 시도하세요",
@@ -1996,6 +1998,8 @@ const en: Messages = {
   errorKUBERNETES_LIMIT_REACHED: "No more clusters can be created now. Ask an administrator",
   errorKUBERNETES_DELETING: "A cluster being deleted cannot be changed",
   errorKUBERNETES_NOT_RUNNING: "The cluster must be running for this",
+  errorKUBERNETES_MAINTENANCE: "An administrator has been working on the cluster since {since}. Try again when it is done",
+  k8sMaintenanceAdmin: "{script} has been working on this cluster since {since}. If it is no longer running, see --unlock in deploy/dev/kamaji/README.md",
   errorKUBERNETES_UPGRADING: "The worker count cannot change during an upgrade",
   errorKUBERNETES_UNAVAILABLE: "Kubernetes clusters cannot be created here",
   errorKUBERNETES_STATUS_UNAVAILABLE: "Could not read the cluster status. Try again shortly",
@@ -2568,7 +2572,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
       language,
       setLanguage,
       t,
-      errorText: (error) => errorText(t, error),
+      errorText: (error) => errorText(t, error, language),
       statusText: (status) => statusText(t, status),
     };
   }, [language]);
@@ -2621,8 +2625,12 @@ export const quotaText = {
   },
 };
 
-export function errorText(t: Messages, error: unknown): string {
+export function errorText(t: Messages, error: unknown, language: Language): string {
   if (typeof error === "object" && error !== null && "code" in error) {
+    if ("maintenance" in error && error.maintenance) {
+      const { script, since } = error.maintenance as Maintenance;
+      return fill(script ? t.k8sMaintenanceAdmin : t.errorKUBERNETES_MAINTENANCE, { since: formatDateTime(since, language), script: script ?? "" });
+    }
     const key = `error${String((error as { code: unknown }).code)}` as keyof Messages;
     if (key in t) {
       const leftovers = "leftovers" in error && Array.isArray(error.leftovers) ? error.leftovers : [];

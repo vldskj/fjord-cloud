@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -235,5 +237,32 @@ func TestKubernetesLink(t *testing.T) {
 	moved.Endpoint = "10.96.3.5"
 	if hash(l) == hash(moved) {
 		t.Error("a new endpoint does not restart the pod")
+	}
+}
+
+func TestMaintenance(t *testing.T) {
+	// The scripts make the lock, so both must call it the same.
+	script, err := os.ReadFile("../../../deploy/dev/kamaji/cluster-lib.sh")
+	if err != nil || !strings.Contains(string(script), "lock=$id"+maintenanceLock+"\n") || !strings.Contains(string(script), `--from-literal="script=$(basename "$0")"`) {
+		t.Fatalf("cluster-lib.sh makes another lock: %v", err)
+	}
+	lock := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]any{"name": "k8s-1" + maintenanceLock, "namespace": "fjord-kubernetes", "creationTimestamp": "2026-12-27T01:02:03Z"},
+		"data":     map[string]any{"script": "upgrade-etcd.sh", "holder": "somebody"},
+	}}
+	c := testControlPlanes(lock)
+	held, err := c.Maintenance(context.Background(), "k8s-1")
+	if err != nil || held == nil || held.Script != "upgrade-etcd.sh" || held.Since.Format(time.RFC3339) != "2026-12-27T01:02:03Z" {
+		t.Errorf("held %v: %v", held, err)
+	}
+	if held, err := c.Maintenance(context.Background(), "k8s-2"); held != nil || err != nil {
+		t.Errorf("without a lock: %v, %v", held, err)
+	}
+	c.client.(*fake.FakeDynamicClient).PrependReactor("get", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("no")
+	})
+	if _, err := c.Maintenance(context.Background(), "k8s-2"); err == nil {
+		t.Error("a lock that cannot be read is no lock")
 	}
 }

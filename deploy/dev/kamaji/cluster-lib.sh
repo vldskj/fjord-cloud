@@ -27,10 +27,12 @@ at() {
   echo "${t:0:4}-${t:4:2}-${t:6:2} ${t:9:2}:${t:11:2}:${t:13:2} UTC"
 }
 
-# take_lock keeps a second run away from the cluster until this one ends.
+# take_lock keeps a second run away from the cluster until this one ends. Fjord's API reads the lock too: meanwhile it does
+# not upgrade or delete the cluster, nor change anything in its etcd.
 take_lock() {
   local holder lock=$id-etcd-restore-lock
-  if k create configmap "$lock" --from-literal="holder=$(id -un) on $(hostname), $action since $(at "x-$now")" >/dev/null; then
+  if k create configmap "$lock" --from-literal="holder=$(id -un) on $(hostname), $action since $(at "x-$now")" \
+    --from-literal="script=$(basename "$0")" >/dev/null; then
     locked=$lock
     return
   fi

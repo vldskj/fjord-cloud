@@ -415,3 +415,14 @@ func TestAccessChangedIsCalled(t *testing.T) {
 		}
 	}
 }
+
+func TestOnlyAdminsAreToldTheScript(t *testing.T) {
+	f := newKubernetesFixture(t).up()
+	f.k.held = &domain.KubernetesMaintenance{Script: "upgrade-etcd.sh", Since: time.Now()}
+	for user, told := range map[string]bool{"minji": false, "root": true} {
+		code, w := f.as(user, "DELETE", clusterPath, "")
+		if code != 409 || strings.Contains(w.Body.String(), "upgrade-etcd.sh") != told {
+			t.Errorf("%s: %d %s", user, code, w.Body)
+		}
+	}
+}

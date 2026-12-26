@@ -116,6 +116,10 @@ failed restore did not finish; the backup still has it.
 Only one run at a time works on a cluster. One that was killed leaves its lock, and the next says who took it and when:
 `--unlock $id` takes it away.
 
+While there is a lock, the console does not upgrade or delete the cluster. It says since when, and to an admin which script
+it is. What was asked for just before the lock waits for its end. Workers can still be added and taken away. The API logs a
+lock that is older than two hours.
+
 ### Upgrading the etcd of user clusters
 
 ```bash
@@ -135,8 +139,7 @@ runs on them go on. For each cluster the script
 5. changes the backup job, and makes a backup with it.
 
 The first that fails ends it, `--all` too, and the last line says how to go back. It shares its lock with
-`restore-cluster.sh`; `restore-cluster.sh --unlock $id` takes away one that was left. Fjord does not know of that lock: do
-not upgrade a cluster in the console meanwhile.
+`restore-cluster.sh`; `restore-cluster.sh --unlock $id` takes away one that was left.
 
 It goes from one patch version to another only. A new minor version may change the data so that the one before cannot read
 it, and needs a way of its own.

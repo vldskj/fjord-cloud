@@ -258,3 +258,9 @@ func CheckKubernetesWorkerSize(size MachineSize) error {
 	}
 	return nil
 }
+
+// KubernetesMaintenance is an administrator's script at work on a cluster's data.
+type KubernetesMaintenance struct {
+	Script string    `json:"script,omitempty"`
+	Since  time.Time `json:"since"`
+}

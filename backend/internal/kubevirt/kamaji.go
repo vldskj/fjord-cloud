@@ -141,6 +141,23 @@ func (c *ControlPlanes) State(ctx context.Context, id string) (*domain.Kubernete
 	return &state, nil
 }
 
+// maintenanceLock is the end of the name of the ConfigMap that deploy/dev/kamaji/cluster-lib.sh makes.
+const maintenanceLock = "-etcd-restore-lock"
+
+// Maintenance tells of the script that works on a cluster's etcd now; nil when none does. One that was killed leaves its
+// lock.
+func (c *ControlPlanes) Maintenance(ctx context.Context, id string) (*domain.KubernetesMaintenance, error) {
+	lock, err := c.client.Resource(configMapGVR).Namespace(c.namespace).Get(ctx, id+maintenanceLock, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the lock of %s: %w", id, err)
+	}
+	script, _, _ := unstructured.NestedString(lock.Object, "data", "script")
+	return &domain.KubernetesMaintenance{Script: script, Since: lock.GetCreationTimestamp().UTC()}, nil
+}
+
 // Delete asks for a control plane to go, with all data of its cluster, and says whether it has. Its etcd goes last, as
 // Kamaji still cleans up in it.
 func (c *ControlPlanes) Delete(ctx context.Context, id string) (bool, error) {
