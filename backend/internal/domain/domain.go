@@ -260,6 +260,8 @@ type VirtualMachineProvisioningPlan struct {
 	CloudInit      *CloudInitConfig
 	// Volumes are attached from the start.
 	Volumes []Volume
+	// MountVolumes has the first boot format the blank ones among Volumes and mount them, through cloud-init.
+	MountVolumes bool
 	// InstallISO and DriverISO are set for an ISO install: the root disk is blank and they go in CD-ROMs.
 	InstallISO *Image
 	DriverISO  *Image

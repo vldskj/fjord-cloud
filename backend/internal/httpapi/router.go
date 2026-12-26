@@ -780,6 +780,8 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			SecurityGroupIDs []string                   `json:"securityGroupIds"`
 			CloudInit        *domain.CloudInitConfig    `json:"cloudInit"`
 			Volumes          []domain.CreateVolumeInput `json:"volumes"`
+			// MountVolumes has the first boot format the new volumes and mount them under /mnt; it needs cloud-init.
+			MountVolumes bool `json:"mountVolumes"`
 			// Boot installs from an ISO onto a blank root disk, in place of imageId.
 			Boot *struct {
 				ISO       string `json:"iso"`
@@ -822,6 +824,13 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		if err := checkNewVolumes(request.Volumes); err != nil {
 			writeError(w, http.StatusBadRequest, "INVALID_VOLUME_REQUEST", err.Error())
 			return
+		}
+		if request.MountVolumes && !mountableImage(r.Context(), store, chi.URLParam(r, "projectID"), request.ImageID, boot) {
+			writeError(w, http.StatusBadRequest, "VOLUME_MOUNT_UNSUPPORTED", "volumes are mounted through cloud-init, which an iso install and a windows image do not run")
+			return
+		}
+		if request.MountVolumes && request.CloudInit == nil {
+			request.CloudInit = &domain.CloudInitConfig{} // the user data that mounts them
 		}
 		request.SubnetID = strings.TrimSpace(request.SubnetID)
 		if request.SubnetID != "" && deps.VPCNetworkingUnavailable {
@@ -942,6 +951,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			newVolumes[i].VMID = plan.VirtualMachine.ID
 		}
 		plan.Volumes = newVolumes
+		plan.MountVolumes = request.MountVolumes && len(newVolumes) > 0
 		if plan.Subnet != nil && deps.VPCDNS {
 			// Without a server yet the VM starts with the outside servers; the sync loop changes it later.
 			_, err := store.GetVPCDNS(ctx, plan.Subnet.NetworkID)
@@ -1525,6 +1535,24 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			failures: failureLog{"vm delete sync", map[string]time.Time{}}},
 		&SubnetGuardSync{store: store, provisioner: networkProvisioner, locks: locks, failures: failureLog{"subnet guard sync", map[string]time.Time{}}},
 		&FloatingIPSync{list: deps.FloatingIPNetworks, ready: deps.NetworkStatusReader, network: networkProvisioner, locks: locks}
+}
+
+// mountableImage says whether a VM made from imageID, or installed from an ISO, runs cloud-init to mount its
+// volumes with. An image that cannot be read is left to the create, which answers for it.
+func mountableImage(ctx context.Context, store Store, projectID, imageID string, boot *domain.BootFromISO) bool {
+	if boot != nil {
+		return false
+	}
+	images, err := store.ListImages(ctx, projectID)
+	if err != nil {
+		return true
+	}
+	for _, image := range images {
+		if image.ID == imageID {
+			return image.OSType != "windows"
+		}
+	}
+	return true
 }
 
 var linuxUsername = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)

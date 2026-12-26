@@ -18,6 +18,9 @@ func containerRuntime(t *testing.T) string {
 			}
 		}
 	}
+	if os.Getenv("CI") == "true" { // set by GitHub Actions, whose runners have docker: there the script must be tried
+		t.Fatal("no docker or podman to run the volume setup script in Linux")
+	}
 	t.Skip("needs docker or podman to run the volume setup script in Linux")
 	return ""
 }

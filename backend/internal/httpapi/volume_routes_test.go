@@ -456,3 +456,31 @@ func TestDetachFromADeletingVMIsRefused(t *testing.T) {
 		t.Fatalf("detached in the cluster: %v", e.prov.volumes.detached)
 	}
 }
+
+// mountVolumes asks the first boot to format and mount the new volumes; it needs cloud-init, which an ISO install
+// and a Windows image do not run, and new volumes to be of use.
+func TestCreateVMWithVolumesToMount(t *testing.T) {
+	e := newVolumeEnv()
+	e.store.images = append(e.store.images, domain.Image{ID: "platform-win", ProjectID: "platform", Name: "win", OSType: "windows", Status: "Ready"})
+	const vol = `"volumes":[{"name":"db-data","sizeGiB":5}]`
+	for body, want := range map[string]string{
+		`{"name":"w","imageId":"platform-win","machineTypeId":"small","subnetId":"test-subnet","mountVolumes":true,` + vol + `}`:      "VOLUME_MOUNT_UNSUPPORTED",
+		`{"name":"i","boot":{"iso":"platform-iso"},"machineTypeId":"small","subnetId":"test-subnet","mountVolumes":true,` + vol + `}`: "VOLUME_MOUNT_UNSUPPORTED",
+	} {
+		if code, got := e.do(t, http.MethodPost, "/vms", body); code != http.StatusBadRequest || got["error"].(map[string]any)["code"] != want {
+			t.Errorf("%s: %d %v", body, code, got)
+		}
+	}
+	if len(e.prov.volumes.created) != 0 {
+		t.Fatalf("volumes made for a refused request: %v", e.prov.volumes.created)
+	}
+	// Without cloudInit given, the first boot still gets user data to mount with.
+	code, got := e.do(t, http.MethodPost, "/vms", `{"name":"db-01","imageId":"platform-cirros","machineTypeId":"small","subnetId":"test-subnet","mountVolumes":true,`+vol+`}`)
+	if code != http.StatusCreated {
+		t.Fatalf("create: %d %v", code, got)
+	}
+	plan := e.prov.plans[len(e.prov.plans)-1]
+	if !plan.MountVolumes || plan.CloudInit == nil || len(plan.Volumes) != 1 {
+		t.Fatalf("plan: mount %v cloud-init %v volumes %d", plan.MountVolumes, plan.CloudInit, len(plan.Volumes))
+	}
+}

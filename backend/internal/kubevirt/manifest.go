@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"strings"
+	"time"
 
 	"github.com/GehirnInc/crypt/sha512_crypt"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
@@ -124,7 +125,7 @@ func BuildResources(namespace string, storageClassName string, plan domain.Virtu
 				"labels":    labels(plan),
 			},
 			"immutable":  true,
-			"stringData": map[string]any{"userdata": buildCloudInitUserData(*plan.CloudInit)},
+			"stringData": map[string]any{"userdata": buildCloudInitUserData(*plan.CloudInit, firstBootVolumeCommands(plan))},
 		}
 		applyCloudInit(vm, firstBoot)
 	}
@@ -251,7 +252,16 @@ func applyCloudInit(vm map[string]any, firstBoot map[string]any) {
 	})
 }
 
-func buildCloudInitUserData(cloudInit domain.CloudInitConfig) string {
+// firstBootVolumeCommands are the runcmd entries that set up the plan's volumes, when asked to.
+func firstBootVolumeCommands(plan domain.VirtualMachineProvisioningPlan) []string {
+	if !plan.MountVolumes {
+		return nil
+	}
+	return volumeSetupCommands(plan.Volumes, time.Now())
+}
+
+// buildCloudInitUserData builds the user data; commands are more runcmd entries, each a YAML flow list.
+func buildCloudInitUserData(cloudInit domain.CloudInitConfig, commands ...[]string) string {
 	username := sanitizeCloudInitLine(cloudInit.Username)
 	if username == "" {
 		username = "cirros"
@@ -274,6 +284,7 @@ func buildCloudInitUserData(cloudInit domain.CloudInitConfig) string {
 			fmt.Fprintf(&b, "      - %s\n", sshPublicKey)
 		}
 	}
+	var runcmd []string
 	fmt.Fprintf(&b, "ssh_pwauth: %t\n", password != "")
 	if password != "" {
 		b.WriteString("chpasswd:\n")
@@ -291,8 +302,16 @@ func buildCloudInitUserData(cloudInit domain.CloudInitConfig) string {
 			q, _ := json.Marshal(arg)
 			quoted[i] = string(q)
 		}
+		runcmd = append(runcmd, "["+strings.Join(quoted, ", ")+"]")
+	}
+	for _, more := range commands {
+		runcmd = append(runcmd, more...)
+	}
+	if len(runcmd) > 0 {
 		b.WriteString("runcmd:\n")
-		fmt.Fprintf(&b, "  - [%s]\n", strings.Join(quoted, ", "))
+		for _, c := range runcmd {
+			fmt.Fprintf(&b, "  - %s\n", c)
+		}
 	}
 	return b.String()
 }
