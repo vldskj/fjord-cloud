@@ -1,4 +1,4 @@
-# Puts a backup in place of what the etcd of one user cluster has, while that etcd is stopped. See README.md, which
+# Puts a backup in place of what the etcd of one user cluster has, while that etcd is stopped. restore-cluster.sh
 # fills in CLUSTER_ID and BACKUP_FILE.
 apiVersion: batch/v1
 kind: Job
@@ -7,6 +7,7 @@ metadata:
   namespace: fjord-kubernetes
 spec:
   backoffLimit: 0
+  activeDeadlineSeconds: 600
   template:
     spec:
       restartPolicy: Never

@@ -16,14 +16,14 @@
 
 | 항목 | 정한 것 | 이유 |
 |---|---|---|
-| 두는 곳 | `fjord-kubernetes`의 볼륨 `<id>-etcd-backup`, 클러스터마다 하나, 3 GiB. etcd와 같은 저장 클래스 | 섞이지 않고, 클러스터를 지우면 함께 없앨 수 있다. etcd와 같은 저장소라 그 서버를 잃으면 백업도 잃는다. 제품 DB 백업(`deploy/kvirt/backup.yaml`)과 같은 한계다 |
+| 두는 곳 | `fjord-kubernetes`의 볼륨 `<id>-etcd-backup`, 클러스터마다 하나, 4 GiB. etcd와 같은 저장 클래스 | 섞이지 않고, 클러스터를 지우면 함께 없앨 수 있다. etcd와 같은 저장소라 그 서버를 잃으면 백업도 잃는다. 제품 DB 백업(`deploy/kvirt/backup.yaml`)과 같은 한계다 |
 | 읽을 수 있는 사람 | 사용자는 아무도 못 읽는다. `fjord-kubernetes`에 파드를 만들 수 있는 관리자와, NFS 서버를 직접 마운트할 수 있는 사람은 읽을 수 있다 | etcd 원본을 읽을 수 있는 사람과 같다. 파일은 0600이다. NFS를 누가 마운트할 수 있는지는 확인하지 않았다 |
 | 암호화 | 하지 않는다 | 원본도 암호화되어 있지 않다. Kamaji가 API 서버에 `--encryption-provider-config`를 넘기는 코드를 찾지 못했다(`kamaji@f03acf7`의 `internal`, `controllers`, `cmd`에서 `encryption-provider`로 검색). 같은 곳에 있는 백업만 암호화해도 얻는 것이 적다. 다른 곳으로 옮길 때는 꼭 해야 한다(3절) |
 | 주기 | 6시간마다. 분은 클러스터 ID로 정해 흩는다 | 한꺼번에 돌면 저장소에 몰린다 |
 | 보관 | 최근 20개, 약 5일. 새 백업이 성공한 뒤에만 옛것을 지운다 | 사용자가 지운 Secret도 약 5일은 백업에 남는다. 백업이 멈추면 지우는 것도 멈춘다 |
 | 클러스터를 지우면 | 백업도 함께 지운다 | 지운 클러스터의 Secret을 남기지 않는다. 실수로 지운 것은 되돌릴 수 없다(3절) |
 | 프로젝트 한도 | 세지 않는다 | 사용자가 만든 것이 아니다. 컨트롤 플레인과 etcd도 세지 않는다 |
-| 크기 | 저장 한도 128 MiB × 20 = 2.5 GiB가 압축하기 전의 최대다 | 3 GiB 볼륨을 넘지 않는다. etcd의 한도를 올리면 이 볼륨도 다시 정한다 |
+| 크기 | 저장 한도 128 MiB × 20 = 2.5 GiB. 파일은 한도를 조금 넘을 수 있고, 리뷰에서 본 가장 큰 스냅샷(157 MB)이 압축되지 않으면 약 3.07 GiB다 | 4 GiB 볼륨에 들어간다. 검사에는 메모리 256 MiB, 작업 공간 512 MiB면 된다(가득 찬 136 MB 스냅샷에서 322 MB 사용, podman, etcd v3.6.12, 2026-12-27). etcd의 한도를 올리면 이 볼륨도 다시 정한다 |
 
 ## 3. 사용자가 정할 것
 
@@ -39,7 +39,7 @@
 
 - 클러스터를 만들 때 etcd와 함께 볼륨과 CronJob `<id>-etcd-backup`을 만든다. 클러스터를 지우면 DataStore와 함께 지운다. 죽은 etcd를 빈 것으로
   바꿀 때는 그대로 둔다.
-- Job은 세 단계다: `etcdctl snapshot save` → `etcdutl snapshot status`로 검사 → 압축해서 보관. 인증서는 첫 단계에만 붙인다. 로그에는 파일
+- Job은 세 단계다: `etcdctl snapshot save` → `etcdutl snapshot restore`로 검사(`status`는 내용이 바뀐 파일도 통과시킨다) → 압축해서 보관. 인증서는 첫 단계에만 붙인다. 로그에는 파일
   이름과 크기, 키 수만 남는다.
 - 이미지는 이미 쓰는 것뿐이다. 앞의 두 단계는 etcd, 셋째는 셸이 있는 로드 밸런서 이미지다(etcd 이미지에는 셸이 없다).
 - API에 `fjord-kubernetes` 안의 `batch/cronjobs` get, create, delete와 볼륨 create가 더 필요하다. 이미 그 네임스페이스에 StatefulSet과 Secret을
@@ -47,11 +47,11 @@
 
 ## 5. 되돌리기
 
-절차는 `deploy/dev/kamaji/README.md`, Job은 `restore-cluster.yaml`이다. 그 클러스터의 etcd만 멈추고, 같은 볼륨의 다른 폴더에 복구한 뒤 바꿔 넣는다.
+절차는 `deploy/dev/kamaji/README.md`, 실행은 `restore-cluster.sh`, Job은 `restore-cluster.yaml`이다. 스크립트는 Job이 끝났을 때만 etcd를 다시 켠다. 그 클러스터의 etcd만 멈추고, 같은 볼륨의 다른 폴더에 복구한 뒤 바꿔 넣는다.
 원래 데이터는 `data.lost`로 남긴다. 복구할 때 `--bump-revision`과 `--mark-compacted`를 쓴다
 ([etcd 재해 복구 문서](https://github.com/etcd-io/website/blob/main/content/en/docs/v3.6/op-guide/recovery.md)). Kamaji와 다른 클러스터는 멈추지 않는다.
 
-백업 뒤에 바뀐 것과 어긋날 수 있다. 백업 뒤에 들어온 워커는 노드가 없으므로 워커 수를 줄였다 늘린다. 그사이 버전을 올렸으면 새 버전의 API
+백업 뒤에 바뀐 것과 어긋날 수 있다. 백업 뒤에 들어온 워커는 노드가 없으므로 워커 수를 줄였다 늘린다. 백업 뒤에 지운 워커의 노드는 되살아나므로 `kubectl delete node`로 지운다. 그사이 버전을 올렸으면 새 버전의 API
 서버가 옛 데이터를 읽는다. 모두 추정이며 시험에서 본다.
 
 ## 6. 확인한 것과 남은 것

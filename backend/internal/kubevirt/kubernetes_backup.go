@@ -16,7 +16,7 @@ import (
 const (
 	etcdBackupsKept = 20
 	// etcdBackupVolume holds that many of etcdQuota, also when nothing can be compressed.
-	etcdBackupVolume = "3Gi"
+	etcdBackupVolume = "4Gi"
 )
 
 var cronJobs = schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "cronjobs"}
@@ -58,6 +58,8 @@ func (c *ControlPlanes) buildEtcdBackupClaim(cp domain.KubernetesControlPlane) m
 }
 
 // buildEtcdBackup builds the job that saves, checks and stores. The etcd image has no shell, so each step is a container.
+// The check restores the file, since only that compares it with its checksum: "snapshot status" takes a changed one. A full
+// etcd takes 322 MB of /work then.
 func (c *ControlPlanes) buildEtcdBackup(cp domain.KubernetesControlPlane) map[string]any {
 	container := func(name, image string, command []any, mounts ...any) map[string]any {
 		return map[string]any{
@@ -100,7 +102,7 @@ func (c *ControlPlanes) buildEtcdBackup(cp domain.KubernetesControlPlane) map[st
 								"--cacert=/pki/ca.crt", "--cert=/pki/tls.crt", "--key=/pki/tls.key", "--command-timeout=10m",
 								"snapshot", "save", "/work/snapshot.db",
 							}, map[string]any{"name": "pki", "mountPath": "/pki", "readOnly": true}),
-							container("check", c.etcdImage, []any{"etcdutl", "snapshot", "status", "/work/snapshot.db", "-w", "table"}),
+							container("check", c.etcdImage, []any{"etcdutl", "snapshot", "restore", "/work/snapshot.db", "--data-dir=/work/check"}),
 						},
 						"containers": []any{
 							container("store", c.shellImage, []any{"sh", "-c", storeEtcdBackup}, map[string]any{"name": "backup", "mountPath": "/backup"}),

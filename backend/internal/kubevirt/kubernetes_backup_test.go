@@ -122,6 +122,13 @@ func TestEtcdBackupForReal(t *testing.T) {
 		t.Errorf("%d backups are kept: %v", len(files), files)
 	}
 	run(append(ctl, "put", "/a", "changed")...)
+	// The check that the backup makes finds a changed file.
+	steps, _, _ := unstructured.NestedSlice(c.buildEtcdBackup(cp), "spec", "jobTemplate", "spec", "template", "spec", "initContainers")
+	run("run", "--rm", "--user=0", "-v", volumes["work"]+":/work", "--entrypoint", "sh", c.shellImage, "-c",
+		"rm -rf /work/check; printf AAAAAAAA | dd of=/work/snapshot.db bs=1 seek=9000 conv=notrunc")
+	if out, err := container(steps[1], as, "--rm"); err == nil || !strings.Contains(out, "sha256") {
+		t.Errorf("a changed snapshot passes the check: %v: %s", err, out)
+	}
 
 	raw, err := os.ReadFile("../../../deploy/dev/kamaji/restore-cluster.yaml")
 	if err != nil {
@@ -150,5 +157,42 @@ func TestEtcdBackupForReal(t *testing.T) {
 	run(append(ctl, "put", "/a", "later")...)
 	if err := restore(files[len(files)-1]); err == nil || value() != "later" {
 		t.Errorf("a second time, over what the first replaced: %v, %s", err, value())
+	}
+}
+
+// TestRestoreScript runs deploy/dev/kamaji/restore-cluster.sh with a kubectl that only writes down what it is asked.
+func TestRestoreScript(t *testing.T) {
+	const script = "../../../deploy/dev/kamaji/restore-cluster.sh"
+	run := func(condition string, args ...string) (asked string, err error) {
+		t.Helper()
+		dir := t.TempDir()
+		kubectl := "#!/bin/sh\necho \"$*\" >> " + dir + "/asked\ncase \"$*\" in *' create -f -') cat >> " + dir + "/asked;; *jsonpath*) echo '" + condition + "';; esac\n"
+		if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(kubectl), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		command := exec.Command("bash", append([]string{script}, args...)...)
+		command.Env = append(os.Environ(), "FJORD_KUBECTL="+filepath.Join(dir, "kubectl"), "POLLS=1")
+		out, err := command.CombinedOutput()
+		t.Logf("%s: %v\n%s", condition, err, out)
+		raw, _ := os.ReadFile(filepath.Join(dir, "asked"))
+		return string(raw), err
+	}
+	const file, again = "etcd-20261227T063000Z.db.gz", "scale sts/k8s-1-etcd --replicas=1"
+	asked, err := run("SuccessCriteriaMet Complete", "k8s-1", file)
+	if err != nil || strings.Index(asked, again) < strings.Index(asked, "jsonpath") || !strings.Contains(asked, `{"suspend":false}`) {
+		t.Errorf("%v:\n%s", err, asked)
+	}
+	if strings.Contains(asked, "CLUSTER_ID") || strings.Contains(asked, "BACKUP_FILE") || !strings.Contains(asked, "claimName: data-k8s-1-etcd-0") || !strings.Contains(asked, "/backup/"+file) {
+		t.Errorf("the job is not filled in:\n%s", asked)
+	}
+	for _, condition := range []string{"FailureTarget Failed", ""} {
+		if asked, err := run(condition, "k8s-1", file); err == nil || strings.Contains(asked, again) {
+			t.Errorf("%q: etcd is started: %v:\n%s", condition, err, asked)
+		}
+	}
+	for _, args := range [][]string{{"k8s-1"}, {"k8s-1", "../x"}, {"", file}} {
+		if asked, err := run("Complete", args...); err == nil || asked != "" {
+			t.Errorf("%q: %v: %s", args, err, asked)
+		}
 	}
 }
