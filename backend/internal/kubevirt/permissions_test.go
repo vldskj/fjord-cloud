@@ -49,7 +49,7 @@ var apiNeeds = map[string][]string{
 	"": {
 		"kubeovn.io/vpcs: get list create update patch delete",
 		"kubeovn.io/subnets: get list create update patch delete",
-		"kubeovn.io/vpc-nat-gateways: get list create update delete",
+		"kubeovn.io/vpc-nat-gateways: get create update delete",
 		"kubeovn.io/iptables-eips: get list create update patch delete",
 		"kubeovn.io/iptables-fip-rules: get list create patch delete",
 		"kubeovn.io/iptables-snat-rules: get create update delete",
@@ -113,12 +113,9 @@ func TestAPIMayDoWhatItDoes(t *testing.T) {
 	}
 }
 
-// Rights that no call uses do not belong in a Role.
-func TestAPIMayDoNoMoreInANamespace(t *testing.T) {
+// Rights that no call uses do not belong in a role.
+func TestAPIMayDoNoMore(t *testing.T) {
 	for namespace, rules := range apiRules(t) {
-		if namespace == "" {
-			continue
-		}
 		needs := map[string][]string{}
 		for _, need := range apiNeeds[namespace] {
 			kind, verbs, _ := strings.Cut(need, ": ")

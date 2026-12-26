@@ -432,6 +432,7 @@ func (a *DynamicApplier) editExcludedIPs(ctx context.Context, name string, edit 
 		if reserved = edit(reserved); len(reserved) == before {
 			return nil
 		}
+		slices.Sort(reserved) // as BuildSubnetResource and kube-ovn have them
 		if err := unstructured.SetNestedStringSlice(subnet.Object, reserved, "spec", "excludeIps"); err != nil {
 			return err
 		}

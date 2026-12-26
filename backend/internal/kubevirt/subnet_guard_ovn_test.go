@@ -8,8 +8,8 @@ import (
 	"testing"
 )
 
-// TestSubnetGuardInOVN has OVN itself judge the guard: OVN drops a rule it cannot parse without telling kube-ovn. It
-// needs podman and the kube-ovn image:
+// TestSubnetGuardInOVN has OVN itself judge the guard: OVN drops a rule it cannot parse without telling kube-ovn. CI
+// runs it; it needs podman and the kube-ovn image:
 //
 //	FJORD_OVN_TEST_IMAGE=docker.io/kubeovn/kube-ovn:v1.16.14 go test ./internal/kubevirt -run InOVN
 func TestSubnetGuardInOVN(t *testing.T) {
