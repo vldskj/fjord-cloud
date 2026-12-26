@@ -2,8 +2,10 @@ package httpapi
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -41,7 +43,7 @@ func newUserLimits(now func() time.Time, perMinute int) *userLimits {
 }
 
 // begin counts a request. It returns what to call at its end, or the answer to a user who has too many.
-func (l *userLimits) begin(user string, change, upload bool) (func(), *apiError) {
+func (l *userLimits) begin(user string, change, upload bool) (func(), *tooMany) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
@@ -61,8 +63,12 @@ func (l *userLimits) begin(user string, change, upload bool) (func(), *apiError)
 	switch {
 	case upload && use.uploads >= maxUploadsAtOnce:
 		return nil, errTooManyUploads
-	case use.running >= maxRequestsAtOnce, change && use.changes >= l.perMinute:
+	case use.running >= maxRequestsAtOnce:
 		return nil, errTooManyRequests
+	case change && use.changes >= l.perMinute:
+		seconds := int((use.until.Sub(now) + time.Second - 1) / time.Second)
+		return nil, &tooMany{apiError{http.StatusTooManyRequests, "TOO_MANY_CHANGES",
+			fmt.Sprintf("more than %d changes in a minute; try again in %d seconds", l.perMinute, seconds)}, seconds}
 	}
 	use.running++
 	if change {
@@ -81,9 +87,18 @@ func (l *userLimits) begin(user string, change, upload bool) (func(), *apiError)
 	}, nil
 }
 
+// tooMany is the answer to a user over a limit. seconds says when to try again, and is 0 when that depends on the
+// user's other requests.
+type tooMany struct {
+	apiError
+	seconds int
+}
+
 var (
-	errTooManyRequests = &apiError{http.StatusTooManyRequests, "TOO_MANY_REQUESTS", "too many requests; try again in a minute"}
-	errTooManyUploads  = &apiError{http.StatusTooManyRequests, "TOO_MANY_UPLOADS", "too many uploads at once; wait for one to finish"}
+	errTooManyRequests = &tooMany{apiError: apiError{http.StatusTooManyRequests, "TOO_MANY_REQUESTS",
+		fmt.Sprintf("more than %d requests open at once; close consoles or logs, or wait for others to finish", maxRequestsAtOnce)}}
+	errTooManyUploads = &tooMany{apiError: apiError{http.StatusTooManyRequests, "TOO_MANY_UPLOADS",
+		fmt.Sprintf("more than %d uploads at once; wait for one to finish", maxUploadsAtOnce)}}
 )
 
 // limited serves a request of somebody logged in unless they have too many.
@@ -96,17 +111,39 @@ func (a *accounts) limited(w http.ResponseWriter, r *http.Request, user domain.U
 	done, refused := a.limits.begin(user.ID, !readsOnly(r), upload)
 	if refused != nil {
 		a.auditLimited(r, user, refused)
-		w.Header().Set("Retry-After", "60")
+		if refused.seconds > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(refused.seconds))
+		}
 		refused.write(w)
 		return
 	}
 	defer done()
-	serve(w, r)
+	room := func() bool { return a.limits.uploadRoom(user.ID) }
+	serve(w, r.WithContext(context.WithValue(r.Context(), uploadRoomKey{}, room)))
+}
+
+type uploadRoomKey struct{}
+
+// uploadRoom says whether a user could start another upload now.
+func (l *userLimits) uploadRoom(user string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	use := l.users[user]
+	return use == nil || use.uploads < maxUploadsAtOnce
+}
+
+// refuseWithoutUploadRoom answers and returns true for the registration of a file that would be refused when it comes.
+func refuseWithoutUploadRoom(w http.ResponseWriter, r *http.Request) bool {
+	if room, ok := r.Context().Value(uploadRoomKey{}).(func() bool); ok && !room() {
+		errTooManyUploads.write(w)
+		return true
+	}
+	return false
 }
 
 // auditLimited writes that somebody was refused for having too many requests, without what they were for: IDs in a path
 // can be made up, and each would be a line of its own.
-func (a *accounts) auditLimited(r *http.Request, user domain.User, refused *apiError) {
+func (a *accounts) auditLimited(r *http.Request, user domain.User, refused *tooMany) {
 	entry, ok := a.auditEntry(r)
 	if a.options.Audit == nil || !ok {
 		log.Printf("%s: %s", user.ID, refused.message)

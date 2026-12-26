@@ -111,6 +111,9 @@ func registerUpload(w http.ResponseWriter, r *http.Request, deps Dependencies, s
 		writeError(w, http.StatusServiceUnavailable, "IMAGE_UPLOAD_UNAVAILABLE", "image uploads need the cluster")
 		return
 	}
+	if refuseWithoutUploadRoom(w, r) {
+		return
+	}
 	header, err := base64.StdEncoding.DecodeString(request.Header)
 	if strings.TrimSpace(request.Name) == "" || strings.TrimSpace(request.FileName) == "" || request.FileBytes <= 0 || err != nil ||
 		len(header) == 0 || int64(len(header)) != min(request.FileBytes, imageprobe.HeaderLen) {

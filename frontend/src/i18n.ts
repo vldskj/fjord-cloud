@@ -1,5 +1,6 @@
 import { createContext, createElement, useContext, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
+import { fill } from "./format";
 import type { Tone } from "./ui";
 
 export type Language = "ko" | "en";
@@ -199,8 +200,9 @@ const ko = {
   errorLOGIN_FAILED: "아이디 또는 비밀번호가 맞지 않습니다.",
   errorLOGIN_LOCKED: "로그인에 여러 번 실패했습니다. 5분 뒤에 다시 시도하세요.",
   errorLOGIN_BUSY: "로그인 요청이 많습니다. 잠시 뒤 다시 시도하세요.",
-  errorTOO_MANY_REQUESTS: "요청이 너무 많습니다. 1분 뒤에 다시 시도하세요",
-  errorTOO_MANY_UPLOADS: "한 번에 올릴 수 있는 파일 수를 넘었습니다. 올리는 중인 파일이 끝난 뒤 다시 시도하세요",
+  errorTOO_MANY_REQUESTS: "동시에 열린 요청이 너무 많습니다. 열어 둔 콘솔이나 로그를 닫고 다시 시도하세요",
+  errorTOO_MANY_CHANGES: "짧은 시간에 변경을 너무 많이 요청했습니다. {seconds}초 뒤에 다시 시도하세요",
+  errorTOO_MANY_UPLOADS: "한 번에 올릴 수 있는 파일 수를 넘었습니다. 업로드 중인 파일이 끝난 뒤 다시 시도하세요",
   errorADMIN_REQUIRED: "관리자만 할 수 있습니다",
   errorPASSWORD_CHANGE_REQUIRED: "임시 비밀번호를 먼저 바꾸세요",
   errorORIGIN_NOT_ALLOWED: "이 콘솔이 아닌 페이지에서 보낸 요청입니다",
@@ -1380,7 +1382,8 @@ const en: Messages = {
   errorLOGIN_FAILED: "Wrong user ID or password.",
   errorLOGIN_LOCKED: "Too many failed logins. Try again in 5 minutes.",
   errorLOGIN_BUSY: "Too many logins at the moment. Try again shortly.",
-  errorTOO_MANY_REQUESTS: "Too many requests. Try again in a minute",
+  errorTOO_MANY_REQUESTS: "Too many requests are open at once. Close consoles or logs and try again",
+  errorTOO_MANY_CHANGES: "Too many changes in a short time. Try again in {seconds} seconds",
   errorTOO_MANY_UPLOADS: "Too many files are being uploaded at once. Try again when one has finished",
   errorADMIN_REQUIRED: "Only admins can do this",
   errorPASSWORD_CHANGE_REQUIRED: "Change the temporary password first",
@@ -2430,6 +2433,9 @@ export function errorText(t: Messages, error: unknown): string {
     const key = `error${String((error as { code: unknown }).code)}` as keyof Messages;
     if (key in t) {
       const leftovers = "leftovers" in error && Array.isArray(error.leftovers) ? error.leftovers : [];
+      if ("retryAfter" in error && typeof error.retryAfter === "number" && error.retryAfter > 0) {
+        return fill(t[key], { seconds: error.retryAfter });
+      }
       return leftovers.length > 0 ? `${t[key]}: ${leftovers.join(", ")}` : t[key];
     }
   }

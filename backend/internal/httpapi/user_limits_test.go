@@ -43,11 +43,7 @@ func TestRequestsAtOnceOfAUser(t *testing.T) {
 	h := newHeld()
 	a := newAccountTest(t, h, AccountOptions{})
 	end := h.hold(a, maxRequestsAtOnce, "member", "GET", "/api/v1/projects/mine/vms")
-	refused := a.send("member", "GET", "/api/v1/projects/mine/vms", "")
-	a.want(refused, http.StatusTooManyRequests, "TOO_MANY_REQUESTS")
-	if refused.Header().Get("Retry-After") == "" {
-		t.Error("no Retry-After")
-	}
+	a.want(a.send("member", "GET", "/api/v1/projects/mine/vms", ""), http.StatusTooManyRequests, "TOO_MANY_REQUESTS")
 	// Who one is and logging out always work, and so does everything for others.
 	a.want(a.send("member", "GET", "/api/v1/auth/me", ""), http.StatusOK, "")
 	a.want(a.send("root", "GET", "/api/v1/admin/users", ""), http.StatusOK, "")
@@ -66,6 +62,30 @@ func TestUploadsAtOnceOfAUser(t *testing.T) {
 	a.want(a.send("member", "GET", "/api/v1/projects/mine/images", ""), http.StatusTeapot, "")
 }
 
+// An image must not be registered when its file could not follow.
+func TestUploadIsRefusedWhenRegistered(t *testing.T) {
+	registered := false
+	h := newHeld()
+	a := newAccountTest(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			h.ServeHTTP(w, r)
+			return
+		}
+		if refuseWithoutUploadRoom(w, r) {
+			return
+		}
+		registered = true
+	}), AccountOptions{})
+	end := h.hold(a, maxUploadsAtOnce, "member", "PUT", "/api/v1/projects/mine/images/mine-a/upload")
+	a.want(a.send("member", "POST", "/api/v1/projects/mine/images", "{}"), http.StatusTooManyRequests, "TOO_MANY_UPLOADS")
+	if registered {
+		t.Error("it was registered")
+	}
+	a.want(a.send("root", "POST", "/api/v1/projects/mine/images", "{}"), http.StatusOK, "")
+	end()
+	a.want(a.send("member", "POST", "/api/v1/projects/mine/images", "{}"), http.StatusOK, "")
+}
+
 func TestChangesPerMinuteOfAUser(t *testing.T) {
 	now := time.Now()
 	audit := &fakeAudit{}
@@ -77,15 +97,20 @@ func TestChangesPerMinuteOfAUser(t *testing.T) {
 		a.want(change("member"), http.StatusTeapot, "")
 	}
 	audit.take()
-	a.want(change("member"), http.StatusTooManyRequests, "TOO_MANY_REQUESTS")
+	now = now.Add(20*time.Second + time.Millisecond)
+	refused := change("member")
+	a.want(refused, http.StatusTooManyRequests, "TOO_MANY_CHANGES")
+	if after := refused.Header().Get("Retry-After"); after != "40" || !strings.Contains(refused.Body.String(), "40 seconds") {
+		t.Errorf("Retry-After %q: %s", after, refused.Body)
+	}
 	// The log has it without what the path names. The API here has no routes, so the password's is asked for.
-	a.want(a.send("member", "PUT", "/api/v1/auth/password", "{}"), http.StatusTooManyRequests, "TOO_MANY_REQUESTS")
+	a.want(a.send("member", "PUT", "/api/v1/auth/password", "{}"), http.StatusTooManyRequests, "TOO_MANY_CHANGES")
 	if got := audit.take(); len(got) != 1 || got[0].UserID != "member" || got[0].Status != http.StatusTooManyRequests || got[0].TargetID != "" {
 		t.Errorf("audit: %+v", got)
 	}
 	a.want(a.send("member", "GET", "/api/v1/projects/mine/vms", ""), http.StatusTeapot, "")
 	a.want(change("root"), http.StatusTeapot, "")
-	now = now.Add(time.Minute)
+	now = now.Add(40 * time.Second)
 	a.want(change("member"), http.StatusTeapot, "")
 	a.want(a.send("member", "POST", "/api/v1/auth/logout", ""), http.StatusNoContent, "")
 }
