@@ -10,7 +10,7 @@ import { fill } from "../format";
 import { useI18n } from "../i18n";
 import { Alert, Breadcrumbs, Button, Input, ListCard, Tabs, useSelection } from "../ui";
 import { ImageRegisterDialog, ImageTable } from "./imageParts";
-import { BulkDeleteDialog, useDeleteFailureText } from "./listParts";
+import { BulkDeleteDialog, useDeleteFailureText, StaleAlert } from "./listParts";
 
 type Scope = "project" | "public";
 
@@ -56,7 +56,7 @@ export function Images() {
   return (
     <>
       <Breadcrumbs crumbs={[{ label: projectName, to: projectPath(projectId) }, { label: t.navImages }]} />
-      {images.isError && images.data && <Alert tone="error">{errorText(images.error)}</Alert>}
+      <StaleAlert query={images} />
       {deleteError && <Alert tone="error">{deleteError}</Alert>}
       {uploads.length > 0 && <Alert tone="warning">{t.imgUploadKeepTab}</Alert>}
       <ListCard

@@ -8,7 +8,7 @@ import { keys } from "../../app/queries";
 import { fill, formatDateTime } from "../../format";
 import { useI18n } from "../../i18n";
 import { Alert, Breadcrumbs, Button, Empty, Field, Input, ListCard, Modal, Spinner, useSelection } from "../../ui";
-import { BulkDeleteDialog, useDeleteFailureText } from "../listParts";
+import { BulkDeleteDialog, useDeleteFailureText, StaleAlert } from "../listParts";
 import { usageTexts, useContentsText } from "./accountParts";
 
 const PROJECT_ID = /^(?!public$)[a-z][a-z0-9]{0,19}$/;
@@ -32,9 +32,10 @@ export function Projects() {
     <>
       <Breadcrumbs crumbs={[{ label: t.navAccounts }, { label: t.navProjects }]} />
       {deleteError && <Alert tone="error">{deleteError}</Alert>}
+      <StaleAlert query={projects} />
       <ListCard
         title={t.navProjects}
-        count={projects.isSuccess ? all.length : undefined}
+        count={projects.data ? all.length : undefined}
         actions={
           <>
             <Button
@@ -62,7 +63,7 @@ export function Projects() {
       >
         {projects.isLoading ? (
           <Empty title={<Spinner label={t.loading} />} />
-        ) : projects.isError ? (
+        ) : projects.isError && !projects.data ? (
           <div style={{ padding: 16 }}>
             <Alert tone="error">{errorText(projects.error)}</Alert>
           </div>

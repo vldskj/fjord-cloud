@@ -9,7 +9,7 @@ import { useSession } from "../../app/session";
 import { fill, formatDateTime } from "../../format";
 import { useI18n } from "../../i18n";
 import { ActionMenu, Alert, Badge, Breadcrumbs, Button, Empty, Field, Input, ListCard, Modal, Select, Spinner, useSelection } from "../../ui";
-import { BulkDeleteDialog, useDeleteFailureText } from "../listParts";
+import { BulkDeleteDialog, useDeleteFailureText, StaleAlert } from "../listParts";
 import { CheckList, TemporaryPassword } from "./accountParts";
 
 const USER_ID = /^[a-z0-9][a-z0-9-]{1,31}$/;
@@ -45,9 +45,10 @@ export function Users() {
       <Breadcrumbs crumbs={[{ label: t.navAccounts }, { label: t.navUsers }]} />
       {deleteError && <Alert tone="error">{deleteError}</Alert>}
       {enable.isError && <Alert tone="error">{errorText(enable.error)}</Alert>}
+      <StaleAlert query={users} />
       <ListCard
         title={t.navUsers}
-        count={users.isSuccess ? all.length : undefined}
+        count={users.data ? all.length : undefined}
         actions={
           <>
             <Button
@@ -75,7 +76,7 @@ export function Users() {
       >
         {users.isLoading ? (
           <Empty title={<Spinner label={t.loading} />} />
-        ) : users.isError ? (
+        ) : users.isError && !users.data ? (
           <div style={{ padding: 16 }}>
             <Alert tone="error">{errorText(users.error)}</Alert>
           </div>

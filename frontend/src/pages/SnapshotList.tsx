@@ -6,7 +6,7 @@ import { projectPath, useProject } from "../app/Layout";
 import { useSnapshots, useSnapshotsOn, useVMs, useVolumes } from "../app/queries";
 import { fill, formatBytes, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
-import { BulkDeleteDialog, useDeleteFailureText } from "./listParts";
+import { BulkDeleteDialog, useDeleteFailureText, StaleAlert } from "./listParts";
 import { SnapshotSource, SnapshotStatus, snapshotStatusText, sourceName, storedText, useSnapshotRefresh } from "./snapshotParts";
 import { Alert, Breadcrumbs, Button, Empty, Input, ListCard, Select, Spinner, useSelection } from "../ui";
 
@@ -39,9 +39,10 @@ export function SnapshotList() {
     <>
       <Breadcrumbs crumbs={[{ label: projectName, to: projectPath(projectId) }, { label: t.navSnapshots }]} />
       {deleteError && <Alert tone="error">{deleteError}</Alert>}
+      <StaleAlert query={snapshots} />
       <ListCard
         title={t.snapTitle}
-        count={snapshots.isSuccess ? all.length : undefined}
+        count={snapshots.data ? all.length : undefined}
         description={
           <>
             {t.snapSubtitle} <Link to={projectPath(projectId, "volumes")}>{t.snapTakeFromVolume}</Link>
@@ -83,7 +84,7 @@ export function SnapshotList() {
           </div>
         ) : snapshots.isLoading ? (
           <Empty title={<Spinner label={t.loading} />} />
-        ) : snapshots.isError ? (
+        ) : snapshots.isError && !snapshots.data ? (
           <div style={{ padding: 16 }}>
             <Alert tone="error">{errorText(snapshots.error)}</Alert>
           </div>
@@ -122,7 +123,7 @@ export function SnapshotList() {
                       <SnapshotStatus snapshot={s} />
                     </td>
                     <td>
-                      <SnapshotSource projectId={projectId} snapshot={s} volumes={volumes.data ?? []} vms={vms.data ?? []} />
+                      <SnapshotSource projectId={projectId} snapshot={s} volumes={volumes.data} vms={vms.data} />
                     </td>
                     <td className="num">{formatBytes(s.sizeBytes)}</td>
                     <td className="num">{storedText(s)}</td>

@@ -73,7 +73,7 @@ export function VPCDetail() {
     const names = (groups.data ?? []).filter((group) => group.networkId === networkId && !group.isDefault).map((group) => group.name);
     const ok = await confirm({
       title: t.vpcDelete,
-      message: fill(t.vpcDeleteConfirm, { name: network!.name }) + (names.length > 0 ? ` ${fill(t.vpcDeleteConfirmGroups, { names: names.join(", ") })}` : ""),
+      message: fill(t.vpcDeleteConfirm, { name: network!.name }) + (!groups.data ? ` ${t.vpcGroupsUnknown}` : names.length > 0 ? ` ${fill(t.vpcDeleteConfirmGroups, { names: names.join(", ") })}` : ""),
       confirmLabel: t.delete,
       cancelLabel: t.cancel,
       danger: true,
@@ -215,8 +215,8 @@ export function VPCDetail() {
                     <td className="mono">{subnet.cidr}</td>
                     <td className="mono">{subnet.gateway}</td>
                     <td>{subnet.type === "public" ? t.subnetEgressPublic : t.subnetEgressPrivate}</td>
-                    <td>{vmCount(subnet.id)}</td>
-                    {containersOn && <td>{containerCount(subnet.id)}</td>}
+                    <td>{vms.data ? vmCount(subnet.id) : "—"}</td>
+                    {containersOn && <td>{allContainers.data ? containerCount(subnet.id) : "—"}</td>}
                   </tr>
                 ))}
               </tbody>
