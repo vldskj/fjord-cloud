@@ -58,15 +58,14 @@ kubectl -n fjord-kubernetes logs job/$id-etcd-backup-now   # "wrote /backup/etcd
 
 ### Restore
 
-This takes one cluster back to the time of the backup. Its API is down meanwhile; other clusters go on. What its etcd had
-stays in the same volume as `data.lost`.
+This takes one cluster back to the time of the backup. Its API is down meanwhile; other clusters go on.
 
 ```bash
 deploy/dev/kamaji/restore-cluster.sh $id etcd-20261227T063000Z.db.gz
 ```
 
-The script looks for the file and reads it through before it stops anything, shows which cluster goes back to when, and
-asks for the cluster's ID. It starts etcd again only after the job has completed.
+Before it stops anything, the script reads the file through and looks for room in the volume. Then it shows which cluster
+goes back to when, and asks for the cluster's ID. It starts etcd again only after the job has completed.
 
 Afterwards the cluster has the nodes it had at the time of the backup. With the cluster's kubeconfig, compare
 `kubectl get nodes` with the workers in the console:
@@ -80,11 +79,19 @@ Afterwards the cluster has the nodes it had at the time of the backup. With the 
 deploy/dev/kamaji/restore-cluster.sh --undo $id
 ```
 
-This goes back to the data from before the restore and starts the cluster, both after a restore that failed or was
-interrupted and after one that worked. Do not start etcd by hand instead: the job may still run and move the data under it.
-What the restored cluster had is kept as `data.undone` until the next undo.
+This goes back to the data that the last restore replaced, says from when that is, and starts the cluster. It works after a
+restore that failed or was interrupted, and after one that worked. When the restore had not moved the data yet, the data
+stays as it is and only etcd starts. Do not start etcd by hand instead: the job may still run and move the data under it.
 
 When the script says that the backup is in place but the cluster is not up, `--finish $id` goes on from there.
 
-**To try another backup, undo first. Never delete `data.lost` for that**: it is the cluster's own data, and nothing else has
-it. Delete it only when you are sure that you will not go back. Until then the cluster cannot be restored again.
+#### What stays in the volume
+
+Etcd uses the folder `data`. A restore keeps what it replaces as `data.before-<time>`, an undo as `data.undone-<time>`. The
+time is when etcd stopped using it, so the folder has everything until then.
+
+- `--list $id` shows them.
+- `--undo $id <folder>` goes to any of them. An undo that was wrong is taken back so, with its `data.undone-<time>`.
+- `--remove $id <folder>` deletes one. Nothing else has that data, and the script never deletes any by itself. When there is no
+  room for another restore, it says so before it stops anything. `restoring-<time>` is a copy that a failed restore did not
+  finish; the backup still has it.
