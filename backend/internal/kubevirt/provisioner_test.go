@@ -20,6 +20,7 @@ type recordingApplier struct {
 	patchedResources []map[string]any
 	patchErr         error
 	patchErrs        map[string]error // by kind
+	deleteErrs       map[string]error // of Delete, by kind
 	reservedIPs      []string         // of ReserveSubnetIPs, as "subnet address"
 	patchedPods      []podPatch
 	ensured          []map[string]any
@@ -100,6 +101,9 @@ func (a *recordingApplier) ListFloatingIPs(context.Context) ([]string, error) {
 
 func (a *recordingApplier) Delete(_ context.Context, resource map[string]any) error {
 	a.called("delete", resource)
+	if err := a.deleteErrs[resource["kind"].(string)]; err != nil {
+		return err
+	}
 	a.deletedResources = append(a.deletedResources, resource)
 	return nil
 }

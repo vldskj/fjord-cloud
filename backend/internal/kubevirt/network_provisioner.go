@@ -3,6 +3,7 @@ package kubevirt
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"sync"
 	"time"
@@ -162,8 +163,10 @@ func (p *NetworkProvisioner) DeleteSubnet(ctx context.Context, ovnVPCName string
 			return p.deleteSubnetResources(ctx, ovnVPCName, subnet)
 		}
 		egress := BuildSubnetEgressResources(ovnVPCName, p.externalNetwork, subnet)
-		_ = p.applier.Delete(ctx, egress.SnatRule)
-		_ = p.applier.Delete(ctx, egress.EIP)
+		// Nothing deletes these once the database no longer has the subnet, and the EIP holds an external address.
+		if err := errors.Join(p.applier.Delete(ctx, egress.SnatRule), p.applier.Delete(ctx, egress.EIP)); err != nil {
+			return fmt.Errorf("delete egress: %w", err)
+		}
 		if len(remainingPublicSubnets) == 0 {
 			if err := p.applier.Delete(ctx, natGatewayRef(ovnVPCName)); err != nil {
 				return err

@@ -2,6 +2,7 @@ package kubevirt
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -179,6 +180,30 @@ func TestDeleteSubnetPublicNonAnchorKeepsGatewayAndDropsRoute(t *testing.T) {
 	})
 	if got := routesOf(t, applier.patchedResources[0]); len(got) != 1 || got[0] != "10.0.0.0/24->10.0.0.254" {
 		t.Fatalf("expected only the remaining public cidr routed, got %v", got)
+	}
+}
+
+// The database drops the subnet when DeleteSubnet succeeds, and nothing would delete its external address afterwards.
+func TestDeleteSubnetFailsWhileItsEgressIsLeft(t *testing.T) {
+	refused := errors.New("refused")
+	for _, kind := range []string{"IptablesSnatRule", "IptablesEIP"} {
+		applier := &recordingApplier{deleteErrs: map[string]error{kind: refused}}
+		p := NewNetworkProvisioner("fjord-vms", "ovn-vpc-external-network", applier)
+		subnet := publicSubnet("a", "10.0.0.0/24", 0)
+
+		if err := p.DeleteSubnet(context.Background(), "fjord-vpc-x", subnet, nil); !errors.Is(err, refused) {
+			t.Errorf("%s stays: err = %v", kind, err)
+		}
+		for _, deleted := range applier.deletedResources {
+			if k := deleted["kind"]; k == "VpcNatGateway" || k == "Subnet" {
+				t.Errorf("%s stays: the %v is gone", kind, k)
+			}
+		}
+
+		applier.deleteErrs = nil
+		if err := p.DeleteSubnet(context.Background(), "fjord-vpc-x", subnet, nil); err != nil {
+			t.Errorf("%s: again: %v", kind, err)
+		}
 	}
 }
 
