@@ -113,6 +113,31 @@ func TestAPIMayDoWhatItDoes(t *testing.T) {
 	}
 }
 
+// Rights that no call uses do not belong in a Role.
+func TestAPIMayDoNoMoreInANamespace(t *testing.T) {
+	for namespace, rules := range apiRules(t) {
+		if namespace == "" {
+			continue
+		}
+		needs := map[string][]string{}
+		for _, need := range apiNeeds[namespace] {
+			kind, verbs, _ := strings.Cut(need, ": ")
+			needs[kind] = strings.Fields(verbs)
+		}
+		for _, rule := range rules {
+			for _, group := range rule.APIGroups {
+				for _, resource := range rule.Resources {
+					for _, verb := range rule.Verbs {
+						if !slices.Contains(needs[group+"/"+resource], verb) {
+							t.Errorf("namespace %q: the API need not %s %s/%s", namespace, verb, group, resource)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
 // What is in a namespace belongs in a Role there: a ClusterRole gives it in every namespace.
 func TestAPIClusterRoleHasOnlyClusterWideKinds(t *testing.T) {
 	var clusterWide []string
