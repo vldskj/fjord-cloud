@@ -34,10 +34,11 @@ import (
 const (
 	etcdPort        = 2379
 	etcdMetricsPort = 2381
-	// etcdQuota is what a cluster can store. The API server keeps most of it in memory, so more would take that server
-	// down before etcd is full, and then nobody could delete anything. The volume is larger, as etcd must stop
-	// before the disk is full.
-	etcdQuota  = int64(512) << 20
+	// etcdQuota is what a cluster can store. The API server keeps most of it in memory and needs as much again to list
+	// it, so more would take that server down when users look for what to delete. The memory limits here and in
+	// kamaji.go were measured with it: change them together. The volume is larger, as etcd must stop before the disk
+	// is full.
+	etcdQuota  = int64(128) << 20
 	etcdVolume = "2Gi"
 	// etcdCertificateLife is long because nothing renews these certificates.
 	etcdCertificateLife = 10 * 365 * 24 * time.Hour
@@ -294,7 +295,8 @@ func (c *ControlPlanes) buildEtcd(cp domain.KubernetesControlPlane) map[string]a
 						},
 						"resources": map[string]any{
 							"requests": map[string]any{"cpu": "50m", "memory": "96Mi"},
-							"limits":   map[string]any{"memory": "512Mi"},
+							// The most seen with full storage was 439 MB, while 356,000 tiny objects were listed.
+							"limits": map[string]any{"memory": "768Mi"},
 						},
 						"volumeMounts": []any{
 							map[string]any{"name": "data", "mountPath": "/var/run/etcd"},

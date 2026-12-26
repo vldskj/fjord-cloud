@@ -40,18 +40,31 @@
   만료되지 않는다([kamaji@f03acf7:docs/content/concepts/datastore.md](https://github.com/clastix/kamaji/blob/f03acf7145c411c1d606ef19303e6a24a57188b8/docs/content/concepts/datastore.md)).
 - 백업과 복구가 클러스터 하나씩 된다. 지금 준비한 복구는 모든 클러스터를 한꺼번에 되돌린다.
 
-**비용.** etcd v3.6.12를 메모리 한도 512 MiB로 로컬(podman)에서 쟀다(2026-12-27, 900 KB 값을 한도 512 MiB까지 씀).
+**한도.** 저장 128 MiB, 메모리는 etcd 768 MiB, API 서버 2 GiB, 컨트롤러 매니저 512 MiB다. 로컬(podman, arm64, etcd v3.6.12,
+Kubernetes v1.36.0, 워커 없음)에서 API를 거쳐 가득 채우고, API 서버를 다시 시작하고, 전체 목록을 읽고, 전부 지워 보고 정했다
+(2026-12-27). 메모리는 그동안 본 가장 큰 상주 메모리다.
 
-| 때 | 상주 메모리 | DB |
-|---|---|---|
-| 비었을 때 | 28 MiB | 0 |
-| 200번 쓴 뒤 | 366 MiB | 202 MiB |
-| 가득 찼을 때(506번) | 208 MiB | 512 MiB |
-| 가득 찬 채 다시 시작한 뒤 | 373 MiB | 512 MiB |
+| 저장 | 채운 것 | etcd | API 서버(한도) | 컨트롤러 매니저 | 결과 |
+|---|---|---|---|---|---|
+| 256 MiB | 900 KB ConfigMap 269개 | 523 MB | 2 GiB | 406 MB | 목록과 삭제에서 API 서버가 죽음. 그 뒤 etcd도 42번 다시 시작. 결국 지워짐 |
+| 192 MiB | 900 KB ConfigMap 204개 | 442 MB | 1.87 GB (3 GiB) | 328 MB | 한 번에 됨 |
+| 128 MiB | 900 KB ConfigMap 140개 | 358 MB | 1.57 GB (1.5 GiB) | 250 MB | 한 번에 되지만 한도에 닿음 |
+| **128 MiB** | 900 KB ConfigMap 139개 | 360 MB | **1.35 GB (2 GiB)** | 230 MB | **한 번에 됨** |
+| 128 MiB | 아주 작은 Event 약 36만 개 | 439 MB | 1.5 GiB | 40 MB | 나누지 않은 전체 목록에서 API 서버가 한 번 죽고 다시 뜸. 삭제는 요청마다 1분에 약 6만 개씩 됨 |
 
-상주 메모리에는 되돌려 받을 수 있는 파일 캐시(DB를 mmap한 것)가 들어 있다. Go 힙은 6~123 MiB였다. 요청값은 96 MiB, 한도는
-512 MiB다. 클러스터 5개면 요청이 480 MiB다. 디스크는 클러스터마다 2 GiB 볼륨을 요청한다. 실제 클러스터의 값과 만드는 시간은
-시험 때 잰다.
+- **128 MiB로 충분한가.** 빈 클러스터는 0.3 MiB다. cert-manager, ingress-nginx, Argo CD, kube-prometheus-stack을 Helm으로 넣으면
+  16.8 MiB, 마지막 것을 세 번 업그레이드하면 22.6 MiB다(파일 크기). 워커가 없어 파드와 이벤트가 더하는 양은 빠져 있다. 비교로,
+  노드 3대에 KubeVirt와 Cilium을 얹은 140.99 자체는 73 MiB다(`apiserver_storage_size_bytes`, CRD 91개, 파드 68개, 이벤트 3,286개).
+  그보다 큰 클러스터에는 모자랄 수 있다. 그때는 192 MiB와 API 서버 3 GiB로 올린다.
+- **메모리 합계.** 한도의 합은 클러스터 하나에 약 3.4 GiB(스케줄러 128 MiB 포함), 다섯이면 약 17 GiB다. 위 실험의 가장 큰 값으로는
+  하나에 약 2 GB, 다섯이면 약 10 GB다. 요청값은 낮게 둔다(etcd 96 MiB, API 서버 256 MiB, 컨트롤러 매니저 48 MiB). 02:04에 140.99의
+  남은 메모리는 kvm1 28.8 GB, 7nzvkx 5.2 GB였다. 가득 찬 클러스터가 둘 이상 7nzvkx에 몰리면 그 노드가 모자랄 수 있다.
+- **막지 못하는 것.** 아주 작은 ConfigMap 약 20만 개는 저장량이 59 MiB인데 API 서버가 1.5 GiB를 넘겨 한 번 죽었다. 객체마다 드는
+  메모리가 저장된 크기보다 훨씬 크기 때문이다. 다시 떠서 정상이 됐지만, 일부러 하면 그 클러스터의 API가 계속 다시 시작할 수 있다.
+  다른 클러스터에는 번지지 않고, 클러스터를 지우는 것도 된다.
+- 처음 값(저장 512 MiB, 메모리 512 MiB·1 GiB·256 MiB)은 맞지 않았다. 리뷰에서 가득 차기 전에 etcd나 API 서버가 죽고 되살아나지
+  못했다.
+- 디스크는 클러스터마다 2 GiB 볼륨을 요청한다. 실제 클러스터의 메모리와 만드는 시간은 시험 때 잰다.
 
 ## 3. 구현
 
@@ -59,20 +72,31 @@
   `DataStore <id>`(`exclusive`)를 만든다. etcd가 준비된 뒤에 `TenantControlPlane`을 만든다. 이미 있는 것은 고치지 않는다.
 - 인증서: 클러스터마다 CA를 따로 만든다. 유효 기간은 10년이고 갱신하지 않는다. CA의 키는 Kamaji가 API 서버의 인증서에 서명할 때
   쓰며 etcd 파드에는 넣지 않는다. etcd의 사용자 인증은 켜지 않는다. 그 클러스터의 인증서가 없으면 연결되지 않는다.
-- 지우기: 컨트롤 플레인이 없어진 뒤 DataStore와 StatefulSet을 지운다. Service, Secret, 볼륨은 StatefulSet을 따라 없어진다. 모두 없어진
+- 지우기: 컨트롤 플레인이 없어진 뒤 DataStore, StatefulSet, 볼륨을 지운다. Service와 Secret은 StatefulSet을 따라 없어진다. 모두 없어진
   것을 본 뒤 기록을 지운다.
-- 한도: 512 MiB. API 서버는 저장된 것 대부분을 메모리에 두는데 그 한도가 1 GiB다. etcd의 한도를 2 GiB로 두면 etcd보다 API 서버가
-  먼저 죽어 지울 수도 없을 것으로 본다(추정, 시험할 것).
-- 변경 기록: `--snapshot-count=100 --snapshot-catchup-entries=20`. 기본값은 최근 변경 5,000건 이상을 메모리에 두어, 같은 실험에서 292번
-  (약 250 MiB) 만에 메모리 한도로 죽었다(종료 코드 137). 뒤처진 멤버에게 줄 기록인데 멤버가 하나라 필요 없다
+- 죽은 etcd: Kamaji는 etcd 안을 치운 뒤에야 컨트롤 플레인을 놓아준다([kamaji@f03acf7:internal/resources/datastore/datastore_setup.go:145](https://github.com/clastix/kamaji/blob/f03acf7145c411c1d606ef19303e6a24a57188b8/internal/resources/datastore/datastore_setup.go#L145)).
+  etcd가 뜨지 못하면 클러스터가 영영 지워지지 않는다. 그래서 지운 지 3분이 지나도 남아 있으면 etcd와 볼륨을 지우고 같은 이름의 빈
+  etcd로 바꾼다. Kamaji는 치울 것이 없으면 넘어간다(같은 파일 211줄). 어차피 버릴 데이터다.
+- 배치: etcd와 컨트롤 플레인은 노드에 나눠 뜨게 한다(`topologySpreadConstraints`, `ScheduleAnyway`). 자리가 한 노드에만 있으면 거기에
+  뜬다. 컨트롤 플레인 노드는 `NoSchedule`이라 쓰지 않는다.
+- 변경 기록: `--snapshot-count=100 --snapshot-catchup-entries=20`. 기본값은 최근 변경 5,000건 이상을 메모리에 두어, 메모리 한도 512 MiB에서
+  900 KB 값을 292번 쓰자 메모리 한도로 죽었다(종료 코드 137). 뒤처진 멤버에게 줄 기록인데 멤버가 하나라 필요 없다
   ([etcd@90b034a:server/etcdserver/server.go:2280](https://github.com/etcd-io/etcd/blob/90b034a02766ab83e425f9b79262311f508dba4e/server/etcdserver/server.go#L2280)). 같이 쓰는 `kamaji-etcd`는 아직 기본값이다.
 - 돌보기: 동기화 루프가 30초마다 etcd의 HTTP 인터페이스로 상태를 본다. 빈 자리가 한도의 1/4을 넘거나, 가득 찼는데 실제로 쓰는 양이
   90%보다 적으면 조각 모음을 하고 경보를 푼다. 압축은 etcd가 5분마다 스스로 한다. 그래서 지운 뒤 다시 쓸 수 있기까지 몇 분이 걸린다.
 - 가득 찬 동안에는 워커를 만들거나 바꾸지 않는다. 노드의 상태 보고도 쓰기라 받아들여지지 않아 모두 고장으로 보이고, 새 워커도 합류하지
   못하기 때문이다. 업그레이드는 409 `KUBERNETES_STORAGE_FULL`로 거절한다.
-- 화면: 80%를 넘거나(`storage`: `HIGH`) 가득 차면(`FULL`) 클러스터 상세에 알린다. etcd라는 말은 쓰지 않는다.
+- 화면: 80%를 넘거나(`storage`: `HIGH`) 가득 차면(`FULL`) 클러스터 상세에 알린다. etcd라는 말은 쓰지 않는다. 가득 차면 사용자가
+  `kubectl`로 필요 없는 것을 지우고, 나머지는 위의 돌보기가 한다. 사용자가 따로 누를 것은 없다.
 - 백업과 복구: 클러스터마다 하나로 바꾼다. 아직 하지 않았다. 그래서 `feat/kubernetes-etcd-backup`은 합치지 않는다.
 - 옮기기: 140.99에 사용자 클러스터가 없으므로 옮기는 코드는 없다. 옛 etcd를 쓰는 클러스터가 있어도 계속 동작한다.
+- 돌보기는 컨트롤 플레인이 죽어 있을 때도 한다. 가득 찬 것이 까닭일 수 있다. 답하지 않는 etcd는 5초만 기다린다. 10분이 지나도
+  뜨지 않는 etcd는 오류로 남긴다.
+- 공용 `kamaji-etcd` 없애기: 새 클러스터는 쓰지 않는다. 최근 변경을 메모리에 두는 문제가 그대로 있으므로 남겨 둘 까닭이 없다.
+  ① 전용 etcd의 실제 시험이 통과하고 ② `status.storage.dataStoreName`이 `default`인 클러스터가 0개인지 본 뒤 ③ `values.yaml`에
+  `defaultDatastoreName: ""`와 `kamaji-etcd.deploy: false`를 넣어 다시 적용하고 ④ 남은 `DataStore default`와 볼륨을 지운다. 두 값은
+  차트에 있다([controller.yaml:32](https://github.com/clastix/kamaji/blob/f03acf7145c411c1d606ef19303e6a24a57188b8/charts/kamaji/templates/controller.yaml#L32),
+  [Chart.yaml:25](https://github.com/clastix/kamaji/blob/f03acf7145c411c1d606ef19303e6a24a57188b8/charts/kamaji/Chart.yaml#L25)). 아직 해 보지 않았다.
 - 되돌릴 때: 옛 버전은 전용 etcd를 모른다. 있는 클러스터는 계속 쓸 수 있지만, 옛 버전에서 클러스터를 지우면 etcd와 볼륨, DataStore가
   남는다. 다시 올린 뒤에도 저절로 지워지지 않으니 `app.kubernetes.io/component=kubernetes-etcd` 라벨로 찾아 지운다.
 
@@ -82,7 +106,7 @@
 
 - 인증을 켜지 않은 etcd에서 사용자와 역할을 만들고 권한을 줄 수 있다. Kamaji가 하는 일과 같은 요청이다.
 - 우리 명령줄과 인증서로 띄운 etcd를 채우고, 지우고, 되살리는 것(`TestKeepEtcdForReal`). 인증서가 없으면 들어가지 못한다.
-- 가득 찬 512 MiB의 조각 모음에 6.5초가 걸렸다(지우기 전).
+- 512 MiB가 가득 찬 etcd의 조각 모음에 6.5초가 걸렸다(지우기 전).
 - 140.99의 서버 dry-run이 StatefulSet과 DataStore를 받는다.
 
 실제 클러스터에서 확인할 것(`TestKubernetesStorageFull`, 워커 VM이 필요 없다):
@@ -90,4 +114,4 @@
 1. Kamaji가 전용 etcd로 컨트롤 플레인을 만드는지, 만드는 시간이 얼마나 느는지.
 2. 한 클러스터를 끝까지 채울 때 API 서버가 죽지 않는지, 그동안 다른 클러스터의 쓰기가 되는지.
 3. 지운 뒤 저절로 돌아오는지, 얼마나 걸리는지.
-4. 클러스터를 지우면 DataStore와 볼륨까지 없어지는지.
+4. 클러스터를 지우면 DataStore와 볼륨까지 없어지는지. 죽은 etcd를 빈 것으로 바꾼 뒤 Kamaji가 실제로 놓아주는지.

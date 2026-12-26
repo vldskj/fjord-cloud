@@ -203,8 +203,9 @@ func buildTenantControlPlane(namespace string, cp domain.KubernetesControlPlane)
 					}},
 					"topologySpreadConstraints": []any{spreadOverNodes("kubernetes-control-plane")},
 					"resources": map[string]any{
-						"apiServer":         resources("50m", "256Mi", "1Gi"),
-						"controllerManager": resources("20m", "48Mi", "256Mi"),
+						// Enough to list and delete all of an etcd full of large objects (kubernetes_storage.go).
+						"apiServer":         resources("50m", "256Mi", "2Gi"),
+						"controllerManager": resources("20m", "48Mi", "512Mi"),
 						"scheduler":         resources("10m", "24Mi", "128Mi"),
 					},
 				},
