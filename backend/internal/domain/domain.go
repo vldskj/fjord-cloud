@@ -1,6 +1,9 @@
 package domain
 
-import "time"
+import (
+	"errors"
+	"time"
+)
 
 type Project struct {
 	ID          string    `json:"id"`
@@ -163,6 +166,10 @@ func NATGatewayAnchor(subnets []Subnet) (Subnet, bool) {
 // VirtualMachineDeleting is the status of a VM whose deletion was asked for: its row stays, and its project keeps
 // counting it, until the cluster has let it go.
 const VirtualMachineDeleting = "Deleting"
+
+// ErrVMDisksLeft is wrapped by a VM delete that the cluster took, the VM's own object included, but that could not
+// delete all of its disks yet: the delete is under way, and doing it again deletes the rest.
+var ErrVMDisksLeft = errors.New("the virtual machine was deleted but some of its disks were not")
 
 type VirtualMachine struct {
 	ID        string `json:"id"`

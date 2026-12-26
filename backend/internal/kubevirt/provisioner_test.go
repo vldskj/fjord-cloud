@@ -23,11 +23,12 @@ type recordingApplier struct {
 	reservedIPs      []string         // of ReserveSubnetIPs, as "subnet address"
 	patchedPods      []podPatch
 	ensured          []map[string]any
-	deleteErr        error    // fails DeleteAndWait
-	subnetInUse      bool     // makes WaitSubnetUnused wait until its context ends
-	unusedWaitCtxErr error    // the state of WaitSubnetUnused's context when it was called
-	floatingIPs      []string // what ListFloatingIPs returns
-	securityGroups   []string // what ListSecurityGroups returns
+	deleteErr        error            // fails DeleteAndWait
+	deleteErrs       map[string]error // fails Delete, by kind
+	subnetInUse      bool             // makes WaitSubnetUnused wait until its context ends
+	unusedWaitCtxErr error            // the state of WaitSubnetUnused's context when it was called
+	floatingIPs      []string         // what ListFloatingIPs returns
+	securityGroups   []string         // what ListSecurityGroups returns
 	runStrategies    []string
 	restarted        []string
 	stoppedNow       []string
@@ -89,6 +90,9 @@ func (a *recordingApplier) ListFloatingIPs(context.Context) ([]string, error) {
 
 func (a *recordingApplier) Delete(_ context.Context, resource map[string]any) error {
 	a.called("delete", resource)
+	if err := a.deleteErrs[resource["kind"].(string)]; err != nil {
+		return err
+	}
 	a.deletedResources = append(a.deletedResources, resource)
 	return nil
 }
@@ -368,5 +372,18 @@ func TestProvisionerForceStopsVirtualMachine(t *testing.T) {
 	applier.runStrategyErr, applier.stopNowErr = nil, errors.New("boom")
 	if err := provisioner.ForceStopVirtualMachine(context.Background(), vm); err == nil {
 		t.Fatal("expected KubeVirt's error")
+	}
+}
+
+// A VM whose own object went but one of whose disks did not is being deleted, which the API tells from a VM the
+// cluster kept.
+func TestDeleteVirtualMachineTellsDisksLeftFromAVMKept(t *testing.T) {
+	vm := domain.VirtualMachine{ID: "platform-web", ProjectID: "platform"}
+	for kind, wantDisksLeft := range map[string]bool{"DataVolume": true, "PersistentVolumeClaim": true, "VirtualMachine": false} {
+		applier := &recordingApplier{deleteErrs: map[string]error{kind: errors.New("no")}}
+		err := NewProvisioner("fjord-vms", "kvirt", applier).DeleteVirtualMachine(context.Background(), vm)
+		if err == nil || errors.Is(err, domain.ErrVMDisksLeft) != wantDisksLeft {
+			t.Errorf("%s fails: %v, disks left %v", kind, err, errors.Is(err, domain.ErrVMDisksLeft))
+		}
 	}
 }

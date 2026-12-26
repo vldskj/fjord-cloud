@@ -970,7 +970,9 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		defer unlock()
 		ctx, cancel := changeContext(r)
 		defer cancel()
-		if err := provisioner.DeleteVirtualMachine(ctx, vm); err != nil {
+		deleteErr := provisioner.DeleteVirtualMachine(ctx, vm)
+		disksLeft := errors.Is(deleteErr, domain.ErrVMDisksLeft)
+		if deleteErr != nil && !disksLeft {
 			keepVM()
 			writeError(w, http.StatusBadGateway, "VM_DELETE_FAILED", "failed to delete virtual machine resources")
 			return
@@ -981,6 +983,12 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			return
 		}
 		vm.Status = domain.VirtualMachineDeleting
+		if disksLeft {
+			// The VM is going; the loop deletes the disks left, and the row after them.
+			log.Printf("vm %s: delete: %v", vm.ID, deleteErr)
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
 		gone, err := finishVMDelete(ctx, store, statusReader, networkProvisioner, vm)
 		if err != nil {
 			log.Printf("vm %s: finish delete: %v", vm.ID, err) // the loop tries again
