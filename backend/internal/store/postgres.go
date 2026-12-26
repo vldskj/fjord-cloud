@@ -431,11 +431,13 @@ func scanVirtualMachine(row pgx.Row) (domain.VirtualMachine, error) {
 	return vm, nil
 }
 
+// GetVirtualMachine returns ErrNotFound for a VM without a row.
 func (p *Postgres) GetVirtualMachine(ctx context.Context, projectID string, vmID string) (domain.VirtualMachine, error) {
-	return scanVirtualMachine(p.pool.QueryRow(ctx, `
+	vm, err := scanVirtualMachine(p.pool.QueryRow(ctx, `
 SELECT `+vmSelectColumns+`
 FROM virtual_machines
 WHERE project_id = $1 AND id = $2`, projectID, vmID))
+	return vm, notFound(err)
 }
 
 // MarkVirtualMachineDeleting records that a VM's deletion was asked for. Its row goes when the cluster has let it go.

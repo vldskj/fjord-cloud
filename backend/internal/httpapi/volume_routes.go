@@ -425,6 +425,10 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 			writeError(w, http.StatusConflict, "VOLUME_BUSY", "the volume changed while the request waited; try again")
 			return
 		}
+		// A VM being deleted may still run on it; the volume comes free with the VM's record.
+		if vm, err := store.GetVirtualMachine(r.Context(), projectID, v.VMID); err == nil && !refuseWhileVMDeleting(w, vm) {
+			return
+		}
 		if err := provisioner.DetachVolume(r.Context(), v.VMID, v.ID); err != nil {
 			log.Printf("detach volume %s from %s: %v", v.ID, v.VMID, err)
 			writeError(w, http.StatusBadGateway, "VOLUME_DETACH_FAILED", "failed to detach the volume in the cluster")

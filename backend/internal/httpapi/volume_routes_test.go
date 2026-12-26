@@ -436,3 +436,23 @@ func TestDeleteRefusesBusyVolume(t *testing.T) {
 		}
 	}
 }
+
+// A VM being deleted may still run on its volume, which comes free with the VM's record.
+func TestDetachFromADeletingVMIsRefused(t *testing.T) {
+	e := newVolumeEnv()
+	_, body := e.do(t, http.MethodPost, "/volumes", `{"name":"data-01","sizeGiB":20}`)
+	id := body["data"].(map[string]any)["id"].(string)
+	e.states[id] = kubevirt.VolumeState{Status: kubevirt.VolumeAvailable}
+	if code, body := e.do(t, http.MethodPost, "/volumes/"+id+"/attach", `{"vmId":"platform-web-01"}`); code != http.StatusNoContent {
+		t.Fatalf("attach: %d %v", code, body)
+	}
+	if err := e.store.MarkVirtualMachineDeleting(context.Background(), "platform", "platform-web-01"); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := e.do(t, http.MethodPost, "/volumes/"+id+"/detach", ""); code != http.StatusConflict || errCode(body) != "VM_DELETING" {
+		t.Fatalf("detach: %d %v", code, body)
+	}
+	if len(e.prov.volumes.detached) != 0 {
+		t.Fatalf("detached in the cluster: %v", e.prov.volumes.detached)
+	}
+}

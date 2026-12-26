@@ -1483,7 +1483,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		&VPCDNSSync{dns: dns, vms: provisioner, failures: failureLog{"dns sync", map[string]time.Time{}}},
 		containers,
 		kubernetes,
-		&VMDeleteSync{store: store, provisioner: provisioner, reader: statusReader, network: networkProvisioner, vmLocks: vmLocks,
+		&VMDeleteSync{store: store, provisioner: provisioner, reader: statusReader, network: networkProvisioner, vmLocks: vmLocks, locks: locks,
 			failures: failureLog{"vm delete sync", map[string]time.Time{}}}
 }
 

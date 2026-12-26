@@ -50,6 +50,9 @@ func TestDeletingVirtualMachineStaysCounted(t *testing.T) {
 	if err := db.DeleteVirtualMachine(ctx, "web", vm.ID); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.GetVirtualMachine(ctx, "web", vm.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("get a gone VM: %v", err)
+	}
 	if err := db.MarkVirtualMachineDeleting(ctx, "web", vm.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("mark a gone VM: %v", err)
 	}

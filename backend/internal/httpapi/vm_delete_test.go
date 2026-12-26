@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
@@ -72,6 +73,18 @@ func TestDeleteVirtualMachineWaitsForTheCluster(t *testing.T) {
 		t.Fatalf("gone while the cluster holds it: %+v, calls %v", f.store.vms, f.np.addressCalls)
 	}
 	held["platform-web"] = false
+	// It gives the address back only under its VPC's lock, which a VM being made there holds.
+	unlockVPC, err := loop.locks.lock(context.Background(), "platform-app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	short, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	loop.round(short)
+	cancel()
+	unlockVPC()
+	if len(f.store.vms) != 1 || len(f.np.addressCalls) != 0 {
+		t.Fatalf("gone while its VPC was locked: %+v, calls %v", f.store.vms, f.np.addressCalls)
+	}
 	loop.round(context.Background())
 	if len(f.store.vms) != 0 || !slices.Equal(f.np.addressCalls, []string{"release a 10.0.0.7"}) {
 		t.Fatalf("after the cluster let it go: %+v, calls %v", f.store.vms, f.np.addressCalls)

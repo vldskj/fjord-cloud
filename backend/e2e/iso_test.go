@@ -72,8 +72,7 @@ func TestISOInstallWithUEFIState(t *testing.T) {
 	deleted := false
 	t.Cleanup(func() {
 		if !deleted {
-			e.deleteUntilGone(t, "/projects/"+project+"/vms/"+vmID)
-			e.endLauncher(t, vmID)
+			e.deleteGuestThatHoldsOut(t, project, vmID)
 		}
 	})
 	if vm.Data.Firmware != "efi" || !vm.Data.InstallISOAttached {
@@ -90,11 +89,8 @@ func TestISOInstallWithUEFIState(t *testing.T) {
 		t.Fatalf("install ISO CD-ROM: %v", err)
 	}
 
-	// A Windows VM gets an hour to shut down, and the Alpine installer does not answer the ACPI power button.
-	// KubeVirt keeps that hour even for an instance deleted at once, so its pod is ended here instead.
-	e.deleteUntilGone(t, "/projects/"+project+"/vms/"+vmID)
+	e.deleteGuestThatHoldsOut(t, project, vmID)
 	deleted = true
-	e.endLauncher(t, vmID)
 	eventually(t, 3*time.Minute, "the VM's state volume and CD-ROM to go", func() (bool, string) {
 		left := append(e.claimsNamed(t, statePrefix), e.claimsNamed(t, vmID+"-cdrom-")...)
 		return len(left) == 0, fmt.Sprint(left)
@@ -179,10 +175,7 @@ func TestForceStopEndsAGuestThatDoesNotShutDown(t *testing.T) {
 		"boot": map[string]string{"iso": isoID, "osType": "windows"},
 	}, http.StatusCreated, &vm)
 	vmID := vm.Data.ID
-	t.Cleanup(func() {
-		e.deleteUntilGone(t, "/projects/"+project+"/vms/"+vmID)
-		e.endLauncher(t, vmID)
-	})
+	t.Cleanup(func() { e.deleteGuestThatHoldsOut(t, project, vmID) })
 	e.waitRunning(t, project, vmID)
 	// Let the installer boot past the firmware, which would answer the power button itself.
 	time.Sleep(45 * time.Second)
@@ -229,4 +222,18 @@ func TestForceStopEndsAGuestThatDoesNotShutDown(t *testing.T) {
 		return status == http.StatusNotFound, fmt.Sprintf("%d %v", status, err)
 	})
 	t.Logf("the deleted VM went %s after the force stop", time.Since(asked).Round(time.Second))
+}
+
+// deleteGuestThatHoldsOut deletes a VM whose guest does not answer the power button. A Windows VM gets an hour to
+// shut down, and stays Deleting for it, so it is forced off first; the launcher pod is ended if even that fails.
+func (e *env) deleteGuestThatHoldsOut(t *testing.T, project, vmID string) {
+	t.Helper()
+	path := "/projects/" + project + "/vms/" + vmID
+	if status := e.call(t, http.MethodDelete, path, nil, nil); status != http.StatusNotFound {
+		e.call(t, http.MethodPost, path+"/force-stop", nil, nil)
+	}
+	if !e.deleteUntilGone(t, path) {
+		e.endLauncher(t, vmID)
+		e.deleteUntilGone(t, path)
+	}
 }

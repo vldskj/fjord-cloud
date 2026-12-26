@@ -2,10 +2,12 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 )
 
 // VMDeleteSync finishes the deletion of VMs the cluster was still holding when it was asked for: once a VM and its
@@ -17,6 +19,7 @@ type VMDeleteSync struct {
 	reader      StatusReader
 	network     NetworkProvisioner
 	vmLocks     *vpcLocks
+	locks       *vpcLocks // of VPCs
 	failures    failureLog
 }
 
@@ -48,14 +51,31 @@ func (s *VMDeleteSync) round(ctx context.Context) {
 }
 
 func (s *VMDeleteSync) finish(ctx context.Context, vm domain.VirtualMachine) error {
+	ctx, cancel := context.WithTimeout(ctx, changeTimeout)
+	defer cancel()
 	unlock, err := s.vmLocks.lock(ctx, "vm/"+vm.ID)
 	if err != nil {
 		return err
 	}
 	defer unlock()
 	vm, err = s.store.GetVirtualMachine(ctx, vm.ProjectID, vm.ID)
-	if err != nil || vm.Status != domain.VirtualMachineDeleting {
+	if errors.Is(err, storepkg.ErrNotFound) || err == nil && vm.Status != domain.VirtualMachineDeleting {
 		return nil // deleted meanwhile
+	}
+	if err != nil {
+		return err
+	}
+	// The VPC's lock after the VM's, as the delete takes them: a VM made meanwhile may ask for the address given back.
+	if vm.SubnetID != "" {
+		subnet, err := s.store.GetSubnet(ctx, vm.ProjectID, vm.SubnetID)
+		if err != nil {
+			return err
+		}
+		unlockVPC, err := s.locks.lock(ctx, subnet.NetworkID)
+		if err != nil {
+			return err
+		}
+		defer unlockVPC()
 	}
 	// Again, for what an earlier attempt left: a disk whose deletion failed, say.
 	if err := s.provisioner.DeleteVirtualMachine(ctx, vm); err != nil {
