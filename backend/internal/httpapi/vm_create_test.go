@@ -84,7 +84,7 @@ func TestCreateVirtualMachinePersistsProvisioningRecordAndCallsProvisioner(t *te
 	store := &fakeCatalogStore{createdPlan: plan}
 	provisioner := &recordingProvisioner{}
 	router := NewRouterWithProvisioner("test", store, provisioner)
-	body := bytes.NewBufferString(`{"name":"web-01","imageId":"platform-cirros","machineTypeId":"small"}`)
+	body := bytes.NewBufferString(`{"name":"web-01","imageId":"platform-cirros","machineTypeId":"small","subnetId":"test-subnet"}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/platform/vms", body)
 	rec := httptest.NewRecorder()
 
@@ -176,7 +176,7 @@ func TestCreateVirtualMachinePassesCloudInit(t *testing.T) {
 	store := &fakeCatalogStore{}
 	provisioner := &recordingProvisioner{}
 	router := NewRouterWithProvisioner("test", store, provisioner)
-	body := bytes.NewBufferString(`{"name":"web-10","imageId":"platform-cirros","machineTypeId":"small","cloudInit":{"username":"cloudia","password":"cloudia","sshPublicKey":"ssh-ed25519 AAAA test"}}`)
+	body := bytes.NewBufferString(`{"name":"web-10","imageId":"platform-cirros","machineTypeId":"small","subnetId":"test-subnet","cloudInit":{"username":"cloudia","password":"cloudia","sshPublicKey":"ssh-ed25519 AAAA test"}}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/platform/vms", body)
 	rec := httptest.NewRecorder()
 
@@ -268,11 +268,11 @@ func TestCreateVirtualMachineMapsCatalogErrors(t *testing.T) {
 		wantStatus int
 		wantCode   string
 	}{
-		{"unknown image", `{"name":"web-1","imageId":"missing","machineTypeId":"small"}`, http.StatusBadRequest, "INVALID_IMAGE"},
-		{"install iso", `{"name":"web-1","imageId":"alpine-iso","machineTypeId":"small"}`, http.StatusBadRequest, "IMAGE_IS_ISO"},
-		{"image not ready", `{"name":"web-1","imageId":"importing","machineTypeId":"small"}`, http.StatusConflict, "IMAGE_NOT_READY"},
-		{"unknown machine type", `{"name":"web-1","imageId":"platform-cirros","machineTypeId":"missing"}`, http.StatusBadRequest, "INVALID_MACHINE_TYPE"},
-		{"machine type disk too small", `{"name":"web-1","imageId":"platform-cirros","machineTypeId":"tiny"}`, http.StatusBadRequest, "MACHINE_TYPE_DISK_TOO_SMALL"},
+		{"unknown image", `{"name":"web-1","imageId":"missing","machineTypeId":"small","subnetId":"test-subnet"}`, http.StatusBadRequest, "INVALID_IMAGE"},
+		{"install iso", `{"name":"web-1","imageId":"alpine-iso","machineTypeId":"small","subnetId":"test-subnet"}`, http.StatusBadRequest, "IMAGE_IS_ISO"},
+		{"image not ready", `{"name":"web-1","imageId":"importing","machineTypeId":"small","subnetId":"test-subnet"}`, http.StatusConflict, "IMAGE_NOT_READY"},
+		{"unknown machine type", `{"name":"web-1","imageId":"platform-cirros","machineTypeId":"missing","subnetId":"test-subnet"}`, http.StatusBadRequest, "INVALID_MACHINE_TYPE"},
+		{"machine type disk too small", `{"name":"web-1","imageId":"platform-cirros","machineTypeId":"tiny","subnetId":"test-subnet"}`, http.StatusBadRequest, "MACHINE_TYPE_DISK_TOO_SMALL"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -304,6 +304,23 @@ func TestCreateVirtualMachineMapsCatalogErrors(t *testing.T) {
 	}
 }
 
+// The default network is only for clusters without VPC networking.
+func TestCreateVirtualMachineNeedsASubnet(t *testing.T) {
+	for networkingOff, want := range map[bool]int{false: http.StatusBadRequest, true: http.StatusCreated} {
+		store, provisioner := &fakeCatalogStore{}, &recordingProvisioner{}
+		router := NewRouterWithDependencies(Dependencies{Version: "test", Store: store, Provisioner: provisioner, VPCNetworkingUnavailable: networkingOff})
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/projects/platform/vms",
+			bytes.NewBufferString(`{"name":"web-1","imageId":"platform-cirros","machineTypeId":"small","subnetId":" "}`)))
+		if rec.Code != want {
+			t.Errorf("networking off %t: %d %s", networkingOff, rec.Code, rec.Body)
+		}
+		if !networkingOff && (errorCode(t, rec) != "SUBNET_REQUIRED" || len(store.createInputs)+len(provisioner.plans) != 0) {
+			t.Errorf("%s, stored %v, made %v", rec.Body, store.createInputs, provisioner.plans)
+		}
+	}
+}
+
 func TestCreateVirtualMachineRejectsSubnetWithoutVPCNetworking(t *testing.T) {
 	store := &fakeCatalogStore{}
 	provisioner := &recordingProvisioner{}
@@ -332,7 +349,7 @@ func TestCreateVirtualMachineRejectsSubnetWithoutVPCNetworking(t *testing.T) {
 func TestCreateVirtualMachineRejectsInvalidUsername(t *testing.T) {
 	for _, name := range []string{"-oops", "a:b", "#x", "Admin", "a b", "x'y", "abcdefghijklmnopqrstuvwxyzabcdefg"} {
 		router := NewRouterWithProvisioner("test", &fakeCatalogStore{}, &recordingProvisioner{})
-		body, _ := json.Marshal(map[string]any{"name": "web", "imageId": "platform-cirros", "machineTypeId": "small", "cloudInit": map[string]string{"username": name}})
+		body, _ := json.Marshal(map[string]any{"name": "web", "imageId": "platform-cirros", "machineTypeId": "small", "subnetId": "test-subnet", "cloudInit": map[string]string{"username": name}})
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/projects/platform/vms", bytes.NewReader(body)))
 		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "INVALID_USERNAME") {
@@ -344,7 +361,7 @@ func TestCreateVirtualMachineRejectsInvalidUsername(t *testing.T) {
 func TestCreateVirtualMachineLimitsThePassword(t *testing.T) {
 	for length, want := range map[int]int{128: http.StatusCreated, 129: http.StatusBadRequest} {
 		router := NewRouterWithProvisioner("test", &fakeCatalogStore{}, &recordingProvisioner{})
-		body, _ := json.Marshal(map[string]any{"name": "web", "imageId": "platform-cirros", "machineTypeId": "small", "cloudInit": map[string]string{"password": strings.Repeat("a", length)}})
+		body, _ := json.Marshal(map[string]any{"name": "web", "imageId": "platform-cirros", "machineTypeId": "small", "subnetId": "test-subnet", "cloudInit": map[string]string{"password": strings.Repeat("a", length)}})
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/projects/platform/vms", bytes.NewReader(body)))
 		if rec.Code != want {
@@ -363,7 +380,7 @@ func TestCreateVirtualMachineFinishesAfterTheClientLeaves(t *testing.T) {
 	provisioner := &recordingProvisioner{}
 	router := NewRouterWithProvisioner("test", store, provisioner)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/platform/vms",
-		bytes.NewBufferString(`{"name":"web-01","imageId":"platform-cirros","machineTypeId":"small"}`)).WithContext(ctx)
+		bytes.NewBufferString(`{"name":"web-01","imageId":"platform-cirros","machineTypeId":"small","subnetId":"test-subnet"}`)).WithContext(ctx)
 	router.ServeHTTP(httptest.NewRecorder(), req)
 	if len(provisioner.plans) != 1 || provisioner.createCtxErr != nil {
 		t.Fatalf("provisioned %d times, context %v", len(provisioner.plans), provisioner.createCtxErr)

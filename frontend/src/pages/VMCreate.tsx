@@ -43,8 +43,9 @@ export function VMCreate() {
   const [customMemory, setCustomMemory] = useState("2");
   const [customDisk, setCustomDisk] = useState("");
   const [customDiskEdited, setCustomDiskEdited] = useState(false);
-  const [networkId, setNetworkId] = useState("");
-  const [subnetId, setSubnetId] = useState("");
+  // Undefined until there is a first one to start with. A pick that disappears is not replaced by another.
+  const [networkId, setNetworkId] = useState<string>();
+  const [subnetId, setSubnetId] = useState<string>();
   const [privateIp, setPrivateIp] = useState("");
   // Undefined until the user changes the groups: the VPC's default group.
   const [groupIds, setGroupIds] = useState<string[]>();
@@ -83,8 +84,15 @@ export function VMCreate() {
       : undefined;
   // A VPC picked before the API said the cluster has no VPC networking no longer counts.
   const network = networking ? networks.data?.find((item) => item.id === networkId) : undefined;
+  if (networkId === undefined && networks.data?.length) {
+    setNetworkId(networks.data[0].id);
+  }
   const vpcSubnets = network ? subnets.byNetwork.get(network.id) ?? [] : [];
   const subnet = vpcSubnets.find((item) => item.id === subnetId && !unusable(item.status));
+  const firstSubnet = vpcSubnets.find((item) => !unusable(item.status));
+  if (subnetId === undefined && firstSubnet) {
+    setSubnetId(firstSubnet.id);
+  }
 
   const vpcGroups = network ? (securityGroups.data ?? []).filter((group) => group.networkId === network.id) : [];
   const pickedGroups = vpcGroups.filter((group) => (groupIds ? groupIds.includes(group.id) : group.isDefault));
@@ -153,7 +161,7 @@ export function VMCreate() {
     },
   });
 
-  const subnetMissing = network !== undefined && !subnet;
+  const subnetMissing = networking && !subnet;
   const privateIpInvalid =
     subnet !== undefined && privateIp.trim() !== "" && (privateIp.trim() === subnet.gateway || !isHostOf(privateIp.trim(), parseCidr(subnet.cidr)));
   const groupsMissing = network !== undefined && groupIds !== undefined && pickedGroups.length === 0;
@@ -374,20 +382,24 @@ export function VMCreate() {
             <div className="stack">
               {!networking ? (
                 <Alert tone="info">{t.networkingOffVm}</Alert>
+              ) : networks.data?.length === 0 ? (
+                <Alert tone="warning">
+                  {t.createNoVpcs} <Link to={projectPath(projectId, "vpcs/new")}>{t.vpcCreate}</Link>
+                </Alert>
               ) : (
                 <>
                   <Field label={t.detailVpc}>
                     {(id) => (
                       <Select
                         id={id}
-                        value={networkId}
+                        value={network?.id ?? ""}
                         onChange={(event) => {
                           setNetworkId(event.target.value);
-                          setSubnetId("");
+                          setSubnetId(undefined);
                           setGroupIds(undefined);
                         }}
                       >
-                        <option value="">{t.createNoVpc}</option>
+                        {!network && <option value="">{t.createNotChosen}</option>}
                         {(networks.data ?? []).map((item) => (
                           <option key={item.id} value={item.id}>
                             {item.name}
@@ -397,7 +409,7 @@ export function VMCreate() {
                       </Select>
                     )}
                   </Field>
-                  {networkId !== "" && (
+                  {network && (
                     <div role="radiogroup" aria-label={t.createSubnetLabel}>
                       <div className="choice-group-label">{t.createSubnetLabel}</div>
                       {vpcSubnets.length === 0 ? (
@@ -443,7 +455,6 @@ export function VMCreate() {
                       <SecurityGroupPicker groups={vpcGroups} picked={pickedGroups.map((group) => group.id)} onChange={setGroupIds} />
                     </div>
                   )}
-                  {networkId === "" && <Alert tone="info">{t.createPodNetworkNote}</Alert>}
                 </>
               )}
             </div>
@@ -552,7 +563,7 @@ export function VMCreate() {
                   { label: t.createRootDisk, value: size ? formatBytes(size.rootDiskBytes) : "" },
                   {
                     label: t.vmNetwork,
-                    value: network ? `${network.name} / ${subnet?.name ?? "?"}` : t.vmDefaultNetwork,
+                    value: network ? `${network.name} / ${subnet?.name ?? t.createNotChosen}` : networking ? t.createNotChosen : t.vmDefaultNetwork,
                   },
                   ...(network
                     ? [{ label: t.navSecurityGroups, value: pickedGroups.map((group) => group.name).join(", ") || t.createNotChosen }]

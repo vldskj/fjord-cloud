@@ -792,8 +792,14 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			writeError(w, http.StatusBadRequest, "INVALID_VOLUME_REQUEST", err.Error())
 			return
 		}
+		request.SubnetID = strings.TrimSpace(request.SubnetID)
 		if request.SubnetID != "" && deps.VPCNetworkingUnavailable {
 			writeError(w, http.StatusConflict, "VPC_NETWORKING_UNAVAILABLE", "this cluster has no VPC networking; create the VM on the default network")
+			return
+		}
+		// The default network is only for clusters without VPC networking.
+		if request.SubnetID == "" && !deps.VPCNetworkingUnavailable {
+			writeError(w, http.StatusBadRequest, "SUBNET_REQUIRED", "subnetId is required")
 			return
 		}
 		request.PrivateIP = strings.TrimSpace(request.PrivateIP)

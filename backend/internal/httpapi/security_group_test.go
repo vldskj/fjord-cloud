@@ -386,7 +386,7 @@ func TestCreateVirtualMachinePassesSecurityGroups(t *testing.T) {
 		t.Errorf("groups %v", got)
 	}
 	f.expect("POST", "/vms", `{"name":"a","imageId":"i","machineTypeId":"small","subnetId":"platform-app-a","securityGroupIds":["unknown"]}`, 400, "INVALID_SECURITY_GROUP")
-	f.expect("POST", "/vms", `{"name":"taken","imageId":"i","machineTypeId":"small"}`, 409, "VM_NAME_TAKEN")
+	f.expect("POST", "/vms", `{"name":"taken","imageId":"i","machineTypeId":"small","subnetId":"test-subnet"}`, 409, "VM_NAME_TAKEN")
 }
 
 func TestVPCCarriesItsSecurityGroups(t *testing.T) {

@@ -92,7 +92,7 @@ func TestISOInstallWithUEFIState(t *testing.T) {
 		} `json:"data"`
 	}
 	e.mustCall(t, http.MethodPost, "/projects/"+project+"/vms", map[string]any{
-		"name": "uefi-" + suffix, "machineTypeId": "small", "boot": map[string]string{"iso": isoID, "osType": "windows"},
+		"name": "uefi-" + suffix, "machineTypeId": "small", "subnetId": e.someSubnet(t, project, "private"), "boot": map[string]string{"iso": isoID, "osType": "windows"},
 	}, http.StatusCreated, &vm)
 	vmID := vm.Data.ID
 	deleted := false

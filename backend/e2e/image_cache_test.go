@@ -38,6 +38,7 @@ func TestImageCache(t *testing.T) {
 		"sourceUrl": "https://download.cirros-cloud.net/0.6.2/cirros-0.6.2-x86_64-disk.img",
 	}, http.StatusCreated, &created)
 	imageID, cacheVolume := created.Data.ID, created.Data.CacheVolume
+	subnet := e.someSubnet(t, project, "private")
 	// Registered before the VM's cleanup, so it runs after the VM is gone.
 	t.Cleanup(func() {
 		if !e.deleteUntilGone(t, "/admin/images/"+imageID) {
@@ -54,7 +55,7 @@ func TestImageCache(t *testing.T) {
 
 	// The image cannot be used until its cache is ready.
 	if code := e.call(t, http.MethodPost, "/projects/"+project+"/vms", map[string]any{
-		"name": "cache-early-" + suffix, "imageId": imageID, "machineTypeId": "small",
+		"name": "cache-early-" + suffix, "imageId": imageID, "machineTypeId": "small", "subnetId": subnet,
 	}, nil); code != http.StatusConflict {
 		t.Fatalf("creating a VM from an importing image: expected 409, got %d", code)
 	}
@@ -84,7 +85,7 @@ func TestImageCache(t *testing.T) {
 		Data vmView `json:"data"`
 	}
 	e.mustCall(t, http.MethodPost, "/projects/"+project+"/vms", map[string]any{
-		"name": "cache-" + suffix, "imageId": imageID, "machineTypeId": "small",
+		"name": "cache-" + suffix, "imageId": imageID, "machineTypeId": "small", "subnetId": subnet,
 		"cloudInit": map[string]string{"username": "cirros", "password": "gocubsgo"},
 	}, http.StatusCreated, &vm)
 	vmID := vm.Data.ID
