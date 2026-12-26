@@ -200,6 +200,44 @@ metadata:
   labels:
     pod-security.kubernetes.io/enforce: baseline
 ---
+# Etcd lets in only who has a certificate of its cluster. Nobody else needs to get as far as that, and its metrics port,
+# which asks for none, is for the node's health checks: a node reaches the pods it runs all the same.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kubernetes-etcd
+  namespace: fjord-kubernetes
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: kubernetes-etcd
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        # Control planes.
+        - podSelector:
+            matchLabels:
+              kamaji.clastix.io/component: deployment
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: kubernetes-etcd-backup
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kamaji-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: kamaji
+        # It looks how full it is.
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: fjord-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: fjord-api
+      ports:
+        - protocol: TCP
+          port: 2379
+---
 # The administrator of a user cluster can make its API server call any address, as a webhook. It may only reach
 # what it needs: its data in etcd, and the names of its members. So it can find out which names this
 # cluster has, but not connect to them.
