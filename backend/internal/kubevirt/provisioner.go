@@ -14,6 +14,9 @@ import (
 type Applier interface {
 	// Apply creates resource or updates the one with its name. It sets the object's UID in resource.
 	Apply(ctx context.Context, resource map[string]any) error
+	// ApplyIfDifferent is Apply that only reads when the cluster has the object as this wrote it, whatever the
+	// cluster has added. It does not set the UID.
+	ApplyIfDifferent(ctx context.Context, resource map[string]any) error
 	Delete(ctx context.Context, resource map[string]any) error
 	// Ensure creates resource unless one with its name exists, which it leaves as it is. One that is being
 	// deleted is an error.
@@ -24,6 +27,8 @@ type Applier interface {
 	DeleteAndWait(ctx context.Context, resource map[string]any, settle time.Duration) error
 	// Patch merge-patches resource onto the existing object with the same name.
 	Patch(ctx context.Context, resource map[string]any) error
+	// PatchIfDifferent is Patch that only reads when the object has what is in resource.
+	PatchIfDifferent(ctx context.Context, resource map[string]any) error
 	// PatchVPCRoutes merge-patches a Vpc's policy routes, keeping the ones there whose priority this version
 	// does not use: a newer one that was rolled back may have put them there.
 	PatchVPCRoutes(ctx context.Context, patch map[string]any) error

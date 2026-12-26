@@ -247,6 +247,10 @@ func TestVirtualMachineIPs(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(got, map[string]string{"data-a": "10.0.1.5", "data-bare": "", "data-podless": "", "data-podnet": ""}) {
 		t.Errorf("%v %v", got, err)
 	}
+	got, err = NewStatusReader("fjord-vms", "", client).VirtualMachineIPs(context.Background(), "")
+	if err != nil || len(got) != 5 || got["data-a"] != "10.0.1.5" || got["other-a"] != "10.0.1.5" {
+		t.Errorf("of all projects: %v %v", got, err)
+	}
 }
 
 func TestSecurityGroupsInUse(t *testing.T) {
