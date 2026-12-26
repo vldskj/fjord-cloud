@@ -401,24 +401,35 @@ func (s kubernetesRoutes) checkAddresses(ctx context.Context, subnet domain.Subn
 	return nil
 }
 
-// lockWithRoom locks the VPC of a cluster when its subnet has room for the cluster as it is to be.
-func (s kubernetesRoutes) lockWithRoom(r *http.Request, changed domain.KubernetesCluster) (func(), *apiError) {
-	unlock, err := s.locks.lock(r.Context(), changed.NetworkID)
+// saveWithRoom saves a change of a cluster when its subnet has room for the cluster as it is to be. It holds the VPC's
+// lock only for that, and reads the workers under it: some may have got an address while it waited.
+func (s kubernetesRoutes) saveWithRoom(r *http.Request, k domain.KubernetesCluster, change func(k *domain.KubernetesCluster), save func(ctx context.Context) (domain.KubernetesCluster, error)) (domain.KubernetesCluster, *apiError) {
+	none := domain.KubernetesCluster{}
+	unlock, err := s.locks.lock(r.Context(), k.NetworkID)
 	if err != nil {
-		return nil, errNetworkBusy
+		return none, errNetworkBusy
 	}
+	defer unlock()
 	ctx, cancel := changeContext(r)
 	defer cancel()
-	subnet, err := s.store.GetSubnet(ctx, changed.ProjectID, changed.SubnetID)
-	if err != nil {
-		unlock()
-		return nil, kubernetesError("read subnet "+changed.SubnetID, err)
+	id := k.ID
+	if k, err = s.k.Store.GetKubernetesCluster(ctx, k.ProjectID, id); err != nil {
+		return none, kubernetesError("read kubernetes cluster "+id, err)
 	}
-	if apiErr := s.checkAddresses(ctx, subnet, changed, 0); apiErr != nil {
-		unlock()
-		return nil, apiErr
+	if !k.Deleting {
+		subnet, err := s.store.GetSubnet(ctx, k.ProjectID, k.SubnetID)
+		if err != nil {
+			return none, kubernetesError("read subnet "+k.SubnetID, err)
+		}
+		change(&k)
+		if apiErr := s.checkAddresses(ctx, subnet, k, 0); apiErr != nil {
+			return none, apiErr
+		}
 	}
-	return unlock, nil
+	if k, err = save(ctx); err != nil {
+		return none, kubernetesError("change kubernetes cluster "+id, err)
+	}
+	return k, nil
 }
 
 func (s kubernetesRoutes) setVersion(w http.ResponseWriter, r *http.Request) {
@@ -447,22 +458,17 @@ func (s kubernetesRoutes) setVersion(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "KUBERNETES_NOT_RUNNING", "the kubernetes cluster must be running to be upgraded")
 		return
 	}
-	if !k.Deleting {
-		// One more worker for a while: without room for it the upgrade would wait for ever, and it cannot be stopped.
-		upgraded := k
-		upgraded.Version = request.Version
-		unlock, apiErr := s.lockWithRoom(r, upgraded)
-		if apiErr != nil {
-			apiErr.write(w)
-			return
-		}
-		defer unlock()
+	// One more worker for a while: without room for it the upgrade would wait for ever, and it cannot be stopped.
+	saved, apiErr := s.saveWithRoom(r, k, func(k *domain.KubernetesCluster) { k.Version = request.Version },
+		func(ctx context.Context) (domain.KubernetesCluster, error) {
+			return s.k.Store.UpgradeKubernetesCluster(ctx, k.ProjectID, k.ID, k.Version, k.WorkerCount, request.Version, s.k.Versions)
+		})
+	if apiErr != nil {
+		apiErr.write(w)
+		return
 	}
-	k, err = s.k.Store.UpgradeKubernetesCluster(r.Context(), k.ProjectID, k.ID, k.Version, k.WorkerCount, request.Version, s.k.Versions)
-	if err == nil {
-		s.sync.setRefused(k.ID, false) // that was about the version before
-	}
-	s.changed(w, r, "upgrade", k, err)
+	s.sync.setRefused(k.ID, false) // that was about the version before
+	s.changed(w, r, "upgrade", saved, nil)
 }
 
 func (s kubernetesRoutes) setWorkerCount(w http.ResponseWriter, r *http.Request) {
@@ -497,18 +503,20 @@ func (s kubernetesRoutes) setWorkerCount(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusConflict, "KUBERNETES_UPGRADING", "the number of workers cannot change during an upgrade")
 		return
 	}
+	save := func(ctx context.Context) (domain.KubernetesCluster, error) {
+		return s.k.Store.SetKubernetesWorkerCount(ctx, k.ProjectID, k.ID, k.Version, k.WorkerCount, *request.WorkerCount)
+	}
 	if !k.Deleting && *request.WorkerCount > k.WorkerCount && *request.WorkerCount <= domain.MaxKubernetesWorkers {
-		grown := k
-		grown.WorkerCount = *request.WorkerCount
-		unlock, apiErr := s.lockWithRoom(r, grown)
+		saved, apiErr := s.saveWithRoom(r, k, func(k *domain.KubernetesCluster) { k.WorkerCount = *request.WorkerCount }, save)
 		if apiErr != nil {
 			apiErr.write(w)
 			return
 		}
-		defer unlock()
+		s.changed(w, r, "change the workers of", saved, nil)
+		return
 	}
-	k, err = s.k.Store.SetKubernetesWorkerCount(r.Context(), k.ProjectID, k.ID, k.Version, k.WorkerCount, *request.WorkerCount)
-	s.changed(w, r, "change the workers of", k, err)
+	saved, err := save(r.Context())
+	s.changed(w, r, "change the workers of", saved, err)
 }
 
 func (s kubernetesRoutes) delete(w http.ResponseWriter, r *http.Request) {

@@ -81,14 +81,15 @@ func (w *KubernetesWorker) SetStatus() {
 func (w KubernetesWorker) healthy() bool { return w.Joined && w.Ready }
 
 // AddressesToCome says how many more addresses the cluster's workers will take in its subnet, also the one that an
-// upgrade adds for a while. A worker has its address only some time after its record.
+// upgrade adds for a while. A worker has its address only some time after its record, and one that goes keeps its own
+// while another comes in its place.
 func (c *KubernetesCluster) AddressesToCome(hasAddress func(worker string) bool) int {
 	want, have := c.WorkerCount, 0
 	if want > 0 && slices.ContainsFunc(c.Workers, func(w KubernetesWorker) bool { return w.DeletingAt.IsZero() && w.Version != c.Version }) {
 		want++
 	}
 	for _, w := range c.Workers {
-		if hasAddress(w.ID) {
+		if w.DeletingAt.IsZero() && hasAddress(w.ID) {
 			have++
 		}
 	}
