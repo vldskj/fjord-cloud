@@ -39,8 +39,8 @@ export function Subnets() {
     ({ subnet }) => (!vpc || subnet.networkId === vpc) && (!query || `${subnet.name} ${subnet.cidr}`.toLowerCase().includes(query)),
   );
   const selection = useSelection(visible, ({ subnet }) => subnet.id);
-  const vmCount = (subnetId: string) => (vms.data ?? []).filter((vm) => vm.subnetId === subnetId).length;
-  const containerCount = (subnetId: string) => (containers.data ?? []).filter((c) => c.subnetId === subnetId).length;
+  const vmCount = (subnetId: string) => vms.data?.filter((vm) => vm.subnetId === subnetId).length;
+  const containerCount = (subnetId: string) => containers.data?.filter((c) => c.subnetId === subnetId).length;
   const loaded = networks.isSuccess && !subnets.loading && subnets.error === undefined;
 
   return (
@@ -122,7 +122,7 @@ export function Subnets() {
                     <input type="checkbox" aria-label={t.vmSelectAll} checked={selection.allPicked} onChange={selection.toggleAll} />
                   </th>
                   <th>{t.name}</th>
-                  <th>{t.navVPCs}</th>
+                  <th>{t.kindVPC}</th>
                   <th>{t.subnetType}</th>
                   <th>CIDR</th>
                   <th>{t.subnetGateway}</th>
@@ -156,8 +156,8 @@ export function Subnets() {
                       </td>
                       <td className="mono">{subnet.cidr}</td>
                       <td className="mono">{subnet.gateway}</td>
-                      <td className="num">{vmCount(subnet.id)}</td>
-                      {containersOn && <td className="num">{containerCount(subnet.id)}</td>}
+                      <td className="num">{vmCount(subnet.id) ?? "—"}</td>
+                      {containersOn && <td className="num">{containerCount(subnet.id) ?? "—"}</td>}
                       <td>
                         <NetworkStatus status={subnet.status} message={subnet.statusMessage} />
                       </td>
@@ -188,7 +188,7 @@ export function Subnets() {
           noun={t.nounSubnet}
           message={t.subnetDeleteMessage}
           picks={selection.picked.map(({ subnet, network }) => {
-            const [n, m] = [vmCount(subnet.id), containerCount(subnet.id)];
+            const [n, m] = [vmCount(subnet.id) ?? 0, containerCount(subnet.id) ?? 0];
             return {
               id: subnet.id,
               name: subnet.name,

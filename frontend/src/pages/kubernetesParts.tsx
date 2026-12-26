@@ -2,12 +2,11 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api";
 import type { KubernetesCluster, MachineType } from "../api";
 import { keys } from "../app/queries";
-import { fill } from "../format";
+import { fill, formatBytes } from "../format";
 import { useI18n } from "../i18n";
 import type { Messages } from "../i18n";
 import { Alert, Badge, Button, Modal } from "../ui";
 import type { Tone } from "../ui";
-import { formatGB } from "./containerParts";
 import { BulkDeleteDialog } from "./listParts";
 import type { DeleteFailure } from "./listParts";
 
@@ -81,7 +80,7 @@ export function workersText(t: Messages, k: KubernetesCluster) {
 }
 
 export function workerSizeText(size: { cpu: number; memoryBytes: number }) {
-  return `${size.cpu} vCPU · ${formatGB(size.memoryBytes)}`;
+  return `${size.cpu} vCPU · ${formatBytes(size.memoryBytes)}`;
 }
 
 // What the API takes for workers.

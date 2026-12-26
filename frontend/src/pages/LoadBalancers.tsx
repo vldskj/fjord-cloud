@@ -104,10 +104,10 @@ export function LoadBalancers() {
                   </th>
                   <th>{t.name}</th>
                   <th>{t.status}</th>
-                  <th>{t.navVPCs}</th>
+                  <th>{t.kindVPC}</th>
                   <th>{t.detailSubnet}</th>
                   <th>{t.detailIp}</th>
-                  <th>{t.navFloatingIps}</th>
+                  <th>{t.kindFloatingIp}</th>
                   <th>{t.lbListeners}</th>
                   <th>{t.lbHealthyTargets}</th>
                 </tr>

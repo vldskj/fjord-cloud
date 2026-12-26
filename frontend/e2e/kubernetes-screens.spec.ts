@@ -156,7 +156,7 @@ test("a new cluster takes only what the API does", async ({ page }) => {
   }
   await page.getByText("medium", { exact: true }).click();
   await field(page, "워커 수").fill("12");
-  await expect(page.getByText("960 GB")).toBeVisible();
+  await expect(page.getByText("960 GiB")).toBeVisible();
   await shot(page, "k8s-create");
 
   state.refuse = "KUBERNETES_NAME_TAKEN";

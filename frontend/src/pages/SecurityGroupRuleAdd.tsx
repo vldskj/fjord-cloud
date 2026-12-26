@@ -181,7 +181,7 @@ function RuleForm({ group }: { group: SecurityGroupDetail }) {
         title={inbound ? t.sgInboundAdd : t.sgOutboundAdd}
         subtitle={
           <>
-            {t.navSecurityGroups} <Link to={detailPath}>{group.name}</Link> · {fill(t.sgUsedBy, { what: usedBy(t, (group.vms ?? []).length, (group.containers ?? []).length) })}
+            {t.kindSecurityGroup} <Link to={detailPath}>{group.name}</Link> · {fill(t.sgUsedBy, { what: usedBy(t, (group.vms ?? []).length, (group.containers ?? []).length) })}
           </>
         }
       />
@@ -259,7 +259,7 @@ function RuleForm({ group }: { group: SecurityGroupDetail }) {
                         onChange={(event) => update(row.key, { kind: event.target.value as PeerKind })}
                       >
                         <option value="cidr">{t.sgPeerCidr}</option>
-                        <option value="group">{t.navSecurityGroups}</option>
+                        <option value="group">{t.kindSecurityGroup}</option>
                         <option value="any">{t.sgAnywhere}</option>
                       </Select>
                       <div className="subnet-cell">

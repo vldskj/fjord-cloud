@@ -37,11 +37,11 @@ export function KubernetesClusters() {
 
   return (
     <>
-      <Breadcrumbs crumbs={[{ label: projectName, to: projectPath(projectId) }, { label: t.navCluster }]} />
+      <Breadcrumbs crumbs={[{ label: projectName, to: projectPath(projectId) }, { label: t.kindClusters }]} />
       {!networking ? <NetworkingOffNotice /> : on === false && <Alert tone="warning">{t.k8sOff}</Alert>}
       {error && <Alert tone="error">{error}</Alert>}
       <ListCard
-        title={t.navCluster}
+        title={t.kindClusters}
         count={clusters.isSuccess ? all.length : undefined}
         actions={
           <>
@@ -100,7 +100,7 @@ export function KubernetesClusters() {
                   <th>{t.status}</th>
                   <th>{t.k8sVersion}</th>
                   <th>{t.k8sWorkers}</th>
-                  <th>{t.navMachineTypes}</th>
+                  <th>{t.vmMachineType}</th>
                   <th>{t.detailSubnet}</th>
                   <th>{t.k8sApiAddress}</th>
                 </tr>

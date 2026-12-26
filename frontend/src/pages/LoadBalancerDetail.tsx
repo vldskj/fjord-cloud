@@ -74,6 +74,7 @@ function LoadBalancerPage({ id }: { id: string }) {
         badge={<LoadBalancerStatus status={lb.status} />}
         actions={
           <Button
+            variant="danger"
             icon={Trash2}
             onClick={() => {
               setDeleteError("");
@@ -95,7 +96,7 @@ function LoadBalancerPage({ id }: { id: string }) {
         <DescriptionList
           items={[
             {
-              label: t.navFloatingIps,
+              label: t.kindFloatingIp,
               value: (
                 <span className="row">
                   {ip ? <AttachedAddress projectId={projectId} ip={ip} /> : "—"}
@@ -117,7 +118,7 @@ function LoadBalancerPage({ id }: { id: string }) {
               ),
             },
             { label: t.detailIp, value: <span className="mono">{lb.privateIp}</span> },
-            { label: t.navVPCs, value: <Link to={projectPath(projectId, `vpcs/${lb.networkId}`)}>{lb.networkName}</Link> },
+            { label: t.kindVPC, value: <Link to={projectPath(projectId, `vpcs/${lb.networkId}`)}>{lb.networkName}</Link> },
             {
               label: t.detailSubnet,
               value: [lb.subnetName, subnetType && (subnetType === "public" ? t.subnetPublic : t.subnetPrivate)].filter(Boolean).join(" · "),
@@ -370,7 +371,7 @@ function Targets({ projectId, lb }: { projectId: string; lb: LoadBalancer }) {
                   <td>
                     <Link to={projectPath(projectId, target.vmId ? `vms/${target.vmId}` : `containers/${target.containerId}`)}>{targetName(target)}</Link>
                   </td>
-                  <td>{target.vmId ? t.vpcVms : t.navContainers}</td>
+                  <td>{target.vmId ? t.kindVM : t.kindContainer}</td>
                   <td className="mono">{target.privateIp || "—"}</td>
                   <td className="mono">{route(listener)}</td>
                   <td>

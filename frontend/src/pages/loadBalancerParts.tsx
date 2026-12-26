@@ -184,6 +184,7 @@ export function ListenerEditor({
   targets,
   subnets,
   loading,
+  failed,
   onChange,
 }: {
   title: string;
@@ -195,6 +196,7 @@ export function ListenerEditor({
   targets: TargetChoice[];
   subnets: Map<string, Subnet>;
   loading: boolean;
+  failed: boolean; // the list of targets did not load
   onChange: (patch: Partial<ListenerDraft>) => void;
 }) {
   const { t, statusText } = useI18n();
@@ -275,7 +277,7 @@ export function ListenerEditor({
           <Spinner label={t.loading} />
         </div>
       ) : rows.length === 0 ? (
-        <div className="card-body muted">{t.lbNoVms}</div>
+        <div className="card-body muted">{failed ? t.loadFailed : t.lbNoVms}</div>
       ) : (
         <div className="table-wrap listener-targets">
           <table className="table">
@@ -310,7 +312,7 @@ export function ListenerEditor({
                       />
                     </td>
                     <td>{target.name}</td>
-                    <td>{target.container ? t.navContainers : t.vpcVms}</td>
+                    <td>{target.container ? t.kindContainer : t.kindVM}</td>
                     <td>{subnets.get(target.subnetId ?? "")?.name}</td>
                     <td className="mono">{target.privateIp || "—"}</td>
                     <td>

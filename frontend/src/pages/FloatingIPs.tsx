@@ -92,7 +92,7 @@ export function FloatingIPs() {
                   <th>{t.status}</th>
                   <th>{t.fipTarget}</th>
                   <th>{t.detailIp}</th>
-                  <th>{t.navVPCs}</th>
+                  <th>{t.kindVPC}</th>
                   <th>{t.created}</th>
                   <th className="col-actions">
                     <span className="muted">{t.actions}</span>

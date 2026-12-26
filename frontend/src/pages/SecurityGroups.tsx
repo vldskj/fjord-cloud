@@ -112,7 +112,7 @@ export function SecurityGroups() {
                     <input type="checkbox" aria-label={t.vmSelectAll} checked={selection.allPicked} onChange={selection.toggleAll} />
                   </th>
                   <th>{t.name}</th>
-                  <th>{t.navVPCs}</th>
+                  <th>{t.kindVPC}</th>
                   <th className="num">{t.sgInboundRules}</th>
                   <th className="num">{t.sgOutboundRules}</th>
                   <th className="num">{t.vpcVms}</th>
