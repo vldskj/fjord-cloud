@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
@@ -28,8 +30,10 @@ const syncAddressRounds = 3
 type LoadBalancerSync struct {
 	routes   loadBalancerRoutes
 	failures failureLog
+	retries  syncRetries
 	// waited counts the rounds a load balancer has been left as it is, by ID.
-	waited map[string]int
+	waited   map[string]int
+	waitedMu sync.Mutex
 }
 
 // Run syncs once and then at every interval until ctx ends.
@@ -47,61 +51,47 @@ func (s *LoadBalancerSync) Run(ctx context.Context, every time.Duration) {
 }
 
 // round writes the load balancers that differ from what was last written. One that fails does not stop the
-// others, and is tried again in the next round.
+// others, and is tried again in a later round.
 func (s *LoadBalancerSync) round(ctx context.Context) {
-	failures := map[string]error{}
-	if lbs, err := s.list(ctx); err != nil {
-		failures["list load balancers"] = err
-	} else {
-		type lookup struct {
-			addresses map[string]string
-			err       error
-		}
-		projects := map[string]lookup{}
-		for _, lb := range lbs {
-			if lb.Status == domain.LoadBalancerDeleting {
-				if err := s.update(ctx, lb); err != nil {
-					failures["delete load balancer "+lb.ID] = err
-				}
-				continue
-			}
-			project, ok := projects[lb.ProjectID]
-			if !ok {
-				project.addresses, project.err = s.addresses(ctx, lb.ProjectID)
-				projects[lb.ProjectID] = project
-			}
-			if project.err != nil {
-				failures["read VM addresses of "+lb.ProjectID] = project.err
-				continue
-			}
-			s.routes.setTargetAddresses(lb, project.addresses)
-			if s.routes.lastApplied(lb.ID).form == appliedForm(lb) {
-				continue
-			}
-			err := s.update(ctx, lb)
-			if errors.Is(err, errTargetAddressUnknown) {
-				s.waited[lb.ID]++
-				continue
-			}
-			delete(s.waited, lb.ID)
-			if err != nil {
-				failures["apply load balancer "+lb.ID] = err
-			}
+	round := s.retries.begin(time.Now())
+	defer func() { s.failures.log(round.end()) }()
+	lbs, err := withTimeout(ctx, s.routes.store.ListAllLoadBalancers)
+	if err != nil {
+		round.fail("list load balancers", err)
+		return
+	}
+	var addresses map[string]string
+	var unknown error
+	if slices.ContainsFunc(lbs, func(lb domain.LoadBalancer) bool { return lb.Status != domain.LoadBalancerDeleting }) {
+		addresses, unknown = withTimeout(ctx, func(ctx context.Context) (map[string]string, error) { return s.routes.vmAddresses(ctx, "") })
+		if unknown != nil {
+			round.fail("read VM addresses", unknown)
 		}
 	}
-	s.failures.log(failures)
-}
-
-func (s *LoadBalancerSync) list(ctx context.Context) ([]domain.LoadBalancer, error) {
-	ctx, cancel := context.WithTimeout(ctx, changeTimeout)
-	defer cancel()
-	return s.routes.store.ListAllLoadBalancers(ctx)
-}
-
-func (s *LoadBalancerSync) addresses(ctx context.Context, projectID string) (map[string]string, error) {
-	ctx, cancel := context.WithTimeout(ctx, changeTimeout)
-	defer cancel()
-	return s.routes.vmAddresses(ctx, projectID)
+	inGroups(lbs, func(lb domain.LoadBalancer) string { return lb.NetworkID }, func(lb domain.LoadBalancer) {
+		if lb.Status == domain.LoadBalancerDeleting {
+			_ = round.try("delete load balancer "+lb.ID, func() error { return s.update(ctx, lb) })
+			return
+		}
+		if unknown != nil {
+			return
+		}
+		s.routes.setTargetAddresses(lb, addresses)
+		if s.routes.lastApplied(lb.ID).form == appliedForm(lb) {
+			return
+		}
+		_ = round.try("apply load balancer "+lb.ID, func() error {
+			err := s.update(ctx, lb)
+			s.waitedMu.Lock()
+			defer s.waitedMu.Unlock()
+			if errors.Is(err, errTargetAddressUnknown) {
+				s.waited[lb.ID]++
+				return nil
+			}
+			delete(s.waited, lb.ID)
+			return err
+		})
+	})
 }
 
 // update writes or deletes a load balancer under the lock of its VPC, reading it again first: a request may have
@@ -128,7 +118,10 @@ func (s *LoadBalancerSync) update(ctx context.Context, listed domain.LoadBalance
 		defer cancel()
 		return s.routes.remove(ctx, lb)
 	}
-	return s.routes.apply(ctx, lb, s.waited[lb.ID] < syncAddressRounds)
+	s.waitedMu.Lock()
+	waited := s.waited[lb.ID]
+	s.waitedMu.Unlock()
+	return s.routes.apply(ctx, lb, waited < syncAddressRounds)
 }
 
 // failureLog logs a sync loop's failures when they begin, at every syncLogInterval while they go on, and when they

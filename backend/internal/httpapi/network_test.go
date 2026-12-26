@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -57,6 +58,7 @@ func TestListNetworksFiltersByProject(t *testing.T) {
 }
 
 type recordingNetworkProvisioner struct {
+	dnsMu           sync.Mutex
 	createdNetworks []domain.Network
 	deletedNetworks []domain.Network
 	createdSubnets  []domain.Subnet

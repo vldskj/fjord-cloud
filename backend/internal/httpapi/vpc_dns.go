@@ -13,7 +13,7 @@ import (
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 )
 
-// dnsReapplyInterval is how often a DNS server that needs no change is written again, in case the cluster lost it.
+// dnsReapplyInterval is how often a DNS server that needs no change is compared with the cluster again, in case that lost it.
 const dnsReapplyInterval = time.Minute
 
 // vpcDNS gives each VPC with a subnet a DNS server. The caller of a method that changes one holds the VPC's lock.
@@ -48,7 +48,7 @@ func vpcDNSRecords(d domain.VPCDNS, addresses map[string]string) []domain.DNSRec
 	return records
 }
 
-// addresses returns the addresses of a project's running VMs by ID, empty when one is not known.
+// addresses returns the addresses of a project's running VMs, or for "" of all, by ID, empty when one is not known.
 func (s vpcDNS) addresses(ctx context.Context, projectID string) (map[string]string, error) {
 	if s.deps.NetworkStatusReader == nil {
 		return nil, nil
@@ -88,7 +88,7 @@ func (s vpcDNS) ensure(ctx context.Context, network domain.Network) error {
 	if placed, err := s.place(ctx, network, ""); err != nil || !placed {
 		return err
 	}
-	return s.apply(ctx, network.ID)
+	return s.apply(ctx, network.ID, nil)
 }
 
 // ensureLater is ensure for a request that has made what it was asked to: the loop makes up for a failure.
@@ -135,15 +135,17 @@ func (s vpcDNS) place(ctx context.Context, network domain.Network, except string
 	return false, full
 }
 
-// apply writes the VPC's server to the cluster as the database has it.
-func (s vpcDNS) apply(ctx context.Context, networkID string) error {
+// apply writes the VPC's server to the cluster as the database has it. addresses are the running VMs', or nil to have
+// them read.
+func (s vpcDNS) apply(ctx context.Context, networkID string, addresses map[string]string) error {
 	d, err := s.store.GetVPCDNS(ctx, networkID)
 	if err != nil {
 		return err
 	}
-	addresses, err := s.addresses(ctx, d.Network.ProjectID)
-	if err != nil {
-		return fmt.Errorf("read VM addresses: %w", err)
+	if addresses == nil {
+		if addresses, err = s.addresses(ctx, d.Network.ProjectID); err != nil {
+			return fmt.Errorf("read VM addresses: %w", err)
+		}
 	}
 	addresses = s.ofVPC(d, addresses)
 	records := vpcDNSRecords(d, addresses)
@@ -179,7 +181,7 @@ func (s vpcDNS) leave(ctx context.Context, network domain.Network, subnetID stri
 	}
 	if placed {
 		// The subnet can go now, also when this fails.
-		if err := s.apply(ctx, network.ID); err != nil {
+		if err := s.apply(ctx, network.ID, nil); err != nil {
 			log.Printf("move dns server of vpc %s: %v", network.ID, err)
 		}
 		return nil
@@ -216,6 +218,7 @@ type VPCDNSSync struct {
 	dns      vpcDNS
 	vms      Provisioner
 	failures failureLog
+	retries  syncRetries
 	// asking has the VMs known to ask the DNS server from their next start on.
 	asking map[string]bool
 }
@@ -235,77 +238,90 @@ func (s *VPCDNSSync) Run(ctx context.Context, every time.Duration) {
 }
 
 func (s *VPCDNSSync) round(ctx context.Context) {
-	failures := map[string]error{}
-	defer func() { s.failures.log(failures) }()
+	round := s.retries.begin(time.Now())
+	defer func() { s.failures.log(round.end()) }()
 
 	if s.dns.deps.VPCDNS {
 		without, err := withTimeout(ctx, s.dns.store.ListNetworksWithoutDNS)
 		if err != nil {
-			failures["list vpcs without a dns server"] = err
+			round.fail("list vpcs without a dns server", err)
 		}
-		for _, network := range without {
-			if err := s.locked(ctx, network.ID, func(ctx context.Context) error { return s.dns.ensure(ctx, network) }); err != nil {
-				failures["make dns server of vpc "+network.ID] = err
-			}
-		}
+		inGroups(without, networkID, func(network domain.Network) {
+			_ = round.try("make dns server of vpc "+network.ID, func() error {
+				return s.locked(ctx, network.ID, func(ctx context.Context) error { return s.dns.ensure(ctx, network) })
+			})
+		})
 	}
 	servers, err := withTimeout(ctx, s.dns.store.ListVPCDNS)
 	if err != nil {
-		failures["list dns servers"] = err
+		round.fail("list dns servers", err)
 		return
 	}
-	type lookup struct {
-		addresses map[string]string
-		err       error
+	if len(servers) == 0 {
+		return
 	}
-	projects := map[string]lookup{}
-	asking := map[string]bool{}
-	for _, d := range servers {
-		if !s.dns.deps.VPCDNS {
-			if err := s.locked(ctx, d.Network.ID, func(ctx context.Context) error { return s.remove(ctx, d.Network.ID) }); err != nil {
-				failures["remove dns server of vpc "+d.Network.ID] = err
-			}
-			continue
-		}
-		for _, vm := range d.VMs {
-			if s.asking[vm.ID] {
-				asking[vm.ID] = true
-			}
-		}
-		project, ok := projects[d.Network.ProjectID]
-		if !ok {
-			project.addresses, project.err = withTimeout(ctx, func(ctx context.Context) (map[string]string, error) {
-				return s.dns.addresses(ctx, d.Network.ProjectID)
+	if !s.dns.deps.VPCDNS {
+		inGroups(servers, dnsNetworkID, func(d domain.VPCDNS) {
+			_ = round.try("remove dns server of vpc "+d.Network.ID, func() error {
+				return s.locked(ctx, d.Network.ID, func(ctx context.Context) error { return s.remove(ctx, d.Network.ID) })
 			})
-			projects[d.Network.ProjectID] = project
-		}
-		if project.err != nil {
-			failures["read VM addresses of "+d.Network.ProjectID] = project.err
-			continue
-		}
-		applied := s.dns.lastApplied(d.Network.ID)
-		if applied.form != dnsForm(d, vpcDNSRecords(d, s.dns.ofVPC(d, project.addresses))) || time.Since(applied.at) >= dnsReapplyInterval {
-			err := s.locked(ctx, d.Network.ID, func(ctx context.Context) error { return s.dns.apply(ctx, d.Network.ID) })
-			if err != nil && !errors.Is(err, storepkg.ErrNotFound) { // it may have been deleted since
-				failures["apply dns server of vpc "+d.Network.ID] = err
-			}
-			if err != nil {
-				continue
-			}
-		}
-		for _, vm := range d.VMs {
-			if asking[vm.ID] {
-				continue
-			}
-			err := s.setVMDNS(ctx, vm, true)
-			if err == nil {
-				asking[vm.ID] = true
-			} else if !errors.Is(err, kubevirt.ErrVirtualMachineNotFound) { // which is being created or deleted
-				failures["set dns server of vm "+vm.ID] = err
-			}
-		}
+		})
+		return
 	}
+	addresses, err := withTimeout(ctx, func(ctx context.Context) (map[string]string, error) { return s.dns.addresses(ctx, "") })
+	if err != nil {
+		round.fail("read VM addresses", err)
+		return
+	}
+	var mu sync.Mutex // of asking
+	asking := map[string]bool{}
+	inGroups(servers, dnsNetworkID, func(d domain.VPCDNS) {
+		applied := s.syncServer(ctx, round, d, addresses)
+		for _, vm := range d.VMs {
+			asks := s.asking[vm.ID]
+			if !asks && applied {
+				_ = round.try("set dns server of vm "+vm.ID, func() error {
+					err := s.setVMDNS(ctx, vm, true)
+					asks = err == nil
+					if errors.Is(err, kubevirt.ErrVirtualMachineNotFound) { // it is being created or deleted
+						return nil
+					}
+					return err
+				})
+			}
+			if asks {
+				mu.Lock()
+				asking[vm.ID] = true
+				mu.Unlock()
+			}
+		}
+	})
 	s.asking = asking
+}
+
+func networkID(network domain.Network) string { return network.ID }
+func dnsNetworkID(d domain.VPCDNS) string     { return d.Network.ID }
+
+// syncServer writes a VPC's server when its records have changed, and looks at it again after a while. It says false
+// when the server is not there or not as it should be.
+func (s *VPCDNSSync) syncServer(ctx context.Context, round *syncRound, d domain.VPCDNS, addresses map[string]string) bool {
+	last := s.dns.lastApplied(d.Network.ID)
+	same := last.form == dnsForm(d, vpcDNSRecords(d, s.dns.ofVPC(d, addresses)))
+	if same && time.Since(last.at) < dnsReapplyInterval {
+		return true
+	}
+	if !same {
+		addresses = nil // apply reads them again, as they may change until it has the lock
+	}
+	gone := false
+	err := round.try("apply dns server of vpc "+d.Network.ID, func() error {
+		err := s.locked(ctx, d.Network.ID, func(ctx context.Context) error { return s.dns.apply(ctx, d.Network.ID, addresses) })
+		if gone = errors.Is(err, storepkg.ErrNotFound); gone { // it has been deleted since
+			return nil
+		}
+		return err
+	})
+	return err == nil && !gone
 }
 
 // remove takes a VPC's server away after DNS was turned off.

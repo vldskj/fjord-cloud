@@ -347,6 +347,12 @@ func (a *DynamicApplier) PatchVPCRoutes(ctx context.Context, patch map[string]an
 				all = append(all, route)
 			}
 		}
+		if len(existing) == 0 && len(all) == 0 {
+			return nil
+		}
+		if same, err := covers(existing, all); err != nil || same {
+			return err
+		}
 		// The version makes this fail, and start over, when someone else wrote the Vpc in between. No routes
 		// gives a null, which removes the field.
 		raw, err := json.Marshal(map[string]any{
@@ -456,6 +462,11 @@ func (a *DynamicApplier) PatchPods(ctx context.Context, namespace string, select
 	}
 	for i := range list.Items {
 		if phase := statusField(&list.Items[i], "phase"); phase == "Succeeded" || phase == "Failed" {
+			continue
+		}
+		if same, err := covers(list.Items[i].Object, patch); err != nil {
+			return err
+		} else if same {
 			continue
 		}
 		if _, err := pods.Patch(ctx, list.Items[i].GetName(), types.MergePatchType, raw, v1.PatchOptions{}); err != nil && !apierrors.IsNotFound(err) {

@@ -129,6 +129,14 @@ func (a *recordingApplier) Patch(_ context.Context, resource map[string]any) err
 	return a.patchErr
 }
 
+func (a *recordingApplier) ApplyIfDifferent(ctx context.Context, resource map[string]any) error {
+	return a.Apply(ctx, resource)
+}
+
+func (a *recordingApplier) PatchIfDifferent(ctx context.Context, resource map[string]any) error {
+	return a.Patch(ctx, resource)
+}
+
 func (a *recordingApplier) PatchVPCRoutes(ctx context.Context, patch map[string]any) error {
 	return a.Patch(ctx, patch)
 }
