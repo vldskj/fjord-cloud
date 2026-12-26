@@ -18,11 +18,15 @@ import (
 type apiError struct {
 	status  int
 	code    string
-	message string
+	message any // text, or the *store.QuotaError that it is about
 }
 
 func (e *apiError) write(w http.ResponseWriter) {
-	writeError(w, e.status, e.code, e.message)
+	if quota, ok := e.message.(*storepkg.QuotaError); ok {
+		writeQuotaError(w, quota)
+		return
+	}
+	writeError(w, e.status, e.code, fmt.Sprint(e.message))
 }
 
 // subnetRequest is one subnet to create, on its own or as part of a new VPC.

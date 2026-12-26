@@ -6,17 +6,19 @@ import { api } from "../../api";
 import type { ProjectMember, ProjectSummary } from "../../api";
 import { keys } from "../../app/queries";
 import { fill, formatDateTime } from "../../format";
-import { useI18n } from "../../i18n";
+import { quotaText, useI18n } from "../../i18n";
 import { Alert, Badge, Button, Card, DescriptionList, Empty, Modal, PageHeader, Spinner, useSelection } from "../../ui";
+import { Limited } from "../quotaParts";
 import { CheckList, usageTexts } from "./accountParts";
 import { ProjectDialog } from "./Projects";
+import { QuotaDialog } from "./QuotaDialog";
 
 export function ProjectDetail() {
   const { t, language, errorText } = useI18n();
   const { projectId = "" } = useParams();
   const project = useQuery({ queryKey: keys.adminProject(projectId), queryFn: () => api.admin.project(projectId) });
   const members = useQuery({ queryKey: keys.adminMembers(projectId), queryFn: () => api.admin.members(projectId) });
-  const [dialog, setDialog] = useState<"edit" | "add" | "remove">();
+  const [dialog, setDialog] = useState<"edit" | "quota" | "add" | "remove">();
   const close = () => setDialog(undefined);
   const all = members.data ?? [];
   const selection = useSelection(all, (member) => member.id);
@@ -27,7 +29,7 @@ export function ProjectDetail() {
   if (project.isError || !project.data) {
     return <Alert tone="error">{errorText(project.error)}</Alert>;
   }
-  const { name, description, createdAt, contents } = project.data;
+  const { name, description, createdAt, contents, usage: amounts, quota } = project.data;
   const { cpu, memory, disk } = usageTexts(project.data);
   const usage: Array<[string, string | number]> = [
     [t.vcpu, cpu],
@@ -43,6 +45,13 @@ export function ProjectDetail() {
     [t.navVPCs, contents?.networks ?? "—"],
     [t.navLoadBalancers, contents?.loadBalancers ?? "—"],
     [t.navFloatingIps, contents?.floatingIps ?? "—"],
+  ];
+  // An API that knows quotas says how much of everything there is; these have no limit.
+  const unlimited: Array<[string, number | undefined]> = [
+    [t.navVolumes, contents?.volumes],
+    [t.navImages, contents?.images],
+    [t.navVPCs, contents?.networks],
+    [t.navLoadBalancers, contents?.loadBalancers],
   ];
   return (
     <>
@@ -60,9 +69,26 @@ export function ProjectDetail() {
           ]}
         />
       </Card>
-      <Card title={t.prjUsage}>
+      <Card
+        title={amounts && quota ? t.quotaUsageTitle : t.prjUsage}
+        actions={amounts && quota && <Button onClick={() => setDialog("quota")}>{t.quotaEdit}</Button>}
+      >
         <dl className="usage-grid">
-          {usage.map(([label, value]) => (
+          {amounts &&
+            quota &&
+            quotaText
+              .resources(t)
+              // Not every console has Kubernetes.
+              .filter(({ resource }) => !resource.startsWith("kubernetes") || amounts[resource] || quota[resource] !== undefined)
+              .map(({ resource, label }) => (
+                <div className="cell-main" key={resource}>
+                  <dt className="cell-sub">{label}</dt>
+                  <dd>
+                    <Limited resource={resource} usage={amounts} quota={quota} />
+                  </dd>
+                </div>
+              ))}
+          {(amounts && quota ? unlimited.map(([label, n]) => [label, n ?? "—"] as const) : usage).map(([label, value]) => (
             <div className="cell-main" key={label}>
               <dt className="cell-sub">{label}</dt>
               <dd className="usage-value">{value}</dd>
@@ -138,6 +164,7 @@ export function ProjectDetail() {
         )}
       </Card>
       {dialog === "edit" && <ProjectDialog project={project.data} onClose={close} />}
+      {dialog === "quota" && amounts && quota && <QuotaDialog project={project.data} usage={amounts} quota={quota} onClose={close} />}
       {dialog === "add" && <AddMembers project={project.data} members={all} onClose={close} />}
       {dialog === "remove" && <RemoveMembers project={project.data} picks={selection.picked} onClose={close} />}
     </>

@@ -203,10 +203,10 @@ func TestProjectsAndMembers(t *testing.T) {
 	if _, err := db.CreateProject(ctx, "web", "Other", ""); !errors.Is(err, ErrProjectIDTaken) {
 		t.Errorf("same project id: %v", err)
 	}
-	if p, err := db.UpdateProject(ctx, "web", nil, ptr("pages")); err != nil || p.Name != "Web" || p.Description != "pages" {
+	if p, err := db.UpdateProject(ctx, "web", nil, ptr("pages"), nil); err != nil || p.Name != "Web" || p.Description != "pages" {
 		t.Errorf("%+v %v", p, err)
 	}
-	if _, err := db.UpdateProject(ctx, "nope", ptr("x"), nil); !errors.Is(err, ErrNotFound) {
+	if _, err := db.UpdateProject(ctx, "nope", ptr("x"), nil, nil); !errors.Is(err, ErrNotFound) {
 		t.Errorf("update of no project: %v", err)
 	}
 

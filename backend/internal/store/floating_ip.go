@@ -140,6 +140,10 @@ func (p *Postgres) AllocateFloatingIP(ctx context.Context, projectID string, ran
 		return domain.FloatingIP{}, err
 	}
 	defer tx.Rollback(ctx)
+	quota, err := beginQuota(ctx, tx, projectID)
+	if err != nil {
+		return domain.FloatingIP{}, err
+	}
 	// Allocations wait for each other, so two at once do not pick the same address.
 	if _, err := tx.Exec(ctx, `LOCK TABLE floating_ips IN SHARE ROW EXCLUSIVE MODE`); err != nil {
 		return domain.FloatingIP{}, err
@@ -173,6 +177,9 @@ func (p *Postgres) AllocateFloatingIP(ctx context.Context, projectID string, ran
 	}
 	f, err := oneFloatingIP(ctx, tx, `WHERE f.id = $1`, id)
 	if err != nil {
+		return domain.FloatingIP{}, err
+	}
+	if err := quota.check(ctx, tx); err != nil {
 		return domain.FloatingIP{}, err
 	}
 	return f, tx.Commit(ctx)

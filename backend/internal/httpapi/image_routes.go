@@ -115,6 +115,9 @@ func createImage(w http.ResponseWriter, r *http.Request, prober ImageProber, cac
 	}
 	image, err := create(r.Context(), input)
 	if err != nil {
+		if writeQuotaError(w, err) {
+			return
+		}
 		if errors.Is(err, storepkg.ErrImageNameTaken) {
 			writeError(w, http.StatusConflict, "IMAGE_NAME_TAKEN", "an image with this name already exists")
 			return
@@ -242,6 +245,7 @@ func createImageFromSnapshot(w http.ResponseWriter, r *http.Request, store Store
 	if err != nil {
 		rollBack()
 		switch {
+		case writeQuotaError(w, err):
 		case errors.Is(err, storepkg.ErrImageNameTaken):
 			writeError(w, http.StatusConflict, "IMAGE_NAME_TAKEN", "an image with this name already exists")
 		case errors.Is(err, storepkg.ErrImageOSTypeInvalid):

@@ -27,7 +27,18 @@ func (s *fakeCatalogStore) findVolume(projectID, id string) int {
 	return -1
 }
 
+func (s *fakeCatalogStore) CheckVirtualMachineQuota(context.Context, string, domain.CreateVirtualMachineInput, []domain.CreateVolumeInput) error {
+	return s.quotaErr
+}
+
+func (s *fakeCatalogStore) GetProjectUsage(context.Context, string) (domain.ProjectUsage, error) {
+	return domain.ProjectUsage{Usage: domain.ProjectAmounts{"vms": 2}, Quota: domain.ProjectAmounts{"vms": 3}}, nil
+}
+
 func (s *fakeCatalogStore) CreateVolume(_ context.Context, projectID string, in domain.CreateVolumeInput) (domain.Volume, error) {
+	if s.quotaErr != nil {
+		return domain.Volume{}, s.quotaErr
+	}
 	if err := storepkg.ValidateVolumeInput(in); err != nil {
 		return domain.Volume{}, err
 	}

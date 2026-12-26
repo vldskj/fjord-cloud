@@ -50,7 +50,7 @@ type AccountStore interface {
 	ListProjectSummaries(ctx context.Context) ([]domain.ProjectSummary, error)
 	GetProjectSummary(ctx context.Context, id string) (domain.ProjectSummary, error)
 	CreateProject(ctx context.Context, id, name, description string) (domain.ProjectSummary, error)
-	UpdateProject(ctx context.Context, id string, name, description *string) (domain.ProjectSummary, error)
+	UpdateProject(ctx context.Context, id string, name, description *string, quota domain.ProjectAmounts) (domain.ProjectSummary, error)
 	DeleteProject(ctx context.Context, id string, inCluster func() error) (domain.ProjectContents, error)
 	ListProjectMembers(ctx context.Context, projectID string) ([]domain.ProjectMember, error)
 	AddProjectMembers(ctx context.Context, projectID string, userIDs []string) error

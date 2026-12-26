@@ -142,6 +142,7 @@ func lockKey(w http.ResponseWriter, r *http.Request, locks *vpcLocks, key string
 
 func writeSnapshotError(w http.ResponseWriter, err error) {
 	switch {
+	case writeQuotaError(w, err):
 	case errors.Is(err, storepkg.ErrSnapshotNameInvalid):
 		writeError(w, http.StatusBadRequest, "INVALID_SNAPSHOT_NAME", err.Error())
 	case errors.Is(err, storepkg.ErrSnapshotNameTaken):

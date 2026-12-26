@@ -171,7 +171,11 @@ func (p *Postgres) CreateContainer(ctx context.Context, projectID, privateIP str
 		return domain.Container{}, err
 	}
 	defer tx.Rollback(ctx)
-	// The subnet first, as DeleteSubnet does. The lock also keeps the address free of a load balancer made at the
+	quota, err := beginQuota(ctx, tx, projectID)
+	if err != nil {
+		return domain.Container{}, err
+	}
+	// Then the subnet, as DeleteSubnet does. The lock also keeps the address free of a load balancer made at the
 	// same moment, which has a table of its own.
 	var networkID string
 	err = tx.QueryRow(ctx, `SELECT network_id FROM subnets WHERE project_id = $1 AND id = $2 FOR UPDATE`, projectID, in.SubnetID).Scan(&networkID)
@@ -213,6 +217,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
 	}
 	c, err := oneContainer(queryContainers(ctx, tx, `WHERE c.id = $1`, id))
 	if err != nil {
+		return domain.Container{}, err
+	}
+	if err := quota.check(ctx, tx); err != nil {
 		return domain.Container{}, err
 	}
 	return c, tx.Commit(ctx)

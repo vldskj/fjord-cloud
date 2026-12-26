@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -340,15 +341,8 @@ func listProjectSummaries(ctx context.Context, q queryer, id string) ([]domain.P
 	rows, err := q.Query(ctx, `
 SELECT p.id, p.name, p.description, p.created_at,
   (SELECT count(*) FROM project_members m JOIN users u ON u.id = m.user_id WHERE m.project_id = p.id AND u.role = 'user' AND u.deleted_at IS NULL),
-  (SELECT COALESCE(sum(v.cpu), 0) * 1000 FROM virtual_machines v WHERE v.project_id = p.id)
-    + (SELECT COALESCE(sum(c.cpu_millis), 0) FROM containers c WHERE c.project_id = p.id)
-    + (SELECT COALESCE(sum(k.cpu), 0) * 1000 FROM kubernetes_workers w JOIN kubernetes_clusters k ON k.id = w.cluster_id WHERE k.project_id = p.id)::bigint,
-  ((SELECT COALESCE(sum(v.memory_bytes), 0) FROM virtual_machines v WHERE v.project_id = p.id)
-    + (SELECT COALESCE(sum(c.memory_bytes), 0) FROM containers c WHERE c.project_id = p.id)
-    + (SELECT COALESCE(sum(k.memory_bytes), 0) FROM kubernetes_workers w JOIN kubernetes_clusters k ON k.id = w.cluster_id WHERE k.project_id = p.id))::bigint,
-  ((SELECT COALESCE(sum(v.root_disk_bytes), 0) FROM virtual_machines v WHERE v.project_id = p.id)
-    + (SELECT COALESCE(sum(d.size_bytes), 0) FROM volumes d WHERE d.project_id = p.id)
-    + (SELECT COALESCE(sum(k.root_disk_bytes), 0) FROM kubernetes_workers w JOIN kubernetes_clusters k ON k.id = w.cluster_id WHERE k.project_id = p.id))::bigint,
+  p.quota,
+  `+projectAmounts("p.id")+`,
   `+projectContents("p.id")+`
 FROM projects p WHERE $1 = '' OR p.id = $1
 ORDER BY p.name, p.id`, id)
@@ -357,8 +351,10 @@ ORDER BY p.name, p.id`, id)
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (domain.ProjectSummary, error) {
 		var s domain.ProjectSummary
-		err := row.Scan(append([]any{&s.ID, &s.Name, &s.Description, &s.CreatedAt, &s.MemberCount,
-			&s.CPUMillis, &s.MemoryBytes, &s.DiskBytes}, intoContents(&s.Contents)...)...)
+		amounts := newAmountScan()
+		err := row.Scan(slices.Concat([]any{&s.ID, &s.Name, &s.Description, &s.CreatedAt, &s.MemberCount, &s.Quota}, amounts.into(), intoContents(&s.Contents))...)
+		s.Usage = amounts.amounts()
+		s.CPUMillis, s.MemoryBytes, s.DiskBytes = s.Usage[domain.QuotaCPUMillis], s.Usage[domain.QuotaMemoryBytes], s.Usage[domain.QuotaDiskBytes]
 		return s, err
 	})
 }
@@ -398,9 +394,10 @@ func (p *Postgres) CreateProject(ctx context.Context, id, name, description stri
 	return p.GetProjectSummary(ctx, id)
 }
 
-// UpdateProject changes what is not nil.
-func (p *Postgres) UpdateProject(ctx context.Context, id string, name, description *string) (domain.ProjectSummary, error) {
-	if _, err := p.pool.Exec(ctx, `UPDATE projects SET name = COALESCE($2, name), description = COALESCE($3, description) WHERE id = $1`, id, name, description); err != nil {
+// UpdateProject changes what is not nil. A quota replaces the one before.
+func (p *Postgres) UpdateProject(ctx context.Context, id string, name, description *string, quota domain.ProjectAmounts) (domain.ProjectSummary, error) {
+	if _, err := p.pool.Exec(ctx, `UPDATE projects SET name = COALESCE($2, name), description = COALESCE($3, description), quota = COALESCE($4, quota) WHERE id = $1`,
+		id, name, description, quota); err != nil {
 		return domain.ProjectSummary{}, err
 	}
 	return p.GetProjectSummary(ctx, id)

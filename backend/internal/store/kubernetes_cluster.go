@@ -116,7 +116,11 @@ func (p *Postgres) CreateKubernetesCluster(ctx context.Context, projectID, priva
 		return none, err
 	}
 	defer tx.Rollback(ctx)
-	// The subnet first, as DeleteSubnet does. The lock also keeps the address free of what is made at the same
+	quota, err := beginQuota(ctx, tx, projectID)
+	if err != nil {
+		return none, err
+	}
+	// Then the subnet, as DeleteSubnet does. The lock also keeps the address free of what is made at the same
 	// moment in another table.
 	var subnetType string
 	err = tx.QueryRow(ctx, `SELECT type FROM subnets WHERE project_id = $1 AND id = $2 FOR UPDATE`, projectID, in.SubnetID).Scan(&subnetType)
@@ -170,6 +174,9 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
 	if err != nil {
 		return none, err
 	}
+	if err := quota.check(ctx, tx); err != nil {
+		return none, err
+	}
 	return k, tx.Commit(ctx)
 }
 
@@ -181,6 +188,10 @@ func (p *Postgres) changeKubernetesCluster(ctx context.Context, projectID, id st
 		return none, err
 	}
 	defer tx.Rollback(ctx)
+	quota, err := beginQuota(ctx, tx, projectID)
+	if err != nil {
+		return none, err
+	}
 	k, err := oneKubernetesCluster(ctx, tx, `WHERE k.project_id = $1 AND k.id = $2 FOR UPDATE OF k`, projectID, id)
 	if err != nil {
 		return none, err
@@ -192,6 +203,9 @@ func (p *Postgres) changeKubernetesCluster(ctx context.Context, projectID, id st
 		return none, err
 	}
 	if k, err = oneKubernetesCluster(ctx, tx, `WHERE k.id = $1`, id); err != nil {
+		return none, err
+	}
+	if err := quota.check(ctx, tx); err != nil {
 		return none, err
 	}
 	return k, tx.Commit(ctx)

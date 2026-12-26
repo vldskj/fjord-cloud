@@ -1,3 +1,5 @@
+import type { QuotaExcess, QuotaResource } from "./api";
+import { fill, formatBytes, formatCpu } from "./format";
 import { createContext, createElement, useContext, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import type { Tone } from "./ui";
@@ -248,6 +250,23 @@ const ko = {
   dashAttentionTitle: "주의가 필요한 자원",
   dashAttentionEmpty: "문제가 있는 자원이 없습니다",
   dashUsage: "자원 사용량",
+  quotaTitle: "한도",
+  quotaUsageTitle: "할당한 자원과 한도",
+  quotaEdit: "한도 수정",
+  quotaOver: "한도 초과",
+  quotaIntro: "비워 두면 한도가 없습니다. 지금 쓰는 양보다 낮게 정하면 있는 것은 그대로 두고 새로 만들기만 막습니다.",
+  quotaNow: "지금 {n}",
+  quotaBadCount: "0 이상의 정수를 입력하세요",
+  quotaBadAmount: "0 이상의 숫자를 입력하세요",
+  quotaDiskNote: "가상 머신과 워커의 루트 디스크, 볼륨",
+  quotaWorkers: "쿠버네티스 워커",
+  quotaWorkersNote: "업그레이드하는 동안 클러스터마다 하나 더 셉니다",
+  quotaSnapshotBytes: "스냅샷 용량",
+  quotaSnapshotNote: "원본 디스크 크기로 셉니다",
+  quotaImageBytes: "이미지 용량",
+  quotaImageNote: "디스크로 풀었을 때의 크기. 주소만 등록한 이미지는 세지 않습니다",
+  quotaExceeded: "프로젝트 한도를 넘습니다",
+  quotaExceededItem: "{what} 한도 {limit} 중 {used} 사용, {requested} 더 필요",
   dashQuotaUnset: "한도 없음",
   dashUsageRunning: "실행 중인 가상 머신 기준",
   dashUsageDisks: "루트 디스크 {n}개",
@@ -1010,7 +1029,7 @@ const ko = {
   adminCustomMaxCpu: "vCPU 최대",
   adminCustomMaxMemory: "메모리 최대 (GiB)",
   adminCustomMaxDisk: "루트 디스크 최대 (GiB)",
-  adminCustomWarning: "상한이 가상 머신을 실행할 수 있는 노드의 남은 자원보다 크면 가상 머신이 만들어지지 않고 대기합니다. 프로젝트 한도 기능이 생기기 전까지는 이 상한이 유일한 제한입니다.",
+  adminCustomWarning: "상한이 가상 머신을 실행할 수 있는 노드의 남은 자원보다 크면 가상 머신이 만들어지지 않고 대기합니다. 프로젝트 전체의 한도는 프로젝트 상세에서 정합니다.",
   adminCustomSaved: "저장했습니다",
   errorBOOT_LOG_UNAVAILABLE: "가상 머신이 실행 중일 때 부팅 로그를 읽을 수 있습니다",  volTitle: "볼륨",
   volSubtitle: "가상 머신에 붙여 쓰는 추가 디스크입니다. 가상 머신을 지워도 볼륨은 남습니다.",
@@ -1436,6 +1455,23 @@ const en: Messages = {
   dashAttentionTitle: "Resources that need attention",
   dashAttentionEmpty: "Nothing needs attention",
   dashUsage: "Resource usage",
+  quotaTitle: "Quota",
+  quotaUsageTitle: "Allocated resources and quota",
+  quotaEdit: "Edit quota",
+  quotaOver: "Over quota",
+  quotaIntro: "Leave a field empty for no limit. A limit below what is in use keeps what there is and only stops new things from being created.",
+  quotaNow: "Now {n}",
+  quotaBadCount: "Enter a whole number of 0 or more",
+  quotaBadAmount: "Enter a number of 0 or more",
+  quotaDiskNote: "Root disks of virtual machines and workers, and volumes",
+  quotaWorkers: "Kubernetes workers",
+  quotaWorkersNote: "An upgrade counts one more per cluster while it runs",
+  quotaSnapshotBytes: "Snapshot size",
+  quotaSnapshotNote: "Counted as the size of the source disk",
+  quotaImageBytes: "Image size",
+  quotaImageNote: "The size as a disk. Images that are only a link are not counted",
+  quotaExceeded: "Over the project's quota",
+  quotaExceededItem: "{what}: {used} of {limit} used, {requested} more needed",
   dashQuotaUnset: "No quota",
   dashUsageRunning: "running VMs",
   dashUsageDisks: "{n} root disks",
@@ -2198,7 +2234,7 @@ const en: Messages = {
   adminCustomMaxCpu: "Max vCPU",
   adminCustomMaxMemory: "Max memory (GiB)",
   adminCustomMaxDisk: "Max root disk (GiB)",
-  adminCustomWarning: "If a limit is larger than what a VM node has free, the VM waits instead of starting. Until projects have quotas, these limits are the only cap.",
+  adminCustomWarning: "If a limit is larger than what a VM node has free, the VM waits instead of starting. Set the quota of a whole project on its page.",
   adminCustomSaved: "Saved",
   errorBOOT_LOG_UNAVAILABLE: "The boot log can be read while the VM is running",  volTitle: "Volumes",
   volSubtitle: "Extra disks you attach to virtual machines. Volumes stay when a VM is deleted.",
@@ -2439,12 +2475,47 @@ export function useI18n(): I18n {
   return value;
 }
 
+// quotaText names what a project can be limited in, and writes amounts of it.
+export const quotaText = {
+  // unit is what is typed for a limit. bytes are typed in GiB.
+  resources: (t: Messages): Array<{ resource: QuotaResource; unit: "cpu" | "bytes" | "count"; label: string; note?: string }> => [
+    { resource: "cpuMillis", unit: "cpu", label: t.vcpu },
+    { resource: "memoryBytes", unit: "bytes", label: t.memory },
+    { resource: "diskBytes", unit: "bytes", label: t.disk, note: t.quotaDiskNote },
+    { resource: "vms", unit: "count", label: t.navVMs },
+    { resource: "containers", unit: "count", label: t.navContainers },
+    { resource: "kubernetesClusters", unit: "count", label: t.prjKubernetes },
+    { resource: "kubernetesWorkers", unit: "count", label: t.quotaWorkers, note: t.quotaWorkersNote },
+    { resource: "snapshots", unit: "count", label: t.navSnapshots },
+    { resource: "snapshotBytes", unit: "bytes", label: t.quotaSnapshotBytes, note: t.quotaSnapshotNote },
+    { resource: "imageBytes", unit: "bytes", label: t.quotaImageBytes, note: t.quotaImageNote },
+    { resource: "floatingIps", unit: "count", label: t.navFloatingIps },
+  ],
+  amount: (resource: QuotaResource, n: number): string =>
+    resource === "cpuMillis" ? formatCpu(n) : resource.endsWith("Bytes") ? (n ? formatBytes(n) : "0 GiB") : String(n),
+  exceeded: (t: Messages, exceeded: QuotaExcess[]): string => {
+    const labels = new Map(quotaText.resources(t).map(({ resource, label }) => [resource, label]));
+    const items = exceeded.map(({ resource, requested, used, limit }) =>
+      fill(t.quotaExceededItem, {
+        what: labels.get(resource) ?? resource,
+        requested: quotaText.amount(resource, requested),
+        used: quotaText.amount(resource, used),
+        limit: quotaText.amount(resource, limit),
+      }),
+    );
+    return `${t.quotaExceeded}: ${items.join(" / ")}`;
+  },
+};
+
 export function errorText(t: Messages, error: unknown): string {
   if (typeof error === "object" && error !== null && "code" in error) {
     const key = `error${String((error as { code: unknown }).code)}` as keyof Messages;
     if (key in t) {
       const leftovers = "leftovers" in error && Array.isArray(error.leftovers) ? error.leftovers : [];
       return leftovers.length > 0 ? `${t[key]}: ${leftovers.join(", ")}` : t[key];
+    }
+    if (error.code === "QUOTA_EXCEEDED" && "exceeded" in error && Array.isArray(error.exceeded) && error.exceeded.length > 0) {
+      return quotaText.exceeded(t, error.exceeded as QuotaExcess[]);
     }
     // The API's message for these is a fixed English sentence that says no more than this does.
     if (/_UNAVAILABLE$/.test(String(error.code))) {

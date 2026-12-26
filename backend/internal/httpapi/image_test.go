@@ -16,6 +16,9 @@ import (
 )
 
 func (s *fakeCatalogStore) CreateImage(_ context.Context, projectID string, input domain.CreateImageInput) (domain.Image, error) {
+	if s.quotaErr != nil {
+		return domain.Image{}, s.quotaErr
+	}
 	if s.createImageErr != nil {
 		return domain.Image{}, s.createImageErr
 	}

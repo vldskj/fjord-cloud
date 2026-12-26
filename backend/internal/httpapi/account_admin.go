@@ -266,6 +266,8 @@ func (a *accounts) updateProject(w http.ResponseWriter, r *http.Request) {
 	var request struct {
 		Name        *string `json:"name"`
 		Description *string `json:"description"`
+		// Quota replaces all limits. One left out or null is no limit.
+		Quota map[domain.QuotaResource]*int64 `json:"quota"`
 	}
 	if !readAccountBody(w, r, &request) {
 		return
@@ -278,7 +280,15 @@ func (a *accounts) updateProject(w http.ResponseWriter, r *http.Request) {
 		invalidProject(w, descriptionRule)
 		return
 	}
-	project, err := a.store.UpdateProject(r.Context(), chi.URLParam(r, "projectID"), request.Name, request.Description)
+	var quota domain.ProjectAmounts
+	if request.Quota != nil {
+		var err error
+		if quota, err = domain.NewProjectQuota(request.Quota); err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_QUOTA", err.Error())
+			return
+		}
+	}
+	project, err := a.store.UpdateProject(r.Context(), chi.URLParam(r, "projectID"), request.Name, request.Description, quota)
 	if err != nil {
 		writeAccountError(w, "update project", err, "project")
 		return

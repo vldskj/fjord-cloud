@@ -198,7 +198,7 @@ func (p *Postgres) DeleteMachineType(ctx context.Context, id string) error {
 // resolveVirtualMachineSize returns the size of a new VM: that of the machine type, or the size the user
 // entered when entering one is allowed and it is within the allowed range. Both rows are read FOR SHARE, so
 // an admin cannot resize the machine type or tighten the limits until the VM is saved.
-func resolveVirtualMachineSize(ctx context.Context, tx pgx.Tx, machineTypeID string, custom *domain.MachineSize) (domain.MachineSize, error) {
+func resolveVirtualMachineSize(ctx context.Context, tx queryer, machineTypeID string, custom *domain.MachineSize) (domain.MachineSize, error) {
 	if custom == nil {
 		var size domain.MachineSize
 		if err := tx.QueryRow(ctx, `

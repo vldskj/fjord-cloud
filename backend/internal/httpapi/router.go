@@ -53,6 +53,8 @@ type Store interface {
 	GetSubnet(ctx context.Context, projectID string, subnetID string) (domain.Subnet, error)
 	CreateSubnet(ctx context.Context, projectID string, networkID string, name string, cidr string, subnetType string, gateway string) (domain.Subnet, error)
 	DeleteSubnet(ctx context.Context, projectID string, subnetID string, clusterDelete func() error) (domain.Subnet, error)
+	CheckVirtualMachineQuota(ctx context.Context, projectID string, input domain.CreateVirtualMachineInput, volumes []domain.CreateVolumeInput) error
+	projectUsageStore
 	CreateVolume(ctx context.Context, projectID string, in domain.CreateVolumeInput) (domain.Volume, error)
 	ListVolumes(ctx context.Context, projectID string) ([]domain.Volume, error)
 	GetVolume(ctx context.Context, projectID string, id string) (domain.Volume, error)
@@ -617,6 +619,8 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		writeJSON(w, http.StatusOK, map[string]any{"data": result})
 	})
 
+	registerProjectUsage(router, store)
+
 	router.Get("/api/v1/projects/{projectID}/images", func(w http.ResponseWriter, r *http.Request) {
 		images, err := store.ListImages(r.Context(), chi.URLParam(r, "projectID"))
 		if err != nil {
@@ -862,13 +866,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		// below removes them again; the VM record stays as it always has.
 		// From here on what is made must be finished or removed again, also when the client leaves meanwhile.
 		ctx := context.WithoutCancel(r.Context())
-		newVolumes, code, err := createVolumes(ctx, store, provisioner, vmLocks, projectID, request.Volumes)
-		if err != nil {
-			releaseIP()
-			writeVolumeError(w, code, err)
-			return
-		}
-		plan, err := store.CreateVirtualMachine(ctx, projectID, domain.CreateVirtualMachineInput{
+		input := domain.CreateVirtualMachineInput{
 			Name:             request.Name,
 			ImageID:          request.ImageID,
 			MachineTypeID:    request.MachineTypeID,
@@ -878,13 +876,28 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			SecurityGroupIDs: request.SecurityGroupIDs,
 			CloudInit:        request.CloudInit,
 			Boot:             boot,
-		})
+		}
+		if len(request.Volumes) > 0 {
+			if err := store.CheckVirtualMachineQuota(ctx, projectID, input, request.Volumes); err != nil {
+				releaseIP()
+				writeVolumeError(w, 0, err)
+				return
+			}
+		}
+		newVolumes, code, err := createVolumes(ctx, store, provisioner, vmLocks, projectID, request.Volumes)
+		if err != nil {
+			releaseIP()
+			writeVolumeError(w, code, err)
+			return
+		}
+		plan, err := store.CreateVirtualMachine(ctx, projectID, input)
 		if err != nil {
 			removeVolumes(ctx, store, provisioner, newVolumes)
 			if !errors.Is(err, storepkg.ErrPrivateIPTaken) { // then it is another VM's
 				releaseIP()
 			}
 			switch {
+			case writeQuotaError(w, err):
 			case errors.Is(err, storepkg.ErrNotFound):
 				writeError(w, http.StatusBadRequest, "INVALID_SUBNET", "subnetId not found in this project")
 			case errors.Is(err, storepkg.ErrPrivateIPTaken):

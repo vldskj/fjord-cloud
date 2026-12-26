@@ -64,10 +64,12 @@ func (p *Postgres) CreateVolume(ctx context.Context, projectID string, in domain
 		return domain.Volume{}, err
 	}
 	name := strings.TrimSpace(in.Name)
-	v, err := scanVolume(p.pool.QueryRow(ctx, `
+	v, err := inQuota(ctx, p, projectID, func(tx pgx.Tx) (domain.Volume, error) {
+		return scanVolume(tx.QueryRow(ctx, `
 INSERT INTO volumes (id, project_id, name, size_bytes)
 VALUES ($1, $2, $3, $4)
 RETURNING `+volumeSelectColumns, newVolumeID(projectID, name), projectID, name, int64(in.SizeGiB)<<30))
+	})
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 		return domain.Volume{}, ErrVolumeNameTaken

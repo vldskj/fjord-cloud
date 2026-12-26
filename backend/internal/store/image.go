@@ -88,8 +88,7 @@ func (p *Postgres) createImage(ctx context.Context, projectID *string, input dom
 	if input.Cache && input.VirtualSizeBytes != nil {
 		status, cacheVolume, cacheStatus = "Importing", domain.ImageCacheVolumeName(id), domain.ImageCachePending
 	}
-	var image domain.Image
-	err = p.pool.QueryRow(ctx, `
+	image, err := insertImage(ctx, p, projectID, `
 INSERT INTO images (id, project_id, name, os_type, source_url, status, virtual_size_bytes, scope, cache_volume, cache_status, format, firmware)
 SELECT $1, $2, $3, $4, $5, $8, $6, $7, NULLIF($9, ''), $10, $11, $12
 WHERE NOT EXISTS (
@@ -97,13 +96,25 @@ WHERE NOT EXISTS (
   WHERE scope = $7 AND project_id IS NOT DISTINCT FROM $2 AND lower(name) = lower($3)
 )
 ON CONFLICT (id) DO NOTHING
-RETURNING `+imageSelectColumns, id, projectID, input.Name, input.OSType, input.SourceURL, input.VirtualSizeBytes, scope, status, cacheVolume, cacheStatus, input.Format, input.Firmware).
-		Scan(imageColumns(&image)...)
+RETURNING `+imageSelectColumns, id, projectID, input.Name, input.OSType, input.SourceURL, input.VirtualSizeBytes, scope, status, cacheVolume, cacheStatus, input.Format, input.Firmware)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Image{}, ErrImageNameTaken
 	}
 	setMinRootDisk(&image)
 	return image, err
+}
+
+// insertImage runs an insert that returns the image, within the quota of its project. A public image has none.
+func insertImage(ctx context.Context, p *Postgres, projectID *string, sql string, args ...any) (domain.Image, error) {
+	insert := func(q queryer) (domain.Image, error) {
+		var image domain.Image
+		err := q.QueryRow(ctx, sql, args...).Scan(imageColumns(&image)...)
+		return image, err
+	}
+	if projectID == nil {
+		return insert(p.pool)
+	}
+	return inQuota(ctx, p, *projectID, func(tx pgx.Tx) (domain.Image, error) { return insert(tx) })
 }
 
 // ListPublicImages returns the public images with how many VMs use each, across all projects.
@@ -316,8 +327,7 @@ func (p *Postgres) CreateSnapshotImage(ctx context.Context, projectID string, in
 	if input.Snapshot.VMName != "" {
 		sourceName += " (" + input.Snapshot.VMName + ")"
 	}
-	var image domain.Image
-	err := p.pool.QueryRow(ctx, `
+	image, err := insertImage(ctx, p, &projectID, `
 INSERT INTO images (id, project_id, name, os_type, source_url, status, virtual_size_bytes, min_root_disk_bytes, scope,
   cache_volume, cache_status, source_kind, source_snapshot_id, source_name, format, firmware)
 SELECT $1, $2, $3, $4, '', 'Importing', $5, $5, 'project', $6, $7, $8, $9, $10, $11, $12
@@ -326,8 +336,7 @@ WHERE NOT EXISTS (
 )
 ON CONFLICT (id) DO NOTHING
 RETURNING `+imageSelectColumns, id, projectID, input.Name, input.OSType, size, domain.ImageCacheVolumeName(id), domain.ImageCachePending,
-		domain.ImageSourceSnapshot, input.Snapshot.ID, sourceName, domain.ImageFormatDisk, input.Firmware).
-		Scan(imageColumns(&image)...)
+		domain.ImageSourceSnapshot, input.Snapshot.ID, sourceName, domain.ImageFormatDisk, input.Firmware)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Image{}, ErrImageNameTaken
 	}
@@ -359,8 +368,7 @@ func (p *Postgres) CreateUploadImage(ctx context.Context, projectID *string, inp
 		scope, idPrefix = "project", *projectID
 	}
 	id := makeVirtualMachineID(idPrefix, input.Name)
-	var image domain.Image
-	err := p.pool.QueryRow(ctx, `
+	image, err := insertImage(ctx, p, projectID, `
 INSERT INTO images (id, project_id, name, os_type, source_url, status, virtual_size_bytes, scope,
   cache_volume, cache_status, source_kind, source_name, format, firmware)
 SELECT $1, $2, $3, $4, '', 'Uploading', $5, $6, $7, $8, $9, $10, $11, $12
@@ -369,8 +377,7 @@ WHERE NOT EXISTS (
 )
 ON CONFLICT (id) DO NOTHING
 RETURNING `+imageSelectColumns, id, projectID, input.Name, input.OSType, input.VirtualSizeBytes, scope, domain.ImageCacheVolumeName(id),
-		domain.ImageCachePending, domain.ImageSourceUpload, input.FileName, input.Format, domain.FirmwareBIOS).
-		Scan(imageColumns(&image)...)
+		domain.ImageCachePending, domain.ImageSourceUpload, input.FileName, input.Format, domain.FirmwareBIOS)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Image{}, ErrImageNameTaken
 	}

@@ -9,6 +9,7 @@ export const BUSY_REFRESH_MS = 4000;
 
 export const keys = {
   projects: ["projects"] as const,
+  projectUsage: (projectId: string) => ["project-usage", projectId] as const,
   machineTypes: ["machine-types"] as const,
   allMachineTypes: ["machine-types", "all"] as const,
   customMachineType: ["machine-types", "custom"] as const,

@@ -145,6 +145,8 @@ func registerUpload(w http.ResponseWriter, r *http.Request, deps Dependencies, s
 		Name: request.Name, OSType: request.OSType, Format: request.Format, FileName: request.FileName, VirtualSizeBytes: size})
 	switch {
 	case err == nil:
+	case writeQuotaError(w, err):
+		return
 	case errors.Is(err, storepkg.ErrImageNameTaken):
 		writeError(w, http.StatusConflict, "IMAGE_NAME_TAKEN", "an image with this name already exists")
 		return

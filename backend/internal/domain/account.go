@@ -52,6 +52,8 @@ type ProjectSummary struct {
 	CPUMillis   int64 `json:"cpuMillis"`
 	MemoryBytes int64 `json:"memoryBytes"`
 	DiskBytes   int64 `json:"diskBytes"`
+	// What it has of everything that can be limited, those three too, and the limits.
+	ProjectUsage
 	// Contents is what is in the project. One with anything in it is not deleted.
 	Contents ProjectContents `json:"contents"`
 }

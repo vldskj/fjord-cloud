@@ -5,6 +5,7 @@ import { machineTypeMap, machineTypeName, isVMBusy, useAllMachineTypes, useConta
 import { fill, formatBytes, formatRelative } from "../format";
 import { statusTone, useI18n } from "../i18n";
 import { Alert, Badge, Button, Card, Empty, PageHeader, Spinner } from "../ui";
+import { limited, QuotaList, useProjectUsage } from "./quotaParts";
 
 export function Dashboard() {
   const { t, language, statusText, errorText } = useI18n();
@@ -23,8 +24,10 @@ export function Dashboard() {
   const snapshots = useSnapshots(projectId, snapshotsOn);
   const storedBytes = (snapshots.data ?? []).reduce((sum, s) => sum + (s.storedBytes ?? 0), 0);
 
+  const allocated = useProjectUsage(projectId);
+
   const loadError =
-    [vms, images, networks, volumes, ...(containersOn ? [containers] : []), ...(snapshotsOn ? [snapshots] : [])].find((query) => query.isError)?.error ??
+    [allocated, vms, images, networks, volumes, ...(containersOn ? [containers] : []), ...(snapshotsOn ? [snapshots] : [])].find((query) => query.isError)?.error ??
     subnets.error;
   // A list that did not load is not an empty one.
   const known = (query: { data?: unknown }, text: string) => (query.data === undefined ? "—" : text);
@@ -185,7 +188,7 @@ export function Dashboard() {
           )}
         </Card>
 
-        <Card title={t.dashUsage} actions={<Badge>{t.dashQuotaUnset}</Badge>}>
+        <Card title={t.dashUsage} actions={allocated.data && limited(t, allocated.data.quota).length === 0 && <Badge>{t.dashQuotaUnset}</Badge>}>
           <div className="usage-grid">
             <Usage label={t.vcpu} value={known(vms, String(cpu))} note={t.dashUsageRunning} />
             <Usage label={t.memory} value={known(vms, formatBytes(memory))} note={t.dashUsageRunning} />
@@ -193,6 +196,12 @@ export function Dashboard() {
             <Usage label={t.kindVPC} value={known(networks, String(networks.data?.length))} note={networks.data && !subnets.loading && !subnets.error ? fill(t.dashUsageSubnets, { n: subnetCount }) : ""} />
             <Usage label={t.navImages} value={known(images, String(projectImages.length))} note={t.dashUsageImages} />
           </div>
+          {allocated.data && limited(t, allocated.data.quota).length > 0 && (
+            <section className="quota-section">
+              <h3>{t.quotaUsageTitle}</h3>
+              <QuotaList {...allocated.data} />
+            </section>
+          )}
         </Card>
       </div>
 
