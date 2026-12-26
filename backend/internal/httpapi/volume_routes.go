@@ -375,9 +375,14 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 			return
 		}
 		if v.VMID == "" && !deletable(state.Status) {
-			writeError(w, http.StatusConflict, "VOLUME_BUSY", "the volume is "+state.Status+"; delete it once it is available")
+			why := state.Status
+			if state.StatusMessage != "" {
+				why += " (" + state.StatusMessage + ")"
+			}
+			writeError(w, http.StatusConflict, "VOLUME_BUSY", "the volume is "+why+"; delete it once it is available")
 			return
 		}
+		provisioner.VolumeDisksUnknown(r.Context(), v)
 		err = store.DeleteVolume(r.Context(), v.ProjectID, v.ID, func(v domain.Volume) error {
 			return provisioner.DeleteVolume(r.Context(), v)
 		})

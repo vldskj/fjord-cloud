@@ -172,6 +172,10 @@ type Provisioner interface {
 	SetVirtualMachineDNS(ctx context.Context, vm domain.VirtualMachine, vpcDNS bool) error
 	CreateVolume(ctx context.Context, v domain.Volume) error
 	DeleteVolume(ctx context.Context, v domain.Volume) error
+	// VolumeDisksUnknown and RootDisksUnknown name and log the disks a delete leaves for not being known to the
+	// database, as after a restored backup. They never fail.
+	VolumeDisksUnknown(ctx context.Context, v domain.Volume) []string
+	RootDisksUnknown(ctx context.Context, vm domain.VirtualMachine) []string
 	AttachVolume(ctx context.Context, vmID string, v domain.Volume) error
 	DetachVolume(ctx context.Context, vmID string, volumeID string) error
 	CreateSnapshot(ctx context.Context, s domain.Snapshot) error
@@ -267,6 +271,8 @@ func (noopProvisioner) SetVirtualMachineDNS(context.Context, domain.VirtualMachi
 
 func (noopProvisioner) CreateVolume(context.Context, domain.Volume) error                 { return nil }
 func (noopProvisioner) DeleteVolume(context.Context, domain.Volume) error                 { return nil }
+func (noopProvisioner) VolumeDisksUnknown(context.Context, domain.Volume) []string        { return nil }
+func (noopProvisioner) RootDisksUnknown(context.Context, domain.VirtualMachine) []string  { return nil }
 func (noopProvisioner) AttachVolume(context.Context, string, domain.Volume) error         { return nil }
 func (noopProvisioner) DetachVolume(context.Context, string, string) error                { return nil }
 func (noopProvisioner) CreateSnapshot(context.Context, domain.Snapshot) error             { return nil }
@@ -1030,6 +1036,9 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		defer unlock()
 		ctx, cancel := changeContext(r)
 		defer cancel()
+		if vm.Status != domain.VirtualMachineDeleting {
+			provisioner.RootDisksUnknown(ctx, vm)
+		}
 		deleteErr := provisioner.DeleteVirtualMachine(ctx, vm)
 		disksLeft := errors.Is(deleteErr, domain.ErrVMDisksLeft)
 		if deleteErr != nil && !disksLeft {

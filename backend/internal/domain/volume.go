@@ -1,6 +1,9 @@
 package domain
 
-import "time"
+import (
+	"errors"
+	"time"
+)
 
 const (
 	// VolumeMinGiB and VolumeMaxGiB bound a volume's size.
@@ -44,3 +47,7 @@ type CreateVolumeInput struct {
 	// SnapshotID makes the volume from a snapshot; its size is then the snapshot's.
 	SnapshotID string `json:"snapshotId,omitempty"`
 }
+
+// ErrDiskInTheWay is in the error of making a revert's new disk when one of its name is in the cluster already,
+// made by something else, as after a database restored from a backup older than the disk.
+var ErrDiskInTheWay = errors.New("is in the cluster already, made by something else")

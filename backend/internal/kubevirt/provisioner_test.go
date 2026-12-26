@@ -46,17 +46,16 @@ type recordingApplier struct {
 	listErr  error // fails List
 }
 
-// Create makes resource, failing as the cluster would when one of its name is in existing, unless that one is
-// the same attempt.
+// Create makes resource, failing as the cluster would when one of its name is in existing.
 func (a *recordingApplier) Create(_ context.Context, resource map[string]any) error {
+	if err := forbidden("create", resource); err != nil {
+		return err
+	}
 	a.called("create", resource)
 	name := resource["metadata"].(map[string]any)["name"]
 	for _, obj := range a.existing {
 		if obj["kind"] == resource["kind"] && obj["metadata"].(map[string]any)["name"] == name {
-			if sameAttempt(obj, resource) {
-				return nil
-			}
-			return fmt.Errorf("%s %s: %w", resource["kind"], name, ErrMadeElsewhere)
+			return fmt.Errorf("%s %s: %w", resource["kind"], name, domain.ErrDiskInTheWay)
 		}
 	}
 	a.resources = append(a.resources, resource)
@@ -66,6 +65,9 @@ func (a *recordingApplier) Create(_ context.Context, resource map[string]any) er
 
 // List finds the existing objects of a kind whose labels match selector, given as key=value pairs.
 func (a *recordingApplier) List(_ context.Context, apiVersion, kind, _ string, selector string) ([]map[string]any, error) {
+	if err := forbidden("list", map[string]any{"apiVersion": apiVersion, "kind": kind}); err != nil {
+		return nil, err
+	}
 	if a.listErr != nil {
 		return nil, a.listErr
 	}
@@ -105,6 +107,9 @@ func (a *recordingApplier) called(verb string, resource map[string]any) {
 }
 
 func (a *recordingApplier) Apply(_ context.Context, resource map[string]any) error {
+	if err := forbidden("create", resource); err != nil {
+		return err
+	}
 	a.called("apply", resource)
 	a.resources = append(a.resources, resource)
 	if resource["kind"] == "VirtualMachine" {
@@ -114,11 +119,17 @@ func (a *recordingApplier) Apply(_ context.Context, resource map[string]any) err
 }
 
 func (a *recordingApplier) Ensure(_ context.Context, resource map[string]any) error {
+	if err := forbidden("create", resource); err != nil {
+		return err
+	}
 	a.ensured = append(a.ensured, resource)
 	return nil
 }
 
 func (a *recordingApplier) DeleteAndWait(_ context.Context, resource map[string]any, _ time.Duration) error {
+	if err := forbidden("delete", resource); err != nil {
+		return err
+	}
 	if a.deleteErr != nil {
 		return a.deleteErr
 	}
@@ -150,6 +161,9 @@ func (a *recordingApplier) ListFloatingIPs(context.Context) ([]string, error) {
 }
 
 func (a *recordingApplier) Delete(_ context.Context, resource map[string]any) error {
+	if err := forbidden("delete", resource); err != nil {
+		return err
+	}
 	a.called("delete", resource)
 	if err := a.deleteErrs[resource["kind"].(string)]; err != nil {
 		return err
@@ -159,6 +173,9 @@ func (a *recordingApplier) Delete(_ context.Context, resource map[string]any) er
 }
 
 func (a *recordingApplier) Patch(_ context.Context, resource map[string]any) error {
+	if err := forbidden("patch", resource); err != nil {
+		return err
+	}
 	a.called("patch", resource)
 	a.patchedResources = append(a.patchedResources, resource)
 	if err := a.patchErrs[resource["kind"].(string)]; err != nil {
@@ -447,4 +464,23 @@ func TestDeleteVirtualMachineTellsDisksLeftFromAVMKept(t *testing.T) {
 			t.Errorf("%s fails: %v, disks left %v", kind, err, errors.Is(err, domain.ErrVMDisksLeft))
 		}
 	}
+}
+
+// forbidden refuses what the API's rules, as apiNeeds gives them, do not let it do, as the cluster would: a call the
+// code makes is then in apiNeeds, which TestAPIMayDoWhatItDoes holds to the manifests. Kinds this package does not
+// map are let through.
+func forbidden(verb string, resource map[string]any) error {
+	gvr, _, err := resourceMapping(resource)
+	if err != nil {
+		return nil
+	}
+	key := gvr.Group + "/" + gvr.Resource + ": "
+	for _, needs := range apiNeeds {
+		for _, need := range needs {
+			if verbs, ok := strings.CutPrefix(need, key); ok && slices.Contains(strings.Fields(verbs), verb) {
+				return nil
+			}
+		}
+	}
+	return apierrors.NewForbidden(gvr.GroupResource(), "", fmt.Errorf("%s is not in apiNeeds", verb))
 }

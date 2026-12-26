@@ -54,8 +54,7 @@ type Applier interface {
 	// a change, retrying from a fresh read when another writer got there first. It returns
 	// ErrVirtualMachineNotFound when the VM does not exist.
 	MutateVirtualMachine(ctx context.Context, namespace string, name string, mutate func(vm map[string]any) bool) error
-	// Create makes resource. When one of its name is there it fails with ErrMadeElsewhere, unless that one has the
-	// same attempt annotation: then it was this attempt's, as when an earlier try's answer was lost.
+	// Create makes resource. When one of its name is there it fails with ErrMadeElsewhere.
 	Create(ctx context.Context, resource map[string]any) error
 	// List returns the objects of a kind in namespace whose labels match selector.
 	List(ctx context.Context, apiVersion string, kind string, namespace string, selector string) ([]map[string]any, error)
@@ -134,10 +133,8 @@ func (p *Provisioner) DeleteVirtualMachine(ctx context.Context, vm domain.Virtua
 	if err := p.applier.Delete(ctx, resources.VirtualMachine); err != nil {
 		return err
 	}
-	// And any root disk numbered past what the database knows, as after a restored backup.
-	listed, err := p.listDisks(ctx, managedSelector)
-	errs := []error{err}
-	for _, name := range withNames(vmDiskNames(vm), rootDisksIn(vm, listed)) {
+	var errs []error
+	for _, name := range vmDiskNames(vm) {
 		errs = append(errs, p.deleteDisk(ctx, name))
 	}
 	if err := errors.Join(errs...); err != nil {

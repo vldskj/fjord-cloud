@@ -61,9 +61,6 @@ func (r *StatusReader) VolumeStates(ctx context.Context, volumes []domain.Volume
 	byVolume := map[string][]string{} // volume label hash -> DataVolume names
 	for i := range dvs.Items {
 		byName[dvs.Items[i].GetName()] = &dvs.Items[i]
-		if keptInTheWay(&dvs.Items[i]) {
-			continue
-		}
 		hash := dvs.Items[i].GetLabels()["fjord-cloud.io/volume"]
 		byVolume[hash] = append(byVolume[hash], dvs.Items[i].GetName())
 	}
@@ -71,13 +68,22 @@ func (r *StatusReader) VolumeStates(ctx context.Context, volumes []domain.Volume
 	for i := range vmiList.Items {
 		vmis[i] = &vmiList.Items[i]
 	}
+	vmList, err := r.client.Resource(schema.GroupVersionResource{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachines"}).
+		Namespace(r.namespace).List(ctx, v1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	vms := make([]*unstructured.Unstructured, len(vmList.Items))
+	for i := range vmList.Items {
+		vms[i] = &vmList.Items[i]
+	}
 	states := make(map[string]VolumeState, len(volumes))
 	for _, v := range volumes {
 		var st VolumeState
 		if v.RevertingTo != "" {
 			st = revertState(byName[VolumeClaimName(v.ID, v.RevertDisk)])
 		} else {
-			st = volumeState(v, byName[VolumeClaimName(v.ID, v.DiskGeneration)], vmis)
+			st = volumeState(v, byName[VolumeClaimName(v.ID, v.DiskGeneration)], vmis, vms)
 		}
 		st.StaleDisks = staleDisks(v, byVolume[volumeHash(v.ID)])
 		states[v.ID] = st
@@ -144,17 +150,24 @@ func revertState(dv *unstructured.Unstructured) VolumeState {
 }
 
 // volumeState works out one volume's status from its DataVolume and the namespace's VMIs.
-func volumeState(v domain.Volume, dv *unstructured.Unstructured, vmis []*unstructured.Unstructured) VolumeState {
-	if dv == nil {
-		return VolumeState{Status: VolumeMissing}
-	}
+func volumeState(v domain.Volume, dv *unstructured.Unstructured, vmis, vms []*unstructured.Unstructured) VolumeState {
 	disk := volumeDiskName(v.ID)
+	// A VM still using a volume the database records as detached comes first, even when the disk the database names
+	// is not there: after a restored backup the VM can be using a disk the database does not know.
 	if v.VMID == "" {
 		for _, vmi := range vmis {
 			if _, ok := hotplugStatus(vmi, disk); ok {
-				return VolumeState{Status: VolumeDetaching}
+				return VolumeState{Status: VolumeDetaching, Message: "virtual machine " + vmi.GetName() + " still uses it"}
 			}
 		}
+		for _, vm := range vms {
+			if specHasVolume(vm, disk) {
+				return VolumeState{Status: VolumeDetaching, Message: "virtual machine " + vm.GetName() + " still has it"}
+			}
+		}
+	}
+	if dv == nil {
+		return VolumeState{Status: VolumeMissing}
 	}
 	switch phase := statusField(dv, "phase"); phase {
 	case "Succeeded":
@@ -187,6 +200,12 @@ func volumeState(v domain.Volume, dv *unstructured.Unstructured, vmis []*unstruc
 	}
 	// A stopped VM has no VMI; the volume is in its spec and attaches when it starts.
 	return VolumeState{Status: VolumeInUse}
+}
+
+// specHasVolume says whether a VirtualMachine's spec has the volume named disk.
+func specHasVolume(vm *unstructured.Unstructured, disk string) bool {
+	volumes, _, _ := unstructured.NestedSlice(vm.Object, "spec", "template", "spec", "volumes")
+	return hasNamed(volumes, disk)
 }
 
 func hotplugStatus(vmi *unstructured.Unstructured, disk string) (map[string]any, bool) {
