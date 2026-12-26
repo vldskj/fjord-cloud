@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { FormEvent } from "react";
 import { useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router";
 import { api, ApiError } from "../api";
 import type { LoadBalancer, LoadBalancerListener, LoadBalancerListenerInput } from "../api";
 import { projectPath, useProject } from "../app/Layout";

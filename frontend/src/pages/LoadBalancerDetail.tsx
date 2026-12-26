@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { Plus, Trash2 } from "lucide-react";
 import { Fragment, useEffect, useState } from "react";
-import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { api } from "../api";
 import type { LoadBalancer, LoadBalancerTarget } from "../api";
 import { projectPath, useProject } from "../app/Layout";

@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { useState } from "react";
 import { api } from "../api";
-import { Link } from "react-router-dom";
+import { Link } from "react-router";
 import type { VirtualMachine, Volume } from "../api";
 import { projectPath } from "../app/Layout";
 import { keys, useVolumes } from "../app/queries";
