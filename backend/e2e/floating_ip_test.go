@@ -123,7 +123,7 @@ func (e *env) touchSubnet(t *testing.T, guest *console, name string, times int) 
 	t.Helper()
 	first, _, _ := strings.Cut(os.Getenv("FJORD_E2E_CLOSED"), " ")
 	if host, port, ok := strings.Cut(first, ":"); ok {
-		guest.run(fmt.Sprintf("rm -f /tmp/stop /tmp/gap; (n=0; ok=0; while [ ! -f /tmp/stop ]; do n=$((n+1)); nc -w 1 %s %s </dev/null >/dev/null 2>&1 && ok=$((ok+1)); done; echo $ok of $n > /tmp/gap) &", host, port), 10*time.Second)
+		guest.run(fmt.Sprintf("rm -f /tmp/stop /tmp/gap; (n=0; ok=0; while [ ! -f /tmp/stop ]; do n=$((n+1)); nc -w 1 %s %s </dev/null >/dev/null 2>&1 && ok=$((ok+1)); done; echo $ok of $n > /tmp/gap) & true", host, port), 10*time.Second)
 		defer func() {
 			_, out := guest.run("touch /tmp/stop; sleep 3; cat /tmp/gap", 15*time.Second)
 			t.Logf("while the subnet changed %d times the guest got through: %s", times+1, out)
@@ -276,13 +276,16 @@ func TestFloatingIPs(t *testing.T) {
 		t.Errorf("the gateway's mac: %s", out)
 	} else {
 		for _, mac := range []string{"ff:ff:ff:ff:ff:ff", "01:00:5e:00:00:01"} {
-			if rc, out := guest.run("sudo ip neigh replace $GW lladdr "+mac+" dev $IF nud permanent", 10*time.Second); rc != 0 {
+			if rc, out := guest.run("sudo arp -i $IF -s $GW "+mac+" && ip neigh show $GW | grep -qi "+mac, 10*time.Second); rc != 0 {
 				t.Errorf("send to %s: %s", mac, out)
 				continue
 			}
 			e.expectClosed(t, guest, "sending to "+mac)
+			if rc, out := guest.run("ip neigh show $GW | grep -qi "+mac, 10*time.Second); rc != 0 {
+				t.Errorf("the tries did not all go to %s: %s", mac, out)
+			}
 		}
-		if rc, out := guest.run("sudo ip neigh replace $GW lladdr $MAC dev $IF nud reachable", 10*time.Second); rc != 0 {
+		if rc, out := guest.run("sudo arp -i $IF -s $GW $MAC && ip neigh show $GW | grep -qi $MAC", 10*time.Second); rc != 0 {
 			t.Fatalf("send to the gateway again: %s", out)
 		}
 	}

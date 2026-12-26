@@ -3,6 +3,7 @@ package kubevirt
 import (
 	"fmt"
 	"net/netip"
+	"slices"
 	"sort"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
@@ -41,8 +42,15 @@ func BuildSubnetResource(namespace string, ovnVPCName string, subnet domain.Subn
 		"protocol":  "IPv4",
 		"provider":  nadProvider(namespace, subnet),
 	}
+	// As kube-ovn keeps them, so that writing them again is no change: at each one kube-ovn makes the subnet's rules
+	// again, and there are none for a moment.
+	ips := append(reservedGatewayIPs(subnet), reserved...)
+	if subnet.Gateway != "" {
+		ips = append(ips, subnet.Gateway)
+	}
+	slices.Sort(ips)
 	var excluded []any
-	for _, ip := range append(reservedGatewayIPs(subnet), reserved...) {
+	for _, ip := range slices.Compact(ips) {
 		excluded = append(excluded, ip)
 	}
 	if len(excluded) > 0 {

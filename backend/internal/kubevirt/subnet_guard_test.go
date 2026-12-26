@@ -132,3 +132,19 @@ func TestPrefixesOfARange(t *testing.T) {
 		}
 	}
 }
+
+// kube-ovn sorts the addresses it does not hand out and adds the gateway. Any other list would be a change at every
+// write, and at every change kube-ovn takes the subnet's rules away for a moment.
+func TestReservedAddressesAreWrittenAsKubeOVNKeepsThem(t *testing.T) {
+	subnet := publicSubnet("a", "10.1.0.0/24", 0)
+	subnet.Gateway = "10.1.0.1"
+	got := BuildSubnetResource("fjord-vms", "vpc", subnet, "10.1.0.30", "10.1.0.200", "10.1.0.30")["spec"].(map[string]any)["excludeIps"]
+	if want := []any{"10.1.0.1", "10.1.0.200", "10.1.0.253", "10.1.0.254", "10.1.0.30"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("public: %v, want %v", got, want)
+	}
+	subnet.Type = "private"
+	got = BuildSubnetResource("fjord-vms", "vpc", subnet)["spec"].(map[string]any)["excludeIps"]
+	if want := []any{"10.1.0.1"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("private: %v, want %v", got, want)
+	}
+}

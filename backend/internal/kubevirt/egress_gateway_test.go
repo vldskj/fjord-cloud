@@ -3,6 +3,7 @@ package kubevirt
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -146,13 +147,13 @@ func TestEgressGatewayMACIsStableAndLocal(t *testing.T) {
 func TestPublicSubnetExcludesGatewayAddress(t *testing.T) {
 	public := BuildSubnetResource("fjord-vms", "fjord-vpc-x", publicSubnet("a", "10.0.0.0/24", 0))
 	excluded := public["spec"].(map[string]any)["excludeIps"]
-	if ips, ok := excluded.([]any); !ok || len(ips) != 2 || ips[0] != "10.0.0.254" || ips[1] != "10.0.0.253" {
+	if ips, ok := excluded.([]any); !ok || !slices.Contains(ips, any("10.0.0.254")) || !slices.Contains(ips, any("10.0.0.253")) {
 		t.Fatalf("public excludeIps = %#v", excluded)
 	}
 	private := publicSubnet("b", "10.0.1.0/24", 0)
 	private.Type = "private"
-	if _, ok := BuildSubnetResource("fjord-vms", "fjord-vpc-x", private)["spec"].(map[string]any)["excludeIps"]; ok {
-		t.Fatal("private subnets need no excluded address")
+	if ips, _ := BuildSubnetResource("fjord-vms", "fjord-vpc-x", private)["spec"].(map[string]any)["excludeIps"].([]any); slices.Contains(ips, any("10.0.1.254")) {
+		t.Fatalf("private excludeIps = %v", ips)
 	}
 }
 
