@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Globe, Plus, Search, Trash2 } from "lucide-react";
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link } from "react-router";
 import { api } from "../api";
 import type { FloatingIP } from "../api";
 import { projectPath, useProject } from "../app/Layout";

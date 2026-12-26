@@ -1,4 +1,4 @@
-import { Link, Navigate, Route, Routes } from "react-router-dom";
+import { Link, Navigate, Route, Routes } from "react-router";
 import { lastProjectId, Layout, projectPath } from "./app/Layout";
 import { useProjects } from "./app/queries";
 import { RequireSession, useSession } from "./app/session";

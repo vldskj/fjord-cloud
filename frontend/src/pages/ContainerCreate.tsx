@@ -2,7 +2,7 @@ import { useMutation } from "@tanstack/react-query";
 import { Plus, X } from "lucide-react";
 import type { FormEvent } from "react";
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 import { api } from "../api";
 import type { ContainerInput, RestartPolicy } from "../api";
 import { projectPath, useProject } from "../app/Layout";

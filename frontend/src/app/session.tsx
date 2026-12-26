@@ -2,7 +2,7 @@
 import { MutationCache, QueryCache, QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, Fragment, useContext } from "react";
 import type { ReactNode } from "react";
-import { Navigate, Outlet, useLocation } from "react-router-dom";
+import { Navigate, Outlet, useLocation } from "react-router";
 import { api, ApiError } from "../api";
 import type { Me } from "../api";
 import { useI18n } from "../i18n";

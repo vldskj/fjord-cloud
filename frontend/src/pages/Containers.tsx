@@ -1,6 +1,6 @@
 import { Box, Play, Plus, RotateCw, Search, Square, Trash2 } from "lucide-react";
 import { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router";
 import { api } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { useContainers, useContainersOn, useVPCNetworking } from "../app/queries";

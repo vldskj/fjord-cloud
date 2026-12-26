@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { useState } from "react";
-import { useParams } from "react-router-dom";
+import { useParams } from "react-router";
 import { api } from "../../api";
 import type { ProjectMember, ProjectSummary } from "../../api";
 import { keys } from "../../app/queries";
