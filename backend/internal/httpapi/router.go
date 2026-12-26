@@ -152,6 +152,11 @@ type ImageProber interface {
 	VirtualSize(ctx context.Context, url string) (int64, error)
 }
 
+// RegistryChecker refuses the registries container images may not come from, with imageprobe.ErrBlocked.
+type RegistryChecker interface {
+	CheckRegistry(ctx context.Context, registry string) error
+}
+
 type Provisioner interface {
 	CreateVirtualMachine(ctx context.Context, plan domain.VirtualMachineProvisioningPlan) error
 	DeleteVirtualMachine(ctx context.Context, vm domain.VirtualMachine) error
@@ -449,6 +454,8 @@ type Dependencies struct {
 	ReservedCIDRs []netip.Prefix
 	// ImageProber reads image sizes at registration; nil skips it.
 	ImageProber ImageProber
+	// Registries checks where container images come from; nil skips it.
+	Registries RegistryChecker
 	// NetworkStatusReader reports VPCs' and subnets' state in the cluster; nil keeps the stored status.
 	NetworkStatusReader NetworkStatusReader
 	// OVNExternalNetwork names the kube-ovn external network public subnets egress through.

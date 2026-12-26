@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	"github.com/vldskj/fjord-cloud/backend/internal/imageprobe"
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 )
@@ -52,6 +53,8 @@ func containerError(action string, err error) *apiError {
 		return &apiError{http.StatusConflict, "CONTAINER_STOPPED", err.Error()}
 	case errors.Is(err, kubevirt.ErrNoSubnetAddress):
 		return &apiError{http.StatusConflict, "SUBNET_FULL", err.Error()}
+	case errors.Is(err, imageprobe.ErrBlocked):
+		return &apiError{http.StatusBadRequest, "CONTAINER_IMAGE_BLOCKED", "the image address leads to an internal address"}
 	default:
 		log.Printf("%s: %v", action, err)
 		return &apiError{http.StatusInternalServerError, "CONTAINER_FAILED", "the container request failed"}
@@ -106,6 +109,9 @@ func (s containerRoutes) register(router chi.Router) {
 			}
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 				return domain.Container{}, errInvalidJSON
+			}
+			if err := s.checkImage(ctx, request.Image); err != nil {
+				return domain.Container{}, err
 			}
 			return s.store.SetContainerImage(ctx, projectID, id, request.Image)
 		}))
@@ -189,6 +195,15 @@ func (s containerRoutes) get(w http.ResponseWriter, r *http.Request) {
 	s.write(w, r, http.StatusOK, c)
 }
 
+// checkImage refuses an image the nodes would have to pull from an internal address.
+func (s containerRoutes) checkImage(ctx context.Context, image string) error {
+	image, err := domain.NormalizeContainerImage(image)
+	if err != nil || s.deps.Registries == nil {
+		return err
+	}
+	return s.deps.Registries.CheckRegistry(ctx, domain.ContainerImageRegistry(image))
+}
+
 func (s containerRoutes) create(w http.ResponseWriter, r *http.Request) {
 	if refuseWithoutVPCNetworking(w, s.deps) {
 		return
@@ -204,6 +219,10 @@ func (s containerRoutes) create(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := domain.NormalizeContainerInput(request); err != nil {
 		containerError("check container", err).write(w)
+		return
+	}
+	if err := s.checkImage(r.Context(), request.Image); err != nil {
+		containerError("check container image", err).write(w)
 		return
 	}
 	c, apiErr := s.createLocked(r, request)
