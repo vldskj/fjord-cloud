@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CircleAlert, ImagePlus, Info, Play, RotateCw, Server, Square, Terminal, Trash2, TriangleAlert } from "lucide-react";
+import { CircleAlert, ImagePlus, Info, Play, Power, RotateCw, Server, Square, Terminal, Trash2, TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { api } from "../api";
@@ -20,6 +20,7 @@ import { MakeImageDialog } from "./makeImageDialog";
 const tabValues = ["overview", "network", "volumes", "snapshots", "console", "events"] as const;
 type ConsoleView = "screen" | "serial";
 type Tab = (typeof tabValues)[number];
+type VMAction = "start" | "stop" | "forceStop" | "restart" | "delete";
 
 export function VMDetail() {
   const { t, language, statusText, errorText } = useI18n();
@@ -49,8 +50,8 @@ export function VMDetail() {
     void queryClient.invalidateQueries({ queryKey: keys.vms(projectId) });
   };
   const action = useMutation({
-    mutationFn: (kind: "start" | "stop" | "restart" | "delete") => {
-      const call = { start: api.startVM, stop: api.stopVM, restart: api.restartVM, delete: api.deleteVM }[kind];
+    mutationFn: (kind: VMAction) => {
+      const call = { start: api.startVM, stop: api.stopVM, forceStop: api.forceStopVM, restart: api.restartVM, delete: api.deleteVM }[kind];
       return call(projectId, vmId);
     },
     onSuccess: (_, kind) => {
@@ -84,6 +85,9 @@ export function VMDetail() {
   const running = status === "Running";
   const stopped = status === "Stopped";
   const reverting = status === "Reverting";
+  const deleting = status === "Deleting";
+  // Off at once, for a guest that does not shut down when asked or holds up its deletion.
+  const forceStoppable = status === "Stopping" || deleting;
   const machineTypeLabel = machineTypeName(vm, machineTypeMap(machineTypes.data), t.vmCustomSize);
   const image = images.data?.find((item) => item.id === vm.imageId);
   const fromIso = image?.format === "iso";
@@ -98,7 +102,25 @@ export function VMDetail() {
   ];
   const setTab = (next: Tab) => navigate(projectPath(projectId, `vms/${vmId}${next === "overview" ? "" : `/${next}`}`), { replace: true });
 
-  async function run(kind: "start" | "stop" | "restart" | "delete") {
+  async function run(kind: VMAction) {
+    if (kind === "forceStop") {
+      const ok = await confirm({
+        title: t.vmForceStopConfirmTitle,
+        message: (
+          <>
+            <p>{fill(t.vmForceStopConfirm, { name: vm.name })}</p>
+            <Alert tone="warning">{t.vmForceStopWarning}</Alert>
+          </>
+        ),
+        confirmLabel: t.vmForceStop,
+        cancelLabel: t.cancel,
+        danger: true,
+      });
+      if (ok) {
+        action.mutate(kind);
+      }
+      return;
+    }
     if (kind !== "start") {
       const ok = await confirm({
         title: kind === "delete" ? t.vmDeleteConfirmTitle : kind === "stop" ? t.vmStopConfirmTitle : t.vmRestartConfirmTitle,
@@ -156,6 +178,10 @@ export function VMDetail() {
               >
                 {t.vmStart}
               </Button>
+            ) : forceStoppable ? (
+              <Button variant="danger" icon={Power} loading={action.isPending && action.variables === "forceStop"} onClick={() => run("forceStop")}>
+                {t.vmForceStop}
+              </Button>
             ) : (
               <Button icon={Square} loading={action.isPending && action.variables === "stop"} onClick={() => run("stop")}>
                 {t.vmStop}
@@ -165,15 +191,20 @@ export function VMDetail() {
               {t.vmRestart}
             </Button>
             {snapshotsOn && (
-              <Button icon={ImagePlus} disabled={reverting} title={reverting ? t.makeImageReverting : undefined} onClick={() => setMakingImage(true)}>
+              <Button
+                icon={ImagePlus}
+                disabled={reverting || deleting}
+                title={reverting ? t.makeImageReverting : deleting ? t.errorVM_DELETING : undefined}
+                onClick={() => setMakingImage(true)}
+              >
                 {t.makeImage}
               </Button>
             )}
             <Button
               variant="danger"
               icon={Trash2}
-              disabled={reverting}
-              title={reverting ? t.errorVM_REVERTING : undefined}
+              disabled={reverting || deleting}
+              title={reverting ? t.errorVM_REVERTING : deleting ? t.errorVM_DELETING : undefined}
               loading={action.isPending && action.variables === "delete"}
               onClick={() => run("delete")}
             >

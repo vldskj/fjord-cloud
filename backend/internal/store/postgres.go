@@ -431,11 +431,45 @@ func scanVirtualMachine(row pgx.Row) (domain.VirtualMachine, error) {
 	return vm, nil
 }
 
+// GetVirtualMachine returns ErrNotFound for a VM without a row.
 func (p *Postgres) GetVirtualMachine(ctx context.Context, projectID string, vmID string) (domain.VirtualMachine, error) {
-	return scanVirtualMachine(p.pool.QueryRow(ctx, `
+	vm, err := scanVirtualMachine(p.pool.QueryRow(ctx, `
 SELECT `+vmSelectColumns+`
 FROM virtual_machines
 WHERE project_id = $1 AND id = $2`, projectID, vmID))
+	return vm, notFound(err)
+}
+
+// MarkVirtualMachineDeleting records that a VM's deletion was asked for. Its row goes when the cluster has let it go.
+func (p *Postgres) MarkVirtualMachineDeleting(ctx context.Context, projectID string, vmID string) error {
+	tag, err := p.pool.Exec(ctx, `UPDATE virtual_machines SET status = $3 WHERE project_id = $1 AND id = $2`,
+		projectID, vmID, domain.VirtualMachineDeleting)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ListDeletingVirtualMachines lists the VMs of every project whose deletion was asked for.
+func (p *Postgres) ListDeletingVirtualMachines(ctx context.Context) ([]domain.VirtualMachine, error) {
+	rows, err := p.pool.Query(ctx, `SELECT `+vmSelectColumns+` FROM virtual_machines WHERE status = $1 ORDER BY id`,
+		domain.VirtualMachineDeleting)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var vms []domain.VirtualMachine
+	for rows.Next() {
+		vm, err := scanVirtualMachine(rows)
+		if err != nil {
+			return nil, err
+		}
+		vms = append(vms, vm)
+	}
+	return vms, rows.Err()
 }
 
 // DeleteVirtualMachine deletes a VM's record and unlinks its root disk snapshots, which stay.

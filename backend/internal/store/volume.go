@@ -150,7 +150,7 @@ func (p *Postgres) AttachVolume(ctx context.Context, projectID string, volumeID 
 	defer tx.Rollback(ctx)
 	// Lock the VM first so two attaches to it count each other.
 	var locked string
-	if err := tx.QueryRow(ctx, `SELECT id FROM virtual_machines WHERE project_id = $1 AND id = $2 FOR UPDATE`, projectID, vmID).Scan(&locked); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT id FROM virtual_machines WHERE project_id = $1 AND id = $2 AND status <> 'Deleting' FOR UPDATE`, projectID, vmID).Scan(&locked); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}

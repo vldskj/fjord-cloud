@@ -56,6 +56,69 @@ func TestISOInstallWithUEFIState(t *testing.T) {
 		t.Fatal("KubeVirt has no vmStateStorageClass; set it with KUBEVIRT_VM_STATE_STORAGE_CLASS=kvirt ./scripts/install-kubevirt.sh")
 	}
 
+	isoID := e.importAlpineISO(t, project, suffix)
+
+	var vm struct {
+		Data struct {
+			ID                 string `json:"id"`
+			Firmware           string `json:"firmware"`
+			InstallISOAttached bool   `json:"installIsoAttached"`
+		} `json:"data"`
+	}
+	e.mustCall(t, http.MethodPost, "/projects/"+project+"/vms", map[string]any{
+		"name": "uefi-" + suffix, "machineTypeId": "small", "subnetId": e.someSubnet(t, project, "private"), "boot": map[string]string{"iso": isoID, "osType": "windows"},
+	}, http.StatusCreated, &vm)
+	vmID := vm.Data.ID
+	deleted := false
+	t.Cleanup(func() {
+		if !deleted {
+			e.deleteGuestThatHoldsOut(t, project, vmID)
+		}
+	})
+	if vm.Data.Firmware != "efi" || !vm.Data.InstallISOAttached {
+		t.Fatalf("vm %+v", vm.Data)
+	}
+	e.waitRunning(t, project, vmID)
+
+	statePrefix := "persistent-state-for-" + vmID + "-"
+	eventually(t, 2*time.Minute, "the UEFI state volume", func() (bool, string) {
+		names := e.claimsNamed(t, statePrefix)
+		return len(names) == 1, fmt.Sprint(names)
+	})
+	if _, err := e.get(t, gvrDV, vmNamespace, vmID+"-cdrom-0"); err != nil {
+		t.Fatalf("install ISO CD-ROM: %v", err)
+	}
+
+	e.deleteGuestThatHoldsOut(t, project, vmID)
+	deleted = true
+	eventually(t, 3*time.Minute, "the VM's state volume and CD-ROM to go", func() (bool, string) {
+		left := append(e.claimsNamed(t, statePrefix), e.claimsNamed(t, vmID+"-cdrom-")...)
+		return len(left) == 0, fmt.Sprint(left)
+	})
+}
+
+// endLauncher deletes the pod a VM runs in without waiting for its guest to shut down.
+func (e *env) endLauncher(t *testing.T, vmID string) {
+	t.Helper()
+	pods := e.kube.Resource(schema.GroupVersionResource{Version: "v1", Resource: "pods"}).Namespace(vmNamespace)
+	list, err := pods.List(context.Background(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatalf("list pods: %v", err)
+	}
+	zero := int64(0)
+	for _, pod := range list.Items {
+		if strings.HasPrefix(pod.GetName(), "virt-launcher-"+vmID+"-") {
+			if err := pods.Delete(context.Background(), pod.GetName(), metav1.DeleteOptions{GracePeriodSeconds: &zero}); err != nil && !apierrors.IsNotFound(err) {
+				t.Fatalf("end %s: %v", pod.GetName(), err)
+			}
+		}
+	}
+}
+
+// importAlpineISO registers the Alpine ISO as an image of project and waits until VMs can boot from it. The image
+// is deleted when the test ends.
+func (e *env) importAlpineISO(t *testing.T, project, suffix string) string {
+	t.Helper()
 	var created struct {
 		Data struct {
 			ID string `json:"id"`
@@ -83,64 +146,94 @@ func TestISOInstallWithUEFIState(t *testing.T) {
 		}
 		return false, "image not listed"
 	})
+	return isoID
+}
+
+// TestForceStopEndsAGuestThatDoesNotShutDown boots the Alpine ISO as a Windows VM, which KubeVirt gives an hour to
+// shut down, and whose installer does not answer the ACPI power button: a stop leaves it running, and a force stop
+// ends it at once.
+func TestForceStopEndsAGuestThatDoesNotShutDown(t *testing.T) {
+	e := newEnv(t)
+	const project = "platform"
+	suffix := fmt.Sprintf("%d", time.Now().Unix()%100000)
+	isoID := e.importAlpineISO(t, project, suffix)
+	network := project + "-force-" + suffix
+	t.Cleanup(func() { e.deleteNetwork(t, "/projects/"+project+"/networks/"+network) })
+	t.Cleanup(func() { e.deleteSubnets(t, "/projects/"+project+"/networks/"+network+"/subnets") })
+	e.mustCall(t, http.MethodPost, "/projects/"+project+"/networks", map[string]any{
+		"name": "force-" + suffix, "cidr": "10.236.0.0/16",
+		"subnets": []map[string]string{{"name": "a", "cidr": "10.236.1.0/24", "type": "private"}},
+	}, http.StatusCreated, nil)
 
 	var vm struct {
 		Data struct {
-			ID                 string `json:"id"`
-			Firmware           string `json:"firmware"`
-			InstallISOAttached bool   `json:"installIsoAttached"`
+			ID string `json:"id"`
 		} `json:"data"`
 	}
 	e.mustCall(t, http.MethodPost, "/projects/"+project+"/vms", map[string]any{
-		"name": "uefi-" + suffix, "machineTypeId": "small", "subnetId": e.someSubnet(t, project, "private"), "boot": map[string]string{"iso": isoID, "osType": "windows"},
+		"name": "force-" + suffix, "machineTypeId": "small", "subnetId": network + "-a",
+		"boot": map[string]string{"iso": isoID, "osType": "windows"},
 	}, http.StatusCreated, &vm)
 	vmID := vm.Data.ID
-	deleted := false
-	t.Cleanup(func() {
-		if !deleted {
-			e.deleteUntilGone(t, "/projects/"+project+"/vms/"+vmID)
-			e.endLauncher(t, vmID)
-		}
-	})
-	if vm.Data.Firmware != "efi" || !vm.Data.InstallISOAttached {
-		t.Fatalf("vm %+v", vm.Data)
-	}
+	t.Cleanup(func() { e.deleteGuestThatHoldsOut(t, project, vmID) })
 	e.waitRunning(t, project, vmID)
+	// Let the installer boot past the firmware, which would answer the power button itself.
+	time.Sleep(45 * time.Second)
 
-	statePrefix := "persistent-state-for-" + vmID + "-"
-	eventually(t, 2*time.Minute, "the UEFI state volume", func() (bool, string) {
-		names := e.claimsNamed(t, statePrefix)
-		return len(names) == 1, fmt.Sprint(names)
-	})
-	if _, err := e.get(t, gvrDV, vmNamespace, vmID+"-cdrom-0"); err != nil {
-		t.Fatalf("install ISO CD-ROM: %v", err)
+	e.mustCall(t, http.MethodPost, "/projects/"+project+"/vms/"+vmID+"/stop", nil, http.StatusAccepted, nil)
+	time.Sleep(45 * time.Second)
+	if _, err := e.get(t, gvrVMI, vmNamespace, vmID); err != nil {
+		t.Fatalf("expected the guest to ignore the stop and run on, got %v", err)
 	}
 
-	// A Windows VM gets an hour to shut down, and the Alpine installer does not answer the ACPI power button.
-	// KubeVirt keeps that hour even for an instance deleted at once, so its pod is ended here instead.
-	e.deleteUntilGone(t, "/projects/"+project+"/vms/"+vmID)
-	deleted = true
-	e.endLauncher(t, vmID)
-	eventually(t, 3*time.Minute, "the VM's state volume and CD-ROM to go", func() (bool, string) {
-		left := append(e.claimsNamed(t, statePrefix), e.claimsNamed(t, vmID+"-cdrom-")...)
-		return len(left) == 0, fmt.Sprint(left)
+	asked := time.Now()
+	e.mustCall(t, http.MethodPost, "/projects/"+project+"/vms/"+vmID+"/force-stop", nil, http.StatusAccepted, nil)
+	eventually(t, 2*time.Minute, "the instance to end after a force stop", func() (bool, string) {
+		_, err := e.get(t, gvrVMI, vmNamespace, vmID)
+		if apierrors.IsNotFound(err) {
+			return true, ""
+		}
+		return false, fmt.Sprintf("still there (%v)", err)
 	})
+	t.Logf("the instance ended %s after the force stop", time.Since(asked).Round(time.Second))
+	// A second force stop of a VM already off is not an error.
+	e.mustCall(t, http.MethodPost, "/projects/"+project+"/vms/"+vmID+"/force-stop", nil, http.StatusAccepted, nil)
+
+	// Deleted while it runs, the VM stays as Deleting for as long as the guest holds out, and can be forced off.
+	e.mustCall(t, http.MethodPost, "/projects/"+project+"/vms/"+vmID+"/start", nil, http.StatusAccepted, nil)
+	e.waitRunning(t, project, vmID)
+	time.Sleep(45 * time.Second)
+	e.mustCall(t, http.MethodDelete, "/projects/"+project+"/vms/"+vmID, nil, http.StatusAccepted, nil)
+	time.Sleep(30 * time.Second)
+	var detail struct {
+		Data struct {
+			RuntimeStatus string `json:"runtimeStatus"`
+		} `json:"data"`
+	}
+	e.mustCall(t, http.MethodGet, "/projects/"+project+"/vms/"+vmID, nil, http.StatusOK, &detail)
+	if detail.Data.RuntimeStatus != "Deleting" {
+		t.Fatalf("expected Deleting while the guest holds out, got %q", detail.Data.RuntimeStatus)
+	}
+	e.mustCall(t, http.MethodPost, "/projects/"+project+"/vms/"+vmID+"/start", nil, http.StatusConflict, nil)
+	asked = time.Now()
+	e.mustCall(t, http.MethodPost, "/projects/"+project+"/vms/"+vmID+"/force-stop", nil, http.StatusAccepted, nil)
+	eventually(t, 2*time.Minute, "the deleted VM to go after a force stop", func() (bool, string) {
+		status, err := e.request(http.MethodGet, "/projects/"+project+"/vms/"+vmID, nil, nil)
+		return status == http.StatusNotFound, fmt.Sprintf("%d %v", status, err)
+	})
+	t.Logf("the deleted VM went %s after the force stop", time.Since(asked).Round(time.Second))
 }
 
-// endLauncher deletes the pod a VM runs in without waiting for its guest to shut down.
-func (e *env) endLauncher(t *testing.T, vmID string) {
+// deleteGuestThatHoldsOut deletes a VM whose guest does not answer the power button. A Windows VM gets an hour to
+// shut down, and stays Deleting for it, so it is forced off first; the launcher pod is ended if even that fails.
+func (e *env) deleteGuestThatHoldsOut(t *testing.T, project, vmID string) {
 	t.Helper()
-	pods := e.kube.Resource(schema.GroupVersionResource{Version: "v1", Resource: "pods"}).Namespace(vmNamespace)
-	list, err := pods.List(context.Background(), metav1.ListOptions{})
-	if err != nil {
-		t.Fatalf("list pods: %v", err)
+	path := "/projects/" + project + "/vms/" + vmID
+	if status := e.call(t, http.MethodDelete, path, nil, nil); status != http.StatusNotFound {
+		e.call(t, http.MethodPost, path+"/force-stop", nil, nil)
 	}
-	zero := int64(0)
-	for _, pod := range list.Items {
-		if strings.HasPrefix(pod.GetName(), "virt-launcher-"+vmID+"-") {
-			if err := pods.Delete(context.Background(), pod.GetName(), metav1.DeleteOptions{GracePeriodSeconds: &zero}); err != nil && !apierrors.IsNotFound(err) {
-				t.Fatalf("end %s: %v", pod.GetName(), err)
-			}
-		}
+	if !e.deleteUntilGone(t, path) {
+		e.endLauncher(t, vmID)
+		e.deleteUntilGone(t, path)
 	}
 }

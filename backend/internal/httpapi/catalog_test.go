@@ -69,6 +69,11 @@ func (s *fakeCatalogStore) UpdateCustomMachineTypeSettings(_ context.Context, se
 type fakeStatusReader struct {
 	statuses map[string]string
 	details  map[string]domain.VirtualMachineDetail
+	held     map[string]bool // deleted VMs the cluster still holds
+}
+
+func (r fakeStatusReader) VirtualMachineGone(_ context.Context, vm domain.VirtualMachine) (bool, error) {
+	return !r.held[vm.ID], nil
 }
 
 type recordingConsoleStreamer struct {

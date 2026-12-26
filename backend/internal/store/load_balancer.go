@@ -337,7 +337,7 @@ func lockTargets(ctx context.Context, tx pgx.Tx, projectID, id string, listeners
 SELECT t.id FROM virtual_machines t
 JOIN subnets s ON s.id = t.subnet_id
 JOIN load_balancers lb ON lb.network_id = s.network_id
-WHERE lb.id = $1 AND t.project_id = $2 AND t.id = ANY($3)
+WHERE lb.id = $1 AND t.project_id = $2 AND t.id = ANY($3) AND t.status <> 'Deleting'
 ORDER BY t.id FOR SHARE OF t`},
 		{containers, `
 SELECT t.id FROM containers t

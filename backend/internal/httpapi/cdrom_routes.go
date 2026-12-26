@@ -31,6 +31,9 @@ func registerCDROMRoutes(router chi.Router, store Store, provisioner Provisioner
 			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
 			return
 		}
+		if !refuseWhileVMDeleting(w, vm) {
+			return
+		}
 		if (n == 0 && !vm.InstallISOAttached) || (n == 1 && vm.DriverISOImageID == "") {
 			writeError(w, http.StatusNotFound, "CDROM_NOT_FOUND", "the CD-ROM is empty")
 			return

@@ -8,6 +8,9 @@ import (
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
 
@@ -29,6 +32,7 @@ type recordingApplier struct {
 	restarted        []string
 	stoppedNow       []string
 	stopNowErr       error    // fails StopVirtualMachineNow
+	runStrategyErr   error    // fails SetVirtualMachineRunStrategy
 	calls            []string // every Apply, Patch, PatchPods, Delete and DeleteAndWait, in order
 	// vm is the VirtualMachine MutateVirtualMachine edits; nil means the VM does not exist.
 	vm map[string]any
@@ -136,7 +140,7 @@ func (a *recordingApplier) ListSecurityGroups(context.Context) ([]string, error)
 func (a *recordingApplier) SetVirtualMachineRunStrategy(_ context.Context, _ string, _ string, runStrategy string) error {
 	a.runStrategies = append(a.runStrategies, runStrategy)
 	a.calls = append(a.calls, "run strategy "+runStrategy)
-	return nil
+	return a.runStrategyErr
 }
 
 func TestProvisionerAppliesDataVolumeThenVirtualMachine(t *testing.T) {
@@ -355,7 +359,13 @@ func TestProvisionerForceStopsVirtualMachine(t *testing.T) {
 	if err := provisioner.ForceStopVirtualMachine(context.Background(), vm); err != nil {
 		t.Fatalf("a VM already off should not fail, got %v", err)
 	}
-	applier.stopNowErr = errors.New("boom")
+	// A VM being deleted may have gone from the cluster meanwhile.
+	gone := apierrors.NewNotFound(schema.GroupResource{Group: "kubevirt.io", Resource: "virtualmachines"}, vm.ID)
+	applier.runStrategyErr, applier.stopNowErr = gone, gone
+	if err := provisioner.ForceStopVirtualMachine(context.Background(), vm); err != nil {
+		t.Fatalf("a VM gone should not fail, got %v", err)
+	}
+	applier.runStrategyErr, applier.stopNowErr = nil, errors.New("boom")
 	if err := provisioner.ForceStopVirtualMachine(context.Background(), vm); err == nil {
 		t.Fatal("expected KubeVirt's error")
 	}

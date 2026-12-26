@@ -40,7 +40,7 @@ export const keys = {
   adminMembers: (projectId: string) => ["admin", "projects", projectId, "members"] as const,
 };
 
-const busyVMStatuses = new Set(["Provisioning", "Importing", "Starting", "Stopping", "Reverting"]);
+const busyVMStatuses = new Set(["Provisioning", "Importing", "Starting", "Stopping", "Reverting", "Deleting"]);
 
 export function isVMBusy(status: string) {
   return busyVMStatuses.has(status);

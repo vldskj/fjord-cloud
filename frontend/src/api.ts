@@ -578,6 +578,8 @@ export const api = {
   deleteVM: (projectId: string, vmId: string) => request<void>("DELETE", vmPath(projectId, vmId)),
   startVM: (projectId: string, vmId: string) => request<void>("POST", `${vmPath(projectId, vmId)}/start`),
   stopVM: (projectId: string, vmId: string) => request<void>("POST", `${vmPath(projectId, vmId)}/stop`),
+  // Powers a stopping or deleting VM off at once, without waiting for its guest.
+  forceStopVM: (projectId: string, vmId: string) => request<void>("POST", `${vmPath(projectId, vmId)}/force-stop`),
   restartVM: (projectId: string, vmId: string) => request<void>("POST", `${vmPath(projectId, vmId)}/restart`),
   // Takes an ISO out of a stopped VM: CD-ROM 0 holds the install ISO, 1 the driver ISO.
   ejectCdrom: (projectId: string, vmId: string, index: 0 | 1) => request<void>("DELETE", `${vmPath(projectId, vmId)}/cdroms/${index}`),

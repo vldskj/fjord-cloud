@@ -17,7 +17,11 @@ import (
 // vmReverting is the status of a VM whose root disk is being reverted to a snapshot.
 const vmReverting = "Reverting"
 
+// refuseWhileVMReverting also refuses a VM being deleted.
 func refuseWhileVMReverting(w http.ResponseWriter, vm domain.VirtualMachine) bool {
+	if !refuseWhileVMDeleting(w, vm) {
+		return false
+	}
 	if vm.RevertingTo != "" {
 		writeError(w, http.StatusConflict, "VM_REVERTING", "the virtual machine's root disk is being reverted to a snapshot")
 		return false

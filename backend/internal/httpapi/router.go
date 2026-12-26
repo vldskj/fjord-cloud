@@ -40,6 +40,9 @@ type Store interface {
 	CreateVirtualMachine(ctx context.Context, projectID string, input domain.CreateVirtualMachineInput) (domain.VirtualMachineProvisioningPlan, error)
 	GetVirtualMachine(ctx context.Context, projectID string, vmID string) (domain.VirtualMachine, error)
 	DeleteVirtualMachine(ctx context.Context, projectID string, vmID string) error
+	// MarkVirtualMachineDeleting records that a VM's deletion was asked for; ErrNotFound if it has no row.
+	MarkVirtualMachineDeleting(ctx context.Context, projectID string, vmID string) error
+	ListDeletingVirtualMachines(ctx context.Context) ([]domain.VirtualMachine, error)
 	// EjectCDROM records that a VM's CD-ROM (0 install ISO, 1 driver ISO) is empty; ErrNotFound if it was.
 	EjectCDROM(ctx context.Context, projectID, vmID string, index int) error
 	ListNetworks(ctx context.Context, projectID string) ([]domain.Network, error)
@@ -189,6 +192,8 @@ type StatusReader interface {
 	GetVirtualMachineStatus(ctx context.Context, vm domain.VirtualMachine) (string, error)
 	GetVirtualMachineDetail(ctx context.Context, vm domain.VirtualMachine) (domain.VirtualMachineDetail, error)
 	GetPreflight(ctx context.Context) (domain.PreflightResult, error)
+	// VirtualMachineGone tells whether the cluster has let a deleted VM go: neither it nor its instance is left.
+	VirtualMachineGone(ctx context.Context, vm domain.VirtualMachine) (bool, error)
 }
 
 // NetworkStatusReader reads how far the cluster has got with a VPC or subnet: Ready, Provisioning, Failed
@@ -273,6 +278,10 @@ func (noopStatusReader) GetVirtualMachineStatus(_ context.Context, vm domain.Vir
 
 func (noopStatusReader) GetVirtualMachineDetail(_ context.Context, vm domain.VirtualMachine) (domain.VirtualMachineDetail, error) {
 	return domain.VirtualMachineDetail{VirtualMachine: vm, RuntimeStatus: vm.Status}, nil
+}
+
+func (noopStatusReader) VirtualMachineGone(context.Context, domain.VirtualMachine) (bool, error) {
+	return true, nil
 }
 
 func (noopStatusReader) GetPreflight(context.Context) (domain.PreflightResult, error) {
@@ -496,13 +505,13 @@ func NewRouterWithProvisionerStatusReaderAndConsoleStreamer(version string, stor
 }
 
 func NewRouterWithDependencies(deps Dependencies) http.Handler {
-	router, _, _, _, _ := NewRouterWithSyncs(deps)
+	router, _, _, _, _, _ := NewRouterWithSyncs(deps)
 	return router
 }
 
 // NewRouterWithSyncs also returns the loops that keep load balancers, DNS servers, containers and Kubernetes clusters up to date. They
 // share the VPC locks of the router's handlers, so no two change a VPC at the same time.
-func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VPCDNSSync, *ContainerSync, *KubernetesSync) {
+func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VPCDNSSync, *ContainerSync, *KubernetesSync, *VMDeleteSync) {
 	version := deps.Version
 	store := deps.Store
 	provisioner := deps.Provisioner
@@ -681,12 +690,16 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		}
 		vms = settleVMReverts(r.Context(), store, provisioner, deps.SnapshotStateReader, vmLocks, chi.URLParam(r, "projectID"), vms)
 		for i := range vms {
+			deleting := vms[i].Status == domain.VirtualMachineDeleting
 			status, err := statusReader.GetVirtualMachineStatus(r.Context(), vms[i])
 			if err == nil && status != "" {
 				vms[i].Status = status
 			}
 			if vms[i].RevertingTo != "" {
 				vms[i].Status = vmReverting
+			}
+			if deleting {
+				vms[i].Status = domain.VirtualMachineDeleting
 			}
 		}
 		if len(vms) > 0 && deps.NetworkStatusReader != nil {
@@ -719,6 +732,9 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		}
 		if vm.RevertingTo != "" {
 			detail.RuntimeStatus, detail.VirtualMachine.Status = vmReverting, vmReverting
+		}
+		if vm.Status == domain.VirtualMachineDeleting {
+			detail.RuntimeStatus, detail.VirtualMachine.Status = vm.Status, vm.Status
 		}
 		attachVirtualMachineNetwork(r.Context(), store, dns, vm, &detail)
 		detail.SecurityGroups, err = store.ListVirtualMachineSecurityGroups(r.Context(), vm.ProjectID, vm.ID)
@@ -942,7 +958,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
 			return
 		}
-		if !refuseWhileVMReverting(w, vm) || !refuseWhileRootSnapshotting(w, r, store, deps.SnapshotStateReader, vm) {
+		if vm.Status != domain.VirtualMachineDeleting && (!refuseWhileVMReverting(w, vm) || !refuseWhileRootSnapshotting(w, r, store, deps.SnapshotStateReader, vm)) {
 			return
 		}
 		// The load balancers go first, as taking the VM out of them can be undone when a later step fails.
@@ -954,19 +970,25 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		defer unlock()
 		ctx, cancel := changeContext(r)
 		defer cancel()
-		if provisioner != nil {
-			if err := provisioner.DeleteVirtualMachine(ctx, vm); err != nil {
-				keepVM()
-				writeError(w, http.StatusBadGateway, "VM_DELETE_FAILED", "failed to delete virtual machine resources")
-				return
-			}
+		if err := provisioner.DeleteVirtualMachine(ctx, vm); err != nil {
+			keepVM()
+			writeError(w, http.StatusBadGateway, "VM_DELETE_FAILED", "failed to delete virtual machine resources")
+			return
 		}
-		release := chosenAddressRelease(ctx, store, networkProvisioner, vm)
-		if err := store.DeleteVirtualMachine(ctx, projectID, vmID); err != nil {
+		// The row stays until the cluster lets the VM go, which a guest that does not shut down can hold up.
+		if err := store.MarkVirtualMachineDeleting(ctx, projectID, vmID); err != nil {
 			writeError(w, http.StatusInternalServerError, "VM_RECORD_DELETE_FAILED", "failed to delete virtual machine record")
 			return
 		}
-		release()
+		vm.Status = domain.VirtualMachineDeleting
+		gone, err := finishVMDelete(ctx, store, statusReader, networkProvisioner, vm)
+		if err != nil {
+			log.Printf("vm %s: finish delete: %v", vm.ID, err) // the loop tries again
+		}
+		if !gone {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 
@@ -1015,6 +1037,9 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
 			return
 		}
+		if !refuseWhileVMDeleting(w, vm) {
+			return
+		}
 		if err := provisioner.StopVirtualMachine(r.Context(), vm); err != nil {
 			writeError(w, http.StatusBadGateway, "VM_STOP_FAILED", "failed to stop virtual machine")
 			return
@@ -1041,6 +1066,9 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		vm, err := store.GetVirtualMachine(r.Context(), chi.URLParam(r, "projectID"), chi.URLParam(r, "vmID"))
 		if err != nil {
 			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
+			return
+		}
+		if !refuseWhileVMDeleting(w, vm) {
 			return
 		}
 		status, err := statusReader.GetVirtualMachineStatus(r.Context(), vm)
@@ -1465,7 +1493,9 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		&LoadBalancerSync{routes: loadBalancers, failures: failureLog{"load balancer sync", map[string]time.Time{}}, waited: map[string]int{}},
 		&VPCDNSSync{dns: dns, vms: provisioner, failures: failureLog{"dns sync", map[string]time.Time{}}},
 		containers,
-		kubernetes
+		kubernetes,
+		&VMDeleteSync{store: store, provisioner: provisioner, reader: statusReader, network: networkProvisioner, vmLocks: vmLocks, locks: locks,
+			failures: failureLog{"vm delete sync", map[string]time.Time{}}}
 }
 
 var linuxUsername = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)

@@ -346,7 +346,7 @@ func newContainerFixture(t *testing.T) containerFixture {
 		return cluster.call(call)
 	}
 	var loop *ContainerSync
-	f.router, f.sync, _, loop, _ = NewRouterWithSyncs(f.deps)
+	f.router, f.sync, _, loop, _, _ = NewRouterWithSyncs(f.deps)
 	loop.interval = time.Millisecond
 	t.Cleanup(func() {
 		cluster.mu.Lock()

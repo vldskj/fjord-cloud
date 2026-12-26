@@ -437,3 +437,21 @@ func stringField(obj *unstructured.Unstructured, field string) string {
 	value, _, _ := unstructured.NestedString(obj.Object, field)
 	return value
 }
+
+// VirtualMachineGone tells whether the cluster has let a deleted VM go: neither the VirtualMachine nor its instance
+// is left. Until then the VM may still be running, and can be forced off.
+func (r *StatusReader) VirtualMachineGone(ctx context.Context, vm domain.VirtualMachine) (bool, error) {
+	if r == nil || r.client == nil {
+		return true, nil
+	}
+	for _, resource := range []string{"virtualmachines", "virtualmachineinstances"} {
+		_, err := r.get(ctx, schema.GroupVersionResource{Group: "kubevirt.io", Version: "v1", Resource: resource}, vm.ID)
+		if err == nil {
+			return false, nil
+		}
+		if !apierrors.IsNotFound(err) {
+			return false, err
+		}
+	}
+	return true, nil
+}
