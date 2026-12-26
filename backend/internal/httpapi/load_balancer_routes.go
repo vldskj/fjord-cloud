@@ -468,24 +468,31 @@ func pickSubnetAddress(ctx context.Context, deps Dependencies, store Store, subn
 // servers and containers hold is known only to the database while their pods are not up, as is the chosen address
 // of a VM that never started.
 func usedAddresses(ctx context.Context, deps Dependencies, store Store, subnet domain.Subnet) (map[string]bool, error) {
-	used := map[string]bool{}
+	used, _, err := addressesAndHolders(ctx, deps, store, subnet)
+	return used, err
+}
+
+// addressesAndHolders also returns the names of the pods and VMs that have an address in the subnet.
+func addressesAndHolders(ctx context.Context, deps Dependencies, store Store, subnet domain.Subnet) (used map[string]bool, holders []string, err error) {
+	used = map[string]bool{}
 	if deps.NetworkStatusReader != nil {
 		inCluster, err := deps.NetworkStatusReader.SubnetAddresses(ctx, subnet)
 		if err != nil {
-			return nil, fmt.Errorf("%w in subnet %s: %v", errSubnetAddresses, subnet.ID, err)
+			return nil, nil, fmt.Errorf("%w in subnet %s: %v", errSubnetAddresses, subnet.ID, err)
 		}
-		for ip := range inCluster {
+		for ip, holder := range inCluster {
 			used[ip] = true
+			holders = append(holders, holder)
 		}
 	}
 	saved, err := store.ListSubnetReservedIPs(ctx, subnet.ID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, ip := range saved {
 		used[ip] = true
 	}
-	return used, nil
+	return used, holders, nil
 }
 
 // lock takes the lock of the VPC of the request's load balancer and returns the load balancer as it is then.

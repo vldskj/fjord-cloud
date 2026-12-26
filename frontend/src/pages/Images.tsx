@@ -28,10 +28,14 @@ export function Images() {
   const [deleteError, setDeleteError] = useState("");
   const invalidate = () => queryClient.invalidateQueries({ queryKey: keys.images(projectId) });
   const uploads = useUploads();
+  const refused = (image: Image) => {
+    setDeleteError(`${image.name}: ${t.errorTOO_MANY_UPLOADS}`);
+    void api.deleteImage(projectId, image.id).catch(() => undefined).finally(invalidate);
+  };
   const create = useMutation({
     mutationFn: ({ image, file }: { image: CreateImageRequest; reset: () => void; file?: File }) =>
       file
-        ? startUpload(file, (header) => api.createImage(projectId, { ...image, header }), (id) => imageUploadPath(projectId, id), () => void invalidate())
+        ? startUpload(file, (header) => api.createImage(projectId, { ...image, header }), (id) => imageUploadPath(projectId, id), () => void invalidate(), refused)
         : api.createImage(projectId, image),
     onSuccess: (_, { reset }) => {
       reset();

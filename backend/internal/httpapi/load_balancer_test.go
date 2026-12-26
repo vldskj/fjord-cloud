@@ -256,7 +256,7 @@ func (p *recordingNetworkProvisioner) DeleteLoadBalancer(ctx context.Context, lb
 	return p.loadBalancerCall(ctx, "delete "+lb.Name)
 }
 
-func (fakeNetworkStatusReader) SubnetAddresses(context.Context, domain.Subnet) (map[string]bool, error) {
+func (fakeNetworkStatusReader) SubnetAddresses(context.Context, domain.Subnet) (map[string]string, error) {
 	return nil, nil
 }
 
@@ -267,7 +267,7 @@ func (fakeNetworkStatusReader) LoadBalancerState(context.Context, domain.LoadBal
 type lbReader struct {
 	floatingIPReader
 	ips                        map[string]string
-	used                       map[string]bool
+	used                       map[string]string
 	states                     map[string]string
 	ipsErr, usedErr, statesErr error
 }
@@ -276,7 +276,7 @@ func (r *lbReader) VirtualMachineIPs(context.Context, string) (map[string]string
 	return r.ips, r.ipsErr
 }
 
-func (r *lbReader) SubnetAddresses(context.Context, domain.Subnet) (map[string]bool, error) {
+func (r *lbReader) SubnetAddresses(context.Context, domain.Subnet) (map[string]string, error) {
 	return r.used, r.usedErr
 }
 
@@ -356,7 +356,7 @@ func targetsOf(lb any) []any {
 
 func TestLoadBalancerRoutes(t *testing.T) {
 	f := newLBFixture(t, nil)
-	f.reader.used = map[string]bool{"10.20.1.252": true}
+	f.reader.used = map[string]string{"10.20.1.252": "x"}
 	f.reader.states = map[string]string{"80/platform-vm": "healthy", "80/platform-off": "healthy"}
 	created := f.expect("POST", "/load-balancers", webBody, 201, "").(map[string]any)
 	// .254 and .253 are kept for gateways and .252 is in use.
@@ -436,7 +436,7 @@ func TestLoadBalancersNeedVPCNetworking(t *testing.T) {
 func TestLoadBalancerAddressIsNotGuessed(t *testing.T) {
 	f := newLBFixture(t, nil)
 	f.store.subnets[0].CIDR = "10.20.1.0/29"
-	f.reader.used = map[string]bool{"10.20.1.1": true, "10.20.1.2": true, "10.20.1.3": true, "10.20.1.4": true}
+	f.reader.used = map[string]string{"10.20.1.1": "x", "10.20.1.2": "x", "10.20.1.3": "x", "10.20.1.4": "x"}
 	f.expect("POST", "/load-balancers", webBody, 409, "SUBNET_FULL")
 	f.reader.used, f.reader.usedErr = nil, errors.New("no")
 	f.expect("POST", "/load-balancers", webBody, 502, "LOAD_BALANCER_PROVISION_FAILED")

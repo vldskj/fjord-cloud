@@ -37,12 +37,14 @@ async function firstBytes(file: File): Promise<string> {
 
 // startUpload registers an image for file with register, which gets the file's first bytes, then sends the
 // file to uploadPath(image ID) in the background. It resolves with the registered image; onDone runs when the
-// file has been sent or the upload broke off (the image then shows Failed).
+// file has been sent or the upload broke off (the image then shows Failed), and onRefused before it when the user
+// already has as many uploads as they may: the image is then waiting for a file that does not come.
 export async function startUpload(
   file: File,
   register: (header: string) => Promise<Image>,
   uploadPath: (imageId: string) => string,
   onDone: () => void,
+  onRefused: (image: Image) => void,
 ): Promise<Image> {
   const image = await register(await firstBytes(file));
   const entry: Upload = { imageId: image.id, name: image.name };
@@ -61,7 +63,12 @@ export async function startUpload(
   const request = new XMLHttpRequest();
   request.open("PUT", uploadPath(image.id));
   request.setRequestHeader("Content-Type", "application/octet-stream");
-  request.onloadend = finish;
+  request.onloadend = () => {
+    if (request.status === 429) {
+      onRefused(image);
+    }
+    finish();
+  };
   request.send(file);
   return image;
 }

@@ -1,6 +1,7 @@
 package imageprobe
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 )
 
 // loopback lets the tests reach their own servers.
@@ -27,7 +29,7 @@ func TestVirtualSizeReadsQCOW2Header(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotRange = r.Header.Get("Range")
 		w.WriteHeader(http.StatusPartialContent)
-		_, _ = w.Write(qcow2Header(3758096384)[:32])
+		_, _ = w.Write(qcow2Header(3758096384))
 	}))
 	defer server.Close()
 
@@ -38,7 +40,7 @@ func TestVirtualSizeReadsQCOW2Header(t *testing.T) {
 	if size != 3758096384 {
 		t.Fatalf("expected 3758096384, got %d", size)
 	}
-	if gotRange != "bytes=0-31" {
+	if gotRange != "bytes=0-511" {
 		t.Fatalf("expected a range request for the header, got %q", gotRange)
 	}
 }
@@ -55,21 +57,23 @@ func TestVirtualSizeWorksWhenServerIgnoresRange(t *testing.T) {
 	}
 }
 
-func TestVirtualSizeRejectsCompressedImages(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write(append([]byte{0x1f, 0x8b}, make([]byte, 62)...))
-	}))
-	defer server.Close()
-
-	if _, err := New(nil, loopback).VirtualSize(context.Background(), server.URL); !errors.Is(err, ErrUnknownFormat) {
-		t.Fatalf("expected ErrUnknownFormat, got %v", err)
+// By URL the same files are taken as by upload.
+func TestVirtualSizeRefusesWhatUploadsDo(t *testing.T) {
+	for _, magic := range unsizedMagics {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(append(bytes.Clone(magic), make([]byte, 1024)...)))
+		}))
+		if _, err := New(nil, loopback).VirtualSize(context.Background(), server.URL); !errors.Is(err, ErrUploadFormat) {
+			t.Errorf("%q: expected ErrUploadFormat, got %v", magic, err)
+		}
+		server.Close()
 	}
 }
 
 // A raw disk or an ISO image is as large as its file: the total of a range answer, or the length of the whole.
 func TestVirtualSizeOfARawFileIsItsLength(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Range", "bytes 0-31/734003200")
+		w.Header().Set("Content-Range", "bytes 0-511/734003200")
 		w.WriteHeader(http.StatusPartialContent)
 		_, _ = w.Write(make([]byte, 32))
 	}))
@@ -88,7 +92,7 @@ func TestVirtualSizeOfARawFileIsItsLength(t *testing.T) {
 	}
 
 	unknown := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Range", "bytes 0-31/*")
+		w.Header().Set("Content-Range", "bytes 0-511/*")
 		w.WriteHeader(http.StatusPartialContent)
 		_, _ = w.Write(make([]byte, 32))
 	}))
@@ -110,17 +114,19 @@ func TestVirtualSizeReportsHTTPErrors(t *testing.T) {
 	}
 }
 
-// CDI would open a qcow2's backing file inside its importer, so such an image is not taken from a URL either.
-func TestVirtualSizeRefusesQCOW2WithBackingFile(t *testing.T) {
-	header := qcow2Header(3758096384)
-	binary.BigEndian.PutUint64(header[8:16], 0x200)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusPartialContent)
-		_, _ = w.Write(header[:32])
-	}))
-	defer server.Close()
-	if _, err := New(nil, loopback).VirtualSize(context.Background(), server.URL+"/backed.qcow2"); !errors.Is(err, ErrUnknownFormat) {
-		t.Fatalf("expected ErrUnknownFormat, got %v", err)
+// The importer would open them, so such an image is not taken from a URL either.
+func TestVirtualSizeRefusesQCOW2ThatReadsOtherFiles(t *testing.T) {
+	backed, external := qcow2Header(3758096384), qcow2Header(3758096384)
+	binary.BigEndian.PutUint64(backed[8:16], 0x200)
+	binary.BigEndian.PutUint64(external[72:80], 1<<2)
+	for name, header := range map[string][]byte{"backing file": backed, "external data file": external} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(header))
+		}))
+		if _, err := New(nil, loopback).VirtualSize(context.Background(), server.URL+"/disk.qcow2"); !errors.Is(err, ErrOtherFiles) {
+			t.Errorf("%s: expected ErrOtherFiles, got %v", name, err)
+		}
+		server.Close()
 	}
 }
 

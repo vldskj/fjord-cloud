@@ -415,7 +415,7 @@ func (f containerFixture) wantStatus(status, reason string) map[string]any {
 
 func TestCreateContainer(t *testing.T) {
 	f := newContainerFixture(t)
-	f.reader.used = map[string]bool{"10.20.1.253": true}
+	f.reader.used = map[string]string{"10.20.1.253": "x"}
 	f.withWeb() // holds an address that only the database knows
 	taken := f.store.loadBalancers[0].PrivateIP
 	c := f.expect("POST", "/containers", apiBody, 201, "").(map[string]any)

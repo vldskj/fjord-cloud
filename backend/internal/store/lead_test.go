@@ -1,0 +1,79 @@
+package store
+
+import (
+	"context"
+	"testing"
+	"time"
+)
+
+// One API at a time changes things: a second waits for the first to let go, and one whose database connection is
+// cut learns that it no longer leads.
+func TestLeadIsHeldByOneAtATime(t *testing.T) {
+	first, _ := openStoreTestDB(t)
+	second, _ := openStoreTestDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	lead, err := first.Lead(ctx, 50*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A node that dies without closing the connection must not keep the lock for the hours of default keepalives.
+	var idle string
+	lead.mu.Lock()
+	err = lead.conn.QueryRow(ctx, `SHOW tcp_keepalives_idle`).Scan(&idle)
+	lead.mu.Unlock()
+	if err != nil || idle != "10" {
+		t.Fatalf("keepalive idle %q %v", idle, err)
+	}
+	got := make(chan *Leadership, 1)
+	go func() {
+		l, err := second.Lead(ctx, 50*time.Millisecond)
+		if err != nil {
+			t.Error(err)
+		}
+		got <- l
+	}()
+	select {
+	case <-got:
+		t.Fatal("a second API led while the first did")
+	case <-time.After(500 * time.Millisecond):
+	}
+	lead.Release()
+	var next *Leadership
+	select {
+	case next = <-got:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the second API did not lead after the first let go")
+	}
+	select {
+	case <-next.Lost():
+		t.Fatal("lost without cause")
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	if _, err := first.pool.Exec(ctx, `SELECT pg_terminate_backend($1)`, next.conn.PgConn().PID()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-next.Lost():
+	case <-time.After(5 * time.Second):
+		t.Fatal("a cut connection was not noticed")
+	}
+	again, err := first.Lead(ctx, 50*time.Millisecond)
+	if err != nil {
+		t.Fatalf("lead after the leader's connection was cut: %v", err)
+	}
+	again.Release()
+
+	short, cancelShort := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancelShort()
+	held, err := first.Lead(ctx, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Release()
+	if _, err := second.Lead(short, 50*time.Millisecond); err == nil {
+		t.Fatal("waiting for the lead should end with its context")
+	}
+}

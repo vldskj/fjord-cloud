@@ -132,7 +132,7 @@ func TestKubernetesWorkerImageAndVM(t *testing.T) {
 	if ready, err := k.ImageReady(ctx); err != nil || ready {
 		t.Fatalf("at once: %v %v", ready, err)
 	}
-	if ready, err := k.ImageReady(ctx); err == nil || ready { // the fake client sets no creation time, so it looks old
+	if ready, err := k.ImageReady(ctx); !errors.Is(err, ErrWorkerImageLate) || ready { // the fake client sets no creation time, so it looks old
 		t.Errorf("a download that takes too long: %v %v", ready, err)
 	}
 	image, err := client.Resource(dataVolumeGVR).Namespace("fjord-vms").Get(ctx, k.imageVolume(), metav1.GetOptions{})

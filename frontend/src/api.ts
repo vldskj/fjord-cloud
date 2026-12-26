@@ -373,6 +373,7 @@ export type KubernetesCluster = KubernetesClusterInput & {
   runningVersion: string; // what the API server runs, empty until it is up
   privateIp: string; // of the API, on port 6443
   workerSize: { cpu: number; memoryBytes: number; rootDiskBytes: number };
+  workersWait: "" | "IMAGE" | "IMAGE_FAILED"; // why no worker is made
   workerCountChange: "any" | "fewer" | "none"; // how the count can change now
   workers: KubernetesWorker[]; // also those that come or go, so there may be more than workerCount
   status: string; // Creating | Running | Upgrading | Error | Deleting
@@ -503,6 +504,7 @@ export class ApiError extends Error {
     readonly status: number,
     message: string,
     readonly leftovers: string[] = [], // what the cluster still has of a project, when that is why it is not deleted
+    readonly retryAfter = 0, // seconds until the same is let through, when the API says so
     readonly exceeded: QuotaExcess[] = [], // the limits a refused request would go over
   ) {
     super(message);
@@ -536,7 +538,7 @@ async function send(method: string, path: string, body?: unknown, signal?: Abort
     } catch {
       // Not a JSON error body (e.g. a proxy error page).
     }
-    throw new ApiError(code, response.status, message, leftovers, exceeded);
+    throw new ApiError(code, response.status, message, leftovers, Number(response.headers.get("Retry-After")) || 0, exceeded);
   }
   return response;
 }

@@ -192,6 +192,7 @@ const ko = {
   prjRemove: "제거",
   prjMemberRemove: "멤버 제거",
   prjRemoveMessage: "{name} 프로젝트에서 제거합니다. 이 프로젝트의 가상 머신과 다른 자원은 그대로 남습니다.",
+  prjRemoveKubeconfig: "이미 받은 kubeconfig로는 계속 클러스터에 접속할 수 있습니다.",
   nounProject: "프로젝트",
   prjSelectAll: "보이는 프로젝트 모두 선택",
   prjDeleteMessage: "삭제한 프로젝트는 되돌릴 수 없고, ID를 다시 쓸 수 없습니다.",
@@ -204,6 +205,9 @@ const ko = {
   errorLOGIN_FAILED: "아이디 또는 비밀번호가 맞지 않습니다.",
   errorLOGIN_LOCKED: "로그인에 여러 번 실패했습니다. 5분 뒤에 다시 시도하세요.",
   errorLOGIN_BUSY: "로그인 요청이 많습니다. 잠시 뒤 다시 시도하세요.",
+  errorTOO_MANY_REQUESTS: "동시에 열린 요청이 너무 많습니다. 열어 둔 콘솔이나 로그를 닫고 다시 시도하세요",
+  errorTOO_MANY_CHANGES: "짧은 시간에 변경을 너무 많이 요청했습니다. {seconds}초 뒤에 다시 시도하세요",
+  errorTOO_MANY_UPLOADS: "한 번에 올릴 수 있는 파일 수를 넘었습니다. 업로드 중인 파일이 끝난 뒤 다시 시도하세요",
   errorADMIN_REQUIRED: "관리자만 할 수 있습니다",
   errorPASSWORD_CHANGE_REQUIRED: "임시 비밀번호를 먼저 바꾸세요",
   errorORIGIN_NOT_ALLOWED: "이 콘솔이 아닌 페이지에서 보낸 요청입니다",
@@ -674,6 +678,10 @@ const ko = {
   k8sCountTitle: "워커 수 변경",
   k8sCountLocked: "업그레이드 중에는 바꿀 수 없습니다",
   k8sCountFewer: "업그레이드가 끝나지 않아 줄이기만 할 수 있습니다",
+  k8sImage: "워커에 쓸 이미지를 받는 중입니다",
+  k8sImageBody: "처음 한 번만 받습니다. 끝나면 워커를 만듭니다.",
+  k8sImageFailed: "워커에 쓸 이미지를 받지 못하고 있습니다",
+  k8sImageFailedBody: "계속 시도합니다. 오래 이어지면 관리자에게 알리세요.",
   k8sNoCapacity: "새 워커를 띄울 자리가 없습니다",
   k8sNoCapacityBody: "서버에 남은 vCPU나 메모리가 부족합니다. 자리가 나면 시작합니다.",
   k8sNoCapacityShort: "실행할 자리가 없음",
@@ -909,8 +917,8 @@ const ko = {
   imgUploadKeepTab: "업로드가 끝날 때까지 이 탭을 닫지 마세요",
   errorIMAGE_TOO_LARGE: "업로드할 수 있는 크기를 넘었습니다",
   errorIMAGE_DISK_TOO_LARGE: "이미지의 디스크가 가상 머신에 줄 수 있는 루트 디스크보다 큽니다",
-  errorIMAGE_FORMAT_UNSUPPORTED: "qcow2, raw, iso 파일만 올릴 수 있습니다. 압축을 풀거나 변환하세요",
   errorIMAGE_UPLOADS_PENDING: "업로드를 마치지 않은 이미지가 이 프로젝트에 너무 많습니다. 업로드를 마치거나 이미지를 지운 뒤 다시 하세요",
+  errorIMAGE_FORMAT_UNSUPPORTED: "qcow2, raw, iso 파일만 쓸 수 있습니다. 압축을 풀거나 변환하세요",
   errorIMAGE_UPLOAD_BUSY: "이 이미지는 이미 올리는 중입니다",
   errorIMAGE_NOT_UPLOADING: "업로드가 끊긴 이미지입니다. 지우고 다시 등록하세요",
   errorIMAGE_UPLOAD_MISMATCH: "등록한 파일과 다른 파일입니다",
@@ -1014,6 +1022,7 @@ const ko = {
   errorIMAGE_SOURCE_URL_INVALID: "이미지 URL은 http 또는 https 주소여야 합니다",
   errorIMAGE_SOURCE_UNREACHABLE: "이미지 URL에서 파일을 받을 수 없습니다. 주소를 확인하세요",
   errorIMAGE_SOURCE_BLOCKED: "내부 주소의 이미지는 등록할 수 없습니다",
+  errorIMAGE_READS_OTHER_FILES: "다른 파일을 참조하는 qcow2 이미지는 등록할 수 없습니다. 파일 하나로 변환하세요",
   errorIMAGE_OS_TYPE_INVALID: "OS는 linux 또는 windows만 가능합니다",
   errorIMAGE_IN_USE: "이 이미지를 쓰는 가상 머신이 있습니다. 가상 머신을 먼저 삭제하세요",
   errorIMAGE_NOT_FOUND: "이미지를 찾을 수 없습니다",
@@ -1399,6 +1408,7 @@ const en: Messages = {
   prjRemove: "Remove",
   prjMemberRemove: "Remove members",
   prjRemoveMessage: "Remove from project {name}? Its virtual machines and other resources stay.",
+  prjRemoveKubeconfig: "A kubeconfig that was already downloaded still gives access to the cluster.",
   nounProject: "project",
   prjSelectAll: "Select all projects shown",
   prjDeleteMessage: "Deleted projects cannot be restored, and their IDs cannot be used again.",
@@ -1411,6 +1421,9 @@ const en: Messages = {
   errorLOGIN_FAILED: "Wrong user ID or password.",
   errorLOGIN_LOCKED: "Too many failed logins. Try again in 5 minutes.",
   errorLOGIN_BUSY: "Too many logins at the moment. Try again shortly.",
+  errorTOO_MANY_REQUESTS: "Too many requests are open at once. Close consoles or logs and try again",
+  errorTOO_MANY_CHANGES: "Too many changes in a short time. Try again in {seconds} seconds",
+  errorTOO_MANY_UPLOADS: "Too many files are being uploaded at once. Try again when one has finished",
   errorADMIN_REQUIRED: "Only admins can do this",
   errorPASSWORD_CHANGE_REQUIRED: "Change the temporary password first",
   errorORIGIN_NOT_ALLOWED: "The request came from a page outside this console",
@@ -1881,6 +1894,10 @@ const en: Messages = {
   k8sCountTitle: "Change worker count",
   k8sCountLocked: "It cannot change during an upgrade",
   k8sCountFewer: "The upgrade does not finish: only fewer workers are possible",
+  k8sImage: "Downloading the image for workers",
+  k8sImageBody: "This happens only once. Workers are made after it.",
+  k8sImageFailed: "The image for workers cannot be downloaded",
+  k8sImageFailedBody: "It is tried again. If this goes on, tell an administrator.",
   k8sNoCapacity: "No room for new workers",
   k8sNoCapacityBody: "The servers are short of vCPU or memory. They start once there is room.",
   k8sNoCapacityShort: "No room to run",
@@ -2116,8 +2133,8 @@ const en: Messages = {
   imgUploadKeepTab: "Keep this tab open until the upload finishes",
   errorIMAGE_TOO_LARGE: "The file is larger than uploads may be",
   errorIMAGE_DISK_TOO_LARGE: "The image's disk is larger than any VM's root disk may be",
-  errorIMAGE_FORMAT_UNSUPPORTED: "Upload qcow2, raw or iso files only. Decompress or convert the file first",
   errorIMAGE_UPLOADS_PENDING: "Too many images of this project wait for their upload. Finish or delete some, then try again",
+  errorIMAGE_FORMAT_UNSUPPORTED: "Only qcow2, raw and iso files can be used. Decompress or convert the file first",
   errorIMAGE_UPLOAD_BUSY: "This image is already being uploaded",
   errorIMAGE_NOT_UPLOADING: "This upload was cut off. Delete the image and register it again",
   errorIMAGE_UPLOAD_MISMATCH: "This is not the file that was registered",
@@ -2221,6 +2238,7 @@ const en: Messages = {
   errorIMAGE_SOURCE_URL_INVALID: "The image URL must be an http or https address",
   errorIMAGE_SOURCE_UNREACHABLE: "The image URL cannot be downloaded. Check the address",
   errorIMAGE_SOURCE_BLOCKED: "Images at an internal address cannot be registered",
+  errorIMAGE_READS_OTHER_FILES: "A qcow2 image that refers to other files cannot be registered. Convert it into a single file",
   errorIMAGE_OS_TYPE_INVALID: "OS must be linux or windows",
   errorIMAGE_IN_USE: "Virtual machines still use this image. Delete them first",
   errorIMAGE_NOT_FOUND: "Image not found",
@@ -2522,6 +2540,9 @@ export function errorText(t: Messages, error: unknown): string {
     const key = `error${String((error as { code: unknown }).code)}` as keyof Messages;
     if (key in t) {
       const leftovers = "leftovers" in error && Array.isArray(error.leftovers) ? error.leftovers : [];
+      if ("retryAfter" in error && typeof error.retryAfter === "number" && error.retryAfter > 0) {
+        return fill(t[key], { seconds: error.retryAfter });
+      }
       return leftovers.length > 0 ? `${t[key]}: ${leftovers.join(", ")}` : t[key];
     }
     if (error.code === "QUOTA_EXCEEDED" && "exceeded" in error && Array.isArray(error.exceeded) && error.exceeded.length > 0) {

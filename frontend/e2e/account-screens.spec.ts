@@ -4,7 +4,7 @@ import type { Page } from "@playwright/test";
 // Login, admin mode and the account screens with the API answered here: what they send and where they lead. What the
 // API lets through is tested in the backend.
 type Me = { id: string; displayName: string; role: string; mustChangePassword: boolean };
-type Reply = { status: number; code?: string; leftovers?: string[]; data?: unknown };
+type Reply = { status: number; code?: string; leftovers?: string[]; retryAfter?: number; data?: unknown };
 
 const admin: Me = { id: "admin", displayName: "관리자", role: "admin", mustChangePassword: false };
 const minji: Me = { id: "minji", displayName: "김민지", role: "user", mustChangePassword: false };
@@ -48,8 +48,8 @@ async function serve(page: Page, me: Me | null, overrides: Record<string, (body:
     if (request.method() !== "GET") {
       state.calls.push({ call, body });
     }
-    const reply = ({ status, code, leftovers, data }: Reply) =>
-      status === 204 ? route.fulfill({ status }) : route.fulfill({ status, json: code ? { error: { code, message: code, leftovers } } : { data } });
+    const reply = ({ status, code, leftovers, retryAfter, data }: Reply) =>
+      status === 204 ? route.fulfill({ status }) : route.fulfill({ status, headers: retryAfter ? { "Retry-After": String(retryAfter) } : {}, json: code ? { error: { code, message: code, leftovers } } : { data } });
     const ok = (data: unknown) => reply({ status: 200, data });
     if (state.overrides[call]) {
       return reply(state.overrides[call](body));
@@ -324,6 +324,53 @@ test("projects: create, and members of one", async ({ page }) => {
   await dialog.getByRole("button", { name: "제거" }).click();
   await expect(dialog).toHaveCount(0);
   expect(state.calls.at(-1)?.call).toBe("DELETE /admin/projects/platform/members/minji");
+});
+
+test("removing a member tells that a downloaded kubeconfig stays valid, where there are clusters", async ({ page }) => {
+  let clusters = 1;
+  await serve(page, admin, {
+    "GET /admin/projects/platform": () => ({ status: 200, data: { ...platform, contents: { ...platform.contents, kubernetesClusters: clusters } } }),
+  });
+  const warning = page.getByRole("dialog").getByText("이미 받은 kubeconfig로는 계속 클러스터에 접속할 수 있습니다");
+  for (const shown of [1, 0]) {
+    clusters = shown;
+    await page.goto("/admin/projects/platform");
+    await page.getByLabel("김민지 선택").check();
+    await page.getByRole("button", { name: "제거" }).click();
+    await expect(page.getByRole("dialog").getByText("김민지")).toBeVisible();
+    await expect(warning).toHaveCount(shown);
+    await shot(page, `members-remove-${shown}`);
+  }
+});
+
+test("too many changes: the screen says when to try again", async ({ page }) => {
+  await serve(page, admin, {
+    "DELETE /admin/projects/platform/members/minji": () => ({ status: 429, code: "TOO_MANY_CHANGES", retryAfter: 37 }),
+  });
+  await page.goto("/admin/projects/platform");
+  await page.getByLabel("김민지 선택").check();
+  await page.getByRole("button", { name: "제거" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "제거" }).click();
+  await expect(dialog).toContainText("37초 뒤에 다시 시도하세요");
+});
+
+test("a file that comes when the user has too many uploads leaves no image behind", async ({ page }) => {
+  const state = await serve(page, minji, {
+    "POST /projects/platform/images": (body) => ({ status: 201, data: { id: "platform-disk", name: body.name, scope: "project", status: "Uploading" } }),
+  });
+  await page.route("**/images/platform-disk/upload", (route) =>
+    route.fulfill({ status: 429, json: { error: { code: "TOO_MANY_UPLOADS", message: "too many" } } }),
+  );
+  await page.goto("/projects/platform/images");
+  await page.getByRole("button", { name: "이미지 등록" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText("파일", { exact: false }).first().click();
+  await dialog.getByLabel("이미지 이름").fill("disk");
+  await dialog.getByLabel("이미지 파일").setInputFiles({ name: "disk.raw", mimeType: "application/octet-stream", buffer: Buffer.alloc(1024) });
+  await dialog.getByRole("button", { name: "이미지 등록" }).click();
+  await expect(page.getByText("disk: 한 번에 올릴 수 있는 파일 수를 넘었습니다", { exact: false })).toBeVisible();
+  await expect.poll(() => state.calls.at(-1)?.call).toBe("DELETE /projects/platform/images/platform-disk");
 });
 
 test("users: only disabled ones are deleted", async ({ page }) => {

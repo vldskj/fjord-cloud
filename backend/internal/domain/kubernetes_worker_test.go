@@ -67,9 +67,10 @@ func TestPlanKubernetesWorkers(t *testing.T) {
 		{"one broke", "nb", 2, 1, []string{"b1"}},
 		{"one broke while another goes", "nbd", 2, 0, nil},
 		{"all broke", "bb", 2, 0, nil},
-		{"no more than fit with those that go", "dddddddddd", 10, 1, nil},
+		{"no more than half too many with those that go", "dddddddddddd", 10, 4, nil},
 		{"nor for a small cluster", "ddddddddddd", 2, 0, nil},
 		{"others that cannot go do not keep it short", "ddd", 2, 2, nil},
+		{"nor a larger one", "nnnnnnnnnnnndddddddd", 20, 8, nil},
 		{"upgrade of a single worker", "o", 1, 1, nil},
 	} {
 		add, remove := PlanKubernetesWorkers(cluster(c.count, c.workers), now)
@@ -102,4 +103,16 @@ func TestPlanKubernetesUpgradeEnds(t *testing.T) {
 		}
 	}
 	t.Error("does not end")
+}
+
+// A worker that goes still has its address, and another comes in its place.
+func TestKubernetesAddressesToCome(t *testing.T) {
+	now := time.Now()
+	c := KubernetesCluster{Version: "v1.36.0", WorkerCount: 3, Workers: []KubernetesWorker{
+		{ID: "a", Version: "v1.36.0", Joined: true, Ready: true}, {ID: "b", Version: "v1.36.0", DeletingAt: now}, {ID: "c", Version: "v1.36.0", DeletingAt: now},
+	}}
+	add, _ := PlanKubernetesWorkers(c, now)
+	if n := c.AddressesToCome(func(string) bool { return true }); n != 2 || n != add {
+		t.Errorf("%d addresses to come, %d workers planned", n, add)
+	}
 }

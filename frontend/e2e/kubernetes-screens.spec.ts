@@ -16,7 +16,7 @@ const cluster = (name: string, fields: Partial<Cluster> = {}): Cluster => ({
   id: `k8s-${name}`, projectId: "p", networkId: "net-1", networkName: "app", subnetId: "pub", subnetName: "web", name,
   version: "v1.36.0", runningVersion: "v1.36.0", privateIp: "10.20.1.50", machineTypeId: "small",
   workerSize: { cpu: 2, memoryBytes: 4 * GB, rootDiskBytes: 40 * GB }, workerCount: 2, workers: [worker(`${name}-a`), worker(`${name}-b`)],
-  status: "Running", message: "", workerCountChange: "any", createdAt, ...fields,
+  status: "Running", message: "", workersWait: "", workerCountChange: "any", createdAt, ...fields,
 });
 
 const shot = async (page: Page, name: string) => {
@@ -258,9 +258,23 @@ test("workers of a cluster that does not answer are not called ready", async ({ 
   await expect(page.getByText("준비됨")).toHaveCount(0);
 });
 
+test("the page says why there are no workers yet", async ({ page }) => {
+  const prod = cluster("prod", { workers: [], workersWait: "IMAGE" });
+  await serve(page, [prod]);
+  await page.goto("/projects/p/kubernetes/k8s-prod");
+  await expect(page.getByText("워커에 쓸 이미지를 받는 중입니다")).toBeVisible();
+  prod.workersWait = "IMAGE_FAILED";
+  await page.reload();
+  await expect(page.getByText("워커에 쓸 이미지를 받지 못하고 있습니다")).toBeVisible();
+  await shot(page, "k8s-image-failed");
+  await page.goto("/projects/p/kubernetes");
+  await expect(page.getByText("워커에 쓸 이미지를 받지 못하고 있습니다")).toBeVisible();
+});
+
 test("clusters stay to be seen where no more can be made", async ({ page }) => {
   await serve(page, [cluster("prod")], { kubernetes: false, kubernetesVersions: [] });
-  await page.goto("/projects/p/kubernetes");
+  await page.goto("/projects/p");
+  await menu(page).getByRole("link", { name: "클러스터" }).click();
   await expect(page.getByRole("link", { name: "prod", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "클러스터 만들기" })).toBeDisabled();
 });
