@@ -16,6 +16,9 @@ import (
 // The fake store's snapshot image methods follow the Postgres store's rules.
 
 func (s *fakeCatalogStore) CreateSnapshotImage(_ context.Context, projectID string, input domain.CreateSnapshotImageInput) (domain.Image, error) {
+	if s.quotaErr != nil {
+		return domain.Image{}, s.quotaErr
+	}
 	if s.beforeSnapshotImage != nil {
 		if err := s.beforeSnapshotImage(); err != nil {
 			return domain.Image{}, err

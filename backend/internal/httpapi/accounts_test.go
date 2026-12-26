@@ -243,8 +243,9 @@ func (s *fakeAccounts) CreateProject(ctx context.Context, id, name, description 
 	}
 	return s.GetProjectSummary(ctx, id)
 }
-func (s *fakeAccounts) UpdateProject(ctx context.Context, id string, name, _ *string) (domain.ProjectSummary, error) {
+func (s *fakeAccounts) UpdateProject(ctx context.Context, id string, name, _ *string, quota domain.ProjectAmounts) (domain.ProjectSummary, error) {
 	p, err := s.GetProjectSummary(ctx, id)
+	p.Quota = quota
 	if err == nil && name != nil {
 		p.Name = *name
 	}

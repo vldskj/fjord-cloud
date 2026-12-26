@@ -233,7 +233,11 @@ test("an ended session leads to the login", async ({ page }) => {
   const state = await serve(page, admin);
   await page.goto("/admin/users");
   await expect(page.getByText("최도현")).toBeVisible();
-  state.me = null;
+  // It ends with the request that the click makes: were it over before, a refresh could lead to the login before the click.
+  state.overrides["GET /admin/projects"] = () => {
+    state.me = null;
+    return { status: 401, code: "LOGIN_REQUIRED" };
+  };
   await menu(page).getByRole("link", { name: "프로젝트" }).click();
   await expect(page).toHaveURL(/\/login\?next=%2Fadmin%2Fprojects$/);
 });
@@ -368,7 +372,7 @@ test("a file that comes when the user has too many uploads leaves no image behin
   await dialog.getByText("파일", { exact: false }).first().click();
   await dialog.getByLabel("이미지 이름").fill("disk");
   await dialog.getByLabel("이미지 파일").setInputFiles({ name: "disk.raw", mimeType: "application/octet-stream", buffer: Buffer.alloc(1024) });
-  await dialog.getByRole("button", { name: "이미지 등록" }).click();
+  await dialog.getByRole("button", { name: "등록", exact: true }).click();
   await expect(page.getByText("disk: 한 번에 올릴 수 있는 파일 수를 넘었습니다", { exact: false })).toBeVisible();
   await expect.poll(() => state.calls.at(-1)?.call).toBe("DELETE /projects/platform/images/platform-disk");
 });
@@ -387,7 +391,7 @@ test("a file refused for too many changes says so, and that its image is still t
   await dialog.getByText("파일", { exact: false }).first().click();
   await dialog.getByLabel("이미지 이름").fill("disk");
   await dialog.getByLabel("이미지 파일").setInputFiles({ name: "disk.raw", mimeType: "application/octet-stream", buffer: Buffer.alloc(1024) });
-  await dialog.getByRole("button", { name: "이미지 등록" }).click();
+  await dialog.getByRole("button", { name: "등록", exact: true }).click();
   await expect(page.getByText("disk: 짧은 시간에 변경을 너무 많이 요청했습니다. 42초 뒤에", { exact: false })).toBeVisible();
   await expect(page.getByText("1개를 삭제하지 못했습니다 (disk)", { exact: false })).toBeVisible();
 });

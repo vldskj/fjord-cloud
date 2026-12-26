@@ -51,7 +51,7 @@ export function VolumeList() {
           <>
             <Button
               icon={Trash2}
-              disabled={selection.picked.length === 0}
+              disabled={selection.picked.length === 0 || snapshots.isLoading}
               onClick={() => {
                 setDeleteError("");
                 setDeleting(true);

@@ -183,7 +183,7 @@ export function KubernetesCreate() {
                 />
                 {create.isError && <Alert tone="error">{errorText(create.error)}</Alert>}
                 <Button type="submit" variant="primary" disabled={!valid} loading={create.isPending}>
-                  {t.create}
+                  {t.k8sCreate}
                 </Button>
                 <Button variant="ghost" onClick={() => navigate(projectPath(projectId, "kubernetes"))}>
                   {t.cancel}

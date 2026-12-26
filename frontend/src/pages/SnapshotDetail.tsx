@@ -22,6 +22,7 @@ import {
 import { VolumeStatus } from "./volumeParts";
 import { MakeImageDialog } from "./makeImageDialog";
 import { Alert, Button, Card, DescriptionList, Empty, PageHeader, Spinner, useConfirm } from "../ui";
+import { shownData, StaleAlert } from "./listParts";
 
 export function SnapshotDetail() {
   const { t, language, statusText, errorText } = useI18n();
@@ -55,7 +56,8 @@ export function SnapshotDetail() {
   if (detail.isLoading) {
     return <Empty title={<Spinner label={t.loading} />} />;
   }
-  if (detail.isError || !detail.data) {
+  const shown = shownData(detail);
+  if (!shown) {
     return (
       <>
         <PageHeader crumbs={crumbs} title={snapshotId} />
@@ -63,7 +65,7 @@ export function SnapshotDetail() {
       </>
     );
   }
-  const snapshot = detail.data;
+  const snapshot = shown;
   const root = snapshot.source === "rootdisk";
   const source = root ? undefined : volumes.data?.find((v) => v.id === snapshot.volumeId);
   const sourceVM = root && snapshot.vmId ? vms.data?.find((vm) => vm.id === snapshot.vmId) : undefined;
@@ -147,6 +149,7 @@ export function SnapshotDetail() {
           </>
         }
       />
+      <StaleAlert query={detail} />
       {revertBlocked && (
         <p className="muted small" style={{ margin: "-8px 0 0", textAlign: "right" }}>
           {revertLabel}: {revertBlocked}

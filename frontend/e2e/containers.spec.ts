@@ -39,7 +39,7 @@ test("make a container, use its log and console, change its image, stop, start a
   await page.getByRole("button", { name: "환경 변수 추가" }).click();
   await page.getByLabel("1번째 환경 변수 이름").fill("GREETING");
   await page.getByLabel("1번째 환경 변수 값").fill("안녕 $(HOME)");
-  await page.getByRole("button", { name: "만들기", exact: true }).click();
+  await page.getByRole("button", { name: "컨테이너 만들기" }).click();
   const running = page.getByText("실행 중", { exact: true });
   await expect(running).toBeVisible({ timeout: 3 * 60 * 1000 });
   await shot("detail");

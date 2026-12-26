@@ -16,6 +16,7 @@ import { BootLog, SerialConsole } from "./VMConsole";
 import { SnapshotsTab } from "./vmSnapshotsTab";
 import { VolumesTab } from "./vmVolumesTab";
 import { MakeImageDialog } from "./makeImageDialog";
+import { shownData, StaleAlert } from "./listParts";
 
 const tabValues = ["overview", "network", "volumes", "snapshots", "console", "events"] as const;
 type ConsoleView = "screen" | "serial";
@@ -50,11 +51,13 @@ export function VMDetail() {
     void queryClient.invalidateQueries({ queryKey: keys.vms(projectId) });
   };
   const action = useMutation({
-    mutationFn: (kind: VMAction) => {
-      const call = { start: api.startVM, stop: api.stopVM, forceStop: api.forceStopVM, restart: api.restartVM, delete: api.deleteVM }[kind];
-      return call(projectId, vmId);
+    mutationFn: ({ kind, createdAt }: { kind: VMAction; createdAt: string }) => {
+      if (kind === "delete") {
+        return api.deleteVM(projectId, vmId, createdAt);
+      }
+      return { start: api.startVM, stop: api.stopVM, forceStop: api.forceStopVM, restart: api.restartVM }[kind](projectId, vmId);
     },
-    onSuccess: (_, kind) => {
+    onSuccess: (_, { kind }) => {
       if (kind === "delete") {
         void queryClient.invalidateQueries({ queryKey: keys.vms(projectId) });
         void queryClient.invalidateQueries({ queryKey: keys.securityGroups(projectId) });
@@ -69,7 +72,8 @@ export function VMDetail() {
   if (detail.isLoading) {
     return <Empty title={<Spinner label={t.loading} />} />;
   }
-  if (detail.isError || !detail.data) {
+  const shown = shownData(detail);
+  if (!shown) {
     return (
       <>
         <PageHeader crumbs={[{ label: t.navVMs, to: projectPath(projectId, "vms") }]} title={vmId} />
@@ -78,7 +82,7 @@ export function VMDetail() {
     );
   }
 
-  const data = detail.data;
+  const data = shown;
   const events = data.events ?? [];
   const vm = data.virtualMachine;
   const status = data.runtimeStatus || vm.status;
@@ -117,7 +121,7 @@ export function VMDetail() {
         danger: true,
       });
       if (ok) {
-        action.mutate(kind);
+        action.mutate({ kind, createdAt: vm.createdAt });
       }
       return;
     }
@@ -136,7 +140,7 @@ export function VMDetail() {
         return;
       }
     }
-    action.mutate(kind);
+    action.mutate({ kind, createdAt: vm.createdAt });
   }
 
   const subnetLabel = data.subnet
@@ -173,21 +177,21 @@ export function VMDetail() {
                 icon={Play}
                 disabled={reverting}
                 title={reverting ? t.errorVM_REVERTING : undefined}
-                loading={action.isPending && action.variables === "start"}
+                loading={action.isPending && action.variables?.kind === "start"}
                 onClick={() => run("start")}
               >
                 {t.vmStart}
               </Button>
             ) : forceStoppable ? (
-              <Button variant="danger" icon={Power} loading={action.isPending && action.variables === "forceStop"} onClick={() => run("forceStop")}>
+              <Button variant="danger" icon={Power} loading={action.isPending && action.variables?.kind === "forceStop"} onClick={() => run("forceStop")}>
                 {t.vmForceStop}
               </Button>
             ) : (
-              <Button icon={Square} loading={action.isPending && action.variables === "stop"} onClick={() => run("stop")}>
+              <Button icon={Square} loading={action.isPending && action.variables?.kind === "stop"} onClick={() => run("stop")}>
                 {t.vmStop}
               </Button>
             )}
-            <Button icon={RotateCw} disabled={!running} loading={action.isPending && action.variables === "restart"} onClick={() => run("restart")}>
+            <Button icon={RotateCw} disabled={!running} loading={action.isPending && action.variables?.kind === "restart"} onClick={() => run("restart")}>
               {t.vmRestart}
             </Button>
             {snapshotsOn && (
@@ -205,7 +209,7 @@ export function VMDetail() {
               icon={Trash2}
               disabled={reverting || deleting}
               title={reverting ? t.errorVM_REVERTING : deleting ? t.errorVM_DELETING : undefined}
-              loading={action.isPending && action.variables === "delete"}
+              loading={action.isPending && action.variables?.kind === "delete"}
               onClick={() => run("delete")}
             >
               {t.vmDelete}
@@ -213,6 +217,7 @@ export function VMDetail() {
           </>
         }
       />
+      <StaleAlert query={detail} />
       {makingImage && <MakeImageDialog projectId={projectId} vm={{ ...vm, status }} onClose={() => setMakingImage(false)} />}
       {action.isError && <Alert tone="error">{errorText(action.error)}</Alert>}
       {vm.revertError && !reverting && (

@@ -58,7 +58,7 @@ test("make a cluster, add a worker, upgrade and delete it", async ({ page, reque
   await page.getByLabel("워커 수", { exact: true }).fill("1");
   await shot("create");
   let since = Date.now();
-  await page.getByRole("button", { name: "만들기", exact: true }).click();
+  await page.getByRole("button", { name: "클러스터 만들기" }).click();
   const ready = page.getByRole("table").getByText("준비됨", { exact: true });
   const running = page.getByText("실행 중", { exact: true });
   const long = { timeout: 15 * 60 * 1000 };

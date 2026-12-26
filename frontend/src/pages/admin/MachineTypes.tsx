@@ -208,7 +208,7 @@ function MachineTypeDialog({ machineType, onClose, onSaved }: { machineType?: Ma
         <>
           <Button onClick={onClose}>{t.cancel}</Button>
           <Button type="submit" form="machine-type-form" variant="primary" disabled={!valid} loading={save.isPending}>
-            {t.save}
+            {machineType ? t.save : t.add}
           </Button>
         </>
       }

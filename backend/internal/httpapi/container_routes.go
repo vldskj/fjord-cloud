@@ -38,6 +38,9 @@ var (
 
 // containerError translates a store error; action says what failed, for the log.
 func containerError(action string, err error) *apiError {
+	if quota := asQuotaError(err); quota != nil {
+		return quota
+	}
 	switch {
 	case errors.Is(err, storepkg.ErrNotFound):
 		return &apiError{http.StatusNotFound, "CONTAINER_NOT_FOUND", "container was not found"}

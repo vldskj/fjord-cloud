@@ -87,7 +87,7 @@ test("machine type management", async ({ page, request }) => {
   await dialog.getByLabel("vCPU").fill("1");
   await dialog.getByLabel("메모리 (GiB)").fill("0.5");
   await dialog.getByLabel("루트 디스크 (GiB)").fill("3");
-  await dialog.getByRole("button", { name: "저장" }).click();
+  await dialog.getByRole("button", { name: "추가" }).click();
   await expect(dialog).toBeHidden();
   try {
     const row = page.getByRole("row", { name: new RegExp(name) });
@@ -97,7 +97,7 @@ test("machine type management", async ({ page, request }) => {
     // A duplicate name is refused with an explanation.
     await page.getByRole("button", { name: "머신 타입 추가" }).click();
     await dialog.getByLabel("이름").fill(name);
-    await dialog.getByRole("button", { name: "저장" }).click();
+    await dialog.getByRole("button", { name: "추가" }).click();
     await expect(dialog.getByText("같은 이름의 머신 타입이 이미 있습니다")).toBeVisible();
     await dialog.getByRole("button", { name: "취소" }).click();
 
@@ -239,12 +239,12 @@ test("VPC and subnet lifecycle", async ({ page, request }) => {
     await expect(dialog.getByLabel("CIDR")).toHaveValue(`172.${octet}.2.0/24`);
     await dialog.getByLabel("이름").fill("priv");
     await dialog.getByLabel("CIDR").fill("10.250.1.0/24");
-    await dialog.getByRole("button", { name: "서브넷 추가" }).click();
+    await dialog.getByRole("button", { name: "추가", exact: true }).click();
     await expect(dialog.getByText("서브넷 CIDR이 VPC CIDR 밖에 있습니다")).toBeVisible();
     // A subnet added here shows in the VPC's subnet table.
     await dialog.getByLabel("이름").fill("cache");
     await dialog.getByLabel("CIDR").fill(`172.${octet}.3.0/24`);
-    await dialog.getByRole("button", { name: "서브넷 추가" }).click();
+    await dialog.getByRole("button", { name: "추가", exact: true }).click();
     await expect(dialog).toBeHidden({ timeout: 60000 });
     const cacheRow = page.getByRole("row", { name: /cache/ });
     await expect(cacheRow).toContainText(`172.${octet}.3.0/24`);
@@ -264,7 +264,7 @@ test("VPC and subnet lifecycle", async ({ page, request }) => {
     await expect(dialog.getByLabel("VPC", { exact: true })).toHaveValue(`${project}-${name}`);
     await expect(dialog.getByLabel("CIDR")).toHaveValue(`172.${octet}.2.0/24`);
     await dialog.getByLabel("이름").fill("priv");
-    await dialog.getByRole("button", { name: "서브넷 추가" }).click();
+    await dialog.getByRole("button", { name: "추가", exact: true }).click();
     await expect(dialog).toBeHidden({ timeout: 60000 });
     // The list deletes subnets too, without going to the VPC.
     const privListed = page.getByRole("row", { name: new RegExp(`priv.*${name}`) });

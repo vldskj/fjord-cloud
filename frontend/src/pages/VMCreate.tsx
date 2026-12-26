@@ -13,6 +13,7 @@ import { statusTone, useI18n } from "../i18n";
 import { Alert, Badge, Button, Card, DescriptionList, Empty, Field, IconButton, Input, PageHeader, Select, Spinner, Tabs, Textarea } from "../ui";
 import { MAX_VOLUMES_PER_VM, volumeNameError, volumeSizeError } from "./volumeParts";
 import { SecurityGroupPicker } from "./securityGroupParts";
+import { limited, quotaExcess, QuotaNote, useProjectUsage } from "./quotaParts";
 
 const unusable = (status: string) => ["Failed", "Missing", "Unavailable"].includes(status);
 
@@ -77,6 +78,7 @@ export function VMCreate() {
   const customErrors = customSettings ? checkCustomSize(customCpu, customMemory, customDisk, minDisk, customSettings, t) : {};
   const customSize: MachineSize = { cpu: Number(customCpu), memoryBytes: gibToBytes(customMemory), rootDiskBytes: gibToBytes(customDisk) };
   // The size the VM gets: the picked machine type, or the entered size when it is valid.
+  const allocated = useProjectUsage(projectId);
   const size: MachineSize | undefined = useCustom
     ? Object.keys(customErrors).length === 0 && customDisk !== ""
       ? customSize
@@ -188,6 +190,8 @@ export function VMCreate() {
     { label: t.createPublicImages, items: choices.filter((item) => item.scope === "public") },
     { label: `${t.createProjectImages} · ${projectName}`, items: choices.filter((item) => item.scope === "project") },
   ];
+  // The VM gets a copy of each ISO, as large as the volume that the ISO is kept in.
+  const isoBytes = fromIso ? [iso, driverIso].reduce((sum, item) => sum + (item ? Math.ceil((item.minRootDiskBytes ?? GIB) / GIB) * GIB : 0), 0) : 0;
   const pickedId = fromIso ? isoId : imageId;
   const usable = (item: Image) => (fromIso ? isoReady(item) : item.status === "Ready");
 
@@ -586,16 +590,26 @@ export function VMCreate() {
                 <div className="cell-main">
                   <span className="row">
                     <span className="small">{t.createUsage}</span>
-                    <Badge>{t.dashQuotaUnset}</Badge>
+                    {allocated.data && limited(t, allocated.data.quota).length === 0 && <Badge>{t.dashQuotaUnset}</Badge>}
                   </span>
                   <span className="cell-sub">
                     {fill(t.createUsageValue, {
                       cpu: size.cpu,
                       mem: formatBytes(size.memoryBytes),
-                      disk: formatBytes(size.rootDiskBytes),
+                      disk: formatBytes(size.rootDiskBytes + isoBytes),
                     })}
                   </span>
                 </div>
+              )}
+              {allocated.data && size && (
+                <QuotaNote
+                  exceeded={quotaExcess(allocated.data.usage, allocated.data.quota, {
+                    cpuMillis: size.cpu * 1000,
+                    memoryBytes: size.memoryBytes,
+                    diskBytes: size.rootDiskBytes + isoBytes + volumeGiB * GIB,
+                    vms: 1,
+                  })}
+                />
               )}
               {subnetMissing && vpcSubnets.length > 0 && <Alert tone="warning">{t.createSubnetRequired}</Alert>}
               {create.isError && <Alert tone="error">{errorText(create.error)}</Alert>}

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/imageprobe"
@@ -16,6 +17,9 @@ import (
 )
 
 func (s *fakeCatalogStore) CreateImage(_ context.Context, projectID string, input domain.CreateImageInput) (domain.Image, error) {
+	if s.quotaErr != nil {
+		return domain.Image{}, s.quotaErr
+	}
 	if s.createImageErr != nil {
 		return domain.Image{}, s.createImageErr
 	}
@@ -24,12 +28,15 @@ func (s *fakeCatalogStore) CreateImage(_ context.Context, projectID string, inpu
 	return image, nil
 }
 
-func (s *fakeCatalogStore) DeleteImage(_ context.Context, projectID string, imageID string) error {
+func (s *fakeCatalogStore) DeleteImage(_ context.Context, projectID string, imageID string, createdAt time.Time) error {
 	if s.deleteImageErr != nil {
 		return s.deleteImageErr
 	}
 	for i, image := range s.images {
 		if image.ProjectID == projectID && image.ID == imageID {
+			if !createdAt.IsZero() && !createdAt.Equal(image.CreatedAt) {
+				return storepkg.ErrRecreated
+			}
 			s.images = append(s.images[:i], s.images[i+1:]...)
 			return nil
 		}
@@ -201,12 +208,15 @@ func (s *fakeCatalogStore) CreatePublicImage(_ context.Context, input domain.Cre
 	return image, nil
 }
 
-func (s *fakeCatalogStore) DeletePublicImage(_ context.Context, imageID string) error {
+func (s *fakeCatalogStore) DeletePublicImage(_ context.Context, imageID string, createdAt time.Time) error {
 	if s.deleteImageErr != nil {
 		return s.deleteImageErr
 	}
 	for i, image := range s.images {
 		if image.Scope == "public" && image.ID == imageID {
+			if !createdAt.IsZero() && !createdAt.Equal(image.CreatedAt) {
+				return storepkg.ErrRecreated
+			}
 			s.images = append(s.images[:i], s.images[i+1:]...)
 			return nil
 		}

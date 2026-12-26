@@ -33,7 +33,7 @@ export function PublicImages() {
   const refused = (image: Image, reason: ApiError) => {
     const why = `${image.name}: ${errorText(reason)}`;
     setDeleteError(why);
-    void api.admin.deleteImage(image.id)
+    void api.admin.deleteImage(image.id, image.createdAt)
       .catch((error: unknown) => setDeleteError(`${why} / ${failureText([{ pick: image, error }])}`))
       .finally(invalidate);
   };
@@ -107,7 +107,7 @@ export function PublicImages() {
         <ImageRegisterDialog
           title={t.imgRegisterPublic}
           description={t.imgRegisterPublicDesc}
-          submitLabel={t.imgRegisterPublic}
+          submitLabel={t.register}
           pending={create.isPending}
           error={create.error}
           onSubmit={(image, close, file) => create.mutate({ image, reset: close, file })}
@@ -126,11 +126,11 @@ export function PublicImages() {
           message={t.imgDeleteMessage}
           picks={selection.picked.map((image) => {
             const n = image.vmCount ?? 0;
-            return { id: image.id, name: image.name, detail: image.osType, skip: n > 0 ? fill(t.imgSkipVms, { n }) : undefined };
+            return { id: image.id, name: image.name, createdAt: image.createdAt, detail: image.osType, skip: n > 0 ? fill(t.imgSkipVms, { n }) : undefined };
           })}
           skipTitle={t.imgSkipTitle}
           skipBody={t.imgSkipBody}
-          remove={(pick) => api.admin.deleteImage(pick.id)}
+          remove={(pick) => api.admin.deleteImage(pick.id, pick.createdAt!)}
           onClose={() => setDeleting(false)}
           onDone={(failures) => {
             setDeleting(false);

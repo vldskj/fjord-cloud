@@ -177,7 +177,7 @@ test("the create page keeps its picks when a VPC appears, and tells of a floatin
   await expect(field(page, "VPC").getByRole("option", { name: /net-2/ })).toBeAttached();
   await expect(field(page, "VPC")).toHaveValue("net-1");
   await expect(page.getByRole("checkbox", { name: "리스너 1 vm-b" })).toBeChecked();
-  const submit = page.getByRole("button", { name: "만들기", exact: true });
+  const submit = page.getByRole("button", { name: "로드 밸런서 만들기" });
   await expect(submit).toBeDisabled();
 
   state.attached = "";

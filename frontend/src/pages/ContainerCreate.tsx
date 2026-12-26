@@ -351,7 +351,7 @@ export function ContainerCreate() {
                 />
                 {create.isError && <Alert tone="error">{errorText(create.error)}</Alert>}
                 <Button type="submit" variant="primary" disabled={!valid} loading={create.isPending}>
-                  {t.create}
+                  {t.ctrCreate}
                 </Button>
                 <Button variant="ghost" onClick={() => navigate(projectPath(projectId, "containers"))}>
                   {t.cancel}

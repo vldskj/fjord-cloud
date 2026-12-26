@@ -158,6 +158,7 @@ func removeVolumes(ctx context.Context, store Store, provisioner Provisioner, vo
 // writeVolumeError answers a volume store error, or err with status code when code is set.
 func writeVolumeError(w http.ResponseWriter, code int, err error) {
 	switch {
+	case writeQuotaError(w, err):
 	case code != 0:
 		writeError(w, code, "VOLUME_PROVISION_FAILED", err.Error())
 	case errors.Is(err, storepkg.ErrVolumeNameInvalid):

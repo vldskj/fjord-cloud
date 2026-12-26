@@ -15,6 +15,7 @@ import (
 )
 
 type fakeCatalogStore struct {
+	quotaErr        error          // what everything that is created is refused with
 	deleteLBErr     error          // what DeleteLoadBalancer returns after deleting, as an answer that came too late
 	lastDisk        map[string]int // per volume, the newest disk a revert made
 	projects        []domain.Project
@@ -170,6 +171,9 @@ func (s fakeCatalogStore) ListVirtualMachines(_ context.Context, projectID strin
 }
 
 func (s *fakeCatalogStore) CreateVirtualMachine(_ context.Context, projectID string, input domain.CreateVirtualMachineInput) (domain.VirtualMachineProvisioningPlan, error) {
+	if s.quotaErr != nil {
+		return domain.VirtualMachineProvisioningPlan{}, s.quotaErr
+	}
 	s.createInputs = append(s.createInputs, input)
 	if input.SubnetID == "missing" {
 		return domain.VirtualMachineProvisioningPlan{}, storepkg.ErrNotFound

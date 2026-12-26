@@ -312,6 +312,30 @@
   font-weight: 700;
 }
 
+.usage-limit {
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--c-text-3);
+}
+
+.quota-section {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--c-border);
+}
+
+.quota-section h3 {
+  margin: 0 0 12px;
+  font-size: 14px;
+}
+
+.quota-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 16px;
+}
+
 dl.usage-grid,
 .usage-grid dd {
   margin: 0;

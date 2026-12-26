@@ -278,8 +278,8 @@ export function VMList() {
         <BulkDeleteDialog
           noun={t.nounVm}
           message={t.vmDeleteMessage}
-          picks={selection.picked.map((vm) => ({ id: vm.id, name: vm.name, detail: statusText(vm.status) }))}
-          remove={(pick) => api.deleteVM(projectId, pick.id)}
+          picks={selection.picked.map((vm) => ({ id: vm.id, name: vm.name, detail: statusText(vm.status), createdAt: vm.createdAt }))}
+          remove={(pick) => api.deleteVM(projectId, pick.id, pick.createdAt!)}
           onClose={() => setDeleting(false)}
           onDone={(failures) => {
             setDeleting(false);

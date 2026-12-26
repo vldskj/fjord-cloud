@@ -6,7 +6,7 @@ import type { AuditEntry } from "../../api";
 import { auditAction } from "../../auditActions";
 import { keys } from "../../app/queries";
 import { fill, formatDateTime } from "../../format";
-import { useI18n } from "../../i18n";
+import { quotaText, useI18n } from "../../i18n";
 import type { Messages } from "../../i18n";
 import { Alert, Badge, Breadcrumbs, Button, DescriptionList, Empty, Input, ListCard, Modal, Select, Spinner } from "../../ui";
 
@@ -200,9 +200,10 @@ function changeOf(detail: string, t: Messages) {
     "role:user": `${t.usrRole}: ${t.roleUser}`,
     "disabled:true": t.usrDisable,
     "disabled:false": t.usrEnable,
+    "quota:none": t.dashQuotaUnset,
   };
   return detail
     .split(" ")
-    .map((part) => names[part] ?? part)
+    .map((part) => names[part] ?? quotaText.limit(t, part) ?? part)
     .join(", ");
 }

@@ -41,7 +41,30 @@ export type ProjectSummary = Project & {
   memoryBytes?: number;
   diskBytes?: number;
   contents?: ProjectContents;
+  usage?: ProjectAmounts;
+  quota?: ProjectAmounts;
 };
+
+export type QuotaResource =
+  | "cpuMillis"
+  | "memoryBytes"
+  | "diskBytes"
+  | "vms"
+  | "containers"
+  | "kubernetesClusters"
+  | "kubernetesWorkers"
+  | "snapshots"
+  | "snapshotBytes"
+  | "imageBytes"
+  | "floatingIps";
+
+// ProjectAmounts is how much a project has, or in a quota may have. A quota has no limit for what it leaves out.
+export type ProjectAmounts = Partial<Record<QuotaResource, number>>;
+
+export type ProjectUsage = { usage: ProjectAmounts; quota: ProjectAmounts };
+
+// QuotaExcess is one limit that a request would go over.
+export type QuotaExcess = { resource: QuotaResource; requested: number; used: number; limit: number };
 
 // ProjectContents counts what has to be deleted before a project is.
 export type ProjectContents = {
@@ -482,6 +505,7 @@ export class ApiError extends Error {
     message: string,
     readonly leftovers: string[] = [], // what the cluster still has of a project, when that is why it is not deleted
     readonly retryAfter = 0, // seconds until the same is let through, when the API says so
+    readonly exceeded: QuotaExcess[] = [], // the limits a refused request would go over
   ) {
     super(message);
   }
@@ -503,16 +527,18 @@ async function send(method: string, path: string, body?: unknown, signal?: Abort
   if (!response.ok) {
     let code = "";
     let leftovers: string[] | undefined;
+    let exceeded: QuotaExcess[] | undefined;
     let message = `${method} ${path}: ${response.status}`;
     try {
-      const payload = (await response.json()) as { error?: { code?: string; message?: string; leftovers?: string[] } };
+      const payload = (await response.json()) as { error?: { code?: string; message?: string; leftovers?: string[]; exceeded?: QuotaExcess[] } };
       code = payload.error?.code ?? "";
       message = payload.error?.message ?? message;
       leftovers = payload.error?.leftovers;
+      exceeded = payload.error?.exceeded;
     } catch {
       // Not a JSON error body (e.g. a proxy error page).
     }
-    throw new ApiError(code, response.status, message, leftovers, Number(response.headers.get("Retry-After")) || 0);
+    throw new ApiError(code, response.status, message, leftovers, Number(response.headers.get("Retry-After")) || 0, exceeded);
   }
   return response;
 }
@@ -535,7 +561,12 @@ const vmPath = (projectId: string, vmId: string) => `/projects/${projectId}/vms/
 const kubernetesPath = (projectId: string, id: string) => `/projects/${projectId}/kubernetes-clusters/${id}`;
 const containerPath = (projectId: string, id: string) => `/projects/${projectId}/containers/${id}`;
 
+// only makes a delete mean the one that was seen. VMs, images, VPCs and subnets that are deleted and made again under the
+// same name have the same ID.
+const only = (createdAt: string) => `?createdAt=${encodeURIComponent(createdAt)}`;
+
 export const api = {
+  projectUsage: (projectId: string) => data<ProjectUsage>("GET", `/projects/${projectId}/usage`),
   health: () => request<HealthResponse>("GET", "/health"),
   // Null when nobody is logged in.
   me: () =>
@@ -560,24 +591,25 @@ export const api = {
   // The subnets are created with the VPC; if one fails, the API removes the VPC again.
   createNetwork: (projectId: string, network: { name: string; cidr: string; subnets: SubnetInput[] }) =>
     data<Network & { subnets: Subnet[] }>("POST", `/projects/${projectId}/networks`, network),
-  deleteNetwork: (projectId: string, networkId: string) =>
-    request<void>("DELETE", `/projects/${projectId}/networks/${networkId}`),
+  deleteNetwork: (projectId: string, networkId: string, createdAt: string) =>
+    request<void>("DELETE", `/projects/${projectId}/networks/${networkId}${only(createdAt)}`),
   subnets: (projectId: string, networkId: string) =>
     data<Subnet[]>("GET", `/projects/${projectId}/networks/${networkId}/subnets`),
   createSubnet: (projectId: string, networkId: string, subnet: SubnetInput) =>
     data<Subnet>("POST", `/projects/${projectId}/networks/${networkId}/subnets`, subnet),
-  deleteSubnet: (projectId: string, networkId: string, subnetId: string) =>
-    request<void>("DELETE", `/projects/${projectId}/networks/${networkId}/subnets/${subnetId}`),
+  deleteSubnet: (projectId: string, networkId: string, subnetId: string, createdAt: string) =>
+    request<void>("DELETE", `/projects/${projectId}/networks/${networkId}/subnets/${subnetId}${only(createdAt)}`),
 
   images: (projectId: string) => data<Image[]>("GET", `/projects/${projectId}/images`),
   createImage: (projectId: string, image: CreateImageRequest) => data<Image>("POST", `/projects/${projectId}/images`, image),
-  deleteImage: (projectId: string, imageId: string) => request<void>("DELETE", `/projects/${projectId}/images/${imageId}`),
+  deleteImage: (projectId: string, imageId: string, createdAt: string) =>
+    request<void>("DELETE", `/projects/${projectId}/images/${imageId}${only(createdAt)}`),
 
   vms: (projectId: string) => data<VirtualMachine[]>("GET", `/projects/${projectId}/vms`),
   vm: (projectId: string, vmId: string) => data<VirtualMachineDetail>("GET", vmPath(projectId, vmId)),
   createVM: (projectId: string, vm: CreateVirtualMachineRequest) =>
     data<VirtualMachine>("POST", `/projects/${projectId}/vms`, vm),
-  deleteVM: (projectId: string, vmId: string) => request<void>("DELETE", vmPath(projectId, vmId)),
+  deleteVM: (projectId: string, vmId: string, createdAt: string) => request<void>("DELETE", `${vmPath(projectId, vmId)}${only(createdAt)}`),
   startVM: (projectId: string, vmId: string) => request<void>("POST", `${vmPath(projectId, vmId)}/start`),
   stopVM: (projectId: string, vmId: string) => request<void>("POST", `${vmPath(projectId, vmId)}/stop`),
   // Powers a stopping or deleting VM off at once, without waiting for its guest.
@@ -674,7 +706,7 @@ export const api = {
       data<CustomMachineTypeSettings>("PUT", "/admin/machine-types/custom", settings),
     images: () => data<Image[]>("GET", "/admin/images"),
     createImage: (image: CreateImageRequest) => data<Image>("POST", "/admin/images", image),
-    deleteImage: (id: string) => request<void>("DELETE", `/admin/images/${id}`),
+    deleteImage: (id: string, createdAt: string) => request<void>("DELETE", `/admin/images/${id}${only(createdAt)}`),
     audit: (filter: AuditFilter) => {
       const query = new URLSearchParams();
       for (const [key, value] of Object.entries(filter)) {
@@ -693,7 +725,7 @@ export const api = {
     projects: () => data<ProjectSummary[]>("GET", "/admin/projects"),
     project: (id: string) => data<ProjectSummary>("GET", `/admin/projects/${encodeURIComponent(id)}`),
     createProject: (project: { id: string; name: string; description: string }) => data<ProjectSummary>("POST", "/admin/projects", project),
-    updateProject: (id: string, update: { name: string; description: string }) => data<ProjectSummary>("PATCH", `/admin/projects/${id}`, update),
+    updateProject: (id: string, update: { name?: string; description?: string; quota?: ProjectAmounts }) => data<ProjectSummary>("PATCH", `/admin/projects/${id}`, update),
     deleteProject: (id: string) => request<void>("DELETE", `/admin/projects/${id}`),
     members: (id: string) => data<ProjectMember[]>("GET", `/admin/projects/${encodeURIComponent(id)}/members`),
     addMembers: (id: string, userIds: string[]) => request<void>("POST", `/admin/projects/${id}/members`, { userIds }),

@@ -117,7 +117,7 @@ type ImageCacheStore interface {
 	// ListImagesWithCache returns images of known size whose cache is to be built or is Ready.
 	ListImagesWithCache(ctx context.Context) ([]domain.Image, error)
 	// SetImageCacheState records state if the image still has the cache status in from. It reports false
-	// when the image is gone or changed meanwhile.
+	// when the image is gone or changed meanwhile, or when its project has no room for a first cache.
 	SetImageCacheState(ctx context.Context, imageID string, from string, state domain.ImageCacheState) (bool, error)
 	// ImageCacheVolumes returns the cache volume names of all existing images.
 	ImageCacheVolumes(ctx context.Context) (map[string]bool, error)
@@ -206,14 +206,19 @@ func (c *ImageCache) reconcileImage(ctx context.Context, image domain.Image) err
 		}
 		return c.deleteVolume(ctx, image.CacheVolume)
 	}
+	if image.CacheStatus == "" {
+		// An image registered before caching existed, or before its size was known: it stays usable (VMs download the
+		// URL) while its cache is built in the background. That is recorded before a volume is made, as the project may
+		// have no room for one; the image then stays as it is.
+		image.CacheVolume, image.CacheStatus = domain.ImageCacheVolumeName(image.ID), domain.ImageCachePending
+		saved, err := c.store.SetImageCacheState(ctx, image.ID, "", domain.ImageCacheState{CacheVolume: image.CacheVolume,
+			CacheStatus: image.CacheStatus, Status: image.Status, StatusMessage: image.StatusMessage})
+		if err != nil || !saved {
+			return err
+		}
+	}
 	from := domain.ImageCacheState{CacheVolume: image.CacheVolume, CacheStatus: image.CacheStatus, Status: image.Status, StatusMessage: image.StatusMessage}
 	state := from
-	if state.CacheStatus == "" {
-		// An image registered before caching existed: it stays usable (VMs download the URL) while its cache
-		// is built in the background.
-		state.CacheVolume = domain.ImageCacheVolumeName(image.ID)
-		state.CacheStatus = domain.ImageCachePending
-	}
 	fail := func(message string) {
 		state.CacheStatus = domain.ImageCacheFailed
 		state.StatusMessage = message

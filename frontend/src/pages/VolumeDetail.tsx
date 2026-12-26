@@ -10,6 +10,7 @@ import { useI18n } from "../i18n";
 import { revertBlockReason, RevertDialog, snapshotBlockReason, SnapshotStatus, storedText, TakeSnapshotDialog, useSnapshotRefresh } from "./snapshotParts";
 import { AttachToVMDialog, DetachDialog, useVolumeRefresh, VolumeStatus, volumeStatusText } from "./volumeParts";
 import { Alert, Button, Card, DescriptionList, Empty, PageHeader, Spinner, useConfirm } from "../ui";
+import { shownData, StaleAlert } from "./listParts";
 
 export function VolumeDetail() {
   const { t, language, statusText, errorText } = useI18n();
@@ -48,7 +49,8 @@ export function VolumeDetail() {
   if (detail.isLoading) {
     return <Empty title={<Spinner label={t.loading} />} />;
   }
-  if (detail.isError || !detail.data) {
+  const shown = shownData(detail);
+  if (!shown) {
     return (
       <>
         <PageHeader crumbs={crumbs} title={volumeId} />
@@ -56,7 +58,7 @@ export function VolumeDetail() {
       </>
     );
   }
-  const volume = detail.data;
+  const volume = shown;
   const vm = vms.data?.find((item) => item.id === volume.vmId);
   const vmName = vm?.name ?? volume.vmId ?? "";
   const own = (snapshots.data ?? []).filter((s) => s.volumeId === volume.id);
@@ -119,7 +121,7 @@ export function VolumeDetail() {
             <Button
               variant="danger"
               icon={Trash2}
-              disabled={Boolean(volume.vmId) || isVolumeBusy(volume.status)}
+              disabled={Boolean(volume.vmId) || isVolumeBusy(volume.status) || snapshots.isLoading}
               title={volume.vmId ? t.volDeleteAttachedHint : undefined}
               loading={remove.isPending}
               onClick={onDelete}
@@ -129,6 +131,7 @@ export function VolumeDetail() {
           </>
         }
       />
+      <StaleAlert query={detail} />
       {volume.vmId && <p className="muted small" style={{ margin: "-8px 0 0", textAlign: "right" }}>{t.volDeleteAttachedHint}</p>}
       {snapshotsOn && blocked && (
         <p className="muted small" style={{ margin: "-8px 0 0", textAlign: "right" }}>

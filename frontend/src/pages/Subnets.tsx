@@ -41,7 +41,7 @@ export function Subnets() {
   const selection = useSelection(visible, ({ subnet }) => subnet.id);
   const vmCount = (subnetId: string) => vms.data?.filter((vm) => vm.subnetId === subnetId).length;
   const containerCount = (subnetId: string) => containers.data?.filter((c) => c.subnetId === subnetId).length;
-  const loaded = networks.isSuccess && !subnets.loading && !subnets.missing;
+  const loaded = networks.data !== undefined && !subnets.loading && !subnets.missing;
 
   return (
     <>
@@ -58,7 +58,7 @@ export function Subnets() {
             {/* Whether a subnet is in use is only known once the lists of VMs and containers are in. */}
             <Button
               icon={Trash2}
-              disabled={selection.picked.length === 0 || !vms.isSuccess || (containersOn && !containers.isSuccess) || !loaded}
+              disabled={selection.picked.length === 0 || !vms.data || (containersOn && !containers.data) || !loaded}
               onClick={() => {
                 setDeleteError("");
                 setDeleting(true);
@@ -71,7 +71,7 @@ export function Subnets() {
               variant="primary"
               icon={Plus}
               disabled={!networking || !loaded || networkList.length === 0}
-              title={!networking ? t.networkingOffTitle : networks.isSuccess && networkList.length === 0 ? t.subnetNeedsVpc : undefined}
+              title={!networking ? t.networkingOffTitle : networks.data && networkList.length === 0 ? t.subnetNeedsVpc : undefined}
               onClick={() => setAdding(true)}
             >
               {t.subnetAdd}
@@ -193,6 +193,7 @@ export function Subnets() {
             return {
               id: subnet.id,
               name: subnet.name,
+              createdAt: subnet.createdAt,
               detail: `${network.name} · ${subnet.cidr}`,
               skip: n + m > 0 ? fill(t.subnetSkipUsed, { what: usedBy(t, n, m) }) : undefined,
             };
@@ -202,7 +203,7 @@ export function Subnets() {
           remove={(pick) => {
             // A subnet gone since the dialog opened has nothing left to delete.
             const row = all.find((item) => item.subnet.id === pick.id);
-            return row ? api.deleteSubnet(projectId, row.subnet.networkId, row.subnet.id) : Promise.resolve();
+            return row ? api.deleteSubnet(projectId, row.subnet.networkId, row.subnet.id, pick.createdAt!) : Promise.resolve();
           }}
           onClose={() => setDeleting(false)}
           onDone={(failures) => {

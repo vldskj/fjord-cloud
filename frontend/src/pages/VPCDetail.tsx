@@ -9,7 +9,7 @@ import { fill } from "../format";
 import { statusTone, useI18n } from "../i18n";
 import { Alert, Badge, Button, Card, Empty, PageHeader, Spinner, useConfirm, useSelection } from "../ui";
 import { ContainerStatus } from "./containerParts";
-import { BulkDeleteDialog, useDeleteFailureText } from "./listParts";
+import { BulkDeleteDialog, StaleAlert, useDeleteFailureText } from "./listParts";
 import { usedBy } from "./securityGroupParts";
 import { NetworkStatus, SubnetAddDialog } from "./subnetParts";
 
@@ -38,7 +38,7 @@ export function VPCDetail() {
   const failureText = useDeleteFailureText();
 
   const deleteVPC = useMutation({
-    mutationFn: () => api.deleteNetwork(projectId, networkId),
+    mutationFn: (createdAt: string) => api.deleteNetwork(projectId, networkId, createdAt),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: keys.networks(projectId) });
       void queryClient.invalidateQueries({ queryKey: keys.securityGroups(projectId) });
@@ -79,7 +79,7 @@ export function VPCDetail() {
       danger: true,
     });
     if (ok) {
-      deleteVPC.mutate();
+      deleteVPC.mutate(network!.createdAt);
     }
   }
 
@@ -101,11 +101,12 @@ export function VPCDetail() {
         }
         subtitle={network.cidr ? `${network.cidr} · ${t.vpcIsolated}` : t.vpcLegacy}
         actions={
-          <Button variant="danger" icon={Trash2} loading={deleteVPC.isPending} onClick={removeVPC}>
+          <Button variant="danger" icon={Trash2} disabled={groups.isLoading} loading={deleteVPC.isPending} onClick={removeVPC}>
             {t.vpcDelete}
           </Button>
         }
       />
+      <StaleAlert query={networks} />
       {loadError && <Alert tone="error">{errorText(loadError)}</Alert>}
       {deleteVPC.isError && <Alert tone="error">{errorText(deleteVPC.error)}</Alert>}
 
@@ -302,11 +303,11 @@ export function VPCDetail() {
           message={t.subnetDeleteMessage}
           picks={selection.picked.map((subnet) => {
             const [n, m] = [vmCount(subnet.id), containerCount(subnet.id)];
-            return { id: subnet.id, name: subnet.name, detail: subnet.cidr, skip: n + m > 0 ? fill(t.subnetSkipUsed, { what: usedBy(t, n, m) }) : undefined };
+            return { id: subnet.id, name: subnet.name, createdAt: subnet.createdAt, detail: subnet.cidr, skip: n + m > 0 ? fill(t.subnetSkipUsed, { what: usedBy(t, n, m) }) : undefined };
           })}
           skipTitle={t.subnetSkipTitle}
           skipBody={t.subnetSkipBody}
-          remove={(pick) => api.deleteSubnet(projectId, networkId, pick.id)}
+          remove={(pick) => api.deleteSubnet(projectId, networkId, pick.id, pick.createdAt!)}
           onClose={() => setDeleting(false)}
           onDone={(failures) => {
             setDeleting(false);

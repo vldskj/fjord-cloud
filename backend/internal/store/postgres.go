@@ -318,7 +318,7 @@ SELECT * FROM (VALUES
 ) AS defaults (id, project_id, name, os_type, source_url, status, scope)
 WHERE EXISTS (SELECT 1 FROM first)
 ON CONFLICT (id) DO NOTHING;
-`+securityGroupSchema+seedDefaultSecurityGroups+floatingIPSchema+loadBalancerSchema+vpcDNSSchema+vmAddressSchema+containerSchema+accountSchema+kubernetesClusterSchema+kubernetesWorkerSchema+auditSchema)
+`+securityGroupSchema+seedDefaultSecurityGroups+floatingIPSchema+loadBalancerSchema+vpcDNSSchema+vmAddressSchema+containerSchema+accountSchema+projectQuotaSchema+kubernetesClusterSchema+kubernetesWorkerSchema+auditSchema)
 	return err
 }
 
@@ -537,6 +537,10 @@ func (p *Postgres) CreateVirtualMachine(ctx context.Context, projectID string, i
 		return domain.VirtualMachineProvisioningPlan{}, err
 	}
 	defer tx.Rollback(ctx)
+	quota, err := beginQuota(ctx, tx, projectID)
+	if err != nil {
+		return domain.VirtualMachineProvisioningPlan{}, err
+	}
 
 	image, err := imageForVM(ctx, tx, projectID, imageID)
 	if err != nil {
@@ -647,6 +651,9 @@ RETURNING `+vmSelectColumns, vmID, projectID, name, imageID, nullableString(mach
 	}
 	groups, err := replaceAttachedGroups(ctx, tx, vmGroups, projectID, vm.ID, networkID, groupIDs)
 	if err != nil {
+		return domain.VirtualMachineProvisioningPlan{}, err
+	}
+	if err := quota.check(ctx, tx); err != nil {
 		return domain.VirtualMachineProvisioningPlan{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {

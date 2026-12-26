@@ -32,10 +32,10 @@ type Store interface {
 	UpdateCustomMachineTypeSettings(ctx context.Context, settings domain.CustomMachineTypeSettings) (domain.CustomMachineTypeSettings, error)
 	ListImages(ctx context.Context, projectID string) ([]domain.Image, error)
 	CreateImage(ctx context.Context, projectID string, input domain.CreateImageInput) (domain.Image, error)
-	DeleteImage(ctx context.Context, projectID string, imageID string) error
+	DeleteImage(ctx context.Context, projectID string, imageID string, createdAt time.Time) error
 	ListPublicImages(ctx context.Context) ([]domain.Image, error)
 	CreatePublicImage(ctx context.Context, input domain.CreateImageInput) (domain.Image, error)
-	DeletePublicImage(ctx context.Context, imageID string) error
+	DeletePublicImage(ctx context.Context, imageID string, createdAt time.Time) error
 	ListVirtualMachines(ctx context.Context, projectID string) ([]domain.VirtualMachine, error)
 	CreateVirtualMachine(ctx context.Context, projectID string, input domain.CreateVirtualMachineInput) (domain.VirtualMachineProvisioningPlan, error)
 	GetVirtualMachine(ctx context.Context, projectID string, vmID string) (domain.VirtualMachine, error)
@@ -54,6 +54,9 @@ type Store interface {
 	GetSubnet(ctx context.Context, projectID string, subnetID string) (domain.Subnet, error)
 	CreateSubnet(ctx context.Context, projectID string, networkID string, name string, cidr string, subnetType string, gateway string) (domain.Subnet, error)
 	DeleteSubnet(ctx context.Context, projectID string, subnetID string, clusterDelete func() error) (domain.Subnet, error)
+	CheckProjectQuota(ctx context.Context, projectID string, more domain.ProjectAmounts) error
+	CheckVirtualMachineQuota(ctx context.Context, projectID string, input domain.CreateVirtualMachineInput, volumes []domain.CreateVolumeInput) error
+	projectUsageStore
 	CreateVolume(ctx context.Context, projectID string, in domain.CreateVolumeInput) (domain.Volume, error)
 	ListVolumes(ctx context.Context, projectID string) ([]domain.Volume, error)
 	GetVolume(ctx context.Context, projectID string, id string) (domain.Volume, error)
@@ -630,6 +633,8 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		writeJSON(w, http.StatusOK, map[string]any{"data": result})
 	})
 
+	registerProjectUsage(router, store)
+
 	router.Get("/api/v1/projects/{projectID}/images", func(w http.ResponseWriter, r *http.Request) {
 		images, err := store.ListImages(r.Context(), chi.URLParam(r, "projectID"))
 		if err != nil {
@@ -660,7 +665,11 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 	// A public image is not deletable here: DeleteImage only matches the project's own images.
 	router.Delete("/api/v1/projects/{projectID}/images/{imageID}", func(w http.ResponseWriter, r *http.Request) {
 		imageID := chi.URLParam(r, "imageID")
-		err := store.DeleteImage(r.Context(), chi.URLParam(r, "projectID"), imageID)
+		createdAt, ok := createdAtParam(w, r)
+		if !ok {
+			return
+		}
+		err := store.DeleteImage(r.Context(), chi.URLParam(r, "projectID"), imageID, createdAt)
 		deleteImageCache(r.Context(), deps.ImageCache, imageID, err)
 		writeImageDeleteResult(w, imageID, err)
 	})
@@ -690,7 +699,11 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 
 	router.Delete("/api/v1/admin/images/{imageID}", func(w http.ResponseWriter, r *http.Request) {
 		imageID := chi.URLParam(r, "imageID")
-		err := store.DeletePublicImage(r.Context(), imageID)
+		createdAt, ok := createdAtParam(w, r)
+		if !ok {
+			return
+		}
+		err := store.DeletePublicImage(r.Context(), imageID, createdAt)
 		deleteImageCache(r.Context(), deps.ImageCache, imageID, err)
 		writeImageDeleteResult(w, imageID, err)
 	})
@@ -875,13 +888,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		// below removes them again; the VM record stays as it always has.
 		// From here on what is made must be finished or removed again, also when the client leaves meanwhile.
 		ctx := context.WithoutCancel(r.Context())
-		newVolumes, code, err := createVolumes(ctx, store, provisioner, vmLocks, projectID, request.Volumes)
-		if err != nil {
-			releaseIP()
-			writeVolumeError(w, code, err)
-			return
-		}
-		plan, err := store.CreateVirtualMachine(ctx, projectID, domain.CreateVirtualMachineInput{
+		input := domain.CreateVirtualMachineInput{
 			Name:             request.Name,
 			ImageID:          request.ImageID,
 			MachineTypeID:    request.MachineTypeID,
@@ -891,13 +898,28 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			SecurityGroupIDs: request.SecurityGroupIDs,
 			CloudInit:        request.CloudInit,
 			Boot:             boot,
-		})
+		}
+		if len(request.Volumes) > 0 {
+			if err := store.CheckVirtualMachineQuota(ctx, projectID, input, request.Volumes); err != nil {
+				releaseIP()
+				writeVolumeError(w, 0, err)
+				return
+			}
+		}
+		newVolumes, code, err := createVolumes(ctx, store, provisioner, vmLocks, projectID, request.Volumes)
+		if err != nil {
+			releaseIP()
+			writeVolumeError(w, code, err)
+			return
+		}
+		plan, err := store.CreateVirtualMachine(ctx, projectID, input)
 		if err != nil {
 			removeVolumes(ctx, store, provisioner, newVolumes)
 			if !errors.Is(err, storepkg.ErrPrivateIPTaken) { // then it is another VM's
 				releaseIP()
 			}
 			switch {
+			case writeQuotaError(w, err):
 			case errors.Is(err, storepkg.ErrNotFound):
 				writeError(w, http.StatusBadRequest, "INVALID_SUBNET", "subnetId not found in this project")
 			case errors.Is(err, storepkg.ErrPrivateIPTaken):
@@ -959,6 +981,10 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 	router.Delete("/api/v1/projects/{projectID}/vms/{vmID}", func(w http.ResponseWriter, r *http.Request) {
 		projectID := chi.URLParam(r, "projectID")
 		vmID := chi.URLParam(r, "vmID")
+		createdAt, ok := createdAtParam(w, r)
+		if !ok {
+			return
+		}
 		// Wait for volume attaches and detaches on this VM to finish first.
 		// Take the VM lock before the floating IP's VPC lock; no path takes them the other way round.
 		unlockVM, ok := lockVM(w, r, vmLocks, vmID)
@@ -969,6 +995,9 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		vm, err := store.GetVirtualMachine(r.Context(), projectID, vmID)
 		if err != nil {
 			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
+			return
+		}
+		if refuseRecreated(w, createdAt, vm.CreatedAt) {
 			return
 		}
 		if vm.Status != domain.VirtualMachineDeleting && (!refuseWhileVMReverting(w, vm) || !refuseWhileRootSnapshotting(w, r, store, deps.SnapshotStateReader, vm)) {
@@ -1303,13 +1332,13 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 	router.Delete("/api/v1/projects/{projectID}/networks/{networkID}", func(w http.ResponseWriter, r *http.Request) {
 		projectID := chi.URLParam(r, "projectID")
 		networkID := chi.URLParam(r, "networkID")
+		createdAt, ok := createdAtParam(w, r)
+		if !ok {
+			return
+		}
 		network, err := store.GetNetwork(r.Context(), projectID, networkID)
 		if err != nil {
-			if errors.Is(err, storepkg.ErrNotFound) {
-				writeError(w, http.StatusNotFound, "NETWORK_NOT_FOUND", "network was not found")
-			} else {
-				writeError(w, http.StatusInternalServerError, "NETWORK_LOOKUP_FAILED", "failed to look up network")
-			}
+			writeNetworkLookupError(w, err)
 			return
 		}
 		unlock, err := locks.lock(r.Context(), network.ID)
@@ -1318,6 +1347,14 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			return
 		}
 		defer unlock()
+		// Read again under the lock: another may have taken its place while this request waited.
+		if network, err = store.GetNetwork(r.Context(), projectID, networkID); err != nil {
+			writeNetworkLookupError(w, err)
+			return
+		}
+		if refuseRecreated(w, createdAt, network.CreatedAt) {
+			return
+		}
 		groups, err := store.ListSecurityGroups(r.Context(), projectID, networkID)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "NETWORK_DELETE_FAILED", "failed to delete network")
@@ -1390,11 +1427,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		}
 		network, err := store.GetNetwork(r.Context(), projectID, networkID)
 		if err != nil {
-			if errors.Is(err, storepkg.ErrNotFound) {
-				writeError(w, http.StatusNotFound, "NETWORK_NOT_FOUND", "network was not found")
-			} else {
-				writeError(w, http.StatusInternalServerError, "NETWORK_LOOKUP_FAILED", "failed to look up network")
-			}
+			writeNetworkLookupError(w, err)
 			return
 		}
 		unlock, err := locks.lock(r.Context(), network.ID)
@@ -1416,15 +1449,23 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		projectID := chi.URLParam(r, "projectID")
 		networkID := chi.URLParam(r, "networkID")
 		subnetID := chi.URLParam(r, "subnetID")
-		network, err := store.GetNetwork(r.Context(), projectID, networkID)
-		if err != nil {
-			if errors.Is(err, storepkg.ErrNotFound) {
-				writeError(w, http.StatusNotFound, "NETWORK_NOT_FOUND", "network was not found")
-			} else {
-				writeError(w, http.StatusInternalServerError, "NETWORK_LOOKUP_FAILED", "failed to look up network")
-			}
+		createdAt, ok := createdAtParam(w, r)
+		if !ok {
 			return
 		}
+		network, err := store.GetNetwork(r.Context(), projectID, networkID)
+		if err != nil {
+			writeNetworkLookupError(w, err)
+			return
+		}
+		// The store rejects deleting the NAT gateway anchor while other public subnets remain, so the
+		// gateway goes only with the VPC's last public subnet.
+		unlock, err := locks.lock(r.Context(), network.ID)
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, "NETWORK_BUSY", "the vpc is busy; try again")
+			return
+		}
+		defer unlock()
 		subnet, err := store.GetSubnet(r.Context(), projectID, subnetID)
 		if err != nil {
 			if errors.Is(err, storepkg.ErrNotFound) {
@@ -1438,14 +1479,9 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			writeError(w, http.StatusNotFound, "SUBNET_NOT_FOUND", "subnet was not found")
 			return
 		}
-		// The store rejects deleting the NAT gateway anchor while other public subnets remain, so the
-		// gateway goes only with the VPC's last public subnet.
-		unlock, err := locks.lock(r.Context(), network.ID)
-		if err != nil {
-			writeError(w, http.StatusServiceUnavailable, "NETWORK_BUSY", "the vpc is busy; try again")
+		if refuseRecreated(w, createdAt, subnet.CreatedAt) {
 			return
 		}
-		defer unlock()
 		remainingPublicSubnets, err := publicSubnetsOf(r.Context(), store, subnet, subnet.ID)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "SUBNET_DELETE_FAILED", "failed to delete subnet")

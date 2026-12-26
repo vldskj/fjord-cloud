@@ -37,10 +37,12 @@ func (p *Postgres) CreateSnapshot(ctx context.Context, projectID string, name st
 	if !volumeName.MatchString(name) {
 		return domain.Snapshot{}, ErrSnapshotNameInvalid
 	}
-	s, err := scanSnapshot(p.pool.QueryRow(ctx, `
+	s, err := inQuota(ctx, p, projectID, func(tx pgx.Tx) (domain.Snapshot, error) {
+		return scanSnapshot(tx.QueryRow(ctx, `
 INSERT INTO snapshots (id, project_id, name, volume_id, volume_name, size_bytes)
 VALUES ($1, $2, $3, $4, $5, $6)
 RETURNING `+snapshotSelectColumns, newVolumeID(projectID, name), projectID, name, v.ID, v.Name, v.SizeBytes))
+	})
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 		return domain.Snapshot{}, ErrSnapshotNameTaken
@@ -55,10 +57,12 @@ func (p *Postgres) CreateRootDiskSnapshot(ctx context.Context, projectID string,
 	if !volumeName.MatchString(name) {
 		return domain.Snapshot{}, ErrSnapshotNameInvalid
 	}
-	s, err := scanSnapshot(p.pool.QueryRow(ctx, `
+	s, err := inQuota(ctx, p, projectID, func(tx pgx.Tx) (domain.Snapshot, error) {
+		return scanSnapshot(tx.QueryRow(ctx, `
 INSERT INTO snapshots (id, project_id, name, source, volume_id, volume_name, vm_id, vm_name, size_bytes)
 VALUES ($1, $2, $3, 'rootdisk', '', '', $4, $5, $6)
 RETURNING `+snapshotSelectColumns, newVolumeID(projectID, name), projectID, name, vm.ID, vm.Name, vm.RootDiskBytes))
+	})
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 		return domain.Snapshot{}, ErrSnapshotNameTaken
@@ -148,10 +152,12 @@ func (p *Postgres) CreateVolumeFromSnapshot(ctx context.Context, projectID strin
 	if !volumeName.MatchString(name) {
 		return domain.Volume{}, ErrVolumeNameInvalid
 	}
-	v, err := scanVolume(p.pool.QueryRow(ctx, `
+	v, err := inQuota(ctx, p, projectID, func(tx pgx.Tx) (domain.Volume, error) {
+		return scanVolume(tx.QueryRow(ctx, `
 INSERT INTO volumes (id, project_id, name, size_bytes, source_snapshot_id)
 VALUES ($1, $2, $3, $4, $5)
 RETURNING `+volumeSelectColumns, newVolumeID(projectID, name), projectID, name, s.SizeBytes, s.ID))
+	})
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 		return domain.Volume{}, ErrVolumeNameTaken

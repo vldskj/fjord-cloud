@@ -67,7 +67,7 @@ test("make a load balancer, change its listeners and delete it", async ({ page, 
   await page.getByRole("button", { name: "로드 밸런서 만들기" }).click();
 
   // Create: a floating IP needs a public subnet, and wrong input holds the button back.
-  const submit = page.getByRole("button", { name: "만들기", exact: true });
+  const submit = page.getByRole("button", { name: "로드 밸런서 만들기" });
   const field = (name: string) => page.getByLabel(name, { exact: true });
   await field("이름").fill(lbName);
   await field("VPC").selectOption(networkId);

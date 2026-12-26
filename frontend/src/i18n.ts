@@ -1,6 +1,7 @@
+import type { QuotaExcess, QuotaResource } from "./api";
+import { fill, formatBytes, formatCpu } from "./format";
 import { createContext, createElement, useContext, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
-import { fill } from "./format";
 import type { Tone } from "./ui";
 
 export type Language = "ko" | "en";
@@ -22,6 +23,8 @@ const ko = {
   apiOffline: "API 연결 안 됨",
   cancel: "취소",
   create: "만들기",
+  add: "추가",
+  register: "등록",
   creating: "만드는 중",
   delete: "삭제",
   save: "저장",
@@ -253,6 +256,24 @@ const ko = {
   dashAttentionTitle: "주의가 필요한 자원",
   dashAttentionEmpty: "문제가 있는 자원이 없습니다",
   dashUsage: "자원 사용량",
+  quotaUsageTitle: "할당한 자원과 한도",
+  quotaEdit: "한도 수정",
+  quotaOver: "한도 초과",
+  quotaOf: "{what} 한도 {limit}",
+  quotaIntro: "비워 두면 한도가 없습니다. 지금 쓰는 양보다 낮게 정하면 있는 것은 그대로 두고 새로 만들기만 막습니다.",
+  quotaNow: "지금 {n}",
+  quotaBadCount: "0 이상의 정수를 입력하세요",
+  quotaBadAmount: "0 이상의 숫자를 입력하세요",
+  quotaTooLarge: "너무 큰 수입니다. 한도를 두지 않으려면 비워 두세요",
+  quotaDiskNote: "가상 머신과 워커의 루트 디스크, 볼륨, CD-ROM에 든 ISO",
+  quotaWorkers: "쿠버네티스 워커",
+  quotaWorkersNote: "업그레이드하는 동안 클러스터마다 하나 더 셉니다",
+  quotaSnapshotBytes: "스냅샷 용량",
+  quotaSnapshotNote: "원본 디스크 크기로 셉니다",
+  quotaImageBytes: "이미지 용량",
+  quotaImageNote: "디스크로 풀었을 때의 크기를 GiB로 올려 셉니다. 주소만 등록한 이미지는 세지 않습니다",
+  quotaExceeded: "프로젝트 한도를 넘습니다",
+  quotaExceededItem: "{what} 한도 {limit} 중 {used} 사용, {requested} 더 필요",
   dashQuotaUnset: "한도 없음",
   dashUsageRunning: "실행 중인 가상 머신 기준",
   dashUsageDisks: "루트 디스크 {n}개",
@@ -898,6 +919,8 @@ const ko = {
   imgUploadKeepTab: "업로드가 끝날 때까지 이 탭을 닫지 마세요",
   errorIMAGE_TOO_LARGE: "업로드할 수 있는 크기를 넘었습니다",
   errorIMAGE_DISK_TOO_LARGE: "이미지의 디스크가 가상 머신에 줄 수 있는 루트 디스크보다 큽니다",
+  errorRECREATED: "화면에서 본 것은 이미 삭제되었고 같은 이름으로 새로 만든 것이 있습니다. 새것은 지우지 않았습니다. 목록을 다시 확인하세요",
+  errorIMAGE_UPLOADS_PENDING: "업로드를 마치지 않은 이미지가 이 프로젝트에 너무 많습니다. 업로드를 마치거나 이미지를 지운 뒤 다시 하세요",
   errorIMAGE_FORMAT_UNSUPPORTED: "qcow2, raw, iso 파일만 쓸 수 있습니다. 압축을 풀거나 변환하세요",
   errorIMAGE_UPLOAD_BUSY: "이 이미지는 이미 올리는 중입니다",
   errorIMAGE_NOT_UPLOADING: "업로드가 끊긴 이미지입니다. 지우고 다시 등록하세요",
@@ -1021,7 +1044,7 @@ const ko = {
   adminCustomMaxCpu: "vCPU 최대",
   adminCustomMaxMemory: "메모리 최대 (GiB)",
   adminCustomMaxDisk: "루트 디스크 최대 (GiB)",
-  adminCustomWarning: "상한이 가상 머신을 실행할 수 있는 노드의 남은 자원보다 크면 가상 머신이 만들어지지 않고 대기합니다. 프로젝트 한도 기능이 생기기 전까지는 이 상한이 유일한 제한입니다.",
+  adminCustomWarning: "상한이 가상 머신을 실행할 수 있는 노드의 남은 자원보다 크면 가상 머신이 만들어지지 않고 대기합니다. 프로젝트 전체의 한도는 프로젝트 상세에서 정합니다.",
   adminCustomSaved: "저장했습니다",
   errorBOOT_LOG_UNAVAILABLE: "가상 머신이 실행 중일 때 부팅 로그를 읽을 수 있습니다",  volTitle: "볼륨",
   volSubtitle: "가상 머신에 붙여 쓰는 추가 디스크입니다. 가상 머신을 지워도 볼륨은 남습니다.",
@@ -1220,6 +1243,8 @@ const en: Messages = {
   apiOffline: "API unreachable",
   cancel: "Cancel",
   create: "Create",
+  add: "Add",
+  register: "Register",
   creating: "Creating",
   delete: "Delete",
   save: "Save",
@@ -1451,6 +1476,24 @@ const en: Messages = {
   dashAttentionTitle: "Resources that need attention",
   dashAttentionEmpty: "Nothing needs attention",
   dashUsage: "Resource usage",
+  quotaUsageTitle: "Allocated resources and quota",
+  quotaEdit: "Edit quota",
+  quotaOver: "Over quota",
+  quotaOf: "{what} quota {limit}",
+  quotaIntro: "Leave a field empty for no limit. A limit below what is in use keeps what there is and only stops new things from being created.",
+  quotaNow: "Now {n}",
+  quotaBadCount: "Enter a whole number of 0 or more",
+  quotaBadAmount: "Enter a number of 0 or more",
+  quotaTooLarge: "This number is too large. Leave the field empty for no limit",
+  quotaDiskNote: "Root disks of virtual machines and workers, volumes, and ISOs in CD-ROMs",
+  quotaWorkers: "Kubernetes workers",
+  quotaWorkersNote: "An upgrade counts one more per cluster while it runs",
+  quotaSnapshotBytes: "Snapshot size",
+  quotaSnapshotNote: "Counted as the size of the source disk",
+  quotaImageBytes: "Image size",
+  quotaImageNote: "The size as a disk, rounded up to whole GiB. Images that are only a link are not counted",
+  quotaExceeded: "Over the project's quota",
+  quotaExceededItem: "{what}: {used} of {limit} used, {requested} more needed",
   dashQuotaUnset: "No quota",
   dashUsageRunning: "running VMs",
   dashUsageDisks: "{n} root disks",
@@ -2096,6 +2139,8 @@ const en: Messages = {
   imgUploadKeepTab: "Keep this tab open until the upload finishes",
   errorIMAGE_TOO_LARGE: "The file is larger than uploads may be",
   errorIMAGE_DISK_TOO_LARGE: "The image's disk is larger than any VM's root disk may be",
+  errorRECREATED: "What you saw was deleted, and a new one was made with the same name. The new one was not deleted. Check the list again",
+  errorIMAGE_UPLOADS_PENDING: "Too many images of this project wait for their upload. Finish or delete some, then try again",
   errorIMAGE_FORMAT_UNSUPPORTED: "Only qcow2, raw and iso files can be used. Decompress or convert the file first",
   errorIMAGE_UPLOAD_BUSY: "This image is already being uploaded",
   errorIMAGE_NOT_UPLOADING: "This upload was cut off. Delete the image and register it again",
@@ -2219,7 +2264,7 @@ const en: Messages = {
   adminCustomMaxCpu: "Max vCPU",
   adminCustomMaxMemory: "Max memory (GiB)",
   adminCustomMaxDisk: "Max root disk (GiB)",
-  adminCustomWarning: "If a limit is larger than what a VM node has free, the VM waits instead of starting. Until projects have quotas, these limits are the only cap.",
+  adminCustomWarning: "If a limit is larger than what a VM node has free, the VM waits instead of starting. Set the quota of a whole project on its page.",
   adminCustomSaved: "Saved",
   errorBOOT_LOG_UNAVAILABLE: "The boot log can be read while the VM is running",  volTitle: "Volumes",
   volSubtitle: "Extra disks you attach to virtual machines. Volumes stay when a VM is deleted.",
@@ -2460,6 +2505,44 @@ export function useI18n(): I18n {
   return value;
 }
 
+// quotaText names what a project can be limited in, and writes amounts of it.
+export const quotaText = {
+  // unit is what is typed for a limit. bytes are typed in GiB.
+  resources: (t: Messages): Array<{ resource: QuotaResource; unit: "cpu" | "bytes" | "count"; label: string; note?: string }> => [
+    { resource: "cpuMillis", unit: "cpu", label: t.vcpu },
+    { resource: "memoryBytes", unit: "bytes", label: t.memory },
+    { resource: "diskBytes", unit: "bytes", label: t.disk, note: t.quotaDiskNote },
+    { resource: "vms", unit: "count", label: t.navVMs },
+    { resource: "containers", unit: "count", label: t.navContainers },
+    { resource: "kubernetesClusters", unit: "count", label: t.prjKubernetes },
+    { resource: "kubernetesWorkers", unit: "count", label: t.quotaWorkers, note: t.quotaWorkersNote },
+    { resource: "snapshots", unit: "count", label: t.navSnapshots },
+    { resource: "snapshotBytes", unit: "bytes", label: t.quotaSnapshotBytes, note: t.quotaSnapshotNote },
+    { resource: "imageBytes", unit: "bytes", label: t.quotaImageBytes, note: t.quotaImageNote },
+    { resource: "floatingIps", unit: "count", label: t.navFloatingIps },
+  ],
+  amount: (resource: QuotaResource, n: number): string =>
+    resource === "cpuMillis" ? formatCpu(n) : resource.endsWith("Bytes") ? (n ? formatBytes(n) : "0 GiB") : String(n),
+  // limit reads a limit as the audit log has it, such as vms:3.
+  limit: (t: Messages, text: string): string | undefined => {
+    const [name, n] = text.split(":");
+    const known = quotaText.resources(t).find(({ resource }) => resource === name);
+    return known && fill(t.quotaOf, { what: known.label, limit: quotaText.amount(known.resource, Number(n)) });
+  },
+  exceeded: (t: Messages, exceeded: QuotaExcess[]): string => {
+    const labels = new Map(quotaText.resources(t).map(({ resource, label }) => [resource, label]));
+    const items = exceeded.map(({ resource, requested, used, limit }) =>
+      fill(t.quotaExceededItem, {
+        what: labels.get(resource) ?? resource,
+        requested: quotaText.amount(resource, requested),
+        used: quotaText.amount(resource, used),
+        limit: quotaText.amount(resource, limit),
+      }),
+    );
+    return `${t.quotaExceeded}: ${items.join(" / ")}`;
+  },
+};
+
 export function errorText(t: Messages, error: unknown): string {
   if (typeof error === "object" && error !== null && "code" in error) {
     const key = `error${String((error as { code: unknown }).code)}` as keyof Messages;
@@ -2469,6 +2552,9 @@ export function errorText(t: Messages, error: unknown): string {
         return fill(t[key], { seconds: error.retryAfter });
       }
       return leftovers.length > 0 ? `${t[key]}: ${leftovers.join(", ")}` : t[key];
+    }
+    if (error.code === "QUOTA_EXCEEDED" && "exceeded" in error && Array.isArray(error.exceeded) && error.exceeded.length > 0) {
+      return quotaText.exceeded(t, error.exceeded as QuotaExcess[]);
     }
     // The API's message for these is a fixed English sentence that says no more than this does.
     if (/_UNAVAILABLE$/.test(String(error.code))) {

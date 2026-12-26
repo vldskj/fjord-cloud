@@ -5,14 +5,20 @@ import (
 	"errors"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
 
 var (
 	// ErrImageNameTaken is returned when the project, or the public images, already have an image with the same name.
-	ErrImageNameTaken = errors.New("an image with this name already exists in the project")
+	// ErrRecreated refuses to delete something when another of the same name has taken its place.
+	ErrRecreated = errors.New("it was deleted and made again")
+	// ErrTooManyPendingUploads refuses to register one more image to upload.
+	ErrTooManyPendingUploads = errors.New("too many images of the project wait for their upload")
+	ErrImageNameTaken        = errors.New("an image with this name already exists in the project")
 	// ErrImageInUse is returned when deleting an image that virtual machines still reference.
 	ErrImageInUse = errors.New("image is used by virtual machines")
 	// ErrImageSourceURLInvalid is returned when the image URL is not an absolute http(s) URL.
@@ -88,8 +94,7 @@ func (p *Postgres) createImage(ctx context.Context, projectID *string, input dom
 	if input.Cache && input.VirtualSizeBytes != nil {
 		status, cacheVolume, cacheStatus = "Importing", domain.ImageCacheVolumeName(id), domain.ImageCachePending
 	}
-	var image domain.Image
-	err = p.pool.QueryRow(ctx, `
+	image, err := insertImage(ctx, p, projectID, `
 INSERT INTO images (id, project_id, name, os_type, source_url, status, virtual_size_bytes, scope, cache_volume, cache_status, format, firmware)
 SELECT $1, $2, $3, $4, $5, $8, $6, $7, NULLIF($9, ''), $10, $11, $12
 WHERE NOT EXISTS (
@@ -97,13 +102,40 @@ WHERE NOT EXISTS (
   WHERE scope = $7 AND project_id IS NOT DISTINCT FROM $2 AND lower(name) = lower($3)
 )
 ON CONFLICT (id) DO NOTHING
-RETURNING `+imageSelectColumns, id, projectID, input.Name, input.OSType, input.SourceURL, input.VirtualSizeBytes, scope, status, cacheVolume, cacheStatus, input.Format, input.Firmware).
-		Scan(imageColumns(&image)...)
+RETURNING `+imageSelectColumns, id, projectID, input.Name, input.OSType, input.SourceURL, input.VirtualSizeBytes, scope, status, cacheVolume, cacheStatus, input.Format, input.Firmware)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Image{}, ErrImageNameTaken
 	}
 	setMinRootDisk(&image)
 	return image, err
+}
+
+// maxPendingUploads is how many images of a project may be registered and not uploaded yet. Each has a volume from the
+// start, whether or not its file ever comes.
+const maxPendingUploads = 10
+
+// insertImage runs an insert that returns the image, within the quota of its project. A public image has none.
+func insertImage(ctx context.Context, p *Postgres, projectID *string, sql string, args ...any) (domain.Image, error) {
+	insert := func(q queryer) (domain.Image, error) {
+		var image domain.Image
+		err := q.QueryRow(ctx, sql, args...).Scan(imageColumns(&image)...)
+		return image, err
+	}
+	if projectID == nil {
+		return insert(p.pool)
+	}
+	return inQuota(ctx, p, *projectID, func(tx pgx.Tx) (domain.Image, error) {
+		image, err := insert(tx)
+		if err != nil || image.Status != "Uploading" {
+			return image, err
+		}
+		var pending int
+		err = tx.QueryRow(ctx, `SELECT count(*) FROM images WHERE project_id = $1 AND status = 'Uploading'`, *projectID).Scan(&pending)
+		if err == nil && pending > maxPendingUploads {
+			err = ErrTooManyPendingUploads
+		}
+		return image, err
+	})
 }
 
 // ListPublicImages returns the public images with how many VMs use each, across all projects.
@@ -131,58 +163,41 @@ ORDER BY created_at DESC, name`)
 	return images, rows.Err()
 }
 
-// DeletePublicImage removes a public image that no VM in any project references.
-func (p *Postgres) DeletePublicImage(ctx context.Context, imageID string) error {
-	tx, err := p.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-
-	var exists, inUse bool
-	if err := tx.QueryRow(ctx, `
-SELECT
-  EXISTS (SELECT 1 FROM images WHERE scope = 'public' AND id = $1),
-  EXISTS (SELECT 1 FROM virtual_machines WHERE image_id = $1 OR driver_iso_image_id = $1)`, imageID).Scan(&exists, &inUse); err != nil {
-		return err
-	}
-	if !exists {
-		return ErrImageNotFound
-	}
-	if inUse {
-		return ErrImageInUse
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM images WHERE scope = 'public' AND id = $1`, imageID); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+// DeletePublicImage removes a public image that no VM in any project references. See deleteImage for createdAt.
+func (p *Postgres) DeletePublicImage(ctx context.Context, imageID string, createdAt time.Time) error {
+	return p.deleteImage(ctx, "scope = 'public' AND $1 = ''", "", imageID, createdAt)
 }
 
-// DeleteImage removes an image that no virtual machine references.
-func (p *Postgres) DeleteImage(ctx context.Context, projectID string, imageID string) error {
-	tx, err := p.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
+// DeleteImage removes an image of a project that no virtual machine references. See deleteImage for createdAt.
+func (p *Postgres) DeleteImage(ctx context.Context, projectID string, imageID string, createdAt time.Time) error {
+	return p.deleteImage(ctx, "project_id = $1", projectID, imageID, createdAt)
+}
 
-	var exists, inUse bool
-	if err := tx.QueryRow(ctx, `
-SELECT
-  EXISTS (SELECT 1 FROM images WHERE project_id = $1 AND id = $2),
-  EXISTS (SELECT 1 FROM virtual_machines WHERE image_id = $2 OR driver_iso_image_id = $2)`, projectID, imageID).Scan(&exists, &inUse); err != nil {
+// deleteImage deletes an image that is of its owner. An image made after another of the same name was deleted has the
+// ID of that one, so createdAt says which of them is meant; zero is whichever there is.
+func (p *Postgres) deleteImage(ctx context.Context, owned, owner, imageID string, createdAt time.Time) error {
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		var created time.Time
+		err := tx.QueryRow(ctx, `SELECT created_at FROM images WHERE `+owned+` AND id = $2 FOR UPDATE`, owner, imageID).Scan(&created)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrImageNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if !createdAt.IsZero() && !createdAt.Equal(created) {
+			return ErrRecreated
+		}
+		var inUse bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM virtual_machines WHERE image_id = $1 OR driver_iso_image_id = $1)`, imageID).Scan(&inUse); err != nil {
+			return err
+		}
+		if inUse {
+			return ErrImageInUse
+		}
+		_, err = tx.Exec(ctx, `DELETE FROM images WHERE id = $1`, imageID)
 		return err
-	}
-	if !exists {
-		return ErrImageNotFound
-	}
-	if inUse {
-		return ErrImageInUse
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM images WHERE project_id = $1 AND id = $2`, projectID, imageID); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	})
 }
 
 // imageSelectColumns is the column list imageColumns scans. A public image has no project; it reads as "".
@@ -264,21 +279,42 @@ ORDER BY created_at`)
 }
 
 // SetImageCacheState records the image cache reconciler's view of an image, only if the image still has the
-// cache status the reconciler read (from). It reports false when the image was deleted or changed meanwhile.
+// cache status the reconciler read (from). It reports false when the image was deleted or changed meanwhile, and when
+// an image of a project had no cache so far and the project's quota has no room for one.
 func (p *Postgres) SetImageCacheState(ctx context.Context, imageID string, from string, state domain.ImageCacheState) (bool, error) {
-	tag, err := p.pool.Exec(ctx, `
+	set := func(q interface {
+		Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+	}) (bool, error) {
+		tag, err := q.Exec(ctx, `
 UPDATE images SET cache_volume = NULLIF($2, ''), cache_status = $3, status = $4, status_message = $5
 WHERE id = $1 AND cache_status = $6`,
-		imageID, state.CacheVolume, state.CacheStatus, state.Status, state.StatusMessage, from)
-	if err != nil {
-		return false, err
+			imageID, state.CacheVolume, state.CacheStatus, state.Status, state.StatusMessage, from)
+		return tag.RowsAffected() == 1, err
 	}
-	return tag.RowsAffected() == 1, nil
+	if from != "" {
+		return set(p.pool)
+	}
+	var projectID *string
+	err := p.pool.QueryRow(ctx, `SELECT project_id FROM images WHERE id = $1`, imageID).Scan(&projectID)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return false, nil
+	case err != nil:
+		return false, err
+	case projectID == nil:
+		return set(p.pool)
+	}
+	saved, err := inQuota(ctx, p, *projectID, func(tx pgx.Tx) (bool, error) { return set(tx) })
+	if quota := (*QuotaError)(nil); errors.As(err, &quota) {
+		return false, nil
+	}
+	return saved, err
 }
 
-// ImageCacheVolumes returns the cache volume names that existing images own.
+// ImageCacheVolumes returns the cache volume names that existing images own. One that failed owns none: its volume was
+// deleted, or is still to be.
 func (p *Postgres) ImageCacheVolumes(ctx context.Context) (map[string]bool, error) {
-	rows, err := p.pool.Query(ctx, `SELECT cache_volume FROM images WHERE cache_volume IS NOT NULL`)
+	rows, err := p.pool.Query(ctx, `SELECT cache_volume FROM images WHERE cache_volume IS NOT NULL AND cache_status <> 'Failed'`)
 	if err != nil {
 		return nil, err
 	}
@@ -316,8 +352,7 @@ func (p *Postgres) CreateSnapshotImage(ctx context.Context, projectID string, in
 	if input.Snapshot.VMName != "" {
 		sourceName += " (" + input.Snapshot.VMName + ")"
 	}
-	var image domain.Image
-	err := p.pool.QueryRow(ctx, `
+	image, err := insertImage(ctx, p, &projectID, `
 INSERT INTO images (id, project_id, name, os_type, source_url, status, virtual_size_bytes, min_root_disk_bytes, scope,
   cache_volume, cache_status, source_kind, source_snapshot_id, source_name, format, firmware)
 SELECT $1, $2, $3, $4, '', 'Importing', $5, $5, 'project', $6, $7, $8, $9, $10, $11, $12
@@ -326,8 +361,7 @@ WHERE NOT EXISTS (
 )
 ON CONFLICT (id) DO NOTHING
 RETURNING `+imageSelectColumns, id, projectID, input.Name, input.OSType, size, domain.ImageCacheVolumeName(id), domain.ImageCachePending,
-		domain.ImageSourceSnapshot, input.Snapshot.ID, sourceName, domain.ImageFormatDisk, input.Firmware).
-		Scan(imageColumns(&image)...)
+		domain.ImageSourceSnapshot, input.Snapshot.ID, sourceName, domain.ImageFormatDisk, input.Firmware)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Image{}, ErrImageNameTaken
 	}
@@ -359,8 +393,7 @@ func (p *Postgres) CreateUploadImage(ctx context.Context, projectID *string, inp
 		scope, idPrefix = "project", *projectID
 	}
 	id := makeVirtualMachineID(idPrefix, input.Name)
-	var image domain.Image
-	err := p.pool.QueryRow(ctx, `
+	image, err := insertImage(ctx, p, projectID, `
 INSERT INTO images (id, project_id, name, os_type, source_url, status, virtual_size_bytes, scope,
   cache_volume, cache_status, source_kind, source_name, format, firmware)
 SELECT $1, $2, $3, $4, '', 'Uploading', $5, $6, $7, $8, $9, $10, $11, $12
@@ -369,8 +402,7 @@ WHERE NOT EXISTS (
 )
 ON CONFLICT (id) DO NOTHING
 RETURNING `+imageSelectColumns, id, projectID, input.Name, input.OSType, input.VirtualSizeBytes, scope, domain.ImageCacheVolumeName(id),
-		domain.ImageCachePending, domain.ImageSourceUpload, input.FileName, input.Format, domain.FirmwareBIOS).
-		Scan(imageColumns(&image)...)
+		domain.ImageCachePending, domain.ImageSourceUpload, input.FileName, input.Format, domain.FirmwareBIOS)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Image{}, ErrImageNameTaken
 	}

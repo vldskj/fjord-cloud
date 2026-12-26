@@ -121,6 +121,9 @@ func createImage(w http.ResponseWriter, r *http.Request, prober ImageProber, cac
 	}
 	image, err := create(r.Context(), input)
 	if err != nil {
+		if writeQuotaError(w, err) {
+			return
+		}
 		if errors.Is(err, storepkg.ErrImageNameTaken) {
 			writeError(w, http.StatusConflict, "IMAGE_NAME_TAKEN", "an image with this name already exists")
 			return
@@ -139,6 +142,8 @@ func writeImageDeleteResult(w http.ResponseWriter, imageID string, err error) {
 		w.WriteHeader(http.StatusNoContent)
 	case errors.Is(err, storepkg.ErrImageNotFound):
 		writeError(w, http.StatusNotFound, "IMAGE_NOT_FOUND", "image was not found")
+	case errors.Is(err, storepkg.ErrRecreated):
+		writeError(w, http.StatusConflict, "RECREATED", err.Error())
 	case errors.Is(err, storepkg.ErrImageInUse):
 		writeError(w, http.StatusConflict, "IMAGE_IN_USE", "delete the virtual machines using this image first")
 	default:
@@ -188,6 +193,19 @@ func createImageFromSnapshot(w http.ResponseWriter, r *http.Request, store Store
 			return
 		}
 		defer unlock()
+		// Refused before the snapshot is taken, too. A VM that is not there is told of below.
+		if vm, err := store.GetVirtualMachine(ctx, projectID, request.VMID); err == nil {
+			err = store.CheckProjectQuota(ctx, projectID, domain.ProjectAmounts{domain.QuotaSnapshots: 1, domain.QuotaSnapshotBytes: vm.RootDiskBytes,
+				domain.QuotaImageBytes: domain.ImageCacheBytes(vm.RootDiskBytes)})
+			if writeQuotaError(w, err) {
+				return
+			}
+			if err != nil {
+				log.Printf("image %q: check quota: %v", request.Name, err)
+				writeError(w, http.StatusInternalServerError, "IMAGE_CREATE_FAILED", "failed to create image")
+				return
+			}
+		}
 		snapshot, ok = takeRootDiskSnapshot(w, r, store, provisioner, reader, locks, projectID, imageSnapshotName(request.Name, time.Now()), request.VMID)
 		if !ok {
 			return
@@ -248,6 +266,7 @@ func createImageFromSnapshot(w http.ResponseWriter, r *http.Request, store Store
 	if err != nil {
 		rollBack()
 		switch {
+		case writeQuotaError(w, err):
 		case errors.Is(err, storepkg.ErrImageNameTaken):
 			writeError(w, http.StatusConflict, "IMAGE_NAME_TAKEN", "an image with this name already exists")
 		case errors.Is(err, storepkg.ErrImageOSTypeInvalid):

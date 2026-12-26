@@ -15,6 +15,7 @@ const entries = [
   entry(87, { ...none, userId: "admin", action: "PATCH /api/v1/admin/users/{userID}", targetId: "minji", detail: "name role:admin" }),
   entry(86, { ...none, userId: "", action: "POST /api/v1/auth/login", status: 401, errorCode: "LOGIN_FAILED", result: "refused", count: 27 }),
   entry(85, { projectId: "gone", projectName: "Old name", action: "POST /api/v1/something/new", targetId: "x", status: 0, result: "unknown" }),
+  entry(83, { projectId: "platform", action: "PATCH /api/v1/admin/projects/{projectID}", targetId: "platform", detail: "cpuMillis:1500 diskBytes:10737418240" }),
   entry(84, { action: `GET ${P}/vms/{vmID}/console/stream`, targetId: "platform-web-1", status: 499, errorCode: "VM_NOT_FOUND", result: "cancelled" }),
 ];
 
@@ -61,6 +62,7 @@ test("the audit log says who did what, and how it went", async ({ page }) => {
   await expect(row(page, "조회")).toContainText(/jun.*거절.*관리자만 할 수 있습니다 · 3번/);
   await expect(row(page, "ISO 빼기")).toContainText(/platform-web-1\/0.*실패NOT_IN_THE_TEXTS/);
   await expect(row(page, "사용자 수정")).toContainText("이름, 역할: 관리자");
+  await expect(page.locator("tr", { hasText: "vCPU 한도 1.5, 디스크 한도 10 GiB" })).toHaveCount(1);
   await expect(row(page, "로그인")).toContainText(/없는 아이디.*거절.*27번/);
   await expect(row(page, "POST /api/v1/something/new")).toContainText(/Old name.*알 수 없음/);
   await expect(row(page, "가상 머신 콘솔 연결")).toContainText(/취소끝나기 전에 연결이 끊겼습니다$/);

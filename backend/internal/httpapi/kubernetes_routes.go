@@ -104,6 +104,9 @@ var (
 )
 
 func kubernetesError(action string, err error) *apiError {
+	if quota := asQuotaError(err); quota != nil {
+		return quota
+	}
 	switch {
 	case errors.Is(err, storepkg.ErrNotFound):
 		return &apiError{http.StatusNotFound, "KUBERNETES_CLUSTER_NOT_FOUND", "kubernetes cluster was not found"}

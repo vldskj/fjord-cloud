@@ -81,7 +81,7 @@ export function SubnetAddDialog({
             {t.cancel}
           </Button>
           <Button type="submit" form="subnet-form" variant="primary" disabled={!valid} loading={create.isPending}>
-            {t.subnetAdd}
+            {t.add}
           </Button>
         </>
       }

@@ -52,7 +52,7 @@ export function VPCList() {
             {/* Whether a VPC still has subnets is only known once every subnet list is in. */}
             <Button
               icon={Trash2}
-              disabled={selection.picked.length === 0 || subnets.loading || subnets.missing}
+              disabled={selection.picked.length === 0 || subnets.loading || subnets.missing || groups.isLoading}
               onClick={() => {
                 setDeleteError("");
                 setDeleting(true);
@@ -148,6 +148,7 @@ export function VPCList() {
             return {
               id: network.id,
               name: network.name,
+              createdAt: network.createdAt,
               detail: [network.cidr, left === 0 && names.length > 0 && fill(t.vpcDeleteGroups, { names: names.join(", ") })].filter(Boolean).join(" · "),
               skip: left > 0 ? fill(t.vpcSkipSubnets, { n: left }) : undefined,
             };
@@ -155,7 +156,7 @@ export function VPCList() {
           notice={groups.data ? undefined : t.vpcGroupsUnknown}
           skipTitle={t.vpcSkipTitle}
           skipBody={t.vpcSkipBody}
-          remove={(pick) => api.deleteNetwork(projectId, pick.id)}
+          remove={(pick) => api.deleteNetwork(projectId, pick.id, pick.createdAt!)}
           onClose={() => setDeleting(false)}
           onDone={(failures) => {
             setDeleting(false);

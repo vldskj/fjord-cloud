@@ -12,9 +12,9 @@ import type { Messages } from "../i18n";
 import { Alert, Badge, Button, Card, DescriptionList, Empty, PageHeader, Select, Spinner, useSelection } from "../ui";
 import type { Tone } from "../ui";
 import { AttachedAddress, AttachToThisDialog, useDetachFloatingIP } from "./floatingIPParts";
-import { BulkDeleteDialog, useDeleteFailureText } from "./listParts";
+import { BulkDeleteDialog, shownData, StaleAlert, useDeleteFailureText } from "./listParts";
 import type { DeletePick } from "./listParts";
-import { algorithmText, currentLoadBalancer, HealthCount, listenerInput, LoadBalancerStatus, MAX_LISTENERS } from "./loadBalancerParts";
+import { algorithmText, HealthCount, listenerInput, LoadBalancerStatus, MAX_LISTENERS } from "./loadBalancerParts";
 
 export function LoadBalancerDetail() {
   const id = useParams().loadBalancerId ?? "";
@@ -38,7 +38,7 @@ function LoadBalancerPage({ id }: { id: string }) {
   // Left by the create page when the load balancer was made but its floating IP was not attached.
   const location = useLocation();
   const attachError = (location.state as { attachError?: string } | null)?.attachError;
-  const lb = currentLoadBalancer(detail);
+  const lb = shownData(detail);
   const attached = Boolean(lb?.floatingIp);
   useEffect(() => {
     // Settled once one is attached: the browser would keep the message, and show it again after a detach.
@@ -85,6 +85,7 @@ function LoadBalancerPage({ id }: { id: string }) {
           </Button>
         }
       />
+      <StaleAlert query={detail} />
       {deleteError && <Alert tone="error">{deleteError}</Alert>}
       {attachError && !ip && (
         <Alert tone="warning" title={t.lbFipFailed}>

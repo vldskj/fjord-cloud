@@ -22,6 +22,9 @@ import (
 )
 
 func (s *fakeCatalogStore) CreateUploadImage(_ context.Context, projectID *string, input domain.CreateUploadImageInput) (domain.Image, error) {
+	if s.quotaErr != nil {
+		return domain.Image{}, s.quotaErr
+	}
 	if input.Format == "" {
 		input.Format = domain.ImageFormatDisk
 	}
