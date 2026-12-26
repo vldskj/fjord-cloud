@@ -181,6 +181,7 @@ func TestVMFromSnapshotImageNeedsItsCache(t *testing.T) {
 
 func TestCreateUploadImageIsUploading(t *testing.T) {
 	db, ctx, sfx := openVolumeTestDB(t)
+	t.Cleanup(func() { exec(t, db, `DELETE FROM images WHERE name LIKE '%-' || $1`, sfx) }) // a project may have only a few
 	project := "platform"
 	image, err := db.CreateUploadImage(ctx, &project, domain.CreateUploadImageInput{
 		Name: "up-" + sfx, OSType: "linux", Format: domain.ImageFormatISO, FileName: "alpine-virt.iso", VirtualSizeBytes: 60 << 20})
@@ -215,6 +216,7 @@ func TestCreateUploadImageIsUploading(t *testing.T) {
 
 func TestFinishAndFailImageUpload(t *testing.T) {
 	db, ctx, sfx := openVolumeTestDB(t)
+	t.Cleanup(func() { exec(t, db, `DELETE FROM images WHERE name LIKE '%-' || $1`, sfx) }) // a project may have only a few
 	project := "platform"
 	done, err := db.CreateUploadImage(ctx, &project, domain.CreateUploadImageInput{Name: "upd-" + sfx, OSType: "linux", FileName: "a.img", VirtualSizeBytes: 1 << 20})
 	if err != nil {
