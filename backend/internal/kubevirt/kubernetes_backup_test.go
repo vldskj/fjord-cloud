@@ -179,6 +179,7 @@ type fakeCluster struct {
 	dir     string
 	runtime string
 	volumes map[string]string
+	fails   string // what kubectl is asked for in vain
 	breaks  string // "<container>" does not run, "<container> halfway" stops after its first mv, "<container> lost" never ends
 }
 
@@ -197,7 +198,7 @@ func (k *fakeCluster) script(answer string, args ...string) (string, error) {
 	k.t.Helper()
 	_ = os.Remove(filepath.Join(k.dir, "asked"))
 	command := exec.Command("bash", append([]string{"../../../deploy/dev/kamaji/restore-cluster.sh"}, args...)...)
-	command.Env = append(os.Environ(), "FJORD_KUBECTL="+os.Args[0], "POLLS=1", "FAKE_CLUSTER="+k.dir, "FAKE_BREAKS="+k.breaks, "FAKE_RUNTIME="+k.runtime,
+	command.Env = append(os.Environ(), "FJORD_KUBECTL="+os.Args[0], "POLLS=1", "FAKE_CLUSTER="+k.dir, "FAKE_BREAKS="+k.breaks, "FAKE_FAILS="+k.fails, "FAKE_RUNTIME="+k.runtime,
 		"FAKE_VOLUMES="+k.volumes["data"]+" "+k.volumes["backup"]+" "+k.volumes["work"])
 	command.Stdin = strings.NewReader(answer + "\n")
 	out, err := command.CombinedOutput()
@@ -262,6 +263,21 @@ func fakeKubectl(dir string, args []string) {
 		fmt.Print(string(raw))
 	}
 	switch {
+	case strings.HasPrefix(line, "create configmap "):
+		if _, err := os.Stat(filepath.Join(dir, "lock")); err == nil {
+			stop("already exists")
+		}
+		_, holder, _ := strings.Cut(args[3], "=holder=")
+		if err := os.WriteFile(filepath.Join(dir, "lock"), []byte(holder), 0o644); err != nil {
+			stop(err)
+		}
+	case strings.HasPrefix(line, "get configmap "):
+		raw, _ := os.ReadFile(filepath.Join(dir, "lock"))
+		fmt.Print(string(raw))
+	case strings.HasPrefix(line, "delete configmap "):
+		_ = os.Remove(filepath.Join(dir, "lock"))
+	case strings.HasPrefix(line, os.Getenv("FAKE_FAILS")) && os.Getenv("FAKE_FAILS") != "":
+		stop("no connection")
 	case line == "create -f -":
 		raw, _ := io.ReadAll(os.Stdin)
 		var object map[string]any
@@ -283,7 +299,10 @@ func fakeKubectl(dir string, args []string) {
 		for _, name := range args[2:] {
 			if _, err := os.Stat(job(name)); err == nil && strings.HasSuffix(line, "-o name") {
 				fmt.Println("job/" + name)
-			} else if strings.HasPrefix(name, "k8s-") && !strings.Contains(line, "--ignore-not-found") {
+			} else if strings.HasPrefix(name, "k8s-") && (err == nil || !strings.Contains(line, "--ignore-not-found")) {
+				if strings.Contains(line, "{.metadata.name}") {
+					fmt.Print(name + " ")
+				}
 				show(job(name))
 			}
 		}
@@ -421,7 +440,7 @@ func TestRestoreLosesNothing(t *testing.T) {
 	}
 	wait()
 	out, err = k.script("k8s-1", "--undo", "k8s-1")
-	k.expect("undo again", err, true, out, "The data stays as it is.", "1", "months later", "backup", "own")
+	k.expect("undo again", err, true, out, "--undo k8s-1 <folder>\n4 KB  data.before-", "1", "months later", "backup", "own")
 	out, err = k.script("k8s-1", "--undo", "k8s-1", undone[1])
 	k.expect("undo the undo", err, true, out, "", "1", "backup", "months later", "own")
 	wait()
@@ -476,6 +495,58 @@ func TestRestoreStopsBeforeEtcd(t *testing.T) {
 	k.expect("nothing to finish", err, false, out, "There is no restore of k8s-1 to finish.", "1", "own")
 }
 
+func TestRestoreOneAtATime(t *testing.T) {
+	t.Parallel()
+	k := ready(t)
+	k.breaks = "swap lost"
+	_, _ = k.script("k8s-1", "k8s-1", testBackup)
+	k.breaks = ""
+	if k.read("lock") != "" {
+		t.Error("a run that ended keeps its lock")
+	}
+	jobs := func() bool { _, err := os.Stat(filepath.Join(k.dir, "jobs", "k8s-1-etcd-restore")); return err == nil }
+	out, err := k.script("k8s-1", "k8s-1", testBackup)
+	k.expect("a restore beside a job", err, false, out, "The job k8s-1-etcd-restore of a run before still works", "0", "own")
+	out, err = k.script("k8s-2", "--undo", "k8s-1")
+	k.expect("another ID", err, false, out, "That is not k8s-1.", "0", "own")
+	if !jobs() {
+		t.Error("a job is stopped without the cluster's ID")
+	}
+
+	k.write("lock", "somebody on a host")
+	for _, args := range [][]string{{"k8s-1", testBackup}, {"--undo", "k8s-1"}, {"--finish", "k8s-1"}, {"--remove", "k8s-1", "data.before-20200101T000000Z"}} {
+		out, err = k.script("k8s-1", args...)
+		k.expect(args[0], err, false, out, "somebody on a host", "0", "own")
+		if !jobs() || k.read("lock") == "" || strings.Contains(k.read("asked"), "delete") {
+			t.Errorf("%v works in spite of the lock:\n%s", args, k.read("asked"))
+		}
+	}
+	out, err = k.script("k8s-1", "--unlock", "k8s-1")
+	k.expect("unlock", err, true, out, "Its job k8s-1-etcd-restore still runs.", "0", "own")
+	out, err = k.script("k8s-1\nk8s-1", "--undo", "k8s-1")
+	k.expect("undo", err, true, out, "It is stopped first.", "1", "own")
+	if k.read("lock") != "" || jobs() {
+		t.Error("something is left")
+	}
+}
+
+func TestRemovingAFolderSaysWhatItMeans(t *testing.T) {
+	t.Parallel()
+	k := ready(t)
+	out, err := k.script("k8s-1", "k8s-1", testBackup)
+	k.expect("restore", err, true, out, "", "1", "backup", "own")
+	folder := k.first("data.before-*")
+	k.fails = "get job k8s-1-etcd-restore k8s-1-etcd-undo"
+	out, err = k.script("k8s-1", "--remove", "k8s-1", folder)
+	k.expect("without an answer about the jobs", err, false, out, "Nothing was changed.", "1", "backup", "own")
+	k.fails = "get sts/k8s-1-etcd -o jsonpath={.metadata.annotations"
+	out, err = k.script("k8s-1", "--undo", "k8s-1")
+	k.expect("without an answer about the way back", err, false, out, "no connection", "1", "backup", "own")
+	k.fails = ""
+	out, err = k.script("k8s-1", "--remove", "k8s-1", folder)
+	k.expect("the folder that undo needs", err, true, out, "It is the data that --undo goes back to.", "1", "backup")
+}
+
 // An older restore has left a folder in each: undo must not go there.
 func TestUndoAfterAnInterruption(t *testing.T) {
 	t.Parallel()
@@ -502,7 +573,7 @@ func TestUndoAfterAnInterruption(t *testing.T) {
 				out, err = k.script("k8s-1", "k8s-1", testBackup)
 				k.expect("a restore over it", err, false, out, "--undo k8s-1", "0", test.now, test.kept...)
 			}
-			out, err = k.script("k8s-1", "--undo", "k8s-1")
+			out, err = k.script("k8s-1\nk8s-1", "--undo", "k8s-1")
 			k.expect("undo", err, true, out, "", "1", "own", "old")
 		})
 	}
