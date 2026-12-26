@@ -2,11 +2,15 @@ package kubevirt
 
 import (
 	"context"
+	"crypto/md5"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -88,30 +92,40 @@ func (p *NetworkProvisioner) SecurityGroupDrift(ctx context.Context, groups []do
 	if p == nil || p.applier == nil {
 		return drift, errors.New("network applier is not configured")
 	}
-	specs, err := p.applier.SecurityGroupSpecs(ctx)
+	existing, err := p.applier.SecurityGroups(ctx)
 	if err != nil {
 		return drift, fmt.Errorf("list security groups: %w", err)
 	}
 	for _, group := range groups {
-		if !sameGroup(specs[group.OVNName], BuildSecurityGroupResource(group)) {
+		if !sameGroup(existing[group.OVNName], BuildSecurityGroupResource(group)) {
 			drift.Groups[group.OVNName] = true
+		} else if !groupUpToDate(existing[group.OVNName]) {
+			drift.Pending = append(drift.Pending, group.OVNName)
+		}
+	}
+	if p.networkGuardOn() {
+		guards, err := p.networkGuards(ctx)
+		if err != nil {
+			return drift, err
+		}
+		for _, guard := range guards {
+			name := guard["metadata"].(map[string]any)["name"].(string)
+			if !sameGroup(existing[name], guard) || !groupUpToDate(existing[name]) {
+				drift.Pending = append(drift.Pending, name)
+			}
 		}
 	}
 	if len(vms) > 0 {
-		opened := false
-		if p.networkGuardOn() && slices.ContainsFunc(vms, func(vm domain.VMSecurityGroups) bool { return len(vm.Groups) == 0 }) {
-			spec, status, err := p.applier.SecurityGroup(ctx, networkGuardOpenGroup)
-			if err != nil {
-				return drift, fmt.Errorf("read %s: %w", networkGuardOpenGroup, err)
-			}
-			opened = spec != nil && groupHandled(status)
-		}
+		opened := p.networkGuardOn() && groupHandled(existing[networkGuardOpenGroup])
 		annotations, err := p.applier.VMAnnotations(ctx, p.namespace)
 		if err != nil {
 			return drift, fmt.Errorf("list virtual machines: %w", err)
 		}
 		for _, vm := range vms {
 			if len(vm.Groups) == 0 && !opened {
+				if p.networkGuardOn() && len(annotations[vm.VM.ID]) > 0 {
+					drift.Pending = append(drift.Pending, "the port of "+vm.VM.ID)
+				}
 				continue
 			}
 			names, portSecurity := attachedGroups(vm.Subnet, vm.Groups, p.networkGuardOn()), ""
@@ -129,10 +143,55 @@ func (p *NetworkProvisioner) SecurityGroupDrift(ctx context.Context, groups []do
 	return drift, nil
 }
 
-// sameGroup says whether a group's spec in the cluster, nil when it is not there, has the rules of resource.
-func sameGroup(spec, resource map[string]any) bool {
+// SecurityGroupState is a kube-ovn SecurityGroup in the cluster. One that is not there has no Spec.
+type SecurityGroupState struct {
+	Labels       map[string]string
+	Spec, Status map[string]any
+}
+
+// sameGroup says whether a group in the cluster is as resource has it. Labels that others added do not count.
+func sameGroup(group SecurityGroupState, resource map[string]any) bool {
+	if group.Spec == nil {
+		return false
+	}
+	for key, value := range resource["metadata"].(map[string]any)["labels"].(map[string]any) {
+		if group.Labels[key] != value {
+			return false
+		}
+	}
+	// We set nothing but the rules, so that anything else, such as allowSameGroupTraffic, is somebody's change.
+	for key, value := range group.Spec {
+		if key != "ingressRules" && key != "egressRules" && value != nil && !reflect.ValueOf(value).IsZero() {
+			return false
+		}
+	}
 	want := resource["spec"].(map[string]any)
-	return spec != nil && sameRules(spec["ingressRules"], want["ingressRules"]) && sameRules(spec["egressRules"], want["egressRules"])
+	return sameRules(group.Spec["ingressRules"], want["ingressRules"]) && sameRules(group.Spec["egressRules"], want["egressRules"])
+}
+
+// groupUpToDate says whether kube-ovn is done with a group as it is now. groupHandled can still be about the rules
+// before the last change.
+func groupUpToDate(group SecurityGroupState) bool {
+	return groupHandled(group) && group.Status["ingressMd5"] == rulesHash(group.Spec["ingressRules"]) && group.Status["egressMd5"] == rulesHash(group.Spec["egressRules"])
+}
+
+// rulesHash is what kube-ovn (v1.16) puts in a group's status for its rules: the MD5 of the fields of its
+// SecurityGroupRule by name, as github.com/cnf/structhash writes them. If a later version has other fields, no group is
+// up to date for us.
+func rulesHash(rules any) string {
+	list, _ := rules.([]any)
+	out := make([]string, len(list))
+	for i, rule := range list {
+		r, _ := rule.(map[string]any)
+		text := func(key string) string { s, _ := r[key].(string); return `"` + s + `"` }
+		number := func(key string) string { n, _ := r[key].(int64); return strconv.FormatInt(n, 10) }
+		out[i] = "{IPVersion:" + text("ipVersion") + ",LocalAddress:" + text("localAddress") + ",Policy:" + text("policy") +
+			",PortRangeMax:" + number("portRangeMax") + ",PortRangeMin:" + number("portRangeMin") + ",Priority:" + number("priority") +
+			",Protocol:" + text("protocol") + ",RemoteAddress:" + text("remoteAddress") + ",RemoteSecurityGroup:" + text("remoteSecurityGroup") +
+			",RemoteType:" + text("remoteType") + ",SourcePortRangeMax:" + number("sourcePortRangeMax") + ",SourcePortRangeMin:" + number("sourcePortRangeMin") + "}"
+	}
+	sum := md5.Sum([]byte("[" + strings.Join(out, ",") + "]"))
+	return hex.EncodeToString(sum[:])
 }
 
 // sameRules says whether two lists have the same rules. Their order means nothing, and writing a group only for that
@@ -192,7 +251,7 @@ func (p *NetworkProvisioner) ReplaceSecurityGroup(ctx context.Context, group dom
 		if err != nil || spec == nil { // deleted since
 			return err == nil, err
 		}
-		return groupHandled(status) && !slices.ContainsFunc(changed, func(hash string) bool { return status[hash] == before[hash] }), nil
+		return groupHandled(SecurityGroupState{Spec: spec, Status: status}) && !slices.ContainsFunc(changed, func(hash string) bool { return status[hash] == before[hash] }), nil
 	}, nil
 }
 

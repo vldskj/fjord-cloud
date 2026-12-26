@@ -480,7 +480,7 @@ func (a *DynamicApplier) ListSecurityGroups(ctx context.Context) ([]string, erro
 	return names, nil
 }
 
-func (a *DynamicApplier) SecurityGroupSpecs(ctx context.Context) (map[string]map[string]any, error) {
+func (a *DynamicApplier) SecurityGroups(ctx context.Context) (map[string]SecurityGroupState, error) {
 	if a == nil || a.client == nil {
 		return nil, fmt.Errorf("dynamic client is not configured")
 	}
@@ -488,11 +488,13 @@ func (a *DynamicApplier) SecurityGroupSpecs(ctx context.Context) (map[string]map
 	if err != nil {
 		return nil, err
 	}
-	specs := make(map[string]map[string]any, len(list.Items))
+	groups := make(map[string]SecurityGroupState, len(list.Items))
 	for i := range list.Items {
-		specs[list.Items[i].GetName()], _, _ = unstructured.NestedMap(list.Items[i].Object, "spec")
+		spec, _, _ := unstructured.NestedMap(list.Items[i].Object, "spec")
+		status, _, _ := unstructured.NestedMap(list.Items[i].Object, "status")
+		groups[list.Items[i].GetName()] = SecurityGroupState{Labels: list.Items[i].GetLabels(), Spec: spec, Status: status}
 	}
-	return specs, nil
+	return groups, nil
 }
 
 func (a *DynamicApplier) SecurityGroup(ctx context.Context, name string) (spec, status map[string]any, err error) {

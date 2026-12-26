@@ -338,8 +338,9 @@ func TestSecurityGroupDrift(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := domain.SecurityGroupDrift{
-		Groups: map[string]bool{"more": true, "less": true, "no-out": true, "missing": true, "lb-changed": true, "lb-missing": true},
-		VMs:    map[string]bool{"definition": true, "instance": true, "pod": true, "bare": true, "spoofs": true},
+		Groups:  map[string]bool{"more": true, "less": true, "no-out": true, "missing": true, "lb-changed": true, "lb-missing": true},
+		VMs:     map[string]bool{"definition": true, "instance": true, "pod": true, "bare": true, "spoofs": true},
+		Pending: []string{"kept", "lb-kept"}, // no kube-ovn here
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("drift\n got %v\nwant %v", got, want)

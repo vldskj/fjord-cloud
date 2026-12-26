@@ -42,8 +42,8 @@ type Applier interface {
 	PatchPods(ctx context.Context, namespace string, selector string, patch map[string]any) error
 	// ListSecurityGroups names the kube-ovn SecurityGroups Fjord Cloud manages, load balancers' included.
 	ListSecurityGroups(ctx context.Context) ([]string, error)
-	// SecurityGroupSpecs returns the specs of those groups and of the network guard's by name.
-	SecurityGroupSpecs(ctx context.Context) (map[string]map[string]any, error)
+	// SecurityGroups returns those groups and the network guard's by name.
+	SecurityGroups(ctx context.Context) (map[string]SecurityGroupState, error)
 	// SecurityGroup returns one group's spec and status, or no spec when it is not there.
 	SecurityGroup(ctx context.Context, name string) (spec, status map[string]any, err error)
 	// PodAnnotations returns the annotations of the unfinished pods that have a label, by its value.

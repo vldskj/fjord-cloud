@@ -138,6 +138,7 @@ func TestSyncNetworkGuards(t *testing.T) {
 		"fjord-guard-platform-gone": {},
 		"fjord-sg-1":                {},
 	}
+	applier.groupLabels = map[string]map[string]string{"fjord-guard-platform-web": {managedByLabel: networkGuardManager}}
 	if err := p.SyncNetworkGuards(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -224,6 +225,90 @@ func TestDriftOfTheNetworkGuard(t *testing.T) {
 	}
 }
 
+// The hashes are of a group on a cluster with kube-ovn v1.16.14.
+func TestRulesHashIsKubeOVNs(t *testing.T) {
+	rule := func(remoteType, key, remote string) []any {
+		return []any{map[string]any{"ipVersion": "ipv4", "policy": "allow", "priority": int64(1), "protocol": "all", "remoteType": remoteType, key: remote}}
+	}
+	if got := rulesHash(rule("address", "remoteAddress", "0.0.0.0/0")); got != "b2343c1ca66f4613f2689813e94a4df1" {
+		t.Errorf("egress %s", got)
+	}
+	if got := rulesHash(rule("securityGroup", "remoteSecurityGroup", "fjord-sg-2fd4b02482e2")); got != "6a5cb9d0b999a108a65dd20567a0da46" {
+		t.Errorf("ingress %s", got)
+	}
+}
+
+// The log line that all groups are in place is how we know that the guard works.
+func TestDriftNamesWhatIsPending(t *testing.T) {
+	ctx := context.Background()
+	vpc := domain.VPCRanges{ID: "platform-web", CIDRs: []string{"10.1.0.0/16"}}
+	web := domain.SecurityGroupDetail{SecurityGroup: domain.SecurityGroup{ID: "web", OVNName: "web"},
+		Rules: []domain.SecurityGroupRule{{Direction: "outbound", Protocol: "tcp", PortMin: ptr(1), PortMax: ptr(80), RemoteCIDR: ptr("0.0.0.0/0")}}}
+	worker := domain.VMSecurityGroups{VM: domain.VirtualMachine{ID: "w-1"}, Subnet: domain.Subnet{NetworkID: "platform-web", NADName: "nad"}, Worker: true}
+	for what, x := range map[string]struct {
+		change  func(a *recordingApplier)
+		pending []string
+		differs bool
+	}{
+		"all done":              {func(*recordingApplier) {}, nil, false},
+		"a user's group failed": {func(a *recordingApplier) { a.groupStatus["web"]["egressLastSyncSuccess"] = false }, []string{"web"}, false},
+		"with the rules before": {func(a *recordingApplier) { a.groupStatus["web"]["egressMd5"] = "before" }, []string{"web"}, false},
+		"a guard with those":    {func(a *recordingApplier) { a.groupStatus["fjord-guard-platform-web"]["egressMd5"] = "before" }, []string{"fjord-guard-platform-web"}, false},
+		"no guard":              {func(a *recordingApplier) { delete(a.groupSpecs, "fjord-guard-platform-web") }, []string{"fjord-guard-platform-web"}, false},
+		"a guard with other rules": {func(a *recordingApplier) {
+			a.groupSpecs["fjord-guard-platform-web"]["egressRules"], a.groupStatus["fjord-guard-platform-web"]["egressMd5"] = []any{}, rulesHash(nil)
+		}, []string{"fjord-guard-platform-web"}, false},
+		"nothing opens the worker": {func(a *recordingApplier) { a.groupStatus["fjord-guard-open"] = nil }, []string{"fjord-guard-open", "the port of w-1"}, false},
+		"opened to its own group":  {func(a *recordingApplier) { a.groupSpecs["web"]["allowSameGroupTraffic"] = true }, nil, true},
+		"closed again, not done":   {func(a *recordingApplier) { a.groupStatus["web"]["allowSameGroupTraffic"] = true }, []string{"web"}, false},
+		"of another project":       {func(a *recordingApplier) { a.groupLabels["web"]["fjord-cloud.io/project"] = "other" }, nil, true},
+		"with a label more":        {func(a *recordingApplier) { a.groupLabels["web"]["team"] = "a" }, nil, false},
+	} {
+		applier := &recordingApplier{groupSpecs: map[string]map[string]any{}, groupLabels: map[string]map[string]string{}, groupStatus: map[string]map[string]any{},
+			vmAnnotations: map[string][]map[string]string{"w-1": {{"nad.ns.ovn.kubernetes.io/security_groups": "fjord-guard-open,fjord-guard-platform-web"}}}}
+		p := withNetworkGuard(guardedProvisioner(applier), vpc)
+		p.namespace = "ns"
+		for _, g := range []map[string]any{BuildSecurityGroupResource(web), networkGuardOpen(), p.networkGuardDrop(vpc)} {
+			metadata, spec := g["metadata"].(map[string]any), g["spec"].(map[string]any)
+			name := metadata["name"].(string)
+			applier.groupSpecs[name], applier.groupLabels[name] = spec, map[string]string{}
+			for key, value := range metadata["labels"].(map[string]any) {
+				applier.groupLabels[name][key] = value.(string)
+			}
+			applier.groupStatus[name] = map[string]any{"portGroup": "pg", "ingressLastSyncSuccess": true, "egressLastSyncSuccess": true, "allowSameGroupTraffic": false,
+				"ingressMd5": rulesHash(spec["ingressRules"]), "egressMd5": rulesHash(spec["egressRules"])}
+		}
+		x.change(applier)
+		drift, err := p.SecurityGroupDrift(ctx, []domain.SecurityGroupDetail{web}, []domain.VMSecurityGroups{worker})
+		if err != nil || !slices.Equal(drift.Pending, x.pending) || drift.Groups["web"] != x.differs || len(drift.VMs) != 0 {
+			t.Errorf("%s: %+v %v", what, drift, err)
+		}
+	}
+}
+
+// The guard alone would cut a worker off, and it is made before SecurityGroupSync can look at it.
+func TestWorkerWaitsForWhatOpensIt(t *testing.T) {
+	const key = "nad.ns.ovn.kubernetes.io/security_groups"
+	for want, status := range map[string]map[string]any{
+		"": nil,
+		"fjord-guard-open,fjord-guard-platform-web": {"portGroup": "pg", "ingressLastSyncSuccess": true, "egressLastSyncSuccess": true},
+	} {
+		applier := &recordingApplier{groupSpecs: map[string]map[string]any{networkGuardOpenGroup: {}}, groupStatus: map[string]map[string]any{networkGuardOpenGroup: status}}
+		p := NewProvisioner("ns", "fast", applier)
+		p.UseNetworkGuard()
+		w := KubernetesWorker{ID: "w-1", ClusterID: "k8s-1", Subnet: domain.Subnet{NetworkID: "platform-web", NADName: "nad"}}
+		if err := NewKubernetesWorkers(p, nil, "https://example.com/a.img").Create(context.Background(), w, testWorkerJoin()); err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(applier.resources, func(r map[string]any) bool { return r["kind"] == "VirtualMachine" })
+		metadata := applier.resources[i]["spec"].(map[string]any)["template"].(map[string]any)["metadata"].(map[string]any)
+		annotations, _ := metadata["annotations"].(map[string]any)
+		if got, _ := annotations[key].(string); got != want {
+			t.Errorf("status %v: groups %q, want %q", status, got, want)
+		}
+	}
+}
+
 func TestGroupsOfWorkerPods(t *testing.T) {
 	applier := &recordingApplier{}
 	p := withNetworkGuard(guardedProvisioner(applier))
@@ -302,10 +387,10 @@ func TestGuardOnNewPortsAndReadBack(t *testing.T) {
 	if _, err := client.Resource(ovnSecurityGroups).Create(ctx, object(networkGuardOpen(), ""), metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if specs, err := applier.SecurityGroupSpecs(ctx); err != nil || !sameGroup(specs[networkGuardOpenGroup], networkGuardOpen()) {
-		t.Errorf("specs %v %v", specs, err)
+	if groups, err := applier.SecurityGroups(ctx); err != nil || !sameGroup(groups[networkGuardOpenGroup], networkGuardOpen()) {
+		t.Errorf("groups %v %v", groups, err)
 	}
-	if spec, status, err := applier.SecurityGroup(ctx, networkGuardOpenGroup); err != nil || !sameGroup(spec, networkGuardOpen()) || len(status) != 0 {
+	if spec, status, err := applier.SecurityGroup(ctx, networkGuardOpenGroup); err != nil || !reflect.DeepEqual(spec, networkGuardOpen()["spec"]) || len(status) != 0 {
 		t.Errorf("group %v %v %v", spec, status, err)
 	}
 	if spec, _, err := applier.SecurityGroup(ctx, "gone"); err != nil || spec != nil {

@@ -32,7 +32,8 @@ type recordingApplier struct {
 	runStrategies    []string
 	restarted        []string
 	stoppedNow       []string
-	groupSpecs       map[string]map[string]any      // what SecurityGroupSpecs returns
+	groupSpecs       map[string]map[string]any // what SecurityGroups returns, with the two below
+	groupLabels      map[string]map[string]string
 	groupStatus      map[string]map[string]any      // what SecurityGroup returns with them
 	podAnnotations   map[string][]map[string]string // what PodAnnotations returns
 	vmAnnotations    map[string][]map[string]string // what VMAnnotations returns
@@ -164,8 +165,12 @@ func (a *recordingApplier) ListSecurityGroups(context.Context) ([]string, error)
 	return a.securityGroups, nil
 }
 
-func (a *recordingApplier) SecurityGroupSpecs(context.Context) (map[string]map[string]any, error) {
-	return a.groupSpecs, nil
+func (a *recordingApplier) SecurityGroups(context.Context) (map[string]SecurityGroupState, error) {
+	groups := map[string]SecurityGroupState{}
+	for name, spec := range a.groupSpecs {
+		groups[name] = SecurityGroupState{Labels: a.groupLabels[name], Spec: spec, Status: a.groupStatus[name]}
+	}
+	return groups, nil
 }
 
 func (a *recordingApplier) VMAnnotations(context.Context, string) (map[string][]map[string]string, error) {

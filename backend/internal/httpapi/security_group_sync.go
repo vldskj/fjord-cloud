@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
@@ -24,6 +25,7 @@ type SecurityGroupSync struct {
 	// is done with it, for which wait is the longest, and after a pause.
 	wait, pause time.Duration
 	unhandled   *unhandledGroup
+	pending     bool // the last round found the network behind
 	complete    bool // the last round found nothing left to do
 }
 
@@ -108,11 +110,21 @@ func (s *SecurityGroupSync) round(ctx context.Context) {
 	if differ > 0 {
 		log.Printf("security group sync: %d of %d security groups differ", differ, len(groups))
 	}
-	if err := s.awaitUnhandled(ctx); err != nil {
-		failures["security group "+s.unhandled.id] = err
+	await := func() {
+		if s.unhandled == nil {
+			return
+		}
+		id := s.unhandled.id
+		if err := s.awaitUnhandled(ctx); err != nil {
+			failures["security group "+id] = err
+			if s.unhandled.rounds > syncUnhandledRounds {
+				s.unhandled = nil // it stays in drift.Pending
+			}
+		}
 	}
+	await()
 	for _, group := range groups {
-		if s.unhandled != nil && s.unhandled.rounds <= syncUnhandledRounds {
+		if s.unhandled != nil {
 			break
 		}
 		if drift.Groups[group.OVNName] {
@@ -120,9 +132,7 @@ func (s *SecurityGroupSync) round(ctx context.Context) {
 				failures["security group "+group.ID] = err
 				continue
 			}
-			if err := s.awaitUnhandled(ctx); err != nil {
-				failures["security group "+group.ID] = err
-			}
+			await()
 		}
 	}
 	for _, vm := range vms {
@@ -135,7 +145,12 @@ func (s *SecurityGroupSync) round(ctx context.Context) {
 	if err := s.guardLoadBalancers(ctx); err != nil {
 		failures["load balancers' pods"] = err
 	}
-	complete := differ == 0 && len(drift.VMs) == 0 && s.unhandled == nil && len(failures) == 0
+	// A group that was just made is behind for a moment.
+	if s.pending && len(drift.Pending) > 0 {
+		failures["what the network has not taken over"] = errors.New(strings.Join(drift.Pending, ", "))
+	}
+	s.pending = len(drift.Pending) > 0
+	complete := !s.pending && differ == 0 && len(drift.VMs) == 0 && s.unhandled == nil && len(failures) == 0
 	if complete && !s.complete {
 		log.Printf("security group sync: all %d security groups are in the cluster as they should be, and on the ports of all VMs", len(groups))
 	}
@@ -144,9 +159,6 @@ func (s *SecurityGroupSync) round(ctx context.Context) {
 
 // awaitUnhandled waits until the network is done with the group written last, and then pauses.
 func (s *SecurityGroupSync) awaitUnhandled(ctx context.Context) error {
-	if s.unhandled == nil {
-		return nil
-	}
 	ctx, cancel := context.WithTimeout(ctx, s.wait+s.pause)
 	defer cancel()
 	sleep := func(d time.Duration) {

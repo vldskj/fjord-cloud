@@ -242,7 +242,16 @@ func (k *KubernetesWorkers) Create(ctx context.Context, w KubernetesWorker, join
 	if err != nil {
 		return err
 	}
-	r := buildKubernetesWorker(k.provisioner.namespace, k.provisioner.storageClassName, k.imageVolume(), w, userData, k.provisioner.networkGuard)
+	guard := k.provisioner.networkGuard
+	if guard {
+		// Without the group that opens its port the guard would cut the worker off. SecurityGroupSync adds both later.
+		spec, status, err := k.provisioner.applier.SecurityGroup(ctx, networkGuardOpenGroup)
+		if err != nil {
+			return fmt.Errorf("read %s: %w", networkGuardOpenGroup, err)
+		}
+		guard = groupHandled(SecurityGroupState{Spec: spec, Status: status})
+	}
+	r := buildKubernetesWorker(k.provisioner.namespace, k.provisioner.storageClassName, k.imageVolume(), w, userData, guard)
 	if err := k.provisioner.create(ctx, r, true, w.VPCDNS); err != nil {
 		return err
 	}

@@ -91,9 +91,24 @@ func attachedGroups(subnet domain.Subnet, groups []domain.SecurityGroupRef, guar
 	return names
 }
 
-// groupHandled says whether kube-ovn has made a group with this status.
-func groupHandled(status map[string]any) bool {
-	return status["portGroup"] != nil && status["portGroup"] != "" && status["ingressLastSyncSuccess"] == true && status["egressLastSyncSuccess"] == true
+// groupHandled says whether kube-ovn has made a group.
+func groupHandled(group SecurityGroupState) bool {
+	status := group.Status
+	return group.Spec != nil && status["portGroup"] != nil && status["portGroup"] != "" && status["ingressLastSyncSuccess"] == true && status["egressLastSyncSuccess"] == true &&
+		(status["allowSameGroupTraffic"] == true) == (group.Spec["allowSameGroupTraffic"] == true)
+}
+
+// networkGuards is every group of the guard.
+func (p *NetworkProvisioner) networkGuards(ctx context.Context) ([]map[string]any, error) {
+	vpcs, err := p.vpcRanges(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list vpcs: %w", err)
+	}
+	groups := []map[string]any{networkGuardOpen()}
+	for _, vpc := range vpcs {
+		groups = append(groups, p.networkGuardDrop(vpc))
+	}
+	return groups, nil
 }
 
 // GuardLoadBalancerPods puts the guard's group on the pods of load balancers that do not have it, which the cluster
@@ -132,31 +147,27 @@ func (p *NetworkProvisioner) SyncNetworkGuards(ctx context.Context) error {
 	if p == nil || p.applier == nil || !p.networkGuardOn() {
 		return nil
 	}
-	specs, err := p.applier.SecurityGroupSpecs(ctx)
+	existing, err := p.applier.SecurityGroups(ctx)
 	if err != nil {
 		return fmt.Errorf("list security groups: %w", err)
 	}
-	vpcs, err := p.vpcRanges(ctx)
+	groups, err := p.networkGuards(ctx)
 	if err != nil {
-		return fmt.Errorf("list vpcs: %w", err)
-	}
-	groups := []map[string]any{networkGuardOpen()}
-	for _, vpc := range vpcs {
-		groups = append(groups, p.networkGuardDrop(vpc))
+		return err
 	}
 	var errs []error
 	known := map[string]bool{}
 	for _, group := range groups {
 		name := group["metadata"].(map[string]any)["name"].(string)
 		known[name] = true
-		if sameGroup(specs[name], group) {
+		if sameGroup(existing[name], group) {
 			continue
 		}
 		if err := p.applier.Apply(ctx, group); err != nil {
 			errs = append(errs, fmt.Errorf("apply %s: %w", name, err))
 		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(specs)) {
+	for _, name := range slices.Sorted(maps.Keys(existing)) {
 		if !strings.HasPrefix(name, networkGuardPrefix) || known[name] {
 			continue
 		}

@@ -244,6 +244,59 @@ func TestSecurityGroupSync(t *testing.T) {
 		}
 	})
 
+	t.Run("does not say that all are there while the network is behind", func(t *testing.T) {
+		_, np, loop := newLoop()
+		var logged bytes.Buffer
+		log.SetOutput(&logged)
+		defer log.SetOutput(os.Stderr)
+		pending := []string{"fjord-guard-open", "the port of w-1"}
+		np.onDrift = func([]domain.SecurityGroupDetail, []domain.VMSecurityGroups) (domain.SecurityGroupDrift, error) {
+			return domain.SecurityGroupDrift{Pending: pending}, nil
+		}
+		loop.round(context.Background())
+		if logged.Len() != 0 {
+			t.Errorf("at once: %s", logged.String())
+		}
+		loop.round(context.Background())
+		if !strings.Contains(logged.String(), "fjord-guard-open, the port of w-1") || strings.Contains(logged.String(), "all 2 security groups") {
+			t.Errorf("still behind: %s", logged.String())
+		}
+		pending = nil
+		loop.round(context.Background())
+		if !strings.Contains(logged.String(), "all 2 security groups") {
+			t.Errorf("done: %s", logged.String())
+		}
+	})
+
+	t.Run("keeps a failure under the name of its own group", func(t *testing.T) {
+		_, np, loop := newLoop()
+		loop.pause, loop.wait = time.Millisecond, time.Millisecond
+		asked := 0
+		np.handled = func(context.Context) (bool, error) { asked++; return false, nil }
+		np.onDrift = func([]domain.SecurityGroupDetail, []domain.VMSecurityGroups) (domain.SecurityGroupDrift, error) {
+			drift := domain.SecurityGroupDrift{Groups: map[string]bool{"fjord-sg-web": true, "fjord-sg-db": true}}
+			for _, g := range np.appliedGroups {
+				delete(drift.Groups, g.OVNName)
+			}
+			return drift, nil
+		}
+		loop.round(context.Background())
+		for loop.unhandled.rounds < syncUnhandledRounds {
+			loop.round(context.Background())
+		}
+		np.handled, asked = nil, 0 // the next group is a new one
+		loop.round(context.Background())
+		_, web := loop.failures.logged["security group sg-web"]
+		if _, db := loop.failures.logged["security group sg-db"]; !web || db || len(np.appliedGroups) != 2 {
+			t.Errorf("failures %v, wrote %d groups", loop.failures.logged, len(np.appliedGroups))
+		}
+		asked = 0
+		loop.round(context.Background())
+		if asked != 0 {
+			t.Error("still waits for the group it gave up")
+		}
+	})
+
 	t.Run("guards the pods of load balancers", func(t *testing.T) {
 		store, np, loop := newLoop()
 		store.loadBalancers = []domain.LoadBalancer{{ID: "lb-1", NetworkID: "vpc", Status: "Running"}, {ID: "lb-2", NetworkID: "vpc", Status: domain.LoadBalancerDeleting}}
