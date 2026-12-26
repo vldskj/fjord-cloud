@@ -1,0 +1,32 @@
+# Gives etcd back what it had before restore.yaml, while etcd is stopped. See README.md.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: kamaji-etcd-undo-restore
+  namespace: kamaji-system
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      containers:
+        - name: undo
+          image: busybox:1.37
+          command:
+            - sh
+            - -euc
+            - |
+              cd /var/run/etcd
+              # Without it the restore did not get as far as changing anything.
+              test -e member.lost
+              rm -rf member.restored restored
+              if [ -e member ]; then mv member member.restored; fi
+              mv member.lost member
+          volumeMounts:
+            - name: data
+              mountPath: /var/run/etcd
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: data-kamaji-etcd-0

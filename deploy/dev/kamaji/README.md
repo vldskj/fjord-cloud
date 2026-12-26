@@ -57,7 +57,15 @@ kubectl -n kamaji-system create job --from=cronjob/kamaji-etcd-backup kamaji-etc
 ### Restore
 
 This takes **every** user cluster back to the time of the backup, and their APIs are down meanwhile. First empty
-`FJORD_KUBERNETES_VERSIONS` so that nobody makes a cluster, and make a backup of what is there if etcd still runs.
+`FJORD_KUBERNETES_VERSIONS` so that nobody makes a cluster, and make a backup of what is there if etcd still runs. Look
+at whose clusters there are:
+
+```bash
+kubectl get tenantcontrolplanes -A
+```
+
+Only `kamaji` and `kamaji-etcd` in `kamaji-system` are stopped below. The etcd of the management cluster itself is another
+one: a static pod in `kube-system` with its data in `/var/lib/etcd` on the control plane node.
 
 ```bash
 kubectl -n kamaji-system scale deploy/kamaji --replicas=0
@@ -72,5 +80,18 @@ kubectl -n fjord-kubernetes delete pod -l kamaji.clastix.io/name   # the control
 kubectl -n kamaji-system delete job kamaji-etcd-restore
 ```
 
+The job changes nothing when the file is missing or broken, or when there is a `member.lost` from a restore before.
+
 What etcd had before stays in its volume as `member.lost`; delete it once all is well. Clusters made after the backup
 have no data: delete them in the console. Clusters deleted after it left data, a user and a role in etcd.
+
+### Undo a restore
+
+When etcd or the clusters do not come up with the backup, stop both again as above, and then:
+
+```bash
+kubectl create -f undo-restore.yaml
+kubectl -n kamaji-system wait --for=condition=complete job/kamaji-etcd-undo-restore --timeout=5m
+```
+
+Start them as above. What the backup gave is kept as `member.restored`; what was changed since the restore is only there.
