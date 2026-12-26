@@ -25,21 +25,29 @@ type VMDeleteSync struct {
 	locks       *vpcLocks // of VPCs
 	failures    failureLog
 	leftovers   leftoverLog
+	// reported, when set, is told what the loop tells failures.
+	reported func(failures map[string]error)
 	// timeout is how long one try at one VM may take; changeTimeout when zero.
 	timeout time.Duration
 	// every is how often rounds come, which a failing VM's wait grows from; now tells the time. Run sets every.
 	every time.Duration
 	now   func() time.Time
 
-	// mu guards tries, failures and leftovers, which the tries running at once share.
-	mu      sync.Mutex
-	tries   map[string]*deleteTries
+	// mu guards what follows, failures and leftovers, which the tries running at once share.
+	mu    sync.Mutex
+	tries map[string]*deleteTries
+	// queue is what the last round found due and has not started yet, in the order it starts them; ctx is that
+	// round's, for the tries started when others end.
+	queue   []domain.VirtualMachine
+	ctx     context.Context
 	running sync.WaitGroup
 }
 
 // deleteTries is how the tries at deleting one VM go.
 type deleteTries struct {
 	running  bool
+	tried    bool      // once at least, since it was first listed
+	last     time.Time // when the last try started
 	failures int       // in a row
 	err      error     // of the last try, while it fails
 	next     time.Time // before which it is not tried again
@@ -70,8 +78,11 @@ func (s *VMDeleteSync) Run(ctx context.Context, every time.Duration) {
 	}
 }
 
-// round starts tries at the VMs being deleted that are due, as many as may run at once, the ones that have failed
-// least first, and does not wait for them.
+// round lines up the VMs being deleted that are due, the ones that have failed least and then the ones tried longest
+// ago first, and starts as many as may run at once; the rest start as tries end. It does not wait for them.
+//
+// It says how the VMs went (failures) only once the tries of the round before have all ended and every VM listed has
+// been tried, so that a VM not tried yet is never taken for one that went well.
 func (s *VMDeleteSync) round(ctx context.Context) {
 	vms, err := s.store.ListDeletingVirtualMachines(ctx)
 	s.mu.Lock()
@@ -84,17 +95,12 @@ func (s *VMDeleteSync) round(ctx context.Context) {
 	if err != nil {
 		failures["list"] = err
 	}
+	settled := len(s.queue) == 0
+	for _, t := range s.tries {
+		settled = settled && !t.running
+	}
 	deleting := map[string]bool{}
 	var due []domain.VirtualMachine
-	running, failingRunning := 0, 0
-	for _, t := range s.tries {
-		if t.running {
-			running++
-			if t.failures > 0 {
-				failingRunning++
-			}
-		}
-	}
 	for _, vm := range vms {
 		deleting[vm.ID] = true
 		t := s.tries[vm.ID]
@@ -102,6 +108,7 @@ func (s *VMDeleteSync) round(ctx context.Context) {
 			t = &deleteTries{}
 			s.tries[vm.ID] = t
 		}
+		settled = settled && t.tried
 		if t.err != nil {
 			failures["vm "+vm.ID] = t.err
 		}
@@ -109,40 +116,75 @@ func (s *VMDeleteSync) round(ctx context.Context) {
 			due = append(due, vm)
 		}
 	}
-	sort.SliceStable(due, func(i, j int) bool { return s.tries[due[i].ID].failures < s.tries[due[j].ID].failures })
-	for _, vm := range due {
+	if settled || err != nil {
+		s.failures.log(failures)
+		if s.reported != nil {
+			s.reported(failures)
+		}
+	}
+	if err != nil {
+		return // the VMs lined up before are left to go on
+	}
+	s.leftovers.keepOnly(deleting)
+	for id, t := range s.tries {
+		if !deleting[id] && !t.running {
+			delete(s.tries, id)
+		}
+	}
+	sort.SliceStable(due, func(i, j int) bool {
+		a, b := s.tries[due[i].ID], s.tries[due[j].ID]
+		if a.failures != b.failures {
+			return a.failures < b.failures
+		}
+		return a.last.Before(b.last)
+	})
+	s.queue, s.ctx = due, ctx
+	s.startTries()
+}
+
+// startTries starts the lined-up VMs there is room for. Of the deletesAtOnce, VMs that have failed take no more than
+// all but one. s.mu is held.
+func (s *VMDeleteSync) startTries() {
+	running, failing := 0, 0
+	for _, t := range s.tries {
+		if t.running {
+			running++
+			if t.failures > 0 {
+				failing++
+			}
+		}
+	}
+	waiting := s.queue[:0]
+	for _, vm := range s.queue {
 		t := s.tries[vm.ID]
-		if running == deletesAtOnce || t.failures > 0 && failingRunning == deletesAtOnce-1 {
+		if t == nil || t.running {
+			continue // gone from the list, or started meanwhile
+		}
+		if running == deletesAtOnce || t.failures > 0 && failing == deletesAtOnce-1 {
+			waiting = append(waiting, vm)
 			continue
 		}
 		running++
 		if t.failures > 0 {
-			failingRunning++
+			failing++
 		}
-		t.running = true
+		t.running, t.last = true, s.clock()
 		s.running.Add(1)
-		go s.try(ctx, vm)
+		go s.try(s.ctx, vm)
 	}
-	s.failures.log(failures)
-	if err == nil {
-		s.leftovers.keepOnly(deleting)
-		for id, t := range s.tries {
-			if !deleting[id] && !t.running {
-				delete(s.tries, id)
-			}
-		}
-	}
+	s.queue = waiting
 }
 
-// try tries once at a VM and notes how it went: a failure puts its next try off, the first one only to the next
-// round, each one after that twice as long as the one before, up to longestDeleteWait.
+// try tries once at a VM, notes how it went and makes room for the next: a failure puts its next try off, the first one
+// only to the next round, each one after that twice as long as the one before, up to longestDeleteWait.
 func (s *VMDeleteSync) try(ctx context.Context, vm domain.VirtualMachine) {
 	defer s.running.Done()
 	err := s.finish(ctx, vm)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.startTries()
 	t := s.tries[vm.ID]
-	t.running, t.err = false, err
+	t.running, t.tried, t.err = false, true, err
 	if err == nil {
 		t.failures, t.next = 0, time.Time{}
 		return

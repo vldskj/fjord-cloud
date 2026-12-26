@@ -355,3 +355,69 @@ func TestVMDeleteSyncTriesAFailingVMLessOften(t *testing.T) {
 		t.Fatalf("tried at %v, want %v", triedAt, want)
 	}
 }
+
+// VMs the cluster keeps, which are not failures, do not keep the VMs listed after them from being tried.
+func TestVMsTheClusterKeepsDoNotHoldUpTheOthers(t *testing.T) {
+	kept := []string{"platform-a", "platform-b", "platform-c", "platform-d", "platform-e"}
+	loop, store, _ := newStuckDeleteLoop()
+	held := map[string]bool{}
+	for _, id := range append(kept, "platform-z") {
+		held[id] = id != "platform-z"
+		store.vms = append(store.vms, domain.VirtualMachine{ID: id, ProjectID: "platform", Status: domain.VirtualMachineDeleting})
+	}
+	loop.reader = fakeStatusReader{held: held}
+	for range 3 {
+		loop.round(context.Background())
+		loop.settle()
+	}
+	if store.has("platform-z") {
+		t.Fatal("the VM after the ones the cluster keeps was never tried")
+	}
+}
+
+// Sixty VMs deleted at once are all tried in one round, each once: a try that ends makes room for the next at once.
+func TestVMDeleteSyncTriesEveryDueVMInOneRound(t *testing.T) {
+	loop, store, provisioner := newStuckDeleteLoop()
+	for i := range 60 {
+		store.vms = append(store.vms, domain.VirtualMachine{ID: fmt.Sprintf("platform-%d", i), ProjectID: "platform", Status: domain.VirtualMachineDeleting})
+	}
+	loop.reader = fakeStatusReader{held: map[string]bool{"platform-0": true}} // one stays, to be tried again next round
+	loop.round(context.Background())
+	loop.settle()
+	for i := range 60 {
+		if n := provisioner.triesAt(fmt.Sprintf("platform-%d", i)); n != 1 {
+			t.Fatalf("platform-%d tried %d times", i, n)
+		}
+	}
+	if provisioner.most > 4 {
+		t.Fatalf("%d at once", provisioner.most)
+	}
+}
+
+// The loop says how its VMs went only once every VM it lists has been tried and no try is under way, so what it says
+// is about all of them: a VM not tried yet is not taken for one that went well.
+func TestVMDeleteSyncTellsHowItWentOnceEveryVMWasTried(t *testing.T) {
+	var lines []string
+	loop, store, _ := newStuckDeleteLoop("platform-a")
+	loop.failures = failureLog{"vm delete sync", map[string]time.Time{}}
+	loop.reported = func(failures map[string]error) { lines = append(lines, fmt.Sprint(len(failures))) }
+	loop.timeout = 50 * time.Millisecond
+	loop.round(context.Background()) // platform-a starts
+	loop.round(context.Background()) // it is still under way
+	if len(lines) != 0 {
+		t.Fatalf("told while a try was under way: %v", lines)
+	}
+	loop.settle()
+	store.mu.Lock()
+	store.vms = append(store.vms, domain.VirtualMachine{ID: "platform-new", ProjectID: "platform", Status: domain.VirtualMachineDeleting})
+	store.mu.Unlock()
+	loop.round(context.Background()) // platform-new has not been tried
+	if len(lines) != 0 {
+		t.Fatalf("told before platform-new was tried: %v", lines)
+	}
+	loop.settle()
+	loop.round(context.Background())
+	if !slices.Equal(lines, []string{"1"}) {
+		t.Fatalf("told %v, want once, with platform-a failing", lines)
+	}
+}
