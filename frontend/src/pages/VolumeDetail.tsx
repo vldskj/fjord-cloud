@@ -151,7 +151,8 @@ export function VolumeDetail() {
           {volume.revertError}
         </Alert>
       )}
-      {volume.statusMessage && (volume.status === "Failed" || volume.status === "Attaching" || volume.status === "Reverting") && (
+      {volume.statusMessage &&
+        (volume.status === "Failed" || volume.status === "Attaching" || volume.status === "Detaching" || volume.status === "Reverting") && (
         <Alert tone={volume.status === "Failed" ? "error" : "info"}>{volume.statusMessage}</Alert>
       )}
       <div className="grid-2">

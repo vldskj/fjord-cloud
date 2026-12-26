@@ -1,5 +1,24 @@
 # Disks the database does not know
 
+> **Warning: after the database was restored from an older backup, do not delete these disks.** One of them can be
+> the disk a VM really uses, holding everything written since the backup. Ask the owner of the volume or VM first.
+
+## Clearing a revert disk that was never finished
+
+A revert can leave its new disk half made, for example when the API was killed before the database recorded it. Every
+revert of that volume or VM is then refused with `409 REVERT_DISK_IN_THE_WAY`. When the database was **not** restored
+from a backup, clear it in this order:
+
+1. Find the disk's name in the API's log: `kubectl -n fjord-system logs deploy/fjord-api | grep 'disks: '`.
+2. Check that no VM and no VM instance uses its claim (the commands in step 3 of [Find out what the disk is](#find-out-what-the-disk-is)).
+3. Check that its number is larger than the `disk_generation` (for a VM: `root_disk_generation`) and the
+   `revert_disk` the database has (step 2 of [Find out what the disk is](#find-out-what-the-disk-is)).
+4. Delete its DataVolume and its claim (see [When it may be deleted](#when-it-may-be-deleted)).
+
+The revert can then be started again.
+
+## Background
+
 Fjord Cloud never deletes a disk the database does not know. This happens after the database is restored from a
 backup that is older than the disks, or when a revert's new disk was made but the answer never came back. A person
 decides what to do with such disks. This page says how.
@@ -53,6 +72,9 @@ Read the logs with `kubectl -n fjord-system logs deploy/fjord-api | grep 'disks:
    kubectl -n fjord-vms get vm -o json |
      jq -r '.items[] | select(.spec.template.spec.volumes[]?.persistentVolumeClaim.claimName == "<name>"
        or .spec.template.spec.volumes[]?.dataVolume.name == "<name>") | .metadata.name'
+   kubectl -n fjord-vms get vmi -o json |
+     jq -r '.items[] | select(.spec.volumes[]?.persistentVolumeClaim.claimName == "<name>"
+       or .spec.volumes[]?.dataVolume.name == "<name>") | .metadata.name'
    kubectl -n fjord-vms get pods -o json |
      jq -r '.items[] | select(.spec.volumes[]?.persistentVolumeClaim.claimName == "<name>") | .metadata.name'
    ```
