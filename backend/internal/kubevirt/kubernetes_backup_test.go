@@ -263,6 +263,8 @@ func fakeKubectl(dir string, args []string) {
 		fmt.Print(string(raw))
 	}
 	switch {
+	case strings.HasPrefix(line, os.Getenv("FAKE_FAILS")) && os.Getenv("FAKE_FAILS") != "":
+		stop("no connection")
 	case strings.HasPrefix(line, "create configmap "):
 		if _, err := os.Stat(filepath.Join(dir, "lock")); err == nil {
 			stop("already exists")
@@ -276,8 +278,6 @@ func fakeKubectl(dir string, args []string) {
 		fmt.Print(string(raw))
 	case strings.HasPrefix(line, "delete configmap "):
 		_ = os.Remove(filepath.Join(dir, "lock"))
-	case strings.HasPrefix(line, os.Getenv("FAKE_FAILS")) && os.Getenv("FAKE_FAILS") != "":
-		stop("no connection")
 	case line == "create -f -":
 		raw, _ := io.ReadAll(os.Stdin)
 		var object map[string]any
@@ -515,6 +515,11 @@ func TestRestoreOneAtATime(t *testing.T) {
 	if !jobs() {
 		t.Error("a job is stopped without the cluster's ID")
 	}
+
+	k.fails = "create configmap"
+	out, err = k.script("k8s-1", "--undo", "k8s-1")
+	k.expect("no lock to be had", err, false, out, "The lock of k8s-1 could not be made.", "0", "own")
+	k.fails = ""
 
 	k.write("lock", "somebody on a host")
 	for _, args := range [][]string{{"k8s-1", testBackup}, {"--undo", "k8s-1"}, {"--finish", "k8s-1"}, {"--remove", "k8s-1", "data.before-20200101T000000Z"}} {

@@ -65,7 +65,10 @@ take_lock() {
     locked=yes
     return
   fi
-  echo "Lock:     $(k get configmap "$lock" -o 'jsonpath={.data.holder}')" >&2
+  local holder
+  holder=$(k get configmap "$lock" --ignore-not-found -o 'jsonpath={.data.holder}' || true)
+  [[ -n $holder ]] || fail "The lock of $id could not be made. See the error above."
+  echo "Lock:     $holder" >&2
   fail "Another run works on $id. If it is surely gone: $0 --unlock $id"
 }
 

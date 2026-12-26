@@ -16,10 +16,13 @@ old one can be deleted by hand.
 
 ```bash
 helm repo add jetstack https://charts.jetstack.io
-helm repo add clastix https://clastix.github.io/charts
 helm install cert-manager jetstack/cert-manager --version v1.22.0 \
   -n cert-manager --create-namespace --set crds.enabled=true --wait
-helm install kamaji clastix/kamaji --version 0.0.0-26.12.4 \
+# Kamaji's chart repository has no chart of an edge release, only "0.0.0+latest", which changes. So: from the source.
+git clone --depth 1 --branch 26.12.4-edge https://github.com/clastix/kamaji.git kamaji-src
+helm dependency build kamaji-src/charts/kamaji
+helm package kamaji-src/charts/kamaji --version 0.0.0-26.12.4 --app-version 26.12.4-edge
+helm install kamaji ./kamaji-0.0.0-26.12.4.tgz \
   -n kamaji-system --create-namespace -f values.yaml --wait
 kubectl get datastore default   # READY must be true
 ```
@@ -27,7 +30,7 @@ kubectl get datastore default   # READY must be true
 Set `kamaji-etcd.persistentVolumeClaim.storageClassName` in `values.yaml` to a class of the cluster.
 
 These are the versions installed on the kvirt cluster (`helm get values` on 2026-12-26 gave `values.yaml` except
-`quotaBackendBytes`, which was added later and is not applied there yet):
+`quotaBackendBytes` and `extraArgs`, which were added later and are not applied there yet):
 
 | Image | Digest |
 |---|---|
