@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link } from "react-router";
 import { api } from "../api";
 import type { Snapshot, VirtualMachine, Volume } from "../api";
 import { projectPath } from "../app/Layout";

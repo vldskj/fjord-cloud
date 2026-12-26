@@ -1,6 +1,6 @@
 import { ExternalLink, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useParams } from "react-router-dom";
+import { useParams } from "react-router";
 import { api, CONSOLE_NO_SHELL_CLOSE_CODE, containerConsoleURL } from "../api";
 import type { Container } from "../api";
 import { useContainer } from "../app/queries";

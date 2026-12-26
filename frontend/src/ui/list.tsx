@@ -4,7 +4,7 @@ import { ChevronDown } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { CSSProperties, ReactNode } from "react";
 import { useEffect, useId, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link } from "react-router";
 
 export function Breadcrumbs({ crumbs }: { crumbs: Array<{ label: string; to?: string }> }) {
   return (

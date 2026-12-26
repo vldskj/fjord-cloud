@@ -1,7 +1,7 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Camera, HardDrive, History, Link2, Link2Off, Trash2, X } from "lucide-react";
 import { useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router";
 import { api } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { BUSY_REFRESH_MS, isVolumeBusy, keys, LIST_REFRESH_MS, useSnapshots, useSnapshotsOn, useVMs, useVolumes } from "../app/queries";

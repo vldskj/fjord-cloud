@@ -2,7 +2,7 @@ import { useMutation } from "@tanstack/react-query";
 import { Play, RotateCw, Square, Trash2 } from "lucide-react";
 import type { FormEvent } from "react";
 import { useEffect, useState } from "react";
-import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { api, ApiError } from "../api";
 import type { Container } from "../api";
 import { projectPath, useProject } from "../app/Layout";
