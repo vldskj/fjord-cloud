@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	"github.com/vldskj/fjord-cloud/backend/internal/readonly"
 )
 
 // SecurityGroupSync has the cluster follow the database in what security groups allow and which VMs have them, after a
@@ -146,7 +147,7 @@ func (s *SecurityGroupSync) round(ctx context.Context) {
 		failures["load balancers' pods"] = err
 	}
 	// A group that was just made is behind for a moment.
-	if s.pending && len(drift.Pending) > 0 {
+	if s.pending && len(drift.Pending) > 0 && !readonly.On() {
 		failures["what the network has not taken over"] = errors.New(strings.Join(drift.Pending, ", "))
 	}
 	s.pending = len(drift.Pending) > 0
@@ -249,7 +250,7 @@ func (s *SecurityGroupSync) sync(ctx context.Context, networkID, group, vm strin
 		if drift.Groups[g.OVNName] {
 			log.Printf("security group sync: write group %s again", g.ID)
 			handled, err := s.provisioner.ReplaceSecurityGroup(ctx, g)
-			if err == nil && handled != nil {
+			if err == nil && handled != nil && !readonly.On() { // nothing was written, so nothing would come
 				s.unhandled = &unhandledGroup{id: g.ID, handled: handled}
 			}
 			return err

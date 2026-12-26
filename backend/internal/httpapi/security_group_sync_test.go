@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	"github.com/vldskj/fjord-cloud/backend/internal/readonly"
 )
 
 func (s *fakeCatalogStore) ListAllSecurityGroups(context.Context) ([]domain.SecurityGroupDetail, error) {
@@ -294,6 +295,28 @@ func TestSecurityGroupSync(t *testing.T) {
 		loop.round(context.Background())
 		if asked != 0 {
 			t.Error("still waits for the group it gave up")
+		}
+	})
+
+	t.Run("waits for nothing in read-only mode", func(t *testing.T) {
+		_, np, loop := newLoop()
+		readonly.Enable("security group sync")
+		defer readonly.Disable()
+		var logged bytes.Buffer
+		log.SetOutput(&logged)
+		defer log.SetOutput(os.Stderr)
+		np.handled = func(context.Context) (bool, error) {
+			t.Error("waits")
+			return true, nil
+		}
+		np.onDrift = func([]domain.SecurityGroupDetail, []domain.VMSecurityGroups) (domain.SecurityGroupDrift, error) {
+			return domain.SecurityGroupDrift{Groups: map[string]bool{"fjord-sg-web": true, "fjord-sg-db": true}, Pending: []string{"fjord-guard-open"}}, nil
+		}
+		loop.round(context.Background())
+		loop.round(context.Background())
+		readonly.Summarize()
+		if len(np.appliedGroups) != 4 || !strings.Contains(logged.String(), "the list is complete") {
+			t.Errorf("looked at %d groups in two rounds\n%s", len(np.appliedGroups), logged.String())
 		}
 	})
 
