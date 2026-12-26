@@ -2,7 +2,7 @@ package domain
 
 import "time"
 
-// AuditEntry is one thing somebody did or tried. It never holds what they sent.
+// AuditEntry is one thing somebody did or tried. It never holds what they sent, but for the values in Detail.
 type AuditEntry struct {
 	ID        int64     `json:"id"`
 	At        time.Time `json:"at"`
@@ -15,4 +15,18 @@ type AuditEntry struct {
 	Status      int    `json:"status"` // 0 while it runs, and for good when its end could not be written
 	ErrorCode   string `json:"errorCode"`
 	Count       int    `json:"count"`
+	// Detail is what a change was to, where the target alone does not say it, such as role:admin.
+	Detail string `json:"detail"`
+	// Result sums up Status and ErrorCode: ok, refused, failed, or unknown without an end. The store fills it in.
+	Result string `json:"result"`
+}
+
+// AuditFilter picks entries, newest first. Fields left empty pick all.
+type AuditFilter struct {
+	Before    int64 // only entries with a lower ID, for the page after
+	Since     time.Time
+	ProjectID string
+	Result    string
+	Search    string // in the user and the target
+	Limit     int
 }

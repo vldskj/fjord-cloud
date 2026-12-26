@@ -6,6 +6,7 @@ import (
 	"log"
 	"math/big"
 	"net/http"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -21,6 +22,9 @@ func (a *accounts) registerAdmin(router chi.Router) {
 	router.Patch(users+"/{userID}", a.updateUser)
 	router.Delete(users+"/{userID}", a.deleteUser)
 	router.Post(users+"/{userID}/reset-password", a.resetPassword)
+	if a.options.Audit != nil {
+		router.Get("/api/v1/admin/audit-logs", a.listAudit)
+	}
 	router.Get(projects, a.listProjectSummaries)
 	router.Post(projects, a.createProject)
 	router.Get(projects+"/{projectID}", a.getProject)
@@ -143,6 +147,7 @@ func (a *accounts) createUser(w http.ResponseWriter, r *http.Request) {
 	if request.ProjectIDs == nil {
 		request.ProjectIDs = []string{}
 	}
+	auditDetail(w, "role:"+request.Role)
 	user, err := a.store.CreateUser(r.Context(), domain.User{ID: request.ID, DisplayName: request.DisplayName, Role: request.Role}, hash, request.ProjectIDs)
 	if err != nil {
 		writeAccountError(w, "create user", err, "project")
@@ -164,6 +169,17 @@ func (a *accounts) updateUser(w http.ResponseWriter, r *http.Request) {
 		invalidUser(w, roleRule)
 		return
 	}
+	var changes []string
+	if update.DisplayName != nil {
+		changes = append(changes, "name")
+	}
+	if update.Role != nil {
+		changes = append(changes, "role:"+*update.Role)
+	}
+	if update.Disabled != nil {
+		changes = append(changes, "disabled:"+strconv.FormatBool(*update.Disabled))
+	}
+	auditDetail(w, changes...)
 	user, err := a.store.UpdateUser(r.Context(), chi.URLParam(r, "userID"), update)
 	if err != nil {
 		writeAccountError(w, "update user", err, "user")

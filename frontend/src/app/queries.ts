@@ -32,6 +32,7 @@ export const keys = {
   adminImages: ["admin", "images"] as const,
   me: ["me"] as const,
   adminUsers: ["admin", "users"] as const,
+  adminAudit: (filter: object) => ["admin", "audit", filter] as const,
   adminProjects: ["admin", "projects"] as const,
   adminProject: (projectId: string) => ["admin", "projects", projectId] as const,
   adminMembers: (projectId: string) => ["admin", "projects", projectId, "members"] as const,
