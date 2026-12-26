@@ -9,6 +9,7 @@ import { useI18n } from "../i18n";
 import type { Messages } from "../i18n";
 import { Alert, Badge, Button, Field, Input, Modal, Segmented, Select } from "../ui";
 import type { Tone } from "../ui";
+import { useFirstSeen } from "./listParts";
 
 export const MAX_VOLUMES_PER_VM = 8;
 
@@ -112,11 +113,12 @@ export function CreateVolumeDialog({
 }) {
   const { t, statusText, errorText } = useI18n();
   const refresh = useVolumeRefresh(projectId);
+  const seenAt = useFirstSeen(vms);
   const [name, setName] = useState("");
   const [size, setSize] = useState("20");
   const [vmId, setVmId] = useState("");
   const create = useMutation({
-    mutationFn: () => api.createVolume(projectId, { name: name.trim(), sizeGiB: Number(size), vmId: vmId || undefined }),
+    mutationFn: () => api.createVolume(projectId, { name: name.trim(), sizeGiB: Number(size), vmId: vmId || undefined }, seenAt(vmId)),
     onSuccess: (volume) => {
       refresh();
       onCreated(volume);
@@ -176,10 +178,11 @@ export function AttachToVMDialog({
 }) {
   const { t, statusText, errorText } = useI18n();
   const refresh = useVolumeRefresh(projectId);
+  const seenAt = useFirstSeen(vms);
   const full = (vm: VirtualMachine) => volumes.filter((v) => v.vmId === vm.id).length >= MAX_VOLUMES_PER_VM;
   const [vmId, setVmId] = useState(vms.find((vm) => !full(vm))?.id ?? "");
   const attach = useMutation({
-    mutationFn: () => api.attachVolume(projectId, volume.id, vmId),
+    mutationFn: () => api.attachVolume(projectId, volume.id, vmId, seenAt(vmId)),
     onSuccess: () => {
       refresh();
       onClose();
@@ -237,6 +240,7 @@ export function AttachVolumeDialog({
 }) {
   const { t, errorText } = useI18n();
   const refresh = useVolumeRefresh(projectId);
+  const seenAt = useFirstSeen([vm]);
   const free = volumes.filter((v) => !v.vmId && v.status === "Available");
   const [mode, setMode] = useState<"existing" | "new">(free.length > 0 ? "existing" : "new");
   const [volumeId, setVolumeId] = useState(free[0]?.id ?? "");
@@ -245,9 +249,9 @@ export function AttachVolumeDialog({
   const run = useMutation({
     mutationFn: async () => {
       if (mode === "existing") {
-        await api.attachVolume(projectId, volumeId, vm.id);
+        await api.attachVolume(projectId, volumeId, vm.id, seenAt(vm.id));
       } else {
-        await api.createVolume(projectId, { name: name.trim(), sizeGiB: Number(size), vmId: vm.id });
+        await api.createVolume(projectId, { name: name.trim(), sizeGiB: Number(size), vmId: vm.id }, seenAt(vm.id));
       }
     },
     onSuccess: () => {

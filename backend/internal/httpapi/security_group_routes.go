@@ -340,7 +340,7 @@ func (s securityGroupRoutes) setVirtualMachineGroups(w http.ResponseWriter, r *h
 		writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
 		return
 	}
-	if !refuseWhileVMDeleting(w, vm) {
+	if refuseOtherVM(w, r, "createdAt", vm) || !refuseWhileVMDeleting(w, vm) {
 		return
 	}
 	if vm.SubnetID == "" {

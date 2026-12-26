@@ -8,6 +8,7 @@ import { keys, useImages, useSnapshots, useVMs } from "../app/queries";
 import { formatBytes, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
 import { Alert, Button, Field, Input, Modal, Select } from "../ui";
+import { useFirstSeen } from "./listParts";
 
 const NOW = "";
 
@@ -30,6 +31,7 @@ export function MakeImageDialog({
   const images = useImages(projectId);
   const vms = useVMs(projectId);
   const snapshots = useSnapshots(projectId, Boolean(vm));
+  const seenAt = useFirstSeen([vm]);
   const sourceVM = vm ?? vms.data?.find((item) => item.id === snapshot?.vmId);
   const sourceOS = images.data?.find((image) => image.id === sourceVM?.imageId)?.osType ?? "linux";
   const stopped = vm?.status === "Stopped";
@@ -52,7 +54,7 @@ export function MakeImageDialog({
       } else {
         Object.assign(request, { source: "vm", vmId: vm?.id });
       }
-      return api.createImage(projectId, request);
+      return api.createImage(projectId, request, request.vmId && seenAt(request.vmId));
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: keys.images(projectId) });

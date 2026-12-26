@@ -271,8 +271,12 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 		}
 		projectID := chi.URLParam(r, "projectID")
 		if request.VMID != "" {
-			if _, err := store.GetVirtualMachine(r.Context(), projectID, request.VMID); err != nil {
+			vm, err := store.GetVirtualMachine(r.Context(), projectID, request.VMID)
+			if err != nil {
 				writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
+				return
+			}
+			if refuseOtherVM(w, r, "vmCreatedAt", vm) {
 				return
 			}
 		}
@@ -378,8 +382,12 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 		if v.VMID != request.VMID && !refuseWhileSnapshotting(w, r, store, snapshots, projectID, []string{v.ID}) {
 			return
 		}
-		if _, err := store.GetVirtualMachine(r.Context(), projectID, request.VMID); err != nil {
+		vm, err := store.GetVirtualMachine(r.Context(), projectID, request.VMID)
+		if err != nil {
 			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
+			return
+		}
+		if refuseOtherVM(w, r, "vmCreatedAt", vm) {
 			return
 		}
 		if v.VMID != "" && v.VMID != request.VMID {

@@ -31,6 +31,9 @@ func registerCDROMRoutes(router chi.Router, store Store, provisioner Provisioner
 			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
 			return
 		}
+		if refuseOtherVM(w, r, "createdAt", vm) {
+			return
+		}
 		if !refuseWhileVMDeleting(w, vm) {
 			return
 		}

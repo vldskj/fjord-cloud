@@ -1,11 +1,12 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { api } from "../api";
-import type { FloatingIP, FloatingIPTargetType } from "../api";
+import type { FloatingIP, FloatingIPTargetType, VirtualMachine } from "../api";
 import { keys, useAllSubnets, useContainers, useContainersOn, useFloatingIPs, useLoadBalancers, useNetworks, useVMs } from "../app/queries";
 import { fill } from "../format";
 import { statusTone, useI18n } from "../i18n";
 import { Alert, Badge, Button, Field, Modal, Select, useConfirm } from "../ui";
+import { useFirstSeen } from "./listParts";
 
 export function FloatingIPStatus({ status }: { status: string }) {
   const { t, statusText } = useI18n();
@@ -73,6 +74,7 @@ export function AttachDialog({ projectId, ip, onClose }: { projectId: string; ip
   const ips = useFloatingIPs(projectId);
   const refresh = useRefreshFloatingIPs(projectId);
   const [picked, setPicked] = useState<string>();
+  const seenAt = useFirstSeen(vms.data ?? []);
   const free = (item: { id: string; subnetId?: string }) =>
     subnets.byId.get(item.subnetId ?? "")?.type === "public" && !(ips.data ?? []).some((other) => other.target?.id === item.id);
   const place = (subnetId?: string) => {
@@ -91,7 +93,7 @@ export function AttachDialog({ projectId, ip, onClose }: { projectId: string; ip
       ? "container"
       : "vm";
   const attach = useMutation({
-    mutationFn: () => api.attachFloatingIp(projectId, ip.id, { type, id: targetId }),
+    mutationFn: () => api.attachFloatingIp(projectId, ip.id, { type, id: targetId }, seenAt(targetId)),
     onSuccess: onClose,
     onSettled: refresh,
   });
@@ -157,16 +159,19 @@ export function AttachDialog({ projectId, ip, onClose }: { projectId: string; ip
 export function AttachToThisDialog({
   projectId,
   target,
+  vm,
   onClose,
 }: {
   projectId: string;
   target: { type: FloatingIPTargetType; id: string };
+  vm?: VirtualMachine; // when the target is one
   onClose: () => void;
 }) {
   const { t, errorText } = useI18n();
   const queryClient = useQueryClient();
   const ips = useFloatingIPs(projectId);
   const refresh = useRefreshFloatingIPs(projectId);
+  const seenAt = useFirstSeen([vm]);
   // Undefined until the user picks: a free address, or a new one when there is none.
   const [picked, setPicked] = useState<string>();
   const free = (ips.data ?? []).filter((ip) => !ip.target);
@@ -182,7 +187,7 @@ export function AttachToThisDialog({
         queryClient.setQueryData<FloatingIP[]>(keys.floatingIps(projectId), (list) => [...(list ?? []), allocated]);
         setPicked(id);
       }
-      return api.attachFloatingIp(projectId, id, target);
+      return api.attachFloatingIp(projectId, id, target, seenAt(vm?.id));
     },
     onSuccess: onClose,
     onSettled: refresh,
