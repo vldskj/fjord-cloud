@@ -72,3 +72,59 @@ test("machine types stay in sight when only a refresh fails", async ({ page }) =
   await expect(page.getByRole("alert").filter({ hasText: failure }).first()).toBeVisible({ timeout: 20_000 });
   await expect(row).toBeVisible();
 });
+
+const createdAt = "2026-12-26T00:00:00Z";
+const volume = { id: "v1", projectId: "platform", name: "disk-one", sizeBytes: 2 ** 30, status: "Available", createdAt };
+const snapshot = { id: "s1", projectId: "platform", name: "snap-one", source: "volume", volumeId: "v1", volumeName: "disk-one", sizeBytes: 2 ** 30, status: "Ready", createdAt };
+
+test("a snapshot whose volume list did not load does not call the volume deleted", async ({ page }) => {
+  await page.route("**/api/v1/health", (route) => route.fulfill({ json: { status: "ok", vpcNetworking: true, snapshots: true } }));
+  await page.route("**/api/v1/projects/platform/snapshots/s1", (route) => route.fulfill({ json: { data: snapshot } }));
+  await page.route("**/api/v1/projects/platform/snapshots", (route) => route.fulfill({ json: { data: [snapshot] } }));
+  await page.goto("/projects/platform/snapshots/s1");
+  await expect(page.getByRole("alert").filter({ hasText: failure })).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText("disk-one", { exact: true })).toBeVisible();
+  await expect(page.getByText("삭제됨")).toHaveCount(0);
+  await expect(page.getByText("아직 없습니다")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /되돌리기/ })).toBeDisabled();
+  await page.goto("/projects/platform/snapshots");
+  await expect(page.getByRole("row", { name: /snap-one/ })).toContainText("disk-one");
+  await expect(page.getByText("삭제됨")).toHaveCount(0);
+});
+
+test("deleting a volume says that its snapshots are not known", async ({ page }) => {
+  await page.route("**/api/v1/health", (route) => route.fulfill({ json: { status: "ok", vpcNetworking: true, snapshots: true } }));
+  await page.route("**/api/v1/projects/platform/volumes/v1", (route) => route.fulfill({ json: { data: volume } }));
+  await page.route("**/api/v1/projects/platform/volumes", (route) => route.fulfill({ json: { data: [volume] } }));
+  await page.goto("/projects/platform/volumes/v1");
+  await expect(page.getByRole("alert").filter({ hasText: failure })).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole("heading", { name: "스냅샷", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "삭제" }).click();
+  await expect(page.getByRole("dialog")).toContainText("스냅샷 목록을 불러오지 못했습니다");
+  await page.goto("/projects/platform/volumes");
+  await page.getByRole("checkbox", { name: /disk-one/ }).check();
+  await page.getByRole("button", { name: "삭제" }).click();
+  await expect(page.getByRole("dialog")).toContainText("스냅샷 목록을 불러오지 못했습니다");
+});
+
+for (const [name, path, url, row] of [
+  ["volumes", "/projects/platform/volumes", "**/api/v1/projects/platform/volumes", volume],
+  ["users", "/admin/users", "**/api/v1/admin/users", { id: "minji", displayName: "disk-one", role: "user", disabled: false, projects: [], createdAt }],
+] as const) {
+  test(`${name} stay in sight when only a refresh fails`, async ({ page }) => {
+    let broken = false;
+    await page.route(url, (route) =>
+      broken ? route.fulfill({ status: 500, json: { error: { code: "X_UNAVAILABLE", message: "failed" } } }) : route.fulfill({ json: { data: [row] } }),
+    );
+    await page.goto(path);
+    await expect(page.getByRole("row", { name: /disk-one/ })).toBeVisible();
+    broken = true;
+    // Coming back to the window loads the list again.
+    await expect(async () => {
+      await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+      await expect(page.getByRole("alert").filter({ hasText: "최신 상태를 불러오지 못했습니다" })).toBeVisible({ timeout: 3_000 });
+    }).toPass({ timeout: 40_000 });
+    await expect(page.getByRole("row", { name: /disk-one/ })).toBeVisible();
+    await expect(page.getByRole("alert")).toHaveCount(1);
+  });
+}

@@ -3,6 +3,16 @@ import { fill } from "../format";
 import { useI18n } from "../i18n";
 import { Alert, Button, Modal } from "../ui";
 
+// StaleAlert says that rows in sight are the last that loaded, when only loading them again failed.
+export function StaleAlert({ query }: { query: { isError: boolean; data?: unknown; error: unknown } }) {
+  const { t, errorText } = useI18n();
+  return query.isError && query.data !== undefined ? (
+    <Alert tone="error" title={t.loadStale}>
+      {errorText(query.error)}
+    </Alert>
+  ) : null;
+}
+
 export type DeletePick = {
   id: string;
   name: string;

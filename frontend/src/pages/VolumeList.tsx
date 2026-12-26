@@ -6,7 +6,7 @@ import { projectPath, useProject } from "../app/Layout";
 import { isVolumeBusy, useSnapshots, useSnapshotsOn, useVMs, useVolumes } from "../app/queries";
 import { fill, formatBytes, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
-import { BulkDeleteDialog, useDeleteFailureText } from "./listParts";
+import { BulkDeleteDialog, useDeleteFailureText, StaleAlert } from "./listParts";
 import { CreateVolumeDialog, useVolumeRefresh, VolumeStatus, volumeStatusText } from "./volumeParts";
 import { Alert, Breadcrumbs, Button, Empty, Input, ListCard, Select, Spinner, useSelection } from "../ui";
 
@@ -20,7 +20,8 @@ export function VolumeList() {
   const failureText = useDeleteFailureText();
   const volumes = useVolumes(projectId);
   const vms = useVMs(projectId);
-  const snapshots = useSnapshots(projectId, useSnapshotsOn());
+  const snapshotsOn = useSnapshotsOn();
+  const snapshots = useSnapshots(projectId, snapshotsOn);
   const snapshotCount = (volumeId: string) => (snapshots.data ?? []).filter((s) => s.volumeId === volumeId).length;
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("all");
@@ -41,9 +42,10 @@ export function VolumeList() {
     <>
       <Breadcrumbs crumbs={[{ label: projectName, to: projectPath(projectId) }, { label: t.navVolumes }]} />
       {deleteError && <Alert tone="error">{deleteError}</Alert>}
+      <StaleAlert query={volumes} />
       <ListCard
         title={t.volTitle}
-        count={volumes.isSuccess ? all.length : undefined}
+        count={volumes.data ? all.length : undefined}
         description={t.volSubtitle}
         actions={
           <>
@@ -82,7 +84,7 @@ export function VolumeList() {
       >
         {volumes.isLoading ? (
           <Empty title={<Spinner label={t.loading} />} />
-        ) : volumes.isError ? (
+        ) : volumes.isError && !volumes.data ? (
           <div style={{ padding: 16 }}>
             <Alert tone="error">{errorText(volumes.error)}</Alert>
           </div>
@@ -165,6 +167,9 @@ export function VolumeList() {
           skipTitle={t.volSkipTitle}
           skipBody={t.volSkipBody}
           notice={(() => {
+            if (snapshotsOn && !snapshots.data) {
+              return t.volSnapshotsUnknown;
+            }
             const n = selection.picked.filter((v) => !v.vmId && !isVolumeBusy(v.status)).reduce((sum, v) => sum + snapshotCount(v.id), 0);
             return n > 0 ? fill(t.volDeleteSnapshotsLeft, { n }) : undefined;
           })()}

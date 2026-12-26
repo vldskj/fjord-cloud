@@ -8,7 +8,7 @@ import { keys, useCustomMachineType } from "../../app/queries";
 import { bytesToGib, fill, formatBytes, gibToBytes } from "../../format";
 import { useI18n } from "../../i18n";
 import { Alert, Button, Card, Empty, Field, IconButton, Input, ListCard, Modal, Spinner, Switch, useSelection } from "../../ui";
-import { BulkDeleteDialog, useDeleteFailureText } from "../listParts";
+import { BulkDeleteDialog, useDeleteFailureText, StaleAlert } from "../listParts";
 
 // MachineTypes lists the vCPU, memory and root disk combinations projects pick from when creating a VM.
 export function MachineTypes() {
@@ -34,7 +34,7 @@ export function MachineTypes() {
 
   return (
     <>
-      {machineTypes.isError && machineTypes.data && <Alert tone="error">{errorText(machineTypes.error)}</Alert>}
+      <StaleAlert query={machineTypes} />
       {toggle.isError && <Alert tone="error">{errorText(toggle.error)}</Alert>}
       {deleteError && <Alert tone="error">{deleteError}</Alert>}
       <ListCard

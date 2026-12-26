@@ -8,7 +8,7 @@ import { keys, useAllSubnets, useContainers, useContainersOn, useNetworks, useSe
 import { fill, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
 import { NetworkingOffNotice } from "./networkingOff";
-import { BulkDeleteDialog, useDeleteFailureText } from "./listParts";
+import { BulkDeleteDialog, useDeleteFailureText, StaleAlert } from "./listParts";
 import { NetworkStatus } from "./subnetParts";
 import { Alert, Breadcrumbs, Button, Empty, Input, ListCard, Spinner, useSelection } from "../ui";
 
@@ -35,23 +35,24 @@ export function VPCList() {
   const selection = useSelection(visible, (network) => network.id);
   // Undefined, not 0, for what did not load.
   const vmCount = (networkId: string) =>
-    subnets.loading || subnets.error ? undefined : vms.data?.filter((vm) => vm.subnetId && subnets.byId.get(vm.subnetId)?.networkId === networkId).length;
+    subnets.loading || subnets.missing ? undefined : vms.data?.filter((vm) => vm.subnetId && subnets.byId.get(vm.subnetId)?.networkId === networkId).length;
 
   return (
     <>
       <Breadcrumbs crumbs={[{ label: projectName, to: projectPath(projectId) }, { label: t.navVPCs }]} />
       {!networking && <NetworkingOffNotice />}
       {deleteError && <Alert tone="error">{deleteError}</Alert>}
+      <StaleAlert query={networks} />
       <ListCard
         title={t.vpcTitle}
-        count={networks.isSuccess ? all.length : undefined}
+        count={networks.data ? all.length : undefined}
         description={t.vpcSubtitle}
         actions={
           <>
             {/* Whether a VPC still has subnets is only known once every subnet list is in. */}
             <Button
               icon={Trash2}
-              disabled={selection.picked.length === 0 || subnets.loading || subnets.error !== undefined}
+              disabled={selection.picked.length === 0 || subnets.loading || subnets.missing}
               onClick={() => {
                 setDeleteError("");
                 setDeleting(true);
@@ -80,7 +81,7 @@ export function VPCList() {
       >
         {networks.isLoading ? (
           <Empty title={<Spinner label={t.loading} />} />
-        ) : networks.isError ? (
+        ) : networks.isError && !networks.data ? (
           <div style={{ padding: 16 }}>
             <Alert tone="error">{errorText(networks.error)}</Alert>
           </div>
@@ -125,7 +126,7 @@ export function VPCList() {
                       <NetworkStatus status={network.status} message={network.statusMessage} />
                     </td>
                     <td className="mono">{network.cidr || "—"}</td>
-                    <td className="num">{subnets.loading || subnets.error ? "—" : subnets.byNetwork.get(network.id)?.length}</td>
+                    <td className="num">{subnets.loading || subnets.missing ? "—" : subnets.byNetwork.get(network.id)?.length}</td>
                     <td className="num">{vmCount(network.id) ?? "—"}</td>
                     {containersOn && <td className="num">{containers.data?.filter((c) => c.networkId === network.id).length ?? "—"}</td>}
                     <td className="muted">{formatDateTime(network.createdAt, language)}</td>
@@ -151,6 +152,7 @@ export function VPCList() {
               skip: left > 0 ? fill(t.vpcSkipSubnets, { n: left }) : undefined,
             };
           })}
+          notice={groups.data ? undefined : t.vpcGroupsUnknown}
           skipTitle={t.vpcSkipTitle}
           skipBody={t.vpcSkipBody}
           remove={(pick) => api.deleteNetwork(projectId, pick.id)}
