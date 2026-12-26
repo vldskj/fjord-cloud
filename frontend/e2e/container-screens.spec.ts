@@ -153,7 +153,7 @@ test("the create page checks what is typed and sends the command and variables a
   state.attachFails = true;
   await page.goto("/projects/p/containers");
   await page.getByRole("button", { name: "컨테이너 만들기" }).click();
-  const submit = page.getByRole("button", { name: "만들기", exact: true });
+  const submit = page.getByRole("button", { name: "컨테이너 만들기" });
   await expect(submit).toBeDisabled();
   await field(page, "이름").fill("web");
   await field(page, "이미지 주소").fill("https://nginx");

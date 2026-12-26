@@ -129,7 +129,7 @@ export function Images() {
         <ImageRegisterDialog
           title={t.imgRegisterProject}
           description={fill(t.imgRegisterProjectDesc, { project: projectName })}
-          submitLabel={t.imgRegister}
+          submitLabel={t.register}
           pending={create.isPending}
           error={create.error}
           onSubmit={(image, close, file) => create.mutate({ image, reset: close, file })}

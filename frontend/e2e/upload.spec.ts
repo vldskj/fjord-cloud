@@ -102,7 +102,7 @@ test("upload a CirrOS file from the register dialog and boot a VM from it", asyn
   await dialog.getByLabel("이미지 파일").setInputFiles(cirrosFile);
   await dialog.getByLabel("이미지 이름").fill(uploadName);
   await expect(dialog.getByLabel("형식")).toHaveValue("disk");
-  await dialog.getByRole("button", { name: "이미지 등록" }).click();
+  await dialog.getByRole("button", { name: "등록", exact: true }).click();
   await expect(dialog).toBeHidden();
 
   // The file keeps going while the user moves to another screen.

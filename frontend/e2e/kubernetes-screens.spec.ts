@@ -138,7 +138,7 @@ test("a new cluster takes only what the API does", async ({ page }) => {
   await expect(field(page, "서브넷").getByRole("option")).toHaveText(["web (10.20.1.0/24)"]);
   await expect(page.getByRole("radio", { name: /tiny/ })).toBeDisabled();
   await expect(page.getByRole("radio", { name: /small/ })).toBeChecked();
-  const make = page.getByRole("button", { name: "만들기", exact: true });
+  const make = page.getByRole("button", { name: "클러스터 만들기" });
   await expect(make).toBeDisabled();
 
   await field(page, "VPC").selectOption({ label: "lab (10.30.0.0/16)" });

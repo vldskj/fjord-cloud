@@ -107,7 +107,7 @@ export function PublicImages() {
         <ImageRegisterDialog
           title={t.imgRegisterPublic}
           description={t.imgRegisterPublicDesc}
-          submitLabel={t.imgRegisterPublic}
+          submitLabel={t.register}
           pending={create.isPending}
           error={create.error}
           onSubmit={(image, close, file) => create.mutate({ image, reset: close, file })}
