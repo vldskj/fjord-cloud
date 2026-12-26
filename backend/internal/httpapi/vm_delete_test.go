@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -70,6 +71,7 @@ func TestDeleteVirtualMachineWaitsForTheCluster(t *testing.T) {
 	}
 
 	loop.round(context.Background())
+	loop.settle()
 	if len(f.store.vms) != 1 || len(f.np.addressCalls) != 0 {
 		t.Fatalf("gone while the cluster holds it: %+v, calls %v", f.store.vms, f.np.addressCalls)
 	}
@@ -81,12 +83,14 @@ func TestDeleteVirtualMachineWaitsForTheCluster(t *testing.T) {
 	}
 	short, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	loop.round(short)
+	loop.settle()
 	cancel()
 	unlockVPC()
 	if len(f.store.vms) != 1 || len(f.np.addressCalls) != 0 {
 		t.Fatalf("gone while its VPC was locked: %+v, calls %v", f.store.vms, f.np.addressCalls)
 	}
 	loop.round(context.Background())
+	loop.settle()
 	if len(f.store.vms) != 0 || !slices.Equal(f.np.addressCalls, []string{"release a 10.0.0.7"}) {
 		t.Fatalf("after the cluster let it go: %+v, calls %v", f.store.vms, f.np.addressCalls)
 	}
@@ -123,11 +127,13 @@ func TestDeleteVirtualMachineWhoseDiskStaysIsTakenOverByTheLoop(t *testing.T) {
 		t.Fatalf("after delete: %+v", f.store.vms)
 	}
 	loop.round(context.Background())
+	loop.settle()
 	if len(f.store.vms) != 1 {
 		t.Fatal("the row went while a disk stayed")
 	}
 	provisioner.fail = false
 	loop.round(context.Background())
+	loop.settle()
 	if len(f.store.vms) != 0 || len(provisioner.deletedVMs) != 3 {
 		t.Fatalf("after the disk went: %+v, %d deletes", f.store.vms, len(provisioner.deletedVMs))
 	}
@@ -203,5 +209,149 @@ func TestVMDeleteSyncTellsWhatIsLeftAfterAWhile(t *testing.T) {
 	l.keepOnly(map[string]bool{})
 	if len(l.since) != 0 {
 		t.Fatalf("kept %v", l.since)
+	}
+}
+
+// lockedStore lets the delete loop's tries at several VMs share the fake store.
+type lockedStore struct {
+	*fakeCatalogStore
+	mu sync.Mutex
+}
+
+func (s *lockedStore) ListDeletingVirtualMachines(ctx context.Context) ([]domain.VirtualMachine, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fakeCatalogStore.ListDeletingVirtualMachines(ctx)
+}
+
+func (s *lockedStore) GetVirtualMachine(ctx context.Context, projectID, vmID string) (domain.VirtualMachine, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fakeCatalogStore.GetVirtualMachine(ctx, projectID, vmID)
+}
+
+func (s *lockedStore) DeleteVirtualMachine(ctx context.Context, projectID, vmID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fakeCatalogStore.DeleteVirtualMachine(ctx, projectID, vmID)
+}
+
+func (s *lockedStore) has(vmID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.ContainsFunc(s.vms, func(vm domain.VirtualMachine) bool { return vm.ID == vmID })
+}
+
+// stuckProvisioner's cluster does not answer the deletes of some VMs; it counts the tries at each.
+type stuckProvisioner struct {
+	noopProvisioner
+	stuck map[string]bool
+	mu    sync.Mutex
+	tries map[string]int
+	// running is how many deletes are under way, most the most that were at once.
+	running, most int
+}
+
+func (p *stuckProvisioner) DeleteVirtualMachine(ctx context.Context, vm domain.VirtualMachine) error {
+	p.mu.Lock()
+	p.tries[vm.ID]++
+	p.running++
+	p.most = max(p.most, p.running)
+	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		p.running--
+		p.mu.Unlock()
+	}()
+	if p.stuck[vm.ID] {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return nil
+}
+
+func (p *stuckProvisioner) triesAt(vmID string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.tries[vmID]
+}
+
+func newStuckDeleteLoop(stuck ...string) (*VMDeleteSync, *lockedStore, *stuckProvisioner) {
+	store := &lockedStore{fakeCatalogStore: &fakeCatalogStore{}}
+	provisioner := &stuckProvisioner{stuck: map[string]bool{}, tries: map[string]int{}}
+	for _, id := range stuck {
+		provisioner.stuck[id] = true
+		store.vms = append(store.vms, domain.VirtualMachine{ID: id, ProjectID: "platform", Status: domain.VirtualMachineDeleting})
+	}
+	loop := &VMDeleteSync{store: store, provisioner: provisioner, reader: fakeStatusReader{}, vmLocks: &vpcLocks{}, locks: &vpcLocks{},
+		failures: failureLog{"vm delete sync", map[string]time.Time{}}, leftovers: leftoverLog{now: time.Now, printf: func(string, ...any) {}},
+		timeout: 300 * time.Millisecond}
+	return loop, store, provisioner
+}
+
+// VMs whose deletes the cluster does not answer do not hold up a VM deleted after them: it goes at the next round,
+// not after a try at each of them.
+func TestStuckVMDeletesDoNotHoldUpANewOne(t *testing.T) {
+	stuck := []string{"platform-a", "platform-b", "platform-c", "platform-d", "platform-e", "platform-f"}
+	loop, store, _ := newStuckDeleteLoop(stuck...)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go loop.Run(ctx, 20*time.Millisecond)
+	time.Sleep(time.Second) // every stuck one has been tried and has failed
+
+	store.mu.Lock()
+	store.vms = append(store.vms, domain.VirtualMachine{ID: "platform-new", ProjectID: "platform", Status: domain.VirtualMachineDeleting})
+	store.mu.Unlock()
+	deadline := time.Now().Add(200 * time.Millisecond) // less than one try at a stuck VM
+	for store.has("platform-new") {
+		if time.Now().After(deadline) {
+			t.Fatal("the new VM waited behind the stuck ones")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// No more than four VMs are tried at once, however many are being deleted.
+func TestVMDeleteSyncTriesFourAtOnce(t *testing.T) {
+	var stuck []string
+	for i := range 10 {
+		stuck = append(stuck, fmt.Sprintf("platform-%d", i))
+	}
+	loop, _, provisioner := newStuckDeleteLoop(stuck...)
+	loop.timeout = 50 * time.Millisecond
+	for range 5 {
+		loop.round(context.Background())
+		time.Sleep(10 * time.Millisecond)
+	}
+	loop.settle()
+	provisioner.mu.Lock()
+	defer provisioner.mu.Unlock()
+	if provisioner.most != 4 {
+		t.Fatalf("%d at once", provisioner.most)
+	}
+}
+
+// A VM that keeps failing is tried again at the next round once, then ever less often: each failure after the first
+// doubles the wait, up to five minutes.
+func TestVMDeleteSyncTriesAFailingVMLessOften(t *testing.T) {
+	loop, _, provisioner := newStuckDeleteLoop("platform-a")
+	loop.timeout = time.Millisecond
+	now := time.Date(2026, 12, 27, 4, 0, 0, 0, time.UTC)
+	loop.now = func() time.Time { return now }
+	loop.every = 5 * time.Second
+	var triedAt []time.Duration
+	for at := time.Duration(0); at < 20*time.Minute; at += 5 * time.Second {
+		now = time.Date(2026, 12, 27, 4, 0, 0, 0, time.UTC).Add(at)
+		before := provisioner.triesAt("platform-a")
+		loop.round(context.Background())
+		loop.settle()
+		if provisioner.triesAt("platform-a") > before {
+			triedAt = append(triedAt, at)
+		}
+	}
+	want := []time.Duration{0, 5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second, 80 * time.Second,
+		160 * time.Second, 320 * time.Second, 620 * time.Second, 920 * time.Second}
+	if !slices.Equal(triedAt, want) {
+		t.Fatalf("tried at %v, want %v", triedAt, want)
 	}
 }
