@@ -3,14 +3,21 @@
 package e2e
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"math/rand"
 	"net/http"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 var (
@@ -27,6 +34,54 @@ type floatingIPView struct {
 		ID        string `json:"id"`
 		PrivateIP string `json:"privateIp"`
 	} `json:"target"`
+}
+
+// expectClosed checks that a VM cannot connect to the nodes, nor to what FJORD_E2E_CLOSED lists as address:port.
+func (e *env) expectClosed(t *testing.T, guest *console, when string) {
+	t.Helper()
+	nodes, err := e.kube.Resource(schema.GroupVersionResource{Version: "v1", Resource: "nodes"}).List(context.Background(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	places := strings.Fields(os.Getenv("FJORD_E2E_CLOSED"))
+	for _, node := range nodes.Items {
+		addresses, _, _ := unstructured.NestedSlice(node.Object, "status", "addresses")
+		for _, a := range addresses {
+			if a := a.(map[string]any); a["type"] == "InternalIP" {
+				places = append(places, fmt.Sprintf("%v:6443", a["address"]), fmt.Sprintf("%v:10250", a["address"]))
+			}
+		}
+	}
+	for _, place := range places {
+		host, port, _ := strings.Cut(place, ":")
+		if rc, _ := guest.run(fmt.Sprintf("nc -w 3 %s %s </dev/null >/dev/null 2>&1", host, port), 15*time.Second); rc == 0 {
+			t.Errorf("%s: the vm connects to port %s of a machine inside", when, port)
+		}
+	}
+	t.Logf("%s: tried %d places", when, len(places))
+}
+
+// touchSubnet has kube-ovn write a subnet again a number of times, as it does whenever an address is reserved.
+func (e *env) touchSubnet(t *testing.T, name string, times int) {
+	t.Helper()
+	subnets := e.kube.Resource(schema.GroupVersionResource{Group: "kubeovn.io", Version: "v1", Resource: "subnets"})
+	subnet, err := subnets.Get(context.Background(), name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, _, _ := unstructured.NestedStringSlice(subnet.Object, "spec", "excludeIps")
+	prefix := strings.TrimSuffix(kept[0], kept[0][strings.LastIndex(kept[0], ".")+1:])
+	write := func(ips []string) {
+		raw, _ := json.Marshal(map[string]any{"spec": map[string]any{"excludeIps": ips}})
+		if _, err := subnets.Patch(context.Background(), name, types.MergePatchType, raw, metav1.PatchOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2 * time.Second)
+	}
+	for i := range times {
+		write(append(slices.Clone(kept), fmt.Sprintf("%s%d", prefix, 200+i)))
+	}
+	write(kept)
 }
 
 // TestFloatingIPs puts two VMs in two VPCs, gives each a floating IP and connects one to the other: the VPCs
@@ -145,6 +200,12 @@ func TestFloatingIPs(t *testing.T) {
 	if rc, out := guest.run("ping -c 2 -W 3 8.8.8.8", 20*time.Second); rc != 0 {
 		t.Errorf("a vm with a floating ip must reach the internet: %s", out)
 	}
+	if rc, out := guest.run("nslookup -type=a cirros-cloud.net", 30*time.Second); rc != 0 {
+		t.Errorf("a vm with a floating ip must resolve names: %s", out)
+	}
+	e.expectClosed(t, guest, "with a floating ip")
+	e.touchSubnet(t, "fjord-subnet-"+client.network+"-a", 5)
+	e.expectClosed(t, guest, "after changes of the subnet")
 	expectSSH(20*time.Second, "default group", false)
 
 	var groups struct {
