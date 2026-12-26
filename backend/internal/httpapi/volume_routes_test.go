@@ -134,6 +134,7 @@ type volumeCalls struct {
 	attached, detached   []string // "vmID/volumeID"
 	order                []string // "attach" and "detach", in the order the cluster saw them
 	createErr, attachErr error
+	detachErr            error
 	// When set, AttachVolume reports on attachStarted and then waits for attachGate.
 	attachStarted, attachGate chan struct{}
 }
@@ -162,7 +163,7 @@ func (p *recordingProvisioner) AttachVolume(_ context.Context, vmID string, v do
 func (p *recordingProvisioner) DetachVolume(_ context.Context, vmID string, volumeID string) error {
 	p.volumes.detached = append(p.volumes.detached, vmID+"/"+volumeID)
 	p.volumes.order = append(p.volumes.order, "detach")
-	return nil
+	return p.volumes.detachErr
 }
 
 type fakeVolumeStates map[string]kubevirt.VolumeState
@@ -497,5 +498,35 @@ func TestCreateVMWithVolumesToMount(t *testing.T) {
 	plan := e.prov.plans[len(e.prov.plans)-1]
 	if !plan.MountVolumes || plan.CloudInit == nil || len(plan.Volumes) != 1 {
 		t.Fatalf("plan: mount %v cloud-init %v volumes %d", plan.MountVolumes, plan.CloudInit, len(plan.Volumes))
+	}
+}
+
+// An attach the cluster answers with an error may still have changed the VM. The volume is taken out of the VM
+// again, and only once that worked is it recorded as not attached; otherwise it stays attached, so that no other
+// VM gets it as well.
+func TestFailedAttachIsUndoneInTheVMFirst(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		detachErr error
+		attached  string
+	}{
+		{"undone", nil, ""},
+		{"not undone", errors.New("cluster down"), "platform-web-01"},
+	} {
+		e := newVolumeEnv()
+		_, body := e.do(t, http.MethodPost, "/volumes", `{"name":"data-01","sizeGiB":1}`)
+		id := body["data"].(map[string]any)["id"].(string)
+		e.states[id] = kubevirt.VolumeState{Status: kubevirt.VolumeAvailable}
+		e.prov.volumes.attachErr, e.prov.volumes.detachErr = errors.New("answered late"), c.detachErr
+		if code, _ := e.do(t, http.MethodPost, "/volumes/"+id+"/attach", `{"vmId":"platform-web-01"}`); code != http.StatusBadGateway {
+			t.Errorf("%s: attach %d", c.name, code)
+		}
+		// And a new volume made to go on the VM at once.
+		if code, _ := e.do(t, http.MethodPost, "/volumes", `{"name":"data-02","sizeGiB":1,"vmId":"platform-web-01"}`); code != http.StatusBadGateway {
+			t.Errorf("%s: create attached %d", c.name, code)
+		}
+		if len(e.prov.volumes.detached) != 2 || e.store.volumes[0].VMID != c.attached || e.store.volumes[1].VMID != c.attached {
+			t.Errorf("%s: detached %v, recorded on %q and %q, want %q", c.name, e.prov.volumes.detached, e.store.volumes[0].VMID, e.store.volumes[1].VMID, c.attached)
+		}
 	}
 }

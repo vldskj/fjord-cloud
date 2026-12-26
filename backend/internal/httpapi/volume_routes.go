@@ -201,13 +201,24 @@ func attachVolume(ctx context.Context, w http.ResponseWriter, store Store, provi
 	}
 	if err := provisioner.AttachVolume(ctx, vmID, v); err != nil {
 		log.Printf("attach volume %s to %s: %v", v.ID, vmID, err)
-		if derr := store.DetachVolume(ctx, v.ProjectID, v.ID); derr != nil {
-			log.Printf("roll back attach of %s: %v", v.ID, derr)
-		}
+		undoAttach(ctx, store, provisioner, v, vmID)
 		writeError(w, http.StatusBadGateway, "VOLUME_ATTACH_FAILED", "failed to attach the volume in the cluster")
 		return false
 	}
 	return true
+}
+
+// undoAttach takes back an attach the cluster answered with an error, which may have changed the VM all the same.
+// Recorded as not attached while it is in the VM, the volume could go to another VM as well; so it is taken out of
+// the VM first, and stays recorded as attached if that fails.
+func undoAttach(ctx context.Context, store Store, provisioner Provisioner, v domain.Volume, vmID string) {
+	if err := provisioner.DetachVolume(ctx, vmID, v.ID); err != nil {
+		log.Printf("roll back attach of %s: take it out of %s: %v; it stays attached", v.ID, vmID, err)
+		return
+	}
+	if err := store.DetachVolume(ctx, v.ProjectID, v.ID); err != nil {
+		log.Printf("roll back attach of %s: %v", v.ID, err)
+	}
 }
 
 // lockVM takes the VM's lock for a volume change, or answers the request and returns false when the client
@@ -303,7 +314,7 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 			}
 			if err := provisioner.AttachVolume(r.Context(), request.VMID, v); err != nil {
 				log.Printf("attach new volume %s to %s: %v", v.ID, request.VMID, err)
-				_ = store.DetachVolume(r.Context(), projectID, v.ID)
+				undoAttach(r.Context(), store, provisioner, v, request.VMID)
 				writeError(w, http.StatusBadGateway, "VOLUME_ATTACH_FAILED", "the volume was created but could not be attached")
 				return
 			}
