@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
+	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 )
 
 func TestDeleteMeansTheOneThatWasSeen(t *testing.T) {
@@ -155,5 +158,26 @@ func TestChangesMeanTheVMThatWasSeen(t *testing.T) {
 			t.Errorf("%s: a refused request reached the cluster", c.path)
 		}
 		f.expect("PUT", c.path+seen(c.param, now), c.body, 200, "")
+	}
+}
+
+type failingVMStore struct {
+	*fakeCatalogStore
+	err error
+}
+
+func (s failingVMStore) GetVirtualMachine(context.Context, string, string) (domain.VirtualMachine, error) {
+	return domain.VirtualMachine{}, s.err
+}
+
+// The console takes a 404 to mean that the VM is gone for good.
+func TestAVMThatCannotBeReadIsNotGone(t *testing.T) {
+	for err, status := range map[error]int{storepkg.ErrNotFound: 404, errors.New("the database is away"): 500} {
+		router := NewRouterWithProvisioner("test", failingVMStore{&fakeCatalogStore{}, err}, &recordingProvisioner{})
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/projects/p/vms/p-vm", nil))
+		if w.Code != status {
+			t.Errorf("%v: %d %s", err, w.Code, w.Body)
+		}
 	}
 }

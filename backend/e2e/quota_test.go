@@ -389,11 +389,12 @@ func TestKubernetesWorkerQuota(t *testing.T) {
 		}
 		return n
 	}
-	within(t, 3*time.Minute, "both workers to leave", func() (bool, string) {
+	// One is enough, should the other be gone already: with two new ones that is three.
+	within(t, 3*time.Minute, "workers to leave", func() (bool, string) {
 		now := read()
-		return leaving(now) == 2, fmt.Sprintf("%+v", now)
+		return leaving(now) >= 1, fmt.Sprintf("%+v", now)
 	})
-	p.refused("two workers beside two that leave", "QUOTA_EXCEEDED", http.MethodPut, path+"/worker-count", workers(2))
+	p.refused("two workers beside those that leave", "QUOTA_EXCEEDED", http.MethodPut, path+"/worker-count", workers(2))
 	eventually(t, 10*time.Minute, "two workers after the others have left", func() (bool, string) {
 		status, code := p.ask(http.MethodPut, path+"/worker-count", workers(2))
 		if status != http.StatusAccepted && code != "QUOTA_EXCEEDED" {
