@@ -274,8 +274,9 @@ func buildCloudInitUserData(cloudInit domain.CloudInitConfig, commands ...[]stri
 	if username == "cirros" && cloudInit.Username == "" && password == "" && sshPublicKey == "" {
 		// No account asked for: the image's own stay as they are. Its cloud.cfg would make its default user and lock
 		// that one's password (Ubuntu: users: [default], lock_passwd: True), which a VM made from another VM's image
-		// still logs in with; and without ssh_pwauth cloud-init leaves sshd's password login as the image has it.
-		b.WriteString("users: []\n")
+		// still logs in with, and may turn sshd's password login off (Rocky 9: ssh_pwauth: false); null leaves it as
+		// the image has it. cloud-init 26.2's schema calls null invalid and reports it, but goes by it.
+		b.WriteString("users: []\nssh_pwauth: null\n")
 		return withRuncmd(&b, nil, commands)
 	}
 	b.WriteString("users:\n")

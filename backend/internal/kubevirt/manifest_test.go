@@ -352,7 +352,8 @@ func TestFirstBootSetsUpVolumesWhenAsked(t *testing.T) {
 
 // With no user, password or key the image's own accounts are left as they are: the image's cloud.cfg would make its
 // default user and lock its password (users: [default], lock_passwd: True on Ubuntu), which a VM made from another
-// VM's image needs. users: [] turns that off; without ssh_pwauth cloud-init leaves sshd as it is.
+// VM's image needs, and may turn password login off (ssh_pwauth: false on Rocky 9). users: [] and ssh_pwauth: null
+// override both, leaving them as the image has them.
 func TestFirstBootWithNoAccountLeavesTheImagesAccounts(t *testing.T) {
 	data := buildCloudInitUserData(domain.CloudInitConfig{}, []string{`["true"]`})
 	var parsed map[string]any
@@ -362,10 +363,11 @@ func TestFirstBootWithNoAccountLeavesTheImagesAccounts(t *testing.T) {
 	if users, ok := parsed["users"].([]any); !ok || len(users) != 0 {
 		t.Errorf("users %#v, want []", parsed["users"])
 	}
-	for _, key := range []string{"ssh_pwauth", "chpasswd"} {
-		if _, ok := parsed[key]; ok {
-			t.Errorf("%s is set:\n%s", key, data)
-		}
+	if v, ok := parsed["ssh_pwauth"]; !ok || v != nil {
+		t.Errorf("ssh_pwauth %#v (set %v), want null:\n%s", v, ok, data)
+	}
+	if _, ok := parsed["chpasswd"]; ok {
+		t.Errorf("chpasswd is set:\n%s", data)
 	}
 	if runcmd, _ := parsed["runcmd"].([]any); len(runcmd) != 1 {
 		t.Errorf("runcmd %v, want the volume command alone", parsed["runcmd"])

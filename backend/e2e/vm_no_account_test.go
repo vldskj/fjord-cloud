@@ -16,7 +16,8 @@ import (
 )
 
 // TestVMWithNoAccountBoots: a VM made with the login fields left empty, as the screen sends them, gets user data
-// that leaves the image's accounts alone (users: []), and boots to a login prompt.
+// that leaves the image's accounts and password login alone (users: [], ssh_pwauth: null), and boots to a login
+// prompt.
 func TestVMWithNoAccountBoots(t *testing.T) {
 	e := newEnv(t)
 	const project, image = "data", "data-ubuntu-22"
@@ -39,7 +40,7 @@ func TestVMWithNoAccountBoots(t *testing.T) {
 			userData = string(raw)
 		}
 	}
-	if !strings.Contains(userData, "users: []") || strings.Contains(userData, "ssh_pwauth") {
+	if !strings.Contains(userData, "users: []") || !strings.Contains(userData, "ssh_pwauth: null") {
 		t.Errorf("first boot data:\n%s", userData)
 	}
 

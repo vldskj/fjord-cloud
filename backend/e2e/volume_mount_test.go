@@ -68,7 +68,14 @@ func TestVolumesMountedAtFirstBoot(t *testing.T) {
 		}
 		return out
 	}
-	must("cloud-init status --wait >/dev/null", 10*time.Minute)
+	// 2 is done with warnings ("degraded"), which some images give for their own reasons.
+	waitCloudInit := func() {
+		t.Helper()
+		if rc, out := c.run("cloud-init status --wait --long", 10*time.Minute); rc != 0 && rc != 2 {
+			t.Fatalf("cloud-init: exit %d\n%s", rc, out)
+		}
+	}
+	waitCloudInit()
 	if out := must("findmnt -n -o FSTYPE "+mnt, 20*time.Second); !strings.Contains(out, "ext4") {
 		t.Fatalf("%s is not an ext4 mount:\n%s", mnt, out)
 	}
@@ -86,7 +93,7 @@ func TestVolumesMountedAtFirstBoot(t *testing.T) {
 	time.Sleep(20 * time.Second)
 	c = e.openConsole(t, project, id)
 	c.loginAs("ops", password)
-	must("cloud-init status --wait >/dev/null", 10*time.Minute)
+	waitCloudInit()
 	if out := must("cat "+mnt+"/data", 20*time.Second); !strings.Contains(out, "kept") {
 		t.Fatalf("the data went after cloud-init ran again:\n%s", out)
 	}
