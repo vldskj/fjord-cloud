@@ -189,7 +189,9 @@ export function Users() {
           remove={(pick) => api.admin.deleteUser(pick.id)}
           onDone={(failures) => {
             close();
-            setDeleteError(failureText(failures));
+            selection.clear();
+            // Names are not unique; IDs are.
+            setDeleteError(failureText(failures.map(({ pick, error }) => ({ pick: { ...pick, name: `${pick.name} (${pick.id})` }, error }))));
             refresh();
           }}
           onClose={close}

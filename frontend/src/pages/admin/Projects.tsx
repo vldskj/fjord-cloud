@@ -18,7 +18,7 @@ export function Projects() {
   const queryClient = useQueryClient();
   const failureText = useDeleteFailureText();
   const contentsText = useContentsText();
-  const projects = useQuery({ queryKey: keys.adminProjects, queryFn: api.admin.projects });
+  const projects = useQuery({ queryKey: keys.adminProjects, queryFn: api.admin.projects, refetchInterval: 10000 });
   const [search, setSearch] = useState("");
   const [creating, setCreating] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -131,6 +131,7 @@ export function Projects() {
           remove={(pick) => api.admin.deleteProject(pick.id)}
           onDone={(failures) => {
             setDeleting(false);
+            selection.clear();
             setDeleteError(failureText(failures));
             void queryClient.invalidateQueries({ queryKey: keys.adminProjects });
             void queryClient.invalidateQueries({ queryKey: keys.projects });

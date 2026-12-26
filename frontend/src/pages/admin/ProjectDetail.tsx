@@ -24,7 +24,7 @@ export function ProjectDetail() {
   if (project.isLoading) {
     return <Empty title={<Spinner label={t.loading} />} />;
   }
-  if (!project.data) {
+  if (project.isError || !project.data) {
     return <Alert tone="error">{errorText(project.error)}</Alert>;
   }
   const { name, description, createdAt, cpuMillis, memoryBytes, diskBytes, contents } = project.data;
@@ -36,7 +36,11 @@ export function ProjectDetail() {
     [t.navContainers, contents.containers],
     // Not every console has them.
     ...(contents.kubernetesClusters > 0 ? [[t.prjKubernetes, contents.kubernetesClusters] as [string, number]] : []),
+    [t.navVolumes, contents.volumes],
     [t.navSnapshots, contents.snapshots],
+    [t.navImages, contents.images],
+    [t.navVPCs, contents.networks],
+    [t.navLoadBalancers, contents.loadBalancers],
     [t.navFloatingIps, contents.floatingIps],
   ];
   return (

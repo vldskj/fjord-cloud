@@ -2201,7 +2201,8 @@ export function errorText(t: Messages, error: unknown): string {
   if (typeof error === "object" && error !== null && "code" in error) {
     const key = `error${String((error as { code: unknown }).code)}` as keyof Messages;
     if (key in t) {
-      return t[key];
+      const leftovers = "leftovers" in error && Array.isArray(error.leftovers) ? error.leftovers : [];
+      return leftovers.length > 0 ? `${t[key]}: ${leftovers.join(", ")}` : t[key];
     }
   }
   if (error instanceof Error && error.message) {

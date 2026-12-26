@@ -4,7 +4,7 @@ import type { Page } from "@playwright/test";
 // Login, admin mode and the account screens with the API answered here: what they send and where they lead. What the
 // API lets through is tested in the backend.
 type Me = { id: string; displayName: string; role: string; mustChangePassword: boolean };
-type Reply = { status: number; code?: string; data?: unknown };
+type Reply = { status: number; code?: string; leftovers?: string[]; data?: unknown };
 
 const admin: Me = { id: "admin", displayName: "관리자", role: "admin", mustChangePassword: false };
 const minji: Me = { id: "minji", displayName: "김민지", role: "user", mustChangePassword: false };
@@ -48,8 +48,8 @@ async function serve(page: Page, me: Me | null, overrides: Record<string, (body:
     if (request.method() !== "GET") {
       state.calls.push({ call, body });
     }
-    const reply = ({ status, code, data }: Reply) =>
-      status === 204 ? route.fulfill({ status }) : route.fulfill({ status, json: code ? { error: { code, message: code } } : { data } });
+    const reply = ({ status, code, leftovers, data }: Reply) =>
+      status === 204 ? route.fulfill({ status }) : route.fulfill({ status, json: code ? { error: { code, message: code, leftovers } } : { data } });
     const ok = (data: unknown) => reply({ status: 200, data });
     if (state.overrides[call]) {
       return reply(state.overrides[call](body));
@@ -348,7 +348,8 @@ test("users: only disabled ones are deleted", async ({ page }) => {
   await expect(dialog).toHaveCount(0);
   await expect(page.getByText("이서연")).toHaveCount(0);
   expect(state.calls.map(({ call }) => call)).toEqual(["DELETE /admin/users/seoyeon"]);
-  // The one left over stays chosen, and there is nothing to delete.
+  await expect(remove).toBeDisabled(); // nothing stays chosen
+  await page.getByLabel("최도현 선택").check();
   await remove.click();
   await expect(dialog.getByRole("button", { name: "삭제할 항목 없음" })).toBeDisabled();
 });
@@ -370,6 +371,12 @@ test("projects: only empty ones are deleted, and a refusal is told", async ({ pa
   await dialog.getByRole("button", { name: "1개 삭제" }).click();
   await expect(page.getByRole("alert")).toContainText("1개를 삭제하지 못했습니다 (Data)");
   await shot(page, "projects-delete-failed");
+  state.overrides["DELETE /admin/projects/data"] = () => ({ status: 409, code: "PROJECT_HAS_LEFTOVERS", leftovers: ["DataVolume root-1"] });
+  await page.getByLabel("Data 선택").check();
+  await remove.click();
+  await dialog.getByRole("button", { name: "1개 삭제" }).click();
+  await expect(page.getByRole("alert")).toContainText("자원이 남아 있습니다: DataVolume root-1");
+  await page.getByLabel("Data 선택").check();
   state.overrides["DELETE /admin/projects/data"] = () => {
     state.projects = [platform];
     return { status: 204 };
@@ -378,16 +385,21 @@ test("projects: only empty ones are deleted, and a refusal is told", async ({ pa
   await expect(page.getByRole("alert")).toHaveCount(0); // the last failure is gone
   await dialog.getByRole("button", { name: "1개 삭제" }).click();
   await expect(page.getByRole("link", { name: "Data" })).toHaveCount(0);
-  expect(state.calls.map(({ call }) => call)).toEqual(["DELETE /admin/projects/data", "DELETE /admin/projects/data"]);
+  expect(state.calls.map(({ call }) => call)).toEqual(Array(3).fill("DELETE /admin/projects/data"));
 });
 
 test("a project shows what it was given", async ({ page }) => {
   const state = await serve(page, admin);
   await page.goto("/admin/projects/platform");
   const usage = page.locator("section", { has: page.getByRole("heading", { name: "할당한 자원" }) });
-  await expect(usage.locator("dd")).toHaveText(["10.25", "21 GiB", "340 GiB", "4", "2", "3", "1"]);
+  await expect(usage.locator("dd")).toHaveText(["10.25", "21 GiB", "340 GiB", "4", "2", "0", "3", "0", "1", "0", "1"]);
   await shot(page, "project-usage");
   state.overrides["GET /admin/projects/platform"] = () => ({ status: 200, data: { ...platform, contents: { ...platform.contents, kubernetesClusters: 2 } } });
   await page.reload();
-  await expect(usage.locator("dd")).toHaveText(["10.25", "21 GiB", "340 GiB", "4", "2", "2", "3", "1"]);
+  await expect(usage.locator("dd")).toHaveText(["10.25", "21 GiB", "340 GiB", "4", "2", "2", "0", "3", "0", "1", "0", "1"]);
+  // Deleted meanwhile: the page does not go on showing it.
+  state.overrides["GET /admin/projects/platform"] = () => ({ status: 404, code: "PROJECT_NOT_FOUND" });
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+  await expect(page.getByRole("alert")).toHaveText("프로젝트를 찾을 수 없습니다");
+  await expect(usage).toHaveCount(0);
 });

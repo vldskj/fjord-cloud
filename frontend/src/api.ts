@@ -433,6 +433,7 @@ export class ApiError extends Error {
     readonly code: string,
     readonly status: number,
     message: string,
+    readonly leftovers: string[] = [], // what the cluster still has of a project, when that is why it is not deleted
   ) {
     super(message);
   }
@@ -453,15 +454,17 @@ async function send(method: string, path: string, body?: unknown, signal?: Abort
   }
   if (!response.ok) {
     let code = "";
+    let leftovers: string[] | undefined;
     let message = `${method} ${path}: ${response.status}`;
     try {
-      const payload = (await response.json()) as { error?: { code?: string; message?: string } };
+      const payload = (await response.json()) as { error?: { code?: string; message?: string; leftovers?: string[] } };
       code = payload.error?.code ?? "";
       message = payload.error?.message ?? message;
+      leftovers = payload.error?.leftovers;
     } catch {
       // Not a JSON error body (e.g. a proxy error page).
     }
-    throw new ApiError(code, response.status, message);
+    throw new ApiError(code, response.status, message, leftovers);
   }
   return response;
 }
