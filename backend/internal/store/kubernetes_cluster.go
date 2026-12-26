@@ -181,16 +181,20 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
 }
 
 // changeKubernetesCluster locks a cluster that is not being deleted, runs change on it and returns it as it is then.
-func (p *Postgres) changeKubernetesCluster(ctx context.Context, projectID, id string, change func(tx pgx.Tx, before domain.KubernetesCluster) error) (domain.KubernetesCluster, error) {
+// The quota is for what users ask for. What the sync loop does about it is not held up: a worker that is replaced counts
+// beside the new one until it has left.
+func (p *Postgres) changeKubernetesCluster(ctx context.Context, projectID, id string, limited bool, change func(tx pgx.Tx, before domain.KubernetesCluster) error) (domain.KubernetesCluster, error) {
 	none := domain.KubernetesCluster{}
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return none, err
 	}
 	defer tx.Rollback(ctx)
-	quota, err := beginQuota(ctx, tx, projectID)
-	if err != nil {
-		return none, err
+	var quota quotaCheck
+	if limited {
+		if quota, err = beginQuota(ctx, tx, projectID); err != nil {
+			return none, err
+		}
 	}
 	k, err := oneKubernetesCluster(ctx, tx, `WHERE k.project_id = $1 AND k.id = $2 FOR UPDATE OF k`, projectID, id)
 	if err != nil {
@@ -217,7 +221,7 @@ func (p *Postgres) changeKubernetesCluster(ctx context.Context, projectID, id st
 // UpgradeKubernetesCluster sets the version a cluster is to have, which must be a step up from the one it runs.
 // from is that one, so that two upgrades at once do not add up to two steps.
 func (p *Postgres) UpgradeKubernetesCluster(ctx context.Context, projectID, id, from string, workers int, version string, versions []string) (domain.KubernetesCluster, error) {
-	return p.changeKubernetesCluster(ctx, projectID, id, func(tx pgx.Tx, before domain.KubernetesCluster) error {
+	return p.changeKubernetesCluster(ctx, projectID, id, true, func(tx pgx.Tx, before domain.KubernetesCluster) error {
 		if before.Version != from || before.WorkerCount != workers {
 			return ErrKubernetesChanged
 		}
@@ -233,7 +237,7 @@ func (p *Postgres) SetKubernetesWorkerCount(ctx context.Context, projectID, id, 
 	if err := domain.CheckKubernetesWorkerCount(count); err != nil {
 		return domain.KubernetesCluster{}, err
 	}
-	return p.changeKubernetesCluster(ctx, projectID, id, func(tx pgx.Tx, before domain.KubernetesCluster) error {
+	return p.changeKubernetesCluster(ctx, projectID, id, true, func(tx pgx.Tx, before domain.KubernetesCluster) error {
 		if before.Version != from || before.WorkerCount != workers {
 			return ErrKubernetesChanged
 		}

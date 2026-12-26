@@ -21,16 +21,17 @@ import (
 
 // fakeKubernetes is the store, the control planes and the links of a test. The loop does not run by itself.
 type fakeKubernetes struct {
-	noRoom   []string // workers that wait for room
-	imageErr error
-	onState  func()        // when a control plane is next asked for
-	saveFor  time.Duration // how long saving a change may take, when it was last asked
-	clusters []domain.KubernetesCluster
-	states   map[string]*domain.KubernetesControlPlaneState
-	missing  bool
-	askErr   error
-	calls    []string
-	fail     string // calls that begin so fail
+	whileAsked func()   // runs once, while the nodes are read
+	noRoom     []string // workers that wait for room
+	imageErr   error
+	onState    func()        // when a control plane is next asked for
+	saveFor    time.Duration // how long saving a change may take, when it was last asked
+	clusters   []domain.KubernetesCluster
+	states     map[string]*domain.KubernetesControlPlaneState
+	missing    bool
+	askErr     error
+	calls      []string
+	fail       string // calls that begin so fail
 	// beforeUpgrade stands for what another request does just before an upgrade is saved.
 	beforeUpgrade                   func(k *domain.KubernetesCluster)
 	unlinkFor                       time.Duration // how long deleting a link may take, when it was last asked
