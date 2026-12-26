@@ -846,6 +846,12 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 				writeError(w, http.StatusBadRequest, "VM_PASSWORD_TOO_LONG", "password must be at most 128 bytes")
 				return
 			}
+			keys, err := domain.ParseSSHPublicKeys(request.CloudInit.SSHPublicKey)
+			if bad := (domain.SSHKeyLineError{}); errors.As(err, &bad) {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]any{"code": "INVALID_SSH_KEY", "message": bad.Error(), "line": bad.Line}})
+				return
+			}
+			request.CloudInit.SSHPublicKey = strings.Join(keys, "\n")
 		}
 		if err := checkNewVolumes(request.Volumes); err != nil {
 			writeError(w, http.StatusBadRequest, "INVALID_VOLUME_REQUEST", err.Error())

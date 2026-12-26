@@ -7,7 +7,7 @@ const subnet = (id: string, networkId: string, status = "Ready") => ({
   id, projectId: "platform", networkId, name: id, cidr: "10.1.1.0/24", gateway: "10.1.1.1", type: "private", status, createdAt: "2026-12-26T00:00:00Z",
 });
 
-async function serve(page: Page, { networking = true, networks = ["one", "two", "empty"] } = {}) {
+async function serve(page: Page, { networking = true, networks = ["one", "two", "empty"], refuse = { code: "SUBNET_REQUIRED", message: "subnetId is required" } as object } = {}) {
   const sent: Array<Record<string, unknown>> = [];
   await page.addInitScript(() => window.localStorage.setItem("fjord-language", "ko"));
   await page.route("**/api/v1/**", (route) => {
@@ -15,7 +15,7 @@ async function serve(page: Page, { networking = true, networks = ["one", "two", 
     const reply = (data: unknown) => route.fulfill({ json: { data } });
     if (route.request().method() === "POST" && path === "/vms") {
       sent.push(route.request().postDataJSON());
-      return route.fulfill({ status: 400, json: { error: { code: "SUBNET_REQUIRED", message: "subnetId is required" } } });
+      return route.fulfill({ status: 400, json: { error: refuse } });
     }
     switch (path) {
       case "/health":
@@ -111,4 +111,24 @@ test("new volumes are mounted at first boot unless the image cannot", async ({ p
   await expect.poll(() => sent.length).toBe(3);
   expect(sent.map((body) => body.mountVolumes)).toEqual([true, undefined, undefined]);
   expect(sent.map((body) => (body.volumes as unknown[]).length)).toEqual([1, 1, 1]);
+});
+
+test("an SSH key that cannot be read is an error of its field", async ({ page }) => {
+  const sent = await serve(page, { refuse: { code: "INVALID_SSH_KEY", message: "line 2 is not an SSH public key", line: 2 } });
+  const key = page.getByLabel("SSH 공개 키 (선택)");
+  await key.fill("# mine\nno-pty");
+  await create(page).click();
+  const error = page.locator(".field-error", { hasText: "2번째 줄을 SSH 공개 키로 읽을 수 없습니다" });
+  await expect(error).toBeInViewport();
+  await expect(key).toBeFocused();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  if (process.env.SHOTS) {
+    await page.screenshot({ path: `${process.env.SHOTS}/vm-create-ssh.png` });
+  }
+  await key.press("End");
+  await key.press("x");
+  await expect(error).toHaveCount(0);
+  await create(page).click();
+  await expect(error).toBeVisible();
+  expect(sent).toHaveLength(2);
 });
