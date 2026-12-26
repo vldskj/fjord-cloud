@@ -209,12 +209,12 @@ func (c *ControlPlanes) replaceDeadStorage(ctx context.Context, id string) error
 	if err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("read etcd: %w", err)
 	}
-	if err == nil && set.GetCreationTimestamp().After(deleted.Time) {
-		return nil // this is the empty one
+	if err != nil || !set.GetCreationTimestamp().After(deleted.Time) {
+		if gone, err := c.deleteStorageObjects(ctx, id, false); err != nil || !gone {
+			return err
+		}
 	}
-	if gone, err := c.deleteStorageObjects(ctx, id, false); err != nil || !gone {
-		return err
-	}
+	// Also when the empty one is there: making the rest of it may have failed.
 	_, err = c.applyStorage(ctx, domain.KubernetesControlPlane{ID: id, ProjectID: plane.GetLabels()["fjord-cloud.io/project"]})
 	return err
 }

@@ -2,6 +2,7 @@ package kubevirt
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -19,7 +20,10 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic/fake"
+	kubetesting "k8s.io/client-go/testing"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
@@ -126,10 +130,21 @@ func TestDeadStorageOfADeletedClusterIsReplaced(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if step(); !there() {
-		t.Fatal("no new storage")
+	refuse := true
+	c.client.(*fake.FakeDynamicClient).PrependReactor("create", "secrets", func(kubetesting.Action) (bool, runtime.Object, error) {
+		return refuse, nil, errors.New("not now")
+	})
+	if err := c.replaceDeadStorage(ctx, cp.ID); err == nil || !there() {
+		t.Fatalf("a new storage without its certificates: %v", err)
 	}
 	made(time.Now())
+	refuse = false
+	step()
+	for _, gvr := range []schema.GroupVersionResource{secrets, k8sServices} {
+		if _, err := c.client.Resource(gvr).Namespace(c.namespace).Get(ctx, "k8s-1-etcd", metav1.GetOptions{}); err != nil {
+			t.Fatalf("the rest of the new storage is not made later: %v", err)
+		}
+	}
 	if step(); !there() {
 		t.Fatal("the new storage is replaced again")
 	}
@@ -216,6 +231,11 @@ func TestKeepEtcd(t *testing.T) {
 	}
 }
 
+func decode(value any) []byte {
+	decoded, _ := base64.StdEncoding.DecodeString(value.(string))
+	return decoded
+}
+
 // TestKeepEtcdForReal fills an etcd that runs with our own command line and certificates, and brings it back. It needs
 // FJORD_ETCD_TEST_RUNTIME, a program such as podman that runs containers.
 func TestKeepEtcdForReal(t *testing.T) {
@@ -284,6 +304,19 @@ func TestKeepEtcdForReal(t *testing.T) {
 	bare.Certificates = nil
 	if _, err := (&http.Client{Transport: &http.Transport{TLSClientConfig: bare}}).Post(url+"/v3/kv/range", "application/json", strings.NewReader(`{"key":"YQ=="}`)); err == nil {
 		t.Error("etcd lets in who has no certificate")
+	}
+	other, err := newEtcdCertificates(c.etcdHost(cp.ID), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stranger, err := tls.X509KeyPair(decode(other["tls.crt"]), decode(other["tls.key"]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bare = bare.Clone()
+	bare.Certificates = []tls.Certificate{stranger}
+	if _, err := (&http.Client{Transport: &http.Transport{TLSClientConfig: bare}}).Post(url+"/v3/kv/range", "application/json", strings.NewReader(`{"key":"YQ=="}`)); err == nil {
+		t.Error("etcd lets in who has another cluster's certificate")
 	}
 	post := func(path, body string) (int, string) {
 		response, err := client.Post(url+path, "application/json", strings.NewReader(body))

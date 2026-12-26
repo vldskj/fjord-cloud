@@ -279,7 +279,7 @@ test("a full cluster says so", async ({ page }) => {
   await expect(page.getByText("클러스터 저장 공간이 거의 찼습니다")).toBeVisible();
   prod.storage = "FULL";
   await page.reload();
-  await expect(page.getByText("지금은 삭제만 할 수 있습니다.")).toBeVisible();
+  await expect(page.getByText("쓰지 않는 ConfigMap, Secret부터 지우세요.")).toBeVisible();
   await shot(page, "k8s-full");
   await page.goto("/projects/p/kubernetes");
   await expect(page.getByText("클러스터 저장 공간이 가득 찼습니다")).toBeVisible();
