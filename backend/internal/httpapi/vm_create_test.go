@@ -24,6 +24,7 @@ type recordingProvisioner struct {
 	onCreate        func() // runs before a VM, volume or snapshot is made
 	deleteErr       error  // of volumes and snapshots
 	volumes         volumeCalls
+	unknownAsked    []string // "volume <id>" and "vm <id>", each time a delete asked for disks the database does not know
 	snaps           snapshotCalls
 	reverts         revertCalls
 	dnsCalls        []string
@@ -399,4 +400,14 @@ func (s *leavingStore) CreateVirtualMachine(ctx context.Context, projectID strin
 		return domain.VirtualMachineProvisioningPlan{}, ctx.Err()
 	}
 	return s.fakeCatalogStore.CreateVirtualMachine(ctx, projectID, input)
+}
+
+func (p *recordingProvisioner) VolumeDisksUnknown(_ context.Context, v domain.Volume) []string {
+	p.unknownAsked = append(p.unknownAsked, "volume "+v.ID)
+	return nil
+}
+
+func (p *recordingProvisioner) RootDisksUnknown(_ context.Context, vm domain.VirtualMachine) []string {
+	p.unknownAsked = append(p.unknownAsked, "vm "+vm.ID)
+	return nil
 }
