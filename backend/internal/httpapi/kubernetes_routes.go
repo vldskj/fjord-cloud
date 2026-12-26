@@ -27,6 +27,8 @@ type KubernetesControlPlanes interface {
 	State(ctx context.Context, id string) (*domain.KubernetesControlPlaneState, error)
 	// Delete says whether all of it has gone; until then it is asked again.
 	Delete(ctx context.Context, id string) (bool, error)
+	// Maintenance is nil when no script works on the cluster. Meanwhile Apply, Delete and KeepStorage must not be called.
+	Maintenance(ctx context.Context, id string) (*domain.KubernetesMaintenance, error)
 	// KeepStorage says how full a cluster's storage is, and lets a full one that has room again take changes.
 	KeepStorage(ctx context.Context, id string) (string, error)
 	// IssueKubeconfig returns a secret. It keeps the member's account if its UID is keep, and otherwise makes a new one.
@@ -460,6 +462,36 @@ func (s kubernetesRoutes) saveWithRoom(r *http.Request, k domain.KubernetesClust
 	return k, nil
 }
 
+// kubernetesMaintenance is told to whoever may not change a cluster meanwhile. Only an admin is told which script.
+type kubernetesMaintenance domain.KubernetesMaintenance
+
+func (m kubernetesMaintenance) String() string {
+	since := m.Since.Format(time.RFC3339)
+	if m.Script == "" {
+		return "an administrator works on the cluster since " + since
+	}
+	return m.Script + " works on the cluster since " + since + "; if it is surely gone, see --unlock in deploy/dev/kamaji/README.md"
+}
+
+// checkMaintenance refuses while a script works on a cluster, and when that cannot be known. A script that starts right
+// after it is safe too: the sync looks again before it changes anything.
+func (s kubernetesRoutes) checkMaintenance(r *http.Request, id string) *apiError {
+	ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
+	defer cancel()
+	held, err := s.k.ControlPlanes.Maintenance(ctx, id)
+	if err != nil {
+		log.Print(err)
+		return errKubernetesStatus
+	}
+	if held == nil {
+		return nil
+	}
+	if user, ok := CurrentUser(r.Context()); !ok || !user.IsAdmin() {
+		held.Script = ""
+	}
+	return &apiError{http.StatusConflict, "KUBERNETES_MAINTENANCE", kubernetesMaintenance(*held)}
+}
+
 func (s kubernetesRoutes) setVersion(w http.ResponseWriter, r *http.Request) {
 	var request struct {
 		Version string `json:"version"`
@@ -472,6 +504,12 @@ func (s kubernetesRoutes) setVersion(w http.ResponseWriter, r *http.Request) {
 	if apiErr != nil {
 		apiErr.write(w)
 		return
+	}
+	if !k.Deleting {
+		if apiErr := s.checkMaintenance(r, k.ID); apiErr != nil {
+			apiErr.write(w)
+			return
+		}
 	}
 	// One step at a time: the control plane must have the version from before.
 	ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
@@ -552,7 +590,15 @@ func (s kubernetesRoutes) setWorkerCount(w http.ResponseWriter, r *http.Request)
 }
 
 func (s kubernetesRoutes) delete(w http.ResponseWriter, r *http.Request) {
-	k, err := s.k.Store.MarkKubernetesClusterDeleting(r.Context(), chi.URLParam(r, "projectID"), chi.URLParam(r, "clusterID"))
+	k, apiErr := s.read(r)
+	if apiErr == nil && !k.Deleting {
+		apiErr = s.checkMaintenance(r, k.ID)
+	}
+	if apiErr != nil {
+		apiErr.write(w)
+		return
+	}
+	k, err := s.k.Store.MarkKubernetesClusterDeleting(r.Context(), k.ProjectID, k.ID)
 	s.changed(w, r, "delete", k, err)
 }
 
@@ -674,6 +720,9 @@ const kubernetesStorageInterval = 30 * time.Second
 // kubernetesStorageTimeout is short as all clusters wait meanwhile. etcd finishes what it has begun all the same.
 const kubernetesStorageTimeout = 5 * time.Second
 
+// kubernetesMaintenanceTime is longer than a script takes. A lock older than that is logged, as it may have been left.
+const kubernetesMaintenanceTime = 2 * time.Hour
+
 func (s *KubernetesSync) keepStorage(ctx context.Context, id string) error {
 	if time.Since(s.storageAsked[id]) < kubernetesStorageInterval {
 		return nil
@@ -681,6 +730,14 @@ func (s *KubernetesSync) keepStorage(ctx context.Context, id string) error {
 	s.storageAsked[id] = time.Now()
 	ctx, cancel := context.WithTimeout(ctx, kubernetesStorageTimeout)
 	defer cancel()
+	if held, err := s.k.ControlPlanes.Maintenance(ctx, id); err != nil {
+		return err
+	} else if held != nil {
+		if time.Since(held.Since) > kubernetesMaintenanceTime {
+			return fmt.Errorf("locked by %s since %s", held.Script, held.Since.Format(time.RFC3339))
+		}
+		return nil
+	}
 	storage, err := s.k.ControlPlanes.KeepStorage(ctx, id)
 	if err != nil {
 		return fmt.Errorf("storage: %w", err)
@@ -729,7 +786,13 @@ func (s *KubernetesSync) controlPlane(ctx context.Context, listed domain.Kuberne
 	if err != nil {
 		return none, nil, err
 	}
+	// What was asked for just before a script took its lock waits until that is done.
+	held, lockErr := s.k.ControlPlanes.Maintenance(ctx, k.ID)
+	mayChange := held == nil && lockErr == nil
 	if k.Deleting {
+		if !mayChange {
+			return none, nil, lockErr
+		}
 		ctx, cancel := context.WithTimeout(ctx, syncDeleteTimeout)
 		defer cancel()
 		err := s.remove(ctx, k)
@@ -738,15 +801,17 @@ func (s *KubernetesSync) controlPlane(ctx context.Context, listed domain.Kuberne
 		}
 		return none, nil, err
 	}
-	err = s.k.ControlPlanes.Apply(ctx, domain.KubernetesControlPlane{
-		ID: k.ID, ProjectID: k.ProjectID, Version: k.Version, PrivateIP: k.PrivateIP, Replicas: 1,
-	})
+	if mayChange {
+		err = s.k.ControlPlanes.Apply(ctx, domain.KubernetesControlPlane{
+			ID: k.ID, ProjectID: k.ProjectID, Version: k.Version, PrivateIP: k.PrivateIP, Replicas: 1,
+		})
+	}
 	if errors.Is(err, kubevirt.ErrControlPlaneStorageStarting) {
 		s.setRefused(k.ID, false)
 		return k, nil, nil
 	}
 	// Not being able to read it says nothing about the change.
-	if err == nil || errors.Is(err, kubevirt.ErrControlPlaneRefused) {
+	if mayChange && (err == nil || errors.Is(err, kubevirt.ErrControlPlaneRefused)) {
 		s.setRefused(k.ID, err != nil)
 	}
 	if err != nil {
@@ -755,6 +820,9 @@ func (s *KubernetesSync) controlPlane(ctx context.Context, listed domain.Kuberne
 	state, err := s.k.ControlPlanes.State(ctx, k.ID)
 	if err != nil {
 		return none, nil, err
+	}
+	if state == nil && lockErr != nil {
+		return none, nil, lockErr // it cannot be made; the workers of one that is there go on
 	}
 	if state == nil || state.Endpoint == "" || s.linkedTo(k.ID) == state.Endpoint {
 		return k, state, nil

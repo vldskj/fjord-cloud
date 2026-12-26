@@ -542,6 +542,14 @@ func TestRestoreOneAtATime(t *testing.T) {
 		t.Error("a job is stopped without the cluster's ID")
 	}
 
+	k.fails = "get job k8s-1-etcd-undo"
+	for _, args := range [][]string{{"k8s-1", testBackup}, {"--undo", "k8s-1"}} {
+		out, err = k.script("k8s-1", args...)
+		k.expect("jobs that cannot be read", err, false, out, "no connection", "0", "own")
+		if !jobs() {
+			t.Error("a job is stopped that may not have been seen")
+		}
+	}
 	k.fails = "create configmap"
 	out, err = k.script("k8s-1", "--undo", "k8s-1")
 	k.expect("no lock to be had", err, false, out, "The lock of k8s-1 could not be made.", "0", "own")

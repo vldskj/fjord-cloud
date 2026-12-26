@@ -19,18 +19,21 @@ import (
 // fakeKubernetes is the store, the control planes and the links of a test. The loop does not run by itself.
 type fakeKubernetes struct {
 	fakeAccess
-	whileAsked func()   // runs once, while the nodes are read
-	noRoom     []string // workers that wait for room
-	imageErr   error
-	storage    string
-	onState    func()        // when a control plane is next asked for
-	saveFor    time.Duration // how long saving a change may take, when it was last asked
-	clusters   []domain.KubernetesCluster
-	states     map[string]*domain.KubernetesControlPlaneState
-	missing    bool
-	askErr     error
-	calls      []string
-	fail       string // calls that begin so fail
+	whileAsked   func()   // runs once, while the nodes are read
+	noRoom       []string // workers that wait for room
+	imageErr     error
+	storage      string
+	held         *domain.KubernetesMaintenance
+	lockErr      error
+	storageAsked int
+	onState      func()        // when a control plane is next asked for
+	saveFor      time.Duration // how long saving a change may take, when it was last asked
+	clusters     []domain.KubernetesCluster
+	states       map[string]*domain.KubernetesControlPlaneState
+	missing      bool
+	askErr       error
+	calls        []string
+	fail         string // calls that begin so fail
 	// beforeUpgrade stands for what another request does just before an upgrade is saved.
 	beforeUpgrade                   func(k *domain.KubernetesCluster)
 	unlinkFor                       time.Duration // how long deleting a link may take, when it was last asked
@@ -159,7 +162,17 @@ func (f *fakeKubernetes) Delete(_ context.Context, id string) (bool, error) {
 	}
 	return !f.keepPlane, f.call("delete " + id)
 }
-func (f *fakeKubernetes) KeepStorage(context.Context, string) (string, error) { return f.storage, nil }
+func (f *fakeKubernetes) KeepStorage(context.Context, string) (string, error) {
+	f.storageAsked++
+	return f.storage, nil
+}
+func (f *fakeKubernetes) Maintenance(context.Context, string) (*domain.KubernetesMaintenance, error) {
+	if f.held == nil {
+		return nil, f.lockErr
+	}
+	held := *f.held
+	return &held, f.lockErr
+}
 
 func (f *fakeKubernetes) ReserveSubnetIP(_ context.Context, _ string, _ domain.Subnet, ip string) error {
 	return f.call("reserve " + ip)

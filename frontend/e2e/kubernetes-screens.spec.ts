@@ -29,7 +29,7 @@ const shot = async (page: Page, name: string) => {
 };
 
 async function serve(page: Page, clusters: Cluster[], health: Record<string, unknown> = {}) {
-  const state = { clusters, calls: [] as { call: string; body?: unknown }[], refuse: "", role: "user" };
+  const state = { clusters, calls: [] as { call: string; body?: unknown }[], refuse: "", role: "user", maintenance: undefined as { script?: string; since: string } | undefined };
   await page.addInitScript(() => window.localStorage.setItem("fjord-language", "ko"));
   await page.route("**/api/v1/**", async (route) => {
     const request = route.request();
@@ -39,7 +39,7 @@ async function serve(page: Page, clusters: Cluster[], health: Record<string, unk
     if (method !== "GET") {
       state.calls.push({ call: `${method} ${path}`, body: request.postDataJSON() ?? undefined });
       if (state.refuse) {
-        return route.fulfill({ status: 409, json: { error: { code: state.refuse, message: "" } } });
+        return route.fulfill({ status: 409, json: { error: { code: state.refuse, message: "", maintenance: state.maintenance } } });
       }
     }
     if (path === "/health") {
@@ -215,6 +215,28 @@ test("a cluster's page tells how long the kubeconfig works, and whose could not 
   await shot(page, "k8s-restored");
   await page.goto("/projects/p/kubernetes/k8s-unchecked");
   await expect(page.getByText("끊어야 할 kubeconfig가 더 있는지 확인하지 못했습니다")).toBeVisible();
+});
+
+test("a cluster that an administrator works on is not upgraded or deleted", async ({ page }) => {
+  const state = await serve(page, [cluster("prod")]);
+  state.refuse = "KUBERNETES_MAINTENANCE";
+  state.maintenance = { since: createdAt };
+  const dialog = page.getByRole("dialog");
+  await page.goto("/projects/p/kubernetes/k8s-prod");
+  await page.getByRole("button", { name: "업그레이드" }).click();
+  await dialog.getByRole("button", { name: "업그레이드" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("클러스터를 점검하고 있습니다");
+  const tryToDelete = async () => {
+    await page.goto("/projects/p/kubernetes/k8s-prod");
+    await page.getByRole("button", { name: "삭제", exact: true }).click();
+    await dialog.getByRole("button", { name: "1개 삭제" }).click();
+  };
+  await tryToDelete();
+  await expect(page.getByRole("alert")).toContainText(/관리자가 2026.*부터 클러스터를 점검하고 있습니다/);
+  state.maintenance = { since: createdAt, script: "restore-cluster.sh" };
+  await tryToDelete();
+  await expect(page.getByRole("alert")).toContainText(/2026.*부터 restore-cluster.sh가 이 클러스터에서 작업/);
+  await shot(page, "k8s-maintenance");
 });
 
 test("an admin revokes every kubeconfig of a cluster", async ({ page }) => {

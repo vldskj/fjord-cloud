@@ -510,6 +510,12 @@ export const imageUploadPath = (projectId: string | null, imageId: string) =>
 // Same origin by default: nginx (deployed) and the Vite dev server (npm run dev) proxy /api to the API.
 const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? "";
 
+// Maintenance is an administrator's script at work on a cluster. Only an admin is told which.
+export interface Maintenance {
+  script?: string;
+  since: string;
+}
+
 // ApiError carries the backend's error code (e.g. SUBNET_CIDR_OVERLAP) so the UI can explain the failure.
 export class ApiError extends Error {
   constructor(
@@ -519,6 +525,7 @@ export class ApiError extends Error {
     readonly leftovers: string[] = [], // what the cluster still has of a project, when that is why it is not deleted
     readonly retryAfter = 0, // seconds until the same is let through, when the API says so
     readonly exceeded: QuotaExcess[] = [], // the limits a refused request would go over
+    readonly maintenance?: Maintenance,
   ) {
     super(message);
   }
@@ -541,17 +548,21 @@ async function send(method: string, path: string, body?: unknown, signal?: Abort
     let code = "";
     let leftovers: string[] | undefined;
     let exceeded: QuotaExcess[] | undefined;
+    let maintenance: Maintenance | undefined;
     let message = `${method} ${path}: ${response.status}`;
     try {
-      const payload = (await response.json()) as { error?: { code?: string; message?: string; leftovers?: string[]; exceeded?: QuotaExcess[] } };
+      const payload = (await response.json()) as {
+        error?: { code?: string; message?: string; leftovers?: string[]; exceeded?: QuotaExcess[]; maintenance?: Maintenance };
+      };
       code = payload.error?.code ?? "";
       message = payload.error?.message ?? message;
       leftovers = payload.error?.leftovers;
       exceeded = payload.error?.exceeded;
+      maintenance = payload.error?.maintenance;
     } catch {
       // Not a JSON error body (e.g. a proxy error page).
     }
-    throw new ApiError(code, response.status, message, leftovers, Number(response.headers.get("Retry-After")) || 0, exceeded);
+    throw new ApiError(code, response.status, message, leftovers, Number(response.headers.get("Retry-After")) || 0, exceeded, maintenance);
   }
   return response;
 }

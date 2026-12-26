@@ -47,6 +47,7 @@ var apiNeeds = map[string][]string{
 		"batch/cronjobs: get create delete",
 		"/services: get create",
 		"/secrets: get create",
+		"/configmaps: get",
 		"/persistentvolumeclaims: get create delete",
 	},
 	"cdi": {"/configmaps: get"},
