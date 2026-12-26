@@ -287,6 +287,7 @@ func (a *accounts) addMembers(w http.ResponseWriter, r *http.Request) {
 		writeAccountError(w, "add members", err, "user")
 		return
 	}
+	auditTarget(w, strings.Join(request.UserIDs, ","))
 	w.WriteHeader(http.StatusNoContent)
 }
 
