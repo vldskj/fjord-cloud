@@ -209,6 +209,7 @@ const ko = {
   statusUploading: "업로드 중",
   statusStarting: "시작 중",
   statusStopping: "중지 중",
+  statusDeleting: "삭제 중",
   statusReady: "사용 가능",
   statusFailed: "실패",
   statusMissing: "리소스 없음",
@@ -265,6 +266,10 @@ const ko = {
   vmDeleteConfirm: "{names} 을(를) 삭제합니다. 루트 디스크도 함께 지워지며 되돌릴 수 없습니다.",
   vmStopConfirmTitle: "가상 머신 중지",
   vmStopConfirm: "{names} 을(를) 중지합니다. 게스트 OS가 바로 꺼집니다.",
+  vmForceStop: "강제 중지",
+  vmForceStopConfirmTitle: "가상 머신 강제 중지",
+  vmForceStopConfirm: "{name}의 전원을 바로 끕니다.",
+  vmForceStopWarning: "디스크에 쓰지 않은 데이터가 사라지거나 파일 시스템이 손상될 수 있습니다.",
   vmRestartConfirmTitle: "가상 머신 다시 시작",
   vmRestartConfirm: "{name} 을(를) 다시 시작합니다. 콘솔 연결이 끊어집니다.",
   vmBulkFailed: "{n}개 작업이 실패했습니다: {reason}",
@@ -952,6 +957,8 @@ const ko = {
   errorVM_RUNNING: "가상 머신을 먼저 중지하세요",
   errorVM_DISK_NOT_READY: "가상 머신의 루트 디스크가 아직 준비되지 않았습니다",
   errorVM_REVERTING: "가상 머신을 스냅샷으로 되돌리는 중입니다",
+  errorVM_DELETING: "가상 머신을 삭제하는 중입니다",
+  errorVM_FORCE_STOP_FAILED: "가상 머신을 강제 중지하지 못했습니다",
   errorVM_NOT_REVERTING: "가상 머신을 되돌리는 중이 아닙니다",
   errorSNAPSHOT_OF_OTHER_VM: "가상 머신은 자기 루트 디스크의 스냅샷으로만 되돌릴 수 있습니다",
   errorINVALID_SNAPSHOT_SOURCE: "볼륨과 가상 머신 중 하나만 고르세요",
@@ -1287,6 +1294,7 @@ const en: Messages = {
   statusUploading: "Uploading",
   statusStarting: "Starting",
   statusStopping: "Stopping",
+  statusDeleting: "Deleting",
   statusReady: "Available",
   statusFailed: "Failed",
   statusMissing: "Missing",
@@ -1343,6 +1351,10 @@ const en: Messages = {
   vmDeleteConfirm: "Delete {names}? Their root disks are deleted too. This cannot be undone.",
   vmStopConfirmTitle: "Stop virtual machines",
   vmStopConfirm: "Stop {names}? The guest OS is powered off immediately.",
+  vmForceStop: "Force stop",
+  vmForceStopConfirmTitle: "Force stop virtual machine",
+  vmForceStopConfirm: "{name} is powered off at once.",
+  vmForceStopWarning: "Data not yet written to disk may be lost, or the file system damaged.",
   vmRestartConfirmTitle: "Restart virtual machine",
   vmRestartConfirm: "Restart {name}? The console session is dropped.",
   vmBulkFailed: "{n} actions failed: {reason}",
@@ -2030,6 +2042,8 @@ const en: Messages = {
   errorVM_RUNNING: "Stop the virtual machine first",
   errorVM_DISK_NOT_READY: "The virtual machine's root disk is not ready yet",
   errorVM_REVERTING: "The virtual machine is being reverted to a snapshot",
+  errorVM_DELETING: "The virtual machine is being deleted",
+  errorVM_FORCE_STOP_FAILED: "Failed to force stop the virtual machine",
   errorVM_NOT_REVERTING: "The virtual machine is not being reverted",
   errorSNAPSHOT_OF_OTHER_VM: "A virtual machine reverts only to snapshots of its own root disk",
   errorINVALID_SNAPSHOT_SOURCE: "Pick either a volume or a virtual machine",
@@ -2240,6 +2254,7 @@ const statusKeys: Record<string, keyof Messages> = {
   uploading: "statusUploading",
   starting: "statusStarting",
   stopping: "statusStopping",
+  deleting: "statusDeleting",
   reverting: "statusReverting",
   ready: "statusReady",
   available: "statusReady",
@@ -2274,6 +2289,7 @@ export function statusTone(status: string): Tone {
     case "uploading":
     case "starting":
     case "stopping":
+    case "deleting":
     case "reverting":
     case "pending":
       return "info";
