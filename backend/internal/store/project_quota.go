@@ -27,11 +27,15 @@ func (e *QuotaError) Error() string {
 	return "over the project's quota; " + strings.Join(parts, "; ")
 }
 
+// imageVolumeBytes is domain.ImageCacheBytes of an image i, and 1 GiB when its size is not known.
+const imageVolumeBytes = `COALESCE(ceil(COALESCE(i.min_root_disk_bytes, floor(i.virtual_size_bytes / 0.945) + 1) / 1073741824.0) * 1073741824, 1073741824)`
+
 // projectAmounts selects what a project has, in the order of domain.QuotaResources. VMs count also while stopped.
 // A Kubernetes cluster counts with the workers it is to have, which come some time after they were asked for, and
 // with the one more that an upgrade makes for a while; or with those there are, when some cannot go. A snapshot
 // counts with the size of its disk, and an image with the volume it is kept in (domain.ImageCacheBytes), which is deleted when
-// the image fails. id is an SQL expression.
+// the image fails. A VM also has a copy of each ISO in its CD-ROMs, which counts as disk until it is taken out. id is an
+// SQL expression.
 func projectAmounts(id string) string {
 	workers := `(SELECT k.cpu, k.memory_bytes, k.root_disk_bytes, GREATEST(
       (SELECT count(*) FROM kubernetes_workers w WHERE w.cluster_id = k.id),
@@ -41,18 +45,18 @@ func projectAmounts(id string) string {
     FROM kubernetes_clusters k WHERE k.project_id = ` + id + `) k`
 	sum := func(what, from string) string { return `(SELECT COALESCE(sum(` + what + `), 0) FROM ` + from + `)` }
 	of := func(table string) string { return table + ` WHERE project_id = ` + id }
-	imageBytes := `ceil(COALESCE(min_root_disk_bytes, floor(virtual_size_bytes / 0.945) + 1) / 1073741824.0) * 1073741824`
+	cdroms := `virtual_machines v JOIN images i ON (i.id = v.image_id AND v.install_iso_attached) OR i.id = v.driver_iso_image_id WHERE v.project_id = ` + id
 	amounts := map[domain.QuotaResource]string{
 		domain.QuotaCPUMillis:          sum("cpu", of("virtual_machines")) + ` * 1000 + ` + sum("cpu_millis", of("containers")) + ` + ` + sum("k.cpu * k.n", workers) + ` * 1000`,
 		domain.QuotaMemoryBytes:        sum("memory_bytes", of("virtual_machines")) + ` + ` + sum("memory_bytes", of("containers")) + ` + ` + sum("k.memory_bytes * k.n", workers),
-		domain.QuotaDiskBytes:          sum("root_disk_bytes", of("virtual_machines")) + ` + ` + sum("size_bytes", of("volumes")) + ` + ` + sum("k.root_disk_bytes * k.n", workers),
+		domain.QuotaDiskBytes:          sum("root_disk_bytes", of("virtual_machines")) + ` + ` + sum(imageVolumeBytes, cdroms) + ` + ` + sum("size_bytes", of("volumes")) + ` + ` + sum("k.root_disk_bytes * k.n", workers),
 		domain.QuotaVMs:                sum("1", of("virtual_machines")),
 		domain.QuotaContainers:         sum("1", of("containers")),
 		domain.QuotaKubernetesClusters: sum("1", of("kubernetes_clusters")),
 		domain.QuotaKubernetesWorkers:  sum("k.n", workers),
 		domain.QuotaSnapshots:          sum("1", of("snapshots")),
 		domain.QuotaSnapshotBytes:      sum("size_bytes", of("snapshots")),
-		domain.QuotaImageBytes:         sum(imageBytes, of("images")+` AND cache_volume <> '' AND cache_status <> 'Failed'`),
+		domain.QuotaImageBytes:         sum(imageVolumeBytes, `images i WHERE i.project_id = `+id+` AND i.cache_volume <> '' AND i.cache_status <> 'Failed'`),
 		domain.QuotaFloatingIPs:        sum("1", of("floating_ips")),
 	}
 	columns := make([]string, len(domain.QuotaResources))
@@ -105,6 +109,7 @@ func (p *Postgres) GetProjectUsage(ctx context.Context, projectID string) (domai
 type quotaCheck struct {
 	projectID     string
 	quota, before domain.ProjectAmounts
+	toCome        domain.ProjectAmounts // what the change leads to later, beyond what is counted right after it
 }
 
 // beginQuota starts a transaction that gives a project more. It comes before every other lock and holds the project
@@ -130,6 +135,9 @@ func (c quotaCheck) check(ctx context.Context, tx pgx.Tx) error {
 	after, err := readProjectAmounts(ctx, tx, c.projectID)
 	if err != nil {
 		return err
+	}
+	for r, n := range c.toCome {
+		after[r] += n
 	}
 	if over := c.quota.Excess(c.before, after); len(over) > 0 {
 		return &QuotaError{over}
@@ -181,6 +189,14 @@ func (p *Postgres) CheckVirtualMachineQuota(ctx context.Context, projectID strin
 		return nil
 	}
 	disk := size.RootDiskBytes
+	if boot := input.Boot; boot != nil {
+		var isos int64
+		if err := p.pool.QueryRow(ctx, `SELECT COALESCE(sum(`+imageVolumeBytes+`), 0)::bigint FROM images i WHERE i.id = ANY($1)`,
+			[]string{strings.TrimSpace(boot.ISO), strings.TrimSpace(boot.DriverISO)}).Scan(&isos); err != nil {
+			return err
+		}
+		disk += isos
+	}
 	for _, v := range volumes {
 		disk += int64(v.SizeGiB) << 30
 	}

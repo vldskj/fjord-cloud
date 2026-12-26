@@ -386,3 +386,80 @@ func TestPendingUploads(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestQuotaOfWorkersBesideLeavingOnes(t *testing.T) {
+	db, subnetID, machineType := quotaDB(t)
+	ctx := context.Background()
+	k, err := db.CreateKubernetesCluster(ctx, "web", "10.0.0.9", 100, domain.KubernetesClusterInput{Name: "k", Version: "v1.36.0", SubnetID: subnetID, MachineTypeID: machineType, WorkerCount: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := db.CreateKubernetesWorker(ctx, k.ID, k.Version); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set := func(from, to int) error {
+		_, err := db.SetKubernetesWorkerCount(ctx, "web", k.ID, k.Version, from, to)
+		return err
+	}
+	setQuota(t, db, limits{"kubernetesWorkers": 3})
+	if err := set(2, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := set(0, 2); err != nil {
+		t.Errorf("back before any left: %v", err)
+	}
+	if err := set(2, 0); err != nil {
+		t.Fatal(err)
+	}
+	exec(t, db, `UPDATE kubernetes_workers SET deleting_at = now()`)
+	wantExcess(t, "two beside two that leave", set(0, 2), domain.QuotaExcess{Resource: "kubernetesWorkers", Requested: 2, Used: 2, Limit: 3})
+	setQuota(t, db, limits{"cpuMillis": 7999})
+	wantExcess(t, "their vCPUs", set(0, 2), domain.QuotaExcess{Resource: "cpuMillis", Requested: 4000, Used: 4000, Limit: 7999})
+	setQuota(t, db, limits{"kubernetesWorkers": 3})
+	if err := set(0, 1); err != nil {
+		t.Errorf("one beside two: %v", err)
+	}
+	exec(t, db, `DELETE FROM kubernetes_workers`)
+	if err := set(1, 3); err != nil {
+		t.Errorf("after they left: %v", err)
+	}
+}
+
+func TestQuotaOfISOs(t *testing.T) {
+	db, _, machineType := quotaDB(t)
+	ctx := context.Background()
+	iso := func(name string, size int64) string {
+		t.Helper()
+		image, err := db.CreatePublicImage(ctx, domain.CreateImageInput{Name: name, OSType: "linux", SourceURL: "https://example.com/a.iso", Format: domain.ImageFormatISO, VirtualSizeBytes: &size})
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec(t, db, `UPDATE images SET status = 'Ready', cache_status = 'Ready', cache_volume = 'image-' || id WHERE id = $1`, image.ID)
+		return image.ID
+	}
+	const gib = int64(1) << 30
+	in := domain.CreateVirtualMachineInput{Name: "a", MachineTypeID: machineType, Boot: &domain.BootFromISO{ISO: iso("windows", 5*gib), DriverISO: iso("drivers", gib/2), OSType: "windows"}}
+	want := domain.QuotaExcess{Resource: "diskBytes", Requested: 27 * gib, Limit: 27*gib - 1}
+	setQuota(t, db, limits{"diskBytes": 27*gib - 1})
+	_, err := db.CreateVirtualMachine(ctx, "web", in)
+	wantExcess(t, "vm", err, want)
+	wantExcess(t, "check before", db.CheckVirtualMachineQuota(ctx, "web", in, nil), want)
+	setQuota(t, db, limits{"diskBytes": 27 * gib})
+	if err := db.CheckVirtualMachineQuota(ctx, "web", in, nil); err != nil {
+		t.Error(err)
+	}
+	plan, err := db.CreateVirtualMachine(ctx, "web", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, left := range []int64{21 * gib, 20 * gib} {
+		if err := db.EjectCDROM(ctx, "web", plan.VirtualMachine.ID, i); err != nil {
+			t.Fatal(err)
+		}
+		if u, err := db.GetProjectUsage(ctx, "web"); err != nil || u.Usage["diskBytes"] != left {
+			t.Errorf("CD-ROM %d taken out: %v %v", i, u.Usage, err)
+		}
+	}
+}

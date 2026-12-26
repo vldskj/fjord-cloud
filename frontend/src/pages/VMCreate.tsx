@@ -190,6 +190,8 @@ export function VMCreate() {
     { label: t.createPublicImages, items: choices.filter((item) => item.scope === "public") },
     { label: `${t.createProjectImages} · ${projectName}`, items: choices.filter((item) => item.scope === "project") },
   ];
+  // The VM gets a copy of each ISO, as large as the volume that the ISO is kept in.
+  const isoBytes = fromIso ? [iso, driverIso].reduce((sum, item) => sum + (item ? Math.ceil((item.minRootDiskBytes ?? GIB) / GIB) * GIB : 0), 0) : 0;
   const pickedId = fromIso ? isoId : imageId;
   const usable = (item: Image) => (fromIso ? isoReady(item) : item.status === "Ready");
 
@@ -594,7 +596,7 @@ export function VMCreate() {
                     {fill(t.createUsageValue, {
                       cpu: size.cpu,
                       mem: formatBytes(size.memoryBytes),
-                      disk: formatBytes(size.rootDiskBytes),
+                      disk: formatBytes(size.rootDiskBytes + isoBytes),
                     })}
                   </span>
                 </div>
@@ -604,7 +606,7 @@ export function VMCreate() {
                   exceeded={quotaExcess(allocated.data.usage, allocated.data.quota, {
                     cpuMillis: size.cpu * 1000,
                     memoryBytes: size.memoryBytes,
-                    diskBytes: size.rootDiskBytes + volumeGiB * GIB,
+                    diskBytes: size.rootDiskBytes + isoBytes + volumeGiB * GIB,
                     vms: 1,
                   })}
                 />

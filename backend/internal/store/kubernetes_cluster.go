@@ -202,13 +202,38 @@ func (p *Postgres) changeKubernetesCluster(ctx context.Context, projectID, id st
 	if err := change(tx, k); err != nil {
 		return none, err
 	}
+	workers := k.WorkerCount
 	if k, err = oneKubernetesCluster(ctx, tx, `WHERE k.id = $1`, id); err != nil {
 		return none, err
+	}
+	if k.WorkerCount > workers {
+		quota.toCome = workersBesideLeaving(k)
 	}
 	if err := quota.check(ctx, tx); err != nil {
 		return none, err
 	}
 	return k, tx.Commit(ctx)
+}
+
+// workersBesideLeaving is what the workers that a cluster is to have take beyond what projectAmounts counts, when others
+// are still leaving: new ones come beside those. It is asked only when more workers are wanted, so that taking them away
+// and asking for them again does not give a project more each time. A worker that is replaced is not asked about.
+func workersBesideLeaving(k domain.KubernetesCluster) domain.ProjectAmounts {
+	leaving, old := 0, 0
+	for _, w := range k.Workers {
+		if !w.DeletingAt.IsZero() {
+			leaving++
+		} else if w.Version != k.Version {
+			old = 1
+		}
+	}
+	want := k.WorkerCount + old
+	n := int64(leaving + want - max(want, len(k.Workers)))
+	if n <= 0 {
+		return nil
+	}
+	return domain.ProjectAmounts{domain.QuotaKubernetesWorkers: n, domain.QuotaCPUMillis: n * int64(k.WorkerSize.CPU) * 1000,
+		domain.QuotaMemoryBytes: n * k.WorkerSize.MemoryBytes, domain.QuotaDiskBytes: n * k.WorkerSize.RootDiskBytes}
 }
 
 // Both changes below fail when the cluster has not the version and number of workers from before any more, as what was

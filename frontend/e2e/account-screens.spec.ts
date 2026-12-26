@@ -233,7 +233,11 @@ test("an ended session leads to the login", async ({ page }) => {
   const state = await serve(page, admin);
   await page.goto("/admin/users");
   await expect(page.getByText("최도현")).toBeVisible();
-  state.me = null;
+  // It ends with the request that the click makes: were it over before, a refresh could lead to the login before the click.
+  state.overrides["GET /admin/projects"] = () => {
+    state.me = null;
+    return { status: 401, code: "LOGIN_REQUIRED" };
+  };
   await menu(page).getByRole("link", { name: "프로젝트" }).click();
   await expect(page).toHaveURL(/\/login\?next=%2Fadmin%2Fprojects$/);
 });

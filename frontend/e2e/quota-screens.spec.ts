@@ -118,6 +118,18 @@ test("a new VM that does not fit is told before it is asked for", async ({ page 
   await shot(page, "quota-vm");
 });
 
+test("the ISOs that a VM gets a copy of count as its disk", async ({ page }) => {
+  const iso = { projectId: "platform", osType: "windows", sourceUrl: "", status: "Ready", createdAt, scope: "project", cacheStatus: "Ready", sourceKind: "upload", format: "iso", firmware: "bios" };
+  await serve(page, { diskBytes: 351 * GiB }, {
+    "GET /machine-types": [{ id: "small", name: "Small", cpu: 1, memoryBytes: GiB, rootDiskBytes: 10 * GiB, enabled: true }],
+    "GET /projects/platform/images": [{ ...iso, id: "win", name: "win", minRootDiskBytes: 5.2 * GiB }],
+  });
+  await page.goto("/projects/platform/vms/new");
+  await page.getByText("ISO에서 설치").click();
+  await page.getByRole("radio", { name: /Small/ }).check({ force: true });
+  await expect(page.getByText("프로젝트 한도를 넘습니다")).toContainText("디스크 한도 351 GiB 중 340 GiB 사용, 16 GiB 더 필요");
+});
+
 for (const [language, text] of [
   ["ko", "프로젝트 한도를 넘습니다: 디스크 한도 300 GiB 중 290 GiB 사용, 20 GiB 더 필요"],
   ["en", "Over the project's quota: Disk: 290 GiB of 300 GiB used, 20 GiB more needed"],
