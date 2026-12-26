@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -81,7 +82,7 @@ func securityGroupAnnotations(namespace string, subnet domain.Subnet, groups []d
 
 // SecurityGroupDrift compares groups, and the groups VMs have, with the cluster. It only reads. A VM that is not in
 // the cluster is left out, as it is being made or deleted. One without groups, which is a Kubernetes worker or from
-// before groups, should have the network guard's, but only once the cluster has the one that opens its port.
+// before groups, should have the network guard's, but only once kube-ovn has made the one that opens its port.
 func (p *NetworkProvisioner) SecurityGroupDrift(ctx context.Context, groups []domain.SecurityGroupDetail, vms []domain.VMSecurityGroups) (domain.SecurityGroupDrift, error) {
 	drift := domain.SecurityGroupDrift{Groups: map[string]bool{}, VMs: map[string]bool{}}
 	if p == nil || p.applier == nil {
@@ -97,12 +98,20 @@ func (p *NetworkProvisioner) SecurityGroupDrift(ctx context.Context, groups []do
 		}
 	}
 	if len(vms) > 0 {
+		opened := false
+		if p.networkGuardOn() && slices.ContainsFunc(vms, func(vm domain.VMSecurityGroups) bool { return len(vm.Groups) == 0 }) {
+			spec, status, err := p.applier.SecurityGroup(ctx, networkGuardOpenGroup)
+			if err != nil {
+				return drift, fmt.Errorf("read %s: %w", networkGuardOpenGroup, err)
+			}
+			opened = spec != nil && groupHandled(status)
+		}
 		annotations, err := p.applier.VMAnnotations(ctx, p.namespace)
 		if err != nil {
 			return drift, fmt.Errorf("list virtual machines: %w", err)
 		}
 		for _, vm := range vms {
-			if len(vm.Groups) == 0 && (!p.networkGuardOn() || specs[networkGuardOpenGroup] == nil) {
+			if len(vm.Groups) == 0 && !opened {
 				continue
 			}
 			names, portSecurity := attachedGroups(vm.Subnet, vm.Groups, p.networkGuardOn()), ""
@@ -156,6 +165,54 @@ func (p *NetworkProvisioner) ApplySecurityGroup(ctx context.Context, group domai
 	return p.applier.Apply(ctx, BuildSecurityGroupResource(group))
 }
 
+// ReplaceSecurityGroup is ApplySecurityGroup for a group that ports may have. kube-ovn takes all of its rules away
+// before it makes the new ones, so groups should be replaced one by one: handled says whether kube-ovn is done with this
+// one. It is nil for a group that was not there.
+func (p *NetworkProvisioner) ReplaceSecurityGroup(ctx context.Context, group domain.SecurityGroupDetail) (handled func(context.Context) (bool, error), err error) {
+	if p == nil || p.applier == nil {
+		return nil, errors.New("network applier is not configured")
+	}
+	spec, before, err := p.applier.SecurityGroup(ctx, group.OVNName)
+	if err != nil {
+		return nil, fmt.Errorf("read: %w", err)
+	}
+	if err := p.ApplySecurityGroup(ctx, group); err != nil || spec == nil {
+		return nil, err
+	}
+	// The hash of a side's rules, which kube-ovn writes when it is done with that side.
+	var changed []string
+	want := BuildSecurityGroupResource(group)["spec"].(map[string]any)
+	for rules, hash := range map[string]string{"ingressRules": "ingressMd5", "egressRules": "egressMd5"} {
+		if !sameRules(spec[rules], want[rules]) {
+			changed = append(changed, hash)
+		}
+	}
+	return func(ctx context.Context) (bool, error) {
+		spec, status, err := p.applier.SecurityGroup(ctx, group.OVNName)
+		if err != nil || spec == nil { // deleted since
+			return err == nil, err
+		}
+		return groupHandled(status) && !slices.ContainsFunc(changed, func(hash string) bool { return status[hash] == before[hash] }), nil
+	}, nil
+}
+
+// onlyPriorityDiffers says whether a group in the cluster allows what resource does, at another priority.
+func onlyPriorityDiffers(spec, resource map[string]any) bool {
+	without := func(rules any) []any {
+		list, _ := rules.([]any)
+		out := make([]any, len(list))
+		for i, rule := range list {
+			r, _ := rule.(map[string]any)
+			r = maps.Clone(r)
+			delete(r, "priority")
+			out[i] = r
+		}
+		return out
+	}
+	want := resource["spec"].(map[string]any)
+	return spec != nil && sameRules(without(spec["ingressRules"]), without(want["ingressRules"])) && sameRules(without(spec["egressRules"]), without(want["egressRules"]))
+}
+
 func (p *NetworkProvisioner) DeleteSecurityGroup(ctx context.Context, group domain.SecurityGroup) error {
 	if p == nil || p.applier == nil {
 		return errors.New("network applier is not configured")
@@ -199,22 +256,29 @@ func (p *NetworkProvisioner) SetVirtualMachineSecurityGroups(ctx context.Context
 	return nil
 }
 
-// SyncSecurityGroups writes every group list returns to the cluster and deletes Fjord Cloud's groups it does not
-// return. It goes on after a failure and returns all of them. The cluster is listed before the database: a
+// SyncSecurityGroups writes the groups list returns that the cluster does not have, and deletes Fjord Cloud's groups it
+// does not return. One that differs is left to SecurityGroupSync, see ReplaceSecurityGroup. It goes on after a failure
+// and returns all of them, but does nothing when either side cannot be read. The cluster is listed before the database: a
 // group is saved before it is written to the cluster, so one created meanwhile is not taken for a leftover.
 func (p *NetworkProvisioner) SyncSecurityGroups(ctx context.Context, list func(ctx context.Context) ([]domain.SecurityGroupDetail, error)) error {
 	if p == nil || p.applier == nil {
 		return errors.New("network applier is not configured")
 	}
-	existing, listErr := p.applier.ListSecurityGroups(ctx)
+	existing, err := p.applier.ListSecurityGroups(ctx)
+	if err != nil {
+		return fmt.Errorf("list security groups: %w", err)
+	}
 	groups, err := list(ctx)
 	if err != nil {
 		return err
 	}
-	errs := []error{listErr}
+	var errs []error
 	known := map[string]bool{}
 	for _, group := range groups {
 		known[group.OVNName] = true
+		if slices.Contains(existing, group.OVNName) {
+			continue
+		}
 		if err := p.ApplySecurityGroup(ctx, group); err != nil {
 			errs = append(errs, fmt.Errorf("apply %s: %w", group.OVNName, err))
 		}

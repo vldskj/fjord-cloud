@@ -44,8 +44,12 @@ type Applier interface {
 	ListSecurityGroups(ctx context.Context) ([]string, error)
 	// SecurityGroupSpecs returns the specs of those groups and of the network guard's by name.
 	SecurityGroupSpecs(ctx context.Context) (map[string]map[string]any, error)
-	// VMAnnotations returns, by the ID of the VM or Kubernetes worker, the annotations of everything that carries a VM's network settings: its
-	// definition first, then its instance and its unfinished pods when it has them.
+	// SecurityGroup returns one group's spec and status, or no spec when it is not there.
+	SecurityGroup(ctx context.Context, name string) (spec, status map[string]any, err error)
+	// PodAnnotations returns the annotations of the unfinished pods that have a label, by its value.
+	PodAnnotations(ctx context.Context, namespace, label string) (map[string][]map[string]string, error)
+	// VMAnnotations returns, by the ID of the VM or Kubernetes worker, the annotations of everything that carries its
+	// network settings: its definition first, then its instance and its unfinished pods when it has them.
 	VMAnnotations(ctx context.Context, namespace string) (map[string][]map[string]string, error)
 	// ListFloatingIPs names the floating IP attachments that have an EIP or a rule in the cluster.
 	ListFloatingIPs(ctx context.Context) ([]string, error)

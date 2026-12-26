@@ -121,7 +121,8 @@ func TestSetVirtualMachineSecurityGroups(t *testing.T) {
 	}
 }
 
-func TestSyncSecurityGroupsAppliesAllAndRemovesUnknown(t *testing.T) {
+// One that is there but differs is left to the loop, which goes from one to the next.
+func TestSyncSecurityGroupsAppliesMissingAndRemovesUnknown(t *testing.T) {
 	applier := &recordingApplier{securityGroups: []string{"fjord-sg-1", "fjord-sg-gone"}}
 	err := NewNetworkProvisioner("fjord-vms", "", applier).SyncSecurityGroups(context.Background(), func(context.Context) ([]domain.SecurityGroupDetail, error) {
 		return []domain.SecurityGroupDetail{
@@ -138,7 +139,7 @@ func TestSyncSecurityGroupsAppliesAllAndRemovesUnknown(t *testing.T) {
 		}
 		return out
 	}
-	if got := names(applier.resources); !reflect.DeepEqual(got, []string{"fjord-sg-1", "fjord-sg-2"}) {
+	if got := names(applier.resources); !reflect.DeepEqual(got, []string{"fjord-sg-2"}) {
 		t.Errorf("applied %v", got)
 	}
 	if got := names(applier.deletedResources); !reflect.DeepEqual(got, []string{"fjord-sg-gone"}) {

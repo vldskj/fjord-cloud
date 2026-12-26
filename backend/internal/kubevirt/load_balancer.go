@@ -234,8 +234,15 @@ func (p *NetworkProvisioner) ApplyLoadBalancer(ctx context.Context, lb domain.Lo
 	if err := p.ReserveSubnetIP(ctx, ovnVPCName, subnet, lb.PrivateIP); err != nil {
 		return err
 	}
-	if err := p.ApplySecurityGroup(ctx, lb.SecurityGroup()); err != nil {
-		return fmt.Errorf("apply security group: %w", err)
+	// Every load balancer is written when the API starts. SecurityGroupSync moves their rules to another priority.
+	spec, _, err := p.applier.SecurityGroup(ctx, lb.OVNName)
+	if err != nil {
+		return fmt.Errorf("read security group: %w", err)
+	}
+	if !onlyPriorityDiffers(spec, BuildSecurityGroupResource(lb.SecurityGroup())) {
+		if err := p.ApplySecurityGroup(ctx, lb.SecurityGroup()); err != nil {
+			return fmt.Errorf("apply security group: %w", err)
+		}
 	}
 	config := BuildLoadBalancerConfig(lb)
 	if err := p.applier.Apply(ctx, buildLoadBalancerConfigMap(p.namespace, lb, config)); err != nil {

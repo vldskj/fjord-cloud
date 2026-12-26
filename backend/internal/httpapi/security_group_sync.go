@@ -2,8 +2,10 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
@@ -18,7 +20,23 @@ type SecurityGroupSync struct {
 	locks       *vpcLocks
 	failures    failureLog
 	bare        map[string]bool // the VMs without groups that were logged
+	// Ports lose a group's rules for a moment when it is written again, so the next one follows only when the network
+	// is done with it, for which wait is the longest, and after a pause.
+	wait, pause time.Duration
+	unhandled   *unhandledGroup
+	complete    bool // the last round found nothing left to do
 }
+
+// unhandledGroup is the last group written, while the network is not done with it.
+type unhandledGroup struct {
+	id      string
+	handled func(context.Context) (bool, error)
+	rounds  int
+}
+
+// syncUnhandledRounds is how many rounds the other groups wait for one that the network does not get done with: it may
+// need one of them.
+const syncUnhandledRounds = 3
 
 // SecurityGroupsToSync lists the users' groups and the load balancers' own. The sync at start
 // deletes every group it is not given, so an error in either list is one for both.
@@ -81,9 +99,28 @@ func (s *SecurityGroupSync) round(ctx context.Context) {
 	}
 	s.bare = bare
 	// Groups first: a VM's port is open to all while it has only groups the cluster does not have.
+	differ := 0
 	for _, group := range groups {
 		if drift.Groups[group.OVNName] {
+			differ++
+		}
+	}
+	if differ > 0 {
+		log.Printf("security group sync: %d of %d security groups differ", differ, len(groups))
+	}
+	if err := s.awaitUnhandled(ctx); err != nil {
+		failures["security group "+s.unhandled.id] = err
+	}
+	for _, group := range groups {
+		if s.unhandled != nil && s.unhandled.rounds <= syncUnhandledRounds {
+			break
+		}
+		if drift.Groups[group.OVNName] {
 			if err := s.sync(ctx, group.NetworkID, group.OVNName, ""); err != nil {
+				failures["security group "+group.ID] = err
+				continue
+			}
+			if err := s.awaitUnhandled(ctx); err != nil {
 				failures["security group "+group.ID] = err
 			}
 		}
@@ -95,6 +132,55 @@ func (s *SecurityGroupSync) round(ctx context.Context) {
 			}
 		}
 	}
+	if err := s.guardLoadBalancers(ctx); err != nil {
+		failures["load balancers' pods"] = err
+	}
+	complete := differ == 0 && len(drift.VMs) == 0 && s.unhandled == nil && len(failures) == 0
+	if complete && !s.complete {
+		log.Printf("security group sync: all %d security groups are in the cluster as they should be, and on the ports of all VMs", len(groups))
+	}
+	s.complete = complete
+}
+
+// awaitUnhandled waits until the network is done with the group written last, and then pauses.
+func (s *SecurityGroupSync) awaitUnhandled(ctx context.Context) error {
+	if s.unhandled == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, s.wait+s.pause)
+	defer cancel()
+	sleep := func(d time.Duration) {
+		select {
+		case <-ctx.Done():
+		case <-time.After(d):
+		}
+	}
+	s.unhandled.rounds++
+	for until := time.Now().Add(s.wait); ; sleep(min(s.pause, 200*time.Millisecond)) {
+		done, err := s.unhandled.handled(ctx)
+		if done {
+			s.unhandled = nil
+			sleep(s.pause)
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !time.Now().Before(until) {
+			return errors.New("the network has not taken it over yet")
+		}
+	}
+}
+
+func (s *SecurityGroupSync) guardLoadBalancers(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, changeTimeout)
+	defer cancel()
+	lbs, err := s.store.ListAllLoadBalancers(ctx)
+	if err != nil {
+		return err
+	}
+	lbs = slices.DeleteFunc(lbs, func(lb domain.LoadBalancer) bool { return lb.Status == domain.LoadBalancerDeleting })
+	return s.provisioner.GuardLoadBalancerPods(ctx, lbs)
 }
 
 // compare reads the database and then the cluster: everything, or one group by its OVN name or one VM by its ID.
@@ -150,7 +236,11 @@ func (s *SecurityGroupSync) sync(ctx context.Context, networkID, group, vm strin
 	for _, g := range groups {
 		if drift.Groups[g.OVNName] {
 			log.Printf("security group sync: write group %s again", g.ID)
-			return s.provisioner.ApplySecurityGroup(ctx, g)
+			handled, err := s.provisioner.ReplaceSecurityGroup(ctx, g)
+			if err == nil && handled != nil {
+				s.unhandled = &unhandledGroup{id: g.ID, handled: handled}
+			}
+			return err
 		}
 	}
 	for _, v := range vms {

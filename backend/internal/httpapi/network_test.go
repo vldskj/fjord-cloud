@@ -57,6 +57,8 @@ func TestListNetworksFiltersByProject(t *testing.T) {
 }
 
 type recordingNetworkProvisioner struct {
+	handled         func(context.Context) (bool, error) // of ReplaceSecurityGroup
+	guardedLBs      []domain.LoadBalancer
 	createdNetworks []domain.Network
 	deletedNetworks []domain.Network
 	createdSubnets  []domain.Subnet

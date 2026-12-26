@@ -13,8 +13,9 @@ import (
 )
 
 // The network guard closes the ranges of the subnet guard by kube-ovn security groups of our own on every port, too.
-// They depend on the VPC's range and not on its subnets. A load balancer's pod gets its group when the load balancer is
-// written, so one that the cluster starts again has only the subnet guard until then.
+// They depend on the VPC's range and not on its subnets. Its rules count before users' only once those have
+// groupRulePriority; SecurityGroupSync logs when all do. A load balancer's pod that the cluster starts again gets its
+// group within a minute.
 const (
 	// networkGuardManager is managedByLabel on these groups. Versions from before them delete the "fjord" groups they
 	// do not know.
@@ -82,12 +83,47 @@ func attachedGroups(subnet domain.Subnet, groups []domain.SecurityGroupRef, guar
 		names[i] = g.OVNName
 	}
 	if guard {
-		names = append(names, networkGuardPrefix+subnet.NetworkID)
 		if len(groups) == 0 {
 			names = append(names, networkGuardOpenGroup)
 		}
+		names = append(names, networkGuardPrefix+subnet.NetworkID)
 	}
 	return names
+}
+
+// groupHandled says whether kube-ovn has made a group with this status.
+func groupHandled(status map[string]any) bool {
+	return status["portGroup"] != nil && status["portGroup"] != "" && status["ingressLastSyncSuccess"] == true && status["egressLastSyncSuccess"] == true
+}
+
+// GuardLoadBalancerPods puts the guard's group on the pods of load balancers that do not have it, which the cluster
+// started again by itself.
+func (p *NetworkProvisioner) GuardLoadBalancerPods(ctx context.Context, lbs []domain.LoadBalancer) error {
+	if p == nil || p.applier == nil || !p.networkGuardOn() || len(lbs) == 0 {
+		return nil
+	}
+	pods, err := p.applier.PodAnnotations(ctx, p.namespace, loadBalancerIDLabel)
+	if err != nil {
+		return fmt.Errorf("list load balancers' pods: %w", err)
+	}
+	var errs []error
+	for _, lb := range lbs {
+		guard, changes := networkGuardPrefix+lb.NetworkID, map[string]any{}
+		for _, annotations := range pods[lb.ID] {
+			for key, value := range annotations {
+				if groups := strings.Split(value, ","); strings.HasSuffix(key, ".kubernetes.io/security_groups") && slices.Contains(groups, lb.OVNName) && !slices.Contains(groups, guard) {
+					changes[key] = value + "," + guard
+				}
+			}
+		}
+		if len(changes) == 0 {
+			continue
+		}
+		if err := p.applier.PatchPods(ctx, p.namespace, loadBalancerIDLabel+"="+lb.ID, map[string]any{"metadata": map[string]any{"annotations": changes}}); err != nil {
+			errs = append(errs, fmt.Errorf("guard load balancer %s: %w", lb.ID, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // SyncNetworkGuards writes the guard's groups that are not in the cluster as they should be, and deletes those of VPCs

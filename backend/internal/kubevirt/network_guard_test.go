@@ -118,7 +118,7 @@ func TestAttachedGroups(t *testing.T) {
 		secure any
 	}{
 		"groups":              {web, true, "fjord-sg-web,fjord-guard-platform-web", "true"},
-		"no groups":           {nil, true, "fjord-guard-platform-web,fjord-guard-open", nil},
+		"no groups":           {nil, true, "fjord-guard-open,fjord-guard-platform-web", nil}, // what opens the port first
 		"groups, no guard":    {web, false, "fjord-sg-web", "true"},
 		"no groups, no guard": {nil, false, nil, nil},
 	} {
@@ -186,7 +186,8 @@ func TestDriftOfTheNetworkGuard(t *testing.T) {
 		return []map[string]string{m}
 	}
 	applier := &recordingApplier{
-		groupSpecs: map[string]map[string]any{"fjord-guard-open": {}},
+		groupStatus: map[string]map[string]any{"fjord-guard-open": {"portGroup": "ovn.sg.open", "ingressLastSyncSuccess": true, "egressLastSyncSuccess": true}},
+		groupSpecs:  map[string]map[string]any{"fjord-guard-open": {}},
 		vmAnnotations: map[string][]map[string]string{
 			"guarded": on("web,fjord-guard-platform-web", "true"), "from-before": on("web", "true"),
 			"worker": on("fjord-guard-open,fjord-guard-platform-web", ""), "bare-worker": {nil},
@@ -207,10 +208,19 @@ func TestDriftOfTheNetworkGuard(t *testing.T) {
 		t.Errorf("drift %v %v, want %v", drift.VMs, err, want)
 	}
 	// With nothing that opens it, the guard alone would cut a port without groups off.
-	applier.groupSpecs = nil
-	drift, err = p.SecurityGroupDrift(context.Background(), nil, vms)
-	if want := map[string]bool{"from-before": true}; err != nil || !reflect.DeepEqual(drift.VMs, want) {
-		t.Errorf("without the open group: %v %v, want %v", drift.VMs, err, want)
+	for what, status := range map[string]map[string]any{
+		"not handled yet": nil, "no port group": {"ingressLastSyncSuccess": true, "egressLastSyncSuccess": true},
+		"half":   {"portGroup": "x", "ingressLastSyncSuccess": true},
+		"absent": nil,
+	} {
+		applier.groupStatus = map[string]map[string]any{"fjord-guard-open": status}
+		if what == "absent" {
+			applier.groupSpecs = nil
+		}
+		drift, err = p.SecurityGroupDrift(context.Background(), nil, vms)
+		if want := map[string]bool{"from-before": true}; err != nil || !reflect.DeepEqual(drift.VMs, want) {
+			t.Errorf("the open group is %s: %v %v, want %v", what, drift.VMs, err, want)
+		}
 	}
 }
 
@@ -255,7 +265,7 @@ func TestGuardOnNewPortsAndReadBack(t *testing.T) {
 	const key = "nad.ns.ovn.kubernetes.io/security_groups"
 	worker := buildKubernetesWorker("ns", "fast", "image", KubernetesWorker{ID: "w-1", Subnet: subnet}, "", true).VirtualMachine
 	template := worker["spec"].(map[string]any)["template"].(map[string]any)["metadata"].(map[string]any)["annotations"].(map[string]any)
-	if template[key] != "fjord-guard-platform-web,fjord-guard-open" {
+	if template[key] != "fjord-guard-open,fjord-guard-platform-web" {
 		t.Errorf("worker %v", template)
 	}
 	if _, set := template["nad.ns.ovn.kubernetes.io/port_security"]; set {
@@ -295,7 +305,95 @@ func TestGuardOnNewPortsAndReadBack(t *testing.T) {
 	if specs, err := applier.SecurityGroupSpecs(ctx); err != nil || !sameGroup(specs[networkGuardOpenGroup], networkGuardOpen()) {
 		t.Errorf("specs %v %v", specs, err)
 	}
+	if spec, status, err := applier.SecurityGroup(ctx, networkGuardOpenGroup); err != nil || !sameGroup(spec, networkGuardOpen()) || len(status) != 0 {
+		t.Errorf("group %v %v %v", spec, status, err)
+	}
+	if spec, _, err := applier.SecurityGroup(ctx, "gone"); err != nil || spec != nil {
+		t.Errorf("a group that is not there: %v %v", spec, err)
+	}
+	if pods, err := applier.PodAnnotations(ctx, "ns", workerIDLabel); err != nil || len(pods) != 1 || pods["w-1"][0][key] != "of the pod" {
+		t.Errorf("pods %v %v", pods, err)
+	}
 	if listed, err := applier.ListSecurityGroups(ctx); err != nil || len(listed) != 0 {
 		t.Errorf("SyncSecurityGroups would delete %v, %v", listed, err)
+	}
+}
+
+func TestReplaceSecurityGroupTellsWhenItIsHandled(t *testing.T) {
+	ctx := context.Background()
+	group := domain.SecurityGroupDetail{SecurityGroup: domain.SecurityGroup{OVNName: "web"}, Rules: []domain.SecurityGroupRule{{Direction: "outbound", Protocol: "all", RemoteCIDR: ptr("0.0.0.0/0")}}}
+	status := func(in, out string, ok bool) map[string]any {
+		return map[string]any{"portGroup": "ovn.sg.web", "ingressMd5": in, "egressMd5": out, "ingressLastSyncSuccess": true, "egressLastSyncSuccess": ok}
+	}
+	before := BuildSecurityGroupResource(group)["spec"].(map[string]any)
+	before["egressRules"].([]any)[0].(map[string]any)["priority"] = int64(1)
+	applier := &recordingApplier{groupSpecs: map[string]map[string]any{"web": before}, groupStatus: map[string]map[string]any{"web": status("in", "out", true)}}
+	p := NewNetworkProvisioner("ns", "", applier)
+	handled, err := p.ReplaceSecurityGroup(ctx, group)
+	if err != nil || handled == nil || len(applier.resources) != 1 {
+		t.Fatalf("%v, wrote %v", err, applier.resources)
+	}
+	for _, x := range []struct {
+		what   string
+		status map[string]any
+		want   bool
+	}{
+		{"as before", status("in", "out", true), false},
+		{"failed", status("in", "other", false), false},
+		{"done", status("in", "other", true), true}, // nothing inbound has changed
+	} {
+		applier.groupStatus["web"] = x.status
+		if got, err := handled(ctx); err != nil || got != x.want {
+			t.Errorf("%s: %v, %v", x.what, got, err)
+		}
+	}
+	applier.groupSpecs = nil
+	if handled, err := p.ReplaceSecurityGroup(ctx, group); err != nil || handled != nil {
+		t.Errorf("a new group, which no port waits for: %v", err)
+	}
+}
+
+// Every load balancer is written when the API starts. That must not move all of their groups at once.
+func TestLoadBalancerLeavesItsGroupsMoveToTheLoop(t *testing.T) {
+	lb, subnet := testLoadBalancer(), lbSubnet("private")
+	spec := BuildSecurityGroupResource(lb.SecurityGroup())["spec"].(map[string]any)
+	for _, side := range []string{"ingressRules", "egressRules"} {
+		for _, r := range spec[side].([]any) {
+			r.(map[string]any)["priority"] = int64(1)
+		}
+	}
+	applier := &recordingApplier{groupSpecs: map[string]map[string]any{lb.OVNName: spec}}
+	wrote := func() bool {
+		t.Helper()
+		applier.calls = nil
+		if err := lbProvisioner(applier).ApplyLoadBalancer(context.Background(), lb, subnet, "vpc"); err != nil {
+			t.Fatal(err)
+		}
+		return slices.Contains(applier.calls, "apply SecurityGroup/"+lb.OVNName)
+	}
+	if wrote() {
+		t.Error("moved the group")
+	}
+	spec["ingressRules"] = []any{}
+	if !wrote() {
+		t.Error("left a group with other rules")
+	}
+}
+
+func TestGuardLoadBalancerPods(t *testing.T) {
+	const key = "net.vms.ovn.kubernetes.io/security_groups"
+	lbs := []domain.LoadBalancer{{ID: "a", NetworkID: "platform-web", OVNName: "lb-a"}, {ID: "b", NetworkID: "platform-web", OVNName: "lb-b"}, {ID: "off", NetworkID: "x", OVNName: "lb-off"}}
+	applier := &recordingApplier{podAnnotations: map[string][]map[string]string{
+		"a": {{key: "lb-a,fjord-guard-platform-web"}, {key: "lb-a", "other": "x"}}, "b": {{key: "lb-b,fjord-guard-platform-web"}}, "gone": {{key: "lb-gone"}},
+	}}
+	if err := NewNetworkProvisioner("ns", "", applier).GuardLoadBalancerPods(context.Background(), lbs); err != nil || len(applier.patchedPods) != 0 {
+		t.Errorf("without a guard: %v, patched %v", err, applier.patchedPods)
+	}
+	if err := withNetworkGuard(guardedProvisioner(applier)).GuardLoadBalancerPods(context.Background(), lbs); err != nil {
+		t.Fatal(err)
+	}
+	want := []podPatch{{loadBalancerIDLabel + "=a", map[string]any{"metadata": map[string]any{"annotations": map[string]any{key: "lb-a,fjord-guard-platform-web"}}}}}
+	if !reflect.DeepEqual(applier.patchedPods, want) {
+		t.Errorf("patched %v", applier.patchedPods)
 	}
 }

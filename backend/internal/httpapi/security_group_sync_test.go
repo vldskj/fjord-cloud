@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"net/netip"
 	"os"
 	"reflect"
 	"strings"
@@ -35,6 +36,23 @@ func (p *recordingNetworkProvisioner) SecurityGroupDrift(_ context.Context, grou
 		return domain.SecurityGroupDrift{}, nil
 	}
 	return p.onDrift(groups, vms)
+}
+
+func (p *recordingNetworkProvisioner) ReplaceSecurityGroup(ctx context.Context, group domain.SecurityGroupDetail) (func(context.Context) (bool, error), error) {
+	return p.handled, p.ApplySecurityGroup(ctx, group)
+}
+
+func (p *recordingNetworkProvisioner) GuardLoadBalancerPods(_ context.Context, lbs []domain.LoadBalancer) error {
+	p.guardedLBs = lbs
+	return nil
+}
+
+func TestVPCsInReservedRanges(t *testing.T) {
+	vpcs := []domain.VPCRanges{{ID: "a", CIDRs: []string{"10.1.0.0/16"}}, {ID: "b", CIDRs: []string{"10.1.0.0/16", "192.168.0.0/16"}}}
+	got := VPCsInReservedRanges(vpcs, []netip.Prefix{netip.MustParsePrefix("192.168.140.0/24")})
+	if want := []string{"b (192.168.0.0/16 overlaps 192.168.140.0/24)"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("%q, want %q", got, want)
+	}
 }
 
 func TestSecurityGroupSync(t *testing.T) {
@@ -165,6 +183,73 @@ func TestSecurityGroupSync(t *testing.T) {
 		guards.round(context.Background())
 		if np.guardSyncs != 1 {
 			t.Errorf("%d times", np.guardSyncs)
+		}
+	})
+
+	t.Run("goes from one changed group to the next when kube-ovn has handled it", func(t *testing.T) {
+		_, np, loop := newLoop()
+		loop.pause, loop.wait = time.Millisecond, 20*time.Millisecond
+		left := map[string]bool{"fjord-sg-web": true, "fjord-sg-db": true}
+		np.onDrift = func(groups []domain.SecurityGroupDetail, _ []domain.VMSecurityGroups) (domain.SecurityGroupDrift, error) {
+			for _, g := range np.appliedGroups {
+				delete(left, g.OVNName)
+			}
+			return domain.SecurityGroupDrift{Groups: left}, nil
+		}
+		var logged bytes.Buffer
+		log.SetOutput(&logged)
+		defer log.SetOutput(os.Stderr)
+		const all = "all 2 security groups are in the cluster"
+
+		done := false
+		np.handled = func(context.Context) (bool, error) {
+			if locked(loop) {
+				t.Error("holds the vpc while it waits")
+			}
+			return done, nil
+		}
+		loop.round(context.Background())
+		if len(np.appliedGroups) != 1 || len(loop.failures.logged) != 1 || strings.Contains(logged.String(), all) {
+			t.Errorf("went on after %d groups, failures %v\n%s", len(np.appliedGroups), loop.failures.logged, logged.String())
+		}
+		loop.round(context.Background()) // the first one is still not handled
+		if len(np.appliedGroups) != 1 || strings.Contains(logged.String(), all) {
+			t.Errorf("wrote %d groups\n%s", len(np.appliedGroups), logged.String())
+		}
+		done = true
+		loop.round(context.Background())
+		loop.round(context.Background())
+		loop.round(context.Background())
+		if n := strings.Count(logged.String(), all); len(np.appliedGroups) != 2 || len(loop.failures.logged) != 0 || n != 1 {
+			t.Errorf("wrote %d groups, failures %v, said %d times that all are there\n%s", len(np.appliedGroups), loop.failures.logged, n, logged.String())
+		}
+	})
+
+	t.Run("does not wait for one group forever", func(t *testing.T) {
+		_, np, loop := newLoop()
+		loop.pause, loop.wait = time.Millisecond, time.Millisecond
+		np.handled = func(context.Context) (bool, error) { return false, nil }
+		np.onDrift = func(groups []domain.SecurityGroupDetail, _ []domain.VMSecurityGroups) (domain.SecurityGroupDrift, error) {
+			drift := domain.SecurityGroupDrift{Groups: map[string]bool{"fjord-sg-web": true, "fjord-sg-db": true}}
+			for _, g := range np.appliedGroups {
+				delete(drift.Groups, g.OVNName)
+			}
+			return drift, nil
+		}
+		for range syncUnhandledRounds + 2 {
+			loop.round(context.Background())
+		}
+		if len(np.appliedGroups) != 2 {
+			t.Errorf("wrote %d groups", len(np.appliedGroups))
+		}
+	})
+
+	t.Run("guards the pods of load balancers", func(t *testing.T) {
+		store, np, loop := newLoop()
+		store.loadBalancers = []domain.LoadBalancer{{ID: "lb-1", NetworkID: "vpc", Status: "Running"}, {ID: "lb-2", NetworkID: "vpc", Status: domain.LoadBalancerDeleting}}
+		loop.round(context.Background())
+		if len(np.guardedLBs) != 1 || np.guardedLBs[0].ID != "lb-1" {
+			t.Errorf("guarded %v", np.guardedLBs)
 		}
 	})
 

@@ -307,7 +307,7 @@ func TestSyncSecurityGroupsKeepsLoadBalancerGroups(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"apply SecurityGroup/fjord-lb-1", "delete SecurityGroup/fjord-lb-gone"}; !reflect.DeepEqual(applier.calls, want) {
+	if want := []string{"delete SecurityGroup/fjord-lb-gone"}; !reflect.DeepEqual(applier.calls, want) {
 		t.Errorf("calls %v, want %v", applier.calls, want)
 	}
 }

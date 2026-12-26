@@ -178,6 +178,13 @@ func main() {
 			if err := networkProvisioner.SyncNetworkGuards(syncCtx); err != nil {
 				log.Printf("sync network guards: %v", err)
 			}
+			if vpcs, err := db.ListVPCRanges(syncCtx); err != nil {
+				log.Printf("list vpcs: %v", err)
+			} else {
+				for _, vpc := range httpapi.VPCsInReservedRanges(vpcs, reservedCIDRs) {
+					log.Printf("network guard: vpc %s: that range is not closed to it", vpc)
+				}
+			}
 			cancelSync()
 			networkProvisioner.UseFloatingIPs(db.ListNetworkFloatingIPs)
 			deps.FloatingIPNetworks = db.ListFloatingIPNetworks
