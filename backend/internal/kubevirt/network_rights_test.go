@@ -26,7 +26,10 @@ func TestNetworkCallsAreTheOnesInAPINeeds(t *testing.T) {
 		ovnIptablesEIPs: "IptablesEIPList", ovnIptablesFIPRules: "IptablesFIPRuleList",
 		{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachines"}: "VirtualMachineList",
 		dataVolumeGVR: "DataVolumeList", pvcGVR: "PersistentVolumeClaimList", volumeSnapshotGVR: "VolumeSnapshotList",
-		deployments: "DeploymentList", tenantControlPlanes: "TenantControlPlaneList",
+		deployments: "DeploymentList", tenantControlPlanes: "TenantControlPlaneList", corePods: "PodList",
+		{Version: "v1", Resource: "nodes"}:                                                    "NodeList",
+		{Group: "kubeovn.io", Version: "v1", Resource: "vpc-nat-gateways"}:                    "VpcNatGatewayList",
+		{Group: "k8s.cni.cncf.io", Version: "v1", Resource: "network-attachment-definitions"}: "NetworkAttachmentDefinitionList",
 	})
 	applier := &DynamicApplier{client: client}
 	network := domain.Network{ID: "x", ProjectID: "data", OVNVPCName: "vpc", CIDR: "10.1.0.0/16"}
@@ -34,10 +37,17 @@ func TestNetworkCallsAreTheOnesInAPINeeds(t *testing.T) {
 	public := []domain.Subnet{subnet}
 	floating := domain.FloatingIP{ID: "f", Address: "172.31.50.101", Target: &domain.FloatingIPTarget{OVNName: "fjord-fip-f", PrivateIP: "10.1.0.5"}}
 	group := domain.SecurityGroupDetail{SecurityGroup: domain.SecurityGroup{ID: "g", ProjectID: "data", OVNName: "g"}}
-	status := NewStatusReader("fjord-vms", "", client)
+	lb := domain.LoadBalancer{ID: "lb", ProjectID: "data", NetworkID: "x", SubnetID: "s", PrivateIP: "10.1.0.252", OVNName: "fjord-lb",
+		Listeners: []domain.LoadBalancerListener{{Port: 80, TargetPort: 80, Algorithm: domain.AlgorithmRoundRobin, AllowedCIDRs: []string{"0.0.0.0/0"}}}}
+	dns := domain.VPCDNS{Network: network, Subnet: subnet, PrivateIP: "10.1.0.253", PublicSubnets: public}
+	status := NewStatusReader("fjord-vms", "fast", client)
 
 	eip, node := guardedProvisioner(applier), guardedProvisioner(applier)
 	node.UseNodeEgress("image", nil, nil)
+	for _, p := range []*NetworkProvisioner{eip, node} {
+		p.UseLoadBalancers("haproxy", func(context.Context, string) ([]string, error) { return nil, nil })
+		p.UseVPCDNS("coredns", "tools", "198.18.0.53", nil)
+	}
 	do := func(what string, err error) {
 		t.Helper()
 		if err != nil {
@@ -54,12 +64,20 @@ func TestNetworkCallsAreTheOnesInAPINeeds(t *testing.T) {
 			do("guard subnets", p.SyncSubnetGuards(ctx, network.OVNVPCName))
 			do("attach", p.AttachFloatingIP(ctx, network.OVNVPCName, floating, public))
 			do("write group", p.ApplySecurityGroup(ctx, group))
+			do("write load balancer", p.ApplyLoadBalancer(ctx, lb, subnet, network.OVNVPCName))
+			do("write dns server", p.ApplyVPCDNS(ctx, dns, nil))
 		}
+		do("delete load balancer", p.DeleteLoadBalancer(ctx, lb, subnet, network.OVNVPCName))
+		do("delete dns server", p.DeleteVPCDNS(ctx, dns))
+		do("release dns server", p.ReleaseVPCDNS(ctx, dns))
 		do("reserve", p.ReserveSubnetIP(ctx, network.OVNVPCName, subnet, "10.1.0.9"))
 		do("give back", p.ReleaseSubnetIP(ctx, network.OVNVPCName, subnet, "10.1.0.9"))
 		do("sync groups", p.SyncSecurityGroups(ctx, func(context.Context) ([]domain.SecurityGroupDetail, error) { return nil, nil }))
 		do("delete leftovers", p.DeleteLeftoverFloatingIPs(ctx, func(context.Context) ([]domain.FloatingIPNetwork, error) { return nil, nil }))
-		_, err := status.ProjectLeftovers(ctx, "fjord-kubernetes", "data")
+		do("wait for a subnet", applier.WaitSubnetUnused(ctx, subnet.OVNSubnetName))
+		_, err := status.GetPreflight(ctx)
+		do("check the cluster", err)
+		_, err = status.ProjectLeftovers(ctx, "fjord-kubernetes", "data")
 		do("list leftovers", err)
 		_, err = status.SubnetAddresses(ctx, subnet)
 		do("list addresses", err)

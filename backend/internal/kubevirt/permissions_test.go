@@ -49,7 +49,7 @@ var apiNeeds = map[string][]string{
 	"": {
 		"kubeovn.io/vpcs: get list create update patch delete",
 		"kubeovn.io/subnets: get list create update patch delete",
-		"kubeovn.io/vpc-nat-gateways: get create update delete",
+		"kubeovn.io/vpc-nat-gateways: get list create update delete",
 		"kubeovn.io/iptables-eips: get list create update patch delete",
 		"kubeovn.io/iptables-fip-rules: get list create patch delete",
 		"kubeovn.io/iptables-snat-rules: get create update delete",

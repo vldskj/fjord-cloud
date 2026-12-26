@@ -47,7 +47,8 @@ jobs:
       - run: go vet ./...
       # The e2e tests need a real cluster, so CI only checks that they compile.
       - run: go vet -tags e2e ./e2e
-      - run: go test ./...
+      # Some tests read the manifests, whose changes the test cache does not see.
+      - run: go test -count=1 ./...
       # Store tests skip themselves without a database, which would look like a pass.
       - name: Check that no store test was skipped
         run: |
@@ -72,9 +73,9 @@ jobs:
       # A skipped or renamed test would look like a pass.
       - working-directory: backend
         run: |
-          go test -v ./internal/kubevirt -run InOVN > /tmp/ovn.log || { cat /tmp/ovn.log; exit 1; }
+          go test -count=1 -v ./internal/kubevirt -run InOVN > /tmp/ovn.log || { cat /tmp/ovn.log; exit 1; }
           cat /tmp/ovn.log
-          grep -q -e '--- PASS' /tmp/ovn.log
+          for name in TestSubnetGuardInOVN; do grep -q -e "--- PASS: $name " /tmp/ovn.log; done
           if grep -e '--- SKIP' /tmp/ovn.log; then exit 1; fi
 
   frontend:
