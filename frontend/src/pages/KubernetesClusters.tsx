@@ -1,6 +1,7 @@
 import { Boxes, Plus, Search, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { ApiError } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { machineTypeMap, useAllMachineTypes, useKubernetesClusters, useKubernetesOn, useVPCNetworking } from "../app/queries";
 import { fill } from "../format";
@@ -26,6 +27,8 @@ export function KubernetesClusters() {
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState("");
 
+  // The notice above says so already.
+  const unsupported = on === false && clusters.error instanceof ApiError && clusters.error.code === "KUBERNETES_UNAVAILABLE";
   const all = clusters.data ?? [];
   const query = search.trim().toLowerCase();
   const visible = all.filter((k) => (status === "" || k.status === status) && (query === "" || `${k.name} ${k.privateIp}`.toLowerCase().includes(query)));
@@ -75,9 +78,9 @@ export function KubernetesClusters() {
         }
         selected={picked.length > 0 ? fill(t.selectedCount, { n: picked.length }) : undefined}
       >
-        {on === undefined || clusters.isLoading ? (
+        {clusters.isLoading ? (
           <Empty title={<Spinner label={t.loading} />} />
-        ) : clusters.isError ? (
+        ) : clusters.isError && !unsupported ? (
           <div style={{ padding: 16 }}>
             <Alert tone="error">{errorText(clusters.error)}</Alert>
           </div>

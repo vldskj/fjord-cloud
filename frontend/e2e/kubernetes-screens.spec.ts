@@ -230,6 +230,20 @@ test("a stuck upgrade still locks the worker count", async ({ page }) => {
   await expect(page.getByRole("button", { name: "워커 수 변경" })).toBeDisabled();
 });
 
+test("workers of a cluster that does not answer are not called ready", async ({ page }) => {
+  await serve(page, [cluster("prod", { status: "Error" })]);
+  await page.goto("/projects/p/kubernetes/k8s-prod");
+  await expect(page.getByText("확인 안 됨")).toHaveCount(2);
+  await expect(page.getByText("준비됨")).toHaveCount(0);
+});
+
+test("clusters stay to be seen where no more can be made", async ({ page }) => {
+  await serve(page, [cluster("prod")], { kubernetes: false, kubernetesVersions: [] });
+  await page.goto("/projects/p/kubernetes");
+  await expect(page.getByRole("link", { name: "prod", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "클러스터 만들기" })).toBeDisabled();
+});
+
 test("without support there is no menu", async ({ page }) => {
   await serve(page, [], { kubernetes: false, kubernetesVersions: [] });
   await page.goto("/projects/p");

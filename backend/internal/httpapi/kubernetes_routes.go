@@ -94,6 +94,7 @@ type Kubernetes struct {
 var (
 	errKubernetesUnavailable = &apiError{http.StatusConflict, "KUBERNETES_UNAVAILABLE", "this cluster does not run kubernetes clusters"}
 	errKubernetesStatus      = &apiError{http.StatusBadGateway, "KUBERNETES_STATUS_UNAVAILABLE", "failed to read kubernetes clusters from the cluster"}
+	errKubernetesSubnetSmall = &apiError{http.StatusConflict, "KUBERNETES_SUBNET_TOO_SMALL", "the subnet has too few free addresses for the workers"}
 	errNoWorkerCount         = &apiError{http.StatusBadRequest, "INVALID_KUBERNETES_REQUEST", "workerCount is required"}
 	errKubernetesProvision   = &apiError{http.StatusBadGateway, "KUBERNETES_PROVISION_FAILED", "failed to start the kubernetes cluster"}
 )
@@ -313,6 +314,10 @@ func (s kubernetesRoutes) createLocked(r *http.Request, request domain.Kubernete
 	if err != nil {
 		return none, kubernetesError("pick an address in "+subnet.ID, err)
 	}
+	// Next to the workers there is the address of the API.
+	if apiErr := s.checkAddresses(ctx, subnet, 1, request.WorkerCount, 0); apiErr != nil {
+		return none, apiErr
+	}
 	k, err := s.k.Store.CreateKubernetesCluster(ctx, projectID, privateIP, s.k.MaxClusters, request)
 	if errors.Is(err, storepkg.ErrNotFound) {
 		return none, errSubnetNotFound
@@ -332,6 +337,36 @@ func (s kubernetesRoutes) createLocked(r *http.Request, request domain.Kubernete
 		return none, errKubernetesProvision
 	}
 	return k, nil
+}
+
+// checkAddresses says whether a subnet has the addresses for workers to come, besides others. An upgrade needs one
+// more for a while: without it, it would wait for ever, and could not be stopped.
+func (s kubernetesRoutes) checkAddresses(ctx context.Context, subnet domain.Subnet, others, workers, have int) *apiError {
+	if workers == 0 {
+		return nil
+	}
+	used, err := usedAddresses(ctx, s.deps, s.store, subnet)
+	if err == nil {
+		err = kubevirt.CheckSubnetIPs(subnet, used, others+max(0, workers+1-have))
+	}
+	if errors.Is(err, kubevirt.ErrNoSubnetAddress) {
+		return errKubernetesSubnetSmall
+	}
+	if err != nil {
+		log.Printf("look for addresses in %s: %v", subnet.ID, err)
+		return errKubernetesStatus
+	}
+	return nil
+}
+
+// checkRoom does so for a cluster that there is.
+func (s kubernetesRoutes) checkRoom(ctx context.Context, k domain.KubernetesCluster, workers int) *apiError {
+	subnet, err := s.store.GetSubnet(ctx, k.ProjectID, k.SubnetID)
+	if err != nil {
+		log.Printf("read subnet %s: %v", k.SubnetID, err)
+		return errKubernetesStatus
+	}
+	return s.checkAddresses(ctx, subnet, 0, workers, len(k.Workers))
 }
 
 func (s kubernetesRoutes) setVersion(w http.ResponseWriter, r *http.Request) {
@@ -359,6 +394,12 @@ func (s kubernetesRoutes) setVersion(w http.ResponseWriter, r *http.Request) {
 	if k.SetState(state); !k.Deleting && k.Status != domain.KubernetesRunning {
 		writeError(w, http.StatusConflict, "KUBERNETES_NOT_RUNNING", "the kubernetes cluster must be running to be upgraded")
 		return
+	}
+	if !k.Deleting {
+		if apiErr := s.checkRoom(ctx, k, k.WorkerCount); apiErr != nil {
+			apiErr.write(w)
+			return
+		}
 	}
 	k, err = s.k.Store.UpgradeKubernetesCluster(r.Context(), k.ProjectID, k.ID, k.Version, request.Version, s.k.Versions)
 	if err == nil {
@@ -396,6 +437,12 @@ func (s kubernetesRoutes) setWorkerCount(w http.ResponseWriter, r *http.Request)
 	if !k.Deleting && k.Upgrading(state) {
 		writeError(w, http.StatusConflict, "KUBERNETES_UPGRADING", "the number of workers cannot change during an upgrade")
 		return
+	}
+	if !k.Deleting && *request.WorkerCount > k.WorkerCount && *request.WorkerCount <= domain.MaxKubernetesWorkers {
+		if apiErr := s.checkRoom(ctx, k, *request.WorkerCount); apiErr != nil {
+			apiErr.write(w)
+			return
+		}
 	}
 	k, err = s.k.Store.SetKubernetesWorkerCount(r.Context(), k.ProjectID, k.ID, k.Version, *request.WorkerCount)
 	s.changed(w, r, "change the workers of", k, err)

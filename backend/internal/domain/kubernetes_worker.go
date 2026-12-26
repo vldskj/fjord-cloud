@@ -20,6 +20,9 @@ const (
 	KubernetesDrainTimeout = 5 * time.Minute
 	// KubernetesRepairTimeout is how long a worker may be not ready before another takes its place.
 	KubernetesRepairTimeout = 10 * time.Minute
+
+	// kubernetesWorkerRoom is how many workers a cluster may have for a while, also when fewer are wanted.
+	kubernetesWorkerRoom = 10
 )
 
 // KubernetesWorker is a VM that runs a cluster's pods. Its ID is also the name of its node.
@@ -91,8 +94,9 @@ func PlanKubernetesWorkers(c KubernetesCluster, now time.Time) (add int, remove 
 		if excess == 0 && hasOld && pending < 0 && !leaving && len(remove) == 0 {
 			add = 1
 		}
-		// Those that go still take their room: however often workers are replaced, there is never more than one too many.
-		return max(0, min(add, c.WorkerCount+1-len(c.Workers))), remove
+		// Those that go still take their room, so that replacing workers whose VMs cannot go does not end in ever more
+		// VMs. A few that are stuck must not keep a small cluster short.
+		return max(0, min(add, max(c.WorkerCount, kubernetesWorkerRoom)+1-len(c.Workers))), remove
 	}
 	if hasOld && pending >= 0 {
 		stay = slices.Delete(stay, pending, pending+1)

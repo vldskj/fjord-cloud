@@ -368,6 +368,52 @@ func TestKubernetesAddressesUnreadable(t *testing.T) {
 	f.expect("POST", "/kubernetes-clusters", clusterBody, 502, "KUBERNETES_PROVISION_FAILED")
 }
 
+func TestKubernetesSubnetHasRoom(t *testing.T) {
+	f := newKubernetesFixture(t)
+	// All but some of the subnet's addresses are taken.
+	free := func(n int) {
+		t.Helper()
+		subnet, err := f.deps.Store.GetSubnet(context.Background(), "platform", "platform-app-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.reader.used = map[string]bool{}
+		all := map[string]bool{}
+		for {
+			ip, err := kubevirt.PickSubnetIP(subnet, all)
+			if err != nil {
+				break
+			}
+			all[ip] = true
+			if len(all) > n {
+				f.reader.used[ip] = true
+			}
+		}
+	}
+	body := strings.Replace(clusterBody, `"workerCount":0`, `"workerCount":3`, 1)
+	if body == clusterBody {
+		t.Fatal("the body has another count")
+	}
+	free(4)
+	f.expect("POST", "/kubernetes-clusters", body, 409, "KUBERNETES_SUBNET_TOO_SMALL")
+	if len(f.k.clusters) != 0 {
+		t.Error("it is there all the same")
+	}
+	free(5) // three workers, one more for upgrades and the API
+	f.expect("POST", "/kubernetes-clusters", body, 201, "")
+	f.k.states["k8s-prod"] = &domain.KubernetesControlPlaneState{Ready: true, Version: "v1.36.0"}
+	for _, id := range []string{"w1", "w2", "w3"} {
+		f.k.clusters[0].Workers = append(f.k.clusters[0].Workers, domain.KubernetesWorker{ID: id, Version: "v1.36.0"})
+	}
+	free(1)
+	f.expect("PUT", clusterPath+"/worker-count", `{"workerCount":4}`, 409, "KUBERNETES_SUBNET_TOO_SMALL")
+	free(0)
+	f.expect("PUT", clusterPath+"/version", `{"version":"v1.37.0"}`, 409, "KUBERNETES_SUBNET_TOO_SMALL")
+	f.expect("PUT", clusterPath+"/worker-count", `{"workerCount":2}`, 202, "")
+	free(1)
+	f.expect("PUT", clusterPath+"/version", `{"version":"v1.37.0"}`, 202, "")
+}
+
 func TestKubernetesRequestsWakeTheLoop(t *testing.T) {
 	f := newKubernetesFixture(t)
 	woken := func(what string) {

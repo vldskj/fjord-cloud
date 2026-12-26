@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"slices"
 
@@ -106,6 +107,22 @@ func PickSubnetIP(subnet domain.Subnet, used map[string]bool) (string, error) {
 		}
 	}
 	return "", ErrNoSubnetAddress
+}
+
+// CheckSubnetIPs returns ErrNoSubnetAddress when a subnet has fewer than n free addresses.
+func CheckSubnetIPs(subnet domain.Subnet, used map[string]bool, n int) error {
+	taken := maps.Clone(used)
+	if taken == nil {
+		taken = map[string]bool{}
+	}
+	for range n {
+		ip, err := PickSubnetIP(subnet, taken)
+		if err != nil {
+			return err
+		}
+		taken[ip] = true
+	}
+	return nil
 }
 
 // ValidTargetAddress says whether a load balancer may send a target's traffic to address: only

@@ -49,6 +49,7 @@ func NewControlPlanes(namespace, kubeconfigPath string) (*ControlPlanes, error) 
 	if err != nil {
 		return nil, err
 	}
+	cfg.QPS, cfg.Burst = 50, 100 // every look into a user's cluster reads its kubeconfig first
 	client, err := dynamic.NewForConfig(cfg)
 	if err != nil {
 		return nil, err

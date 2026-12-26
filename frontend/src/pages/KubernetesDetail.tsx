@@ -15,6 +15,7 @@ import {
   clusterFailure,
   ClusterStatus,
   DeleteClustersDialog,
+  isApiDown,
   isUpgrading,
   KubeconfigDialog,
   upgradesOf,
@@ -169,7 +170,7 @@ function ClusterPage({ id }: { id: string }) {
                   <tr key={w.id}>
                     <td className="mono">{w.id}</td>
                     <td>
-                      <WorkerStatus status={w.status} />
+                      <WorkerStatus status={w.status} unknown={isApiDown(k)} />
                     </td>
                     <td className="mono">{w.version}</td>
                     <td className="cell-nowrap">{formatDateTime(w.createdAt, language)}</td>
@@ -253,6 +254,7 @@ function UpgradeDialog({ projectId, k, upgrades: initial, onClose }: { projectId
         <ul style={{ margin: 0, paddingLeft: 20 }}>
           <li>{t.k8sUpgradeWorkers}</li>
           <li>{t.k8sUpgradeFinal}</li>
+          <li>{t.k8sUpgradeLocks}</li>
         </ul>
         {save.isError && <Alert tone="error">{errorText(save.error)}</Alert>}
       </div>

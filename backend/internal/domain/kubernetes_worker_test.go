@@ -68,7 +68,8 @@ func TestPlanKubernetesWorkers(t *testing.T) {
 		{"one broke while another goes", "nbd", 2, 0, nil},
 		{"all broke", "bb", 2, 0, nil},
 		{"no more than fit with those that go", "dddddddddd", 10, 1, nil},
-		{"never more than one too many, however few are wanted", "ddd", 2, 0, nil},
+		{"nor for a small cluster", "ddddddddddd", 2, 0, nil},
+		{"others that cannot go do not keep it short", "ddd", 2, 2, nil},
 		{"upgrade of a single worker", "o", 1, 1, nil},
 	} {
 		add, remove := PlanKubernetesWorkers(cluster(c.count, c.workers), now)

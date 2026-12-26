@@ -356,6 +356,20 @@ func TestValidTargetAddress(t *testing.T) {
 	}
 }
 
+func TestCheckSubnetIPs(t *testing.T) {
+	subnet := domain.Subnet{CIDR: "10.0.0.0/28", Gateway: "10.0.0.1"} // 11 addresses besides those of gateways
+	used := map[string]bool{"10.0.0.5": true}
+	if err := CheckSubnetIPs(subnet, used, 10); err != nil || len(used) != 1 {
+		t.Errorf("ten: %v, used %v", err, used)
+	}
+	if err := CheckSubnetIPs(subnet, used, 11); !errors.Is(err, ErrNoSubnetAddress) {
+		t.Errorf("eleven: %v", err)
+	}
+	if err := CheckSubnetIPs(subnet, nil, 11); err != nil {
+		t.Errorf("eleven of an empty subnet: %v", err)
+	}
+}
+
 func TestPickSubnetIP(t *testing.T) {
 	subnet := domain.Subnet{CIDR: "10.0.0.0/28", Gateway: "10.0.0.1"}
 	pick := func(gateway string, used ...string) string {

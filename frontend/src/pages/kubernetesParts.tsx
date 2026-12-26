@@ -35,10 +35,16 @@ export function ClusterStatus({ status }: { status: string }) {
   );
 }
 
+// isApiDown says that the cluster does not answer, so that how its workers were is not how they are.
+export const isApiDown = (k: KubernetesCluster) => k.status === "Error" && k.runningVersion !== "" && k.runningVersion === k.version;
+
 const workerTones: Record<string, Tone> = { Creating: "info", Ready: "success", NotReady: "warning", Deleting: "info" };
 
-export function WorkerStatus({ status }: { status: string }) {
+export function WorkerStatus({ status, unknown }: { status: string; unknown: boolean }) {
   const { t } = useI18n();
+  if (unknown && (status === "Ready" || status === "NotReady")) {
+    return <Badge dot>{t.k8sWorkerUnknown}</Badge>;
+  }
   const texts: Record<string, string> = {
     Creating: t.k8sWorkerCreating,
     Ready: t.k8sWorkerReady,
@@ -68,6 +74,9 @@ export function clusterFailure(t: Messages, k: KubernetesCluster): { title: stri
 }
 
 export function workersText(t: Messages, k: KubernetesCluster) {
+  if (isApiDown(k)) {
+    return fill(t.k8sWorkersValue, { n: k.workerCount });
+  }
   // An upgrade has one more for a while.
   const ready = Math.min(k.workers.filter((w) => w.status === "Ready").length, k.workerCount);
   return ready === k.workerCount ? fill(t.k8sWorkersValue, { n: ready }) : fill(t.k8sWorkersReady, { n: k.workerCount, m: ready });

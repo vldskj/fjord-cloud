@@ -71,7 +71,7 @@
 | 클러스터에서 앱을 실행하는 가상 머신 | 워커 | Worker | 노드, 워커 노드 |
 | 클러스터의 버전을 올리는 것 | 업그레이드 | Upgrade | 업데이트 |
 | 쿠버네티스 클러스터 상태 | 만드는 중, 실행 중, 업그레이드 중, 오류, 삭제 중 | Creating, Running, Upgrading, Error, Deleting | |
-| 워커 상태 | 만드는 중, 준비됨, 준비 안 됨, 삭제 중 | Creating, Ready, Not ready, Deleting | |
+| 워커 상태 | 만드는 중, 준비됨, 준비 안 됨, 확인 안 됨, 삭제 중 | Creating, Ready, Not ready, Unknown, Deleting | |
 | 컨테이너 상태 | 만드는 중, 실행 중, 다시 시작하는 중, 종료됨, 중지하는 중, 중지됨, 오류, 삭제 중 | Creating, Running, Restarting, Exited, Stopping, Stopped, Error, Deleting | |
 | 시작·중지·다시 시작 | 시작, 중지, 다시 시작 | Start, Stop, Restart | 재시작, 재부팅 |
 | 시리얼 콘솔 접속 | 콘솔 연결 | Connect console | 콘솔 열기 |

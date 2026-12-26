@@ -231,12 +231,12 @@ export function useKubernetesVersions() {
 const isKubernetesBusy = (k: KubernetesCluster) =>
   k.status !== "Running" || k.workers.length !== k.workerCount || k.workers.some((w) => w.status !== "Ready");
 
+// useKubernetesClusters asks also where no new ones can be made: those there are stay.
 export function useKubernetesClusters(projectId: string) {
-  const on = useKubernetesOn() === true;
   return useQuery({
     queryKey: keys.kubernetesClusters(projectId),
     queryFn: () => api.kubernetesClusters(projectId),
-    enabled: projectId !== "" && on,
+    enabled: projectId !== "",
     refetchInterval: (query) => ((query.state.data ?? []).some(isKubernetesBusy) ? BUSY_REFRESH_MS : LIST_REFRESH_MS),
   });
 }
