@@ -123,7 +123,7 @@ func (e *env) touchSubnet(t *testing.T, guest *console, name string, times int) 
 	t.Helper()
 	first, _, _ := strings.Cut(os.Getenv("FJORD_E2E_CLOSED"), " ")
 	if host, port, ok := strings.Cut(first, ":"); ok {
-		guest.run(fmt.Sprintf("rm -f /tmp/stop /tmp/gap; (n=0; ok=0; while [ ! -f /tmp/stop ]; do n=$((n+1)); nc -w 1 %s %s </dev/null >/dev/null 2>&1 && ok=$((ok+1)); done; echo $ok of $n > /tmp/gap) &", host, port), 10*time.Second)
+		guest.run(fmt.Sprintf("rm -f /tmp/stop /tmp/gap; (n=0; ok=0; while [ ! -f /tmp/stop ]; do n=$((n+1)); nc -w 1 %s %s </dev/null >/dev/null 2>&1 && ok=$((ok+1)); done; echo $ok of $n > /tmp/gap) & true", host, port), 10*time.Second)
 		defer func() {
 			_, out := guest.run("touch /tmp/stop; sleep 3; cat /tmp/gap", 15*time.Second)
 			t.Logf("while the subnet changed %d times the guest got through: %s", times+1, out)
