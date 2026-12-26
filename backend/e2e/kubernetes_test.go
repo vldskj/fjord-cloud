@@ -495,8 +495,9 @@ func TestKubernetesStorageFull(t *testing.T) {
 	run("a namespace", "kubectl --kubeconfig /tmp/full create namespace old", time.Minute)
 	run("a big file", "head -c 900000 /dev/zero | tr '\\0' x > /tmp/big", 10*time.Second)
 	// The database's file can fill up while there is still room in it. Then Fjord brings it back, so filling goes on.
+	// It writes slowly, as the etcd of the cluster that all this runs on may be on the same disk.
 	// The names are counted, so that they can be deleted without listing it all: that is too much for the container.
-	const fill = `n=$(cat /tmp/n 2>/dev/null || echo 0); for i in $(seq 1 40); do n=$((n+1)); echo $n > /tmp/n; kubectl --kubeconfig /tmp/full --request-timeout=30s create configmap big-$n --from-file=/tmp/big >/dev/null 2>/tmp/refused || { tail -c 300 /tmp/refused; exit 1; }; done`
+	const fill = `n=$(cat /tmp/n 2>/dev/null || echo 0); for i in $(seq 1 40); do n=$((n+1)); echo $n > /tmp/n; kubectl --kubeconfig /tmp/full --request-timeout=30s create configmap big-$n --from-file=/tmp/big >/dev/null 2>/tmp/refused || { tail -c 300 /tmp/refused; exit 1; }; sleep 1; done`
 	started := time.Now()
 	within(t, 25*time.Minute, "a full cluster", func() (bool, string) {
 		_, out := shell.run(fill, 5*time.Minute)
