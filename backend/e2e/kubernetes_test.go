@@ -97,6 +97,16 @@ func (c lbCluster) kubernetesTraces(t *testing.T, id string) []string {
 			}
 		}
 	}
+	// A volume whose claim is gone can stay, with the cluster's secrets in it.
+	volumes, err := c.core.CoreV1().PersistentVolumes().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		t.Fatalf("list volumes: %v", err)
+	}
+	for _, volume := range volumes.Items {
+		if claim := volume.Spec.ClaimRef; claim != nil && strings.Contains(claim.Name, id) {
+			found = append(found, "pv/"+volume.Name+" of "+claim.Name)
+		}
+	}
 	return found
 }
 
