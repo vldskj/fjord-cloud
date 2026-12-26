@@ -453,6 +453,12 @@ func TestReadOnlyTellsWhatWouldChange(t *testing.T) {
 	goneNetwork := api.do("POST", project+"/networks", `{"name":"gone","cidr":"10.60.0.0/16"}`)["id"].(string)
 	goneSubnet := api.do("POST", project+"/networks/"+goneNetwork+"/subnets", `{"name":"pub","cidr":"10.60.0.0/24","type":"public"}`)["id"].(string)
 	goneBalancer := id(api.do("POST", project+"/load-balancers", `{"name":"gone","subnetId":"`+goneSubnet+`","listeners":[{"port":80,"targetPort":80}]}`))
+	goneGroup := id(api.do("POST", project+"/security-groups", `{"name":"gone","networkId":"`+goneNetwork+`"}`))
+	goneVM := id(api.do("POST", project+"/vms", `{"name":"gone","imageId":"img","machineTypeId":"`+machine+`","subnetId":"`+goneSubnet+`","securityGroupIds":["`+goneGroup+`"]}`))
+	sql(`INSERT INTO containers (id, project_id, subnet_id, name, image, cpu_millis, memory_bytes, private_ip, restart_policy, command, env)
+		VALUES ('ctr-gone', 'platform', $1, 'gone', 'nginx:1', 500, 536870912, '10.60.0.77', 'always', '{}', '[]')`, goneSubnet)
+	sql(`INSERT INTO container_security_groups (container_id, security_group_id) VALUES ('ctr-gone', $1)`, goneGroup)
+	sql(`INSERT INTO load_balancer_targets (load_balancer_id, port, vm_id) VALUES ($1, 80, $2)`, goneBalancer, goneVM)
 	time.Sleep(20 * time.Second) // until the loops did their part
 	api.stop()
 	sql(`UPDATE images SET cache_status = 'Failed'`) // there is no CDI here to finish them
@@ -489,7 +495,7 @@ func TestReadOnlyTellsWhatWouldChange(t *testing.T) {
 	})
 
 	// This VPC was deleted since.
-	cluster.removeAll(t, goneNetwork, goneBalancer)
+	cluster.removeAll(t, goneNetwork, goneBalancer, goneVM, "ctr-gone")
 
 	cluster.takeWrites()
 	before := contents(t, database)
@@ -528,8 +534,8 @@ func TestReadOnlyTellsWhatWouldChange(t *testing.T) {
 	api.do("GET", project+"/volumes", "") // which removes the disks no volume uses
 	time.Sleep(75 * time.Second)
 	did := cluster.takeWrites()
-	// What is only in the database can be deleted as always.
-	for _, path := range []string{"/load-balancers/" + goneBalancer, "/networks/" + goneNetwork + "/subnets/" + goneSubnet, "/networks/" + goneNetwork} {
+	// What is only in the database can be deleted as always, in the order docs/database-restore.md gives.
+	for _, path := range []string{"/load-balancers/" + goneBalancer, "/vms/" + goneVM, "/containers/ctr-gone", "/networks/" + goneNetwork + "/subnets/" + goneSubnet, "/networks/" + goneNetwork} {
 		status, answer := 0, ""
 		for deadline := time.Now().Add(60 * time.Second); status != 204 && status != 404 && time.Now().Before(deadline); time.Sleep(time.Second) {
 			status, answer = api.ask("DELETE", project+path)

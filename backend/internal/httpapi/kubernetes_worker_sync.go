@@ -17,7 +17,7 @@ import (
 const kubernetesWorkersTimeout = 20 * time.Second
 
 // tenantError is an error from inside a user's cluster. Its users decide what it says, so in the log it is quoted,
-// which leaves it on one line, and cut.
+// which leaves it on one line, and cut. Nobody may conclude from it that something of ours is not there.
 func tenantError(err error) error {
 	if err == nil {
 		return nil
@@ -27,8 +27,16 @@ func tenantError(err error) error {
 	if len(text) > most {
 		text = text[:most] + "..."
 	}
-	return errors.New(strconv.QuoteToASCII(text))
+	return tenantFailure{strconv.QuoteToASCII(text), err}
 }
+
+type tenantFailure struct {
+	text string
+	err  error // which readonly looks at
+}
+
+func (e tenantFailure) Error() string { return e.text }
+func (e tenantFailure) Unwrap() error { return e.err }
 
 // removeLateWorkers takes away the workers whose pods had their time to leave. It asks only our own cluster, so
 // nothing the users of a cluster do keeps a VM.

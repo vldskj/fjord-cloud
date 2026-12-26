@@ -28,9 +28,7 @@ func enabled(t *testing.T, loops ...string) *bytes.Buffer {
 	var out bytes.Buffer
 	log.SetOutput(&out)
 	t.Cleanup(func() {
-		currentMu.Lock()
-		defer currentMu.Unlock()
-		current = nil
+		Disable()
 		log.SetOutput(os.Stderr)
 	})
 	return &out
@@ -182,7 +180,7 @@ func TestTheListIsCompleteOnceEveryLoopLooked(t *testing.T) {
 	Summarize()
 	wantLines(t, out, "the list is complete: would create 0, change 0, delete 0, call 0 || cannot be done: a: lb 1: apply: "+gone.Error()+" | a: lb 2: full\n")
 	noSuchKind := apierrors.NewGenericServerResponse(404, "get", schema.GroupResource{Resource: "subnets"}, "a", "404 page not found", 0, true)
-	for _, err := range []error{noSuchKind, errors.Join(gone, errors.New("timeout"))} {
+	for _, err := range []error{noSuchKind, errors.Join(gone, errors.New("timeout")), fmt.Errorf("a: %w", errors.Join(gone, errors.New("timeout")))} {
 		Round("a", err)
 		Summarize()
 		if lines := strings.Split(strings.TrimSpace(out.String()), "\n"); !strings.Contains(lines[len(lines)-1], "NOT complete: a: ") {
@@ -194,13 +192,22 @@ func TestTheListIsCompleteOnceEveryLoopLooked(t *testing.T) {
 // A user can break their own cluster, which must not keep the database from being restored.
 func TestAUsersBrokenClusterIsNotUnseen(t *testing.T) {
 	enabled(t, "a")
-	answers := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500) }))
-	defer answers.Close()
+	var urls []string
+	for _, code := range []int{400, 401, 403, 429, 500, 503} {
+		answers := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) }))
+		defer answers.Close()
+		urls = append(urls, answers.URL)
+	}
+	cut := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		_, _ = w.Write([]byte(`{"kind":`))
+	}))
+	defer cut.Close()
 	silent := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
 	defer silent.Close()
 	dead := httptest.NewServer(nil)
 	dead.Close()
-	for _, url := range []string{answers.URL, silent.URL, dead.URL} {
+	for _, url := range append(urls, cut.URL, silent.URL, dead.URL) {
 		for _, tenant := range []bool{true, false} {
 			client, err := dynamic.NewForConfig(Wrap(&rest.Config{Host: url, Timeout: time.Second}, tenant))
 			if err != nil {
