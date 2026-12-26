@@ -132,3 +132,42 @@ func TestDeleteVirtualMachineWhoseDiskStaysIsTakenOverByTheLoop(t *testing.T) {
 		t.Fatalf("after the disk went: %+v, %d deletes", f.store.vms, len(provisioner.deletedVMs))
 	}
 }
+
+// deadlineStore records the deadline its VM is marked Deleting under.
+type deadlineStore struct {
+	*fakeCatalogStore
+	marked time.Time
+}
+
+func (s *deadlineStore) MarkVirtualMachineDeleting(ctx context.Context, projectID, vmID string) error {
+	s.marked, _ = ctx.Deadline()
+	return s.fakeCatalogStore.MarkVirtualMachineDeleting(ctx, projectID, vmID)
+}
+
+type deadlineProvisioner struct {
+	disksLeftProvisioner
+	deleted time.Time
+}
+
+func (p *deadlineProvisioner) DeleteVirtualMachine(ctx context.Context, vm domain.VirtualMachine) error {
+	p.deleted, _ = ctx.Deadline()
+	return p.disksLeftProvisioner.DeleteVirtualMachine(ctx, vm)
+}
+
+// The mark has time of its own: a disk delete that took all of the request's time must not leave the VM unmarked,
+// which no loop would finish.
+func TestDeleteVirtualMachineMarksWithTimeOfItsOwn(t *testing.T) {
+	f := newDNSFixture("a")
+	f.store.vms = []domain.VirtualMachine{{ID: "platform-web", ProjectID: "platform", Name: "web", SubnetID: "a"}}
+	store := &deadlineStore{fakeCatalogStore: f.store}
+	provisioner := &deadlineProvisioner{disksLeftProvisioner: disksLeftProvisioner{fail: true}}
+	f.deps.Store, f.deps.Provisioner = store, provisioner
+	f.deps.StatusReader = fakeStatusReader{held: map[string]bool{}}
+	f.router, _, f.sync, _, _, _, _, _ = NewRouterWithSyncs(f.deps)
+	if rec := f.do("DELETE", "/vms/platform-web", ""); rec.Code != http.StatusAccepted {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
+	}
+	if provisioner.deleted.IsZero() || store.marked.IsZero() || store.marked.Equal(provisioner.deleted) {
+		t.Fatalf("marked under the delete's deadline: delete %v, mark %v", provisioner.deleted, store.marked)
+	}
+}

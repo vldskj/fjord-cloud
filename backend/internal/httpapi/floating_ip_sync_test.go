@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -50,5 +51,39 @@ func TestFloatingIPSyncFinishesAttachesThatDoNotWork(t *testing.T) {
 	}
 	if lists != 2 {
 		t.Fatalf("listed %d times: it must list again under the lock", lists)
+	}
+}
+
+// stuckAttach never finishes an attach in one VPC until its context ends.
+type stuckAttach struct {
+	recordingNetworkProvisioner
+	stuck string
+	mu    sync.Mutex
+}
+
+func (p *stuckAttach) AttachFloatingIP(ctx context.Context, vpc string, f domain.FloatingIP, public []domain.Subnet) error {
+	if vpc == p.stuck {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.recordingNetworkProvisioner.AttachFloatingIP(ctx, vpc, f, public)
+}
+
+// A VPC whose attach hangs has its own time: the VPCs after it are still finished in the same round.
+func TestFloatingIPSyncGivesEachVPCItsOwnTime(t *testing.T) {
+	vpc := func(id string) domain.FloatingIPNetwork {
+		return domain.FloatingIPNetwork{Network: domain.Network{ID: id, OVNVPCName: "vpc-" + id}, PublicSubnets: []domain.Subnet{{ID: id + "-a"}},
+			FloatingIPs: []domain.FloatingIP{{ID: "fip-" + id, Target: &domain.FloatingIPTarget{OVNName: "fjord-fip-" + id, PrivateIP: "10.0.0." + id, NetworkID: id}}}}
+	}
+	list := func(context.Context) ([]domain.FloatingIPNetwork, error) {
+		return []domain.FloatingIPNetwork{vpc("1"), vpc("2")}, nil
+	}
+	np := &stuckAttach{stuck: "vpc-1"}
+	s := &FloatingIPSync{list: list, ready: readyFloatingIPs{}, network: np, locks: &vpcLocks{}, perVPC: 100 * time.Millisecond}
+	s.round(context.Background())
+	if want := []string{"attach 10.0.0.2 vpc-2 2-a"}; !reflect.DeepEqual(np.floatingIPCalls, want) {
+		t.Fatalf("calls %v, want %v", np.floatingIPCalls, want)
 	}
 }

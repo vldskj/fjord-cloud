@@ -992,8 +992,11 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			writeError(w, http.StatusBadGateway, "VM_DELETE_FAILED", "failed to delete virtual machine resources")
 			return
 		}
-		// The row stays until the cluster lets the VM go, which a guest that does not shut down can hold up.
-		if err := store.MarkVirtualMachineDeleting(ctx, projectID, vmID); err != nil {
+		// The row stays until the cluster lets the VM go, which a guest that does not shut down can hold up. The mark
+		// has time of its own: a disk delete may have used all of ctx, and a VM left unmarked has no loop to finish it.
+		markCtx, cancelMark := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancelMark()
+		if err := store.MarkVirtualMachineDeleting(markCtx, projectID, vmID); err != nil {
 			writeError(w, http.StatusInternalServerError, "VM_RECORD_DELETE_FAILED", "failed to delete virtual machine record")
 			return
 		}

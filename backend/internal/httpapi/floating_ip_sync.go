@@ -18,13 +18,21 @@ type readyFloatingIPReader interface {
 
 // FloatingIPSync finishes attaches that do not work: one the API stopped in the middle of, or one the startup sync
 // could not write. Without it such an address stays Provisioning until the API starts again or its user detaches
-// and attaches it again.
+// and attaches it again. A detach that failed halfway leaves the address attached in the database, as the screen
+// shows it too, so the loop attaches it again within a minute or two: the cluster then does what the record says,
+// and detaching again finishes the detach.
 type FloatingIPSync struct {
 	list    FloatingIPNetworks
 	ready   readyFloatingIPReader
 	network NetworkProvisioner
 	locks   *vpcLocks // of VPCs
+	// perVPC bounds the work on one VPC, waiting for its lock included, so that one whose cluster objects do not
+	// answer neither holds the rest up nor keeps its lock most of the time. Zero means floatingIPSyncPerVPC.
+	perVPC time.Duration
 }
+
+// floatingIPSyncPerVPC is how long the loop works on one VPC in a round.
+const floatingIPSyncPerVPC = 15 * time.Second
 
 func (s *FloatingIPSync) Run(ctx context.Context, every time.Duration) {
 	if s == nil || s.list == nil {
@@ -38,9 +46,7 @@ func (s *FloatingIPSync) Run(ctx context.Context, every time.Duration) {
 			return
 		case <-ticker.C:
 		}
-		roundCtx, cancel := context.WithTimeout(ctx, every)
-		s.round(roundCtx)
-		cancel()
+		s.round(ctx) // each VPC has its own time limit
 	}
 }
 
@@ -59,9 +65,15 @@ func (s *FloatingIPSync) round(ctx context.Context) {
 		if !hasUnready(n, ready) {
 			continue
 		}
-		if err := s.finish(ctx, n.Network.ID, ready); err != nil {
+		perVPC := s.perVPC
+		if perVPC == 0 {
+			perVPC = floatingIPSyncPerVPC
+		}
+		vpcCtx, cancel := context.WithTimeout(ctx, perVPC)
+		if err := s.finish(vpcCtx, n.Network.ID, ready); err != nil {
 			log.Printf("floating ip sync: vpc %s: %v", n.Network.ID, err)
 		}
+		cancel()
 	}
 }
 
