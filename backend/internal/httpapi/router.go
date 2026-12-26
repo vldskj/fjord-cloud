@@ -746,6 +746,12 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 
 	router.Get("/api/v1/projects/{projectID}/vms/{vmID}", func(w http.ResponseWriter, r *http.Request) {
 		vm, err := store.GetVirtualMachine(r.Context(), chi.URLParam(r, "projectID"), chi.URLParam(r, "vmID"))
+		// The console stops asking for a VM that is not there, so only one that is not there is a 404.
+		if err != nil && !errors.Is(err, storepkg.ErrNotFound) {
+			log.Printf("read VM %s: %v", chi.URLParam(r, "vmID"), err)
+			writeError(w, http.StatusInternalServerError, "VM_DETAIL_UNAVAILABLE", "failed to read virtual machine detail")
+			return
+		}
 		if err != nil {
 			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
 			return

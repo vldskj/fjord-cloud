@@ -5,7 +5,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { api } from "../api";
 import type { RuleDirection, SecurityGroupDetail as Group, SecurityGroupVM } from "../api";
 import { projectPath, useProject } from "../app/Layout";
-import { keys, LIST_REFRESH_MS, useContainersOn, useVPCNetworking } from "../app/queries";
+import { keys, LIST_REFRESH_MS, untilLost, useContainersOn, useVPCNetworking } from "../app/queries";
 import { fill } from "../format";
 import { useI18n } from "../i18n";
 import { Alert, Badge, Button, Card, Empty, PageHeader, Spinner, Tabs, useConfirm, useSelection } from "../ui";
@@ -29,7 +29,7 @@ function GroupPage({ groupId }: { groupId: string }) {
   const detail = useQuery({
     queryKey: keys.securityGroup(projectId, groupId),
     queryFn: () => api.securityGroup(projectId, groupId),
-    refetchInterval: LIST_REFRESH_MS,
+    refetchInterval: untilLost(LIST_REFRESH_MS),
   });
   const remove = useMutation({
     mutationFn: () => api.deleteSecurityGroup(projectId, groupId),

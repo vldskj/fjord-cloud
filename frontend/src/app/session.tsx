@@ -7,7 +7,7 @@ import { api, ApiError } from "../api";
 import type { Me } from "../api";
 import { useI18n } from "../i18n";
 import { Alert, Button, Empty, Spinner } from "../ui";
-import { keys } from "./queries";
+import { isLost, keys } from "./queries";
 
 const isMe = (query: { queryKey: readonly unknown[] }) => query.queryKey[0] === keys.me[0];
 
@@ -32,7 +32,7 @@ export function createQueryClient(): QueryClient {
         onError(error);
         // A query keeps its last data when it fails. What is gone, or no longer the user's to see, must not be shown
         // again when the next request fails for another reason.
-        if (error instanceof ApiError && (error.status === 404 || error.status === 403)) {
+        if (isLost(error)) {
           query.setState({ data: undefined });
         }
       },
@@ -40,8 +40,8 @@ export function createQueryClient(): QueryClient {
     mutationCache: new MutationCache({ onError }),
     defaultOptions: {
       queries: {
-        // Asking again does not give anybody access.
-        retry: (failures, error) => failures < 1 && !(error instanceof ApiError && (error.status === 401 || error.status === 403)),
+        // Asking again does not give anybody access, nor bring back what is gone.
+        retry: (failures, error) => failures < 1 && !isLost(error) && !(error instanceof ApiError && error.status === 401),
         refetchOnWindowFocus: true,
       },
     },

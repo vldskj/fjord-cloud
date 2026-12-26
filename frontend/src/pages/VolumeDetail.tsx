@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { api } from "../api";
 import { projectPath, useProject } from "../app/Layout";
-import { BUSY_REFRESH_MS, isVolumeBusy, keys, LIST_REFRESH_MS, useSnapshots, useSnapshotsOn, useVMs, useVolumes } from "../app/queries";
+import { BUSY_REFRESH_MS, isVolumeBusy, keys, LIST_REFRESH_MS, untilLost, useSnapshots, useSnapshotsOn, useVMs, useVolumes } from "../app/queries";
 import { fill, formatBytes, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
 import { revertBlockReason, RevertDialog, snapshotBlockReason, SnapshotStatus, storedText, TakeSnapshotDialog, useSnapshotRefresh } from "./snapshotParts";
@@ -28,7 +28,7 @@ export function VolumeDetail() {
   const detail = useQuery({
     queryKey: [...keys.volumes(projectId), volumeId],
     queryFn: () => api.volume(projectId, volumeId),
-    refetchInterval: (query) => (isVolumeBusy(query.state.data?.status ?? "") ? BUSY_REFRESH_MS : LIST_REFRESH_MS),
+    refetchInterval: untilLost((query) => (isVolumeBusy(query.state.data?.status ?? "") ? BUSY_REFRESH_MS : LIST_REFRESH_MS)),
   });
   const cancelRevert = useMutation({
     mutationFn: () => api.cancelRevert(projectId, volumeId),

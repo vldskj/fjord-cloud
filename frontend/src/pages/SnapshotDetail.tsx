@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { api } from "../api";
 import { projectPath, useProject } from "../app/Layout";
-import { BUSY_REFRESH_MS, keys, LIST_REFRESH_MS, useVMs, useVolumes } from "../app/queries";
+import { BUSY_REFRESH_MS, keys, LIST_REFRESH_MS, untilLost, useVMs, useVolumes } from "../app/queries";
 import { fill, formatBytes, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
 import {
@@ -39,7 +39,7 @@ export function SnapshotDetail() {
   const detail = useQuery({
     queryKey: [...keys.snapshots(projectId), snapshotId],
     queryFn: () => api.snapshot(projectId, snapshotId),
-    refetchInterval: (query) => (query.state.data?.status === "Creating" ? BUSY_REFRESH_MS : LIST_REFRESH_MS),
+    refetchInterval: untilLost((query) => (query.state.data?.status === "Creating" ? BUSY_REFRESH_MS : LIST_REFRESH_MS)),
   });
   const remove = useMutation({
     mutationFn: () => api.deleteSnapshot(projectId, snapshotId),

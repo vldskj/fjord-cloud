@@ -61,6 +61,41 @@ for (const [name, path, call, thing] of pages) {
   });
 }
 
+// What is gone does not come back: asking again and again would show the page as loading each time.
+for (const [name, path] of [...pages.slice(0, 4), ["load balancer", "/projects/p/load-balancers/x"], ["container", "/projects/p/containers/x"], ["Kubernetes cluster", "/projects/p/kubernetes/x"]] as Array<[string, string]>) {
+  test(`the page of a ${name} that is gone says so and stays still`, async ({ page }) => {
+    let asked = 0;
+    await page.clock.install();
+    await page.addInitScript(() => window.localStorage.setItem("fjord-language", "ko"));
+    await page.route("**/api/v1/**", (route) => {
+      const ok = (data: unknown) => route.fulfill({ json: { data } });
+      const call = new URL(route.request().url()).pathname.replace("/api/v1", "");
+      switch (call) {
+        case "/health":
+          return route.fulfill({ json: { status: "ok", vpcNetworking: true, snapshots: true, containers: true, kubernetes: true } });
+        case "/auth/me":
+          return ok({ id: "jun", displayName: "Jun", role: "user", mustChangePassword: false });
+        case "/projects":
+          return ok([{ id: "p", name: "P", description: "", createdAt }]);
+      }
+      if (call.endsWith("/x")) {
+        asked++;
+        return route.fulfill({ status: 404, json: { error: { code: "NOT_FOUND", message: "no" } } });
+      }
+      return ok([]);
+    });
+    await page.goto(path);
+    await expect(page.getByRole("alert").first()).toBeVisible();
+    const before = asked;
+    for (let i = 0; i < 10; i++) {
+      await page.clock.runFor(5_000);
+      await page.waitForTimeout(50);
+    }
+    expect(asked).toBe(before);
+    await expect(page.getByRole("alert").first()).toBeVisible();
+  });
+}
+
 test("a VPC is not deleted before its security groups are known, and subnets stay usable when only a refresh fails", async ({ page }) => {
   let networks = 200;
   let answerGroups = () => {};
