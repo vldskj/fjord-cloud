@@ -93,9 +93,11 @@ type KubernetesStore interface {
 
 	// ListKubernetesAccess returns who has or had an account in a cluster, and whether they still may.
 	ListKubernetesAccess(ctx context.Context, clusterID string) ([]domain.KubernetesAccess, error)
-	// StartKubernetesAccess comes before an account is made, and SetKubernetesAccess after.
+	// StartKubernetesAccess comes before an account is made, and SetKubernetesAccess after. That fails with ErrNotFound
+	// when the account in the row is not read any more.
 	StartKubernetesAccess(ctx context.Context, clusterID, userID string) error
-	SetKubernetesAccess(ctx context.Context, clusterID, userID, accountUID string, expires time.Time) error
+	SetKubernetesAccess(ctx context.Context, clusterID, userID, read, accountUID string, expires time.Time) error
+	// ResetKubernetesAccess makes all accounts ones that have to go. The loop does it.
 	ResetKubernetesAccess(ctx context.Context, clusterID string) error
 	DeleteKubernetesAccess(ctx context.Context, clusterID, userID string) error
 }

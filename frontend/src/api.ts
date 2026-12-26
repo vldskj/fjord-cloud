@@ -386,7 +386,8 @@ export type KubernetesAccess = {
   mine: { expiresAt: string } | null; // of the kubeconfig the user got last
   // Who should not be able to use the cluster any more and still can. userId is empty for the certificate the cluster
   // was made with. by names the policy that refuses.
-  stuck: { userId: string; displayName: string; reason: "REFUSED" | "UNREACHABLE"; by: string }[];
+  stuck: { userId: string; displayName: string; reason: "REFUSED" | "UNREACHABLE" | "RESTORED" | "PENDING"; by: string }[];
+  unchecked: boolean; // there may be more of them
   admins: { name: string; subjects: string[] }[]; // administrators that Fjord did not make
   adminsUnknown: boolean; // admins may lack some
 };

@@ -48,9 +48,13 @@ func (p *Postgres) StartKubernetesAccess(ctx context.Context, clusterID, userID 
 	return err
 }
 
-func (p *Postgres) SetKubernetesAccess(ctx context.Context, clusterID, userID, accountUID string, expires time.Time) error {
-	_, err := p.pool.Exec(ctx, `UPDATE kubernetes_access SET account_uid = $3, expires_at = $4 WHERE cluster_id = $1 AND user_id = $2`,
-		clusterID, userID, accountUID, expires)
+// SetKubernetesAccess returns ErrNotFound when the account is not the one of read any more: all were to go meanwhile.
+func (p *Postgres) SetKubernetesAccess(ctx context.Context, clusterID, userID, read, accountUID string, expires time.Time) error {
+	tag, err := p.pool.Exec(ctx, `UPDATE kubernetes_access SET account_uid = $4, expires_at = $5 WHERE cluster_id = $1 AND user_id = $2 AND account_uid = $3`,
+		clusterID, userID, read, accountUID, expires)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
 	return err
 }
 

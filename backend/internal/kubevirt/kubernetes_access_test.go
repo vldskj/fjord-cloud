@@ -89,7 +89,8 @@ func TestKeepAccess(t *testing.T) {
 		object("v1", "ServiceAccount", "kube-system", "coredns", nil),
 		adminBinding("ci", map[string]any{"kind": "ServiceAccount", "namespace": "default", "name": "ci"}),
 		adminBinding("monitoring", group(kubernetesAdminGroup)),
-		object(rbacGroup+"/v1", "RoleBinding", "shop", "theirs", map[string]any{"roleRef": map[string]any{"kind": "Role", "name": "x"}, "subjects": []any{group(kubernetesAdminGroup)}}),
+		object(rbacGroup+"/v1", "RoleBinding", "shop", "theirs", map[string]any{"roleRef": map[string]any{"kind": "Role", "name": "x"}, "subjects": []any{group(kubernetesAdminGroup), map[string]any{"kind": "User", "name": kubernetesAdminUser}}}),
+		adminBinding("by-name", map[string]any{"kind": "User", "name": kubernetesAdminUser}),
 		object(rbacGroup+"/v1", "RoleBinding", "shop", "harmless", map[string]any{"roleRef": map[string]any{"kind": "Role", "name": "x"}, "subjects": []any{group("dev")}}),
 	)
 	for range 2 {
@@ -102,7 +103,7 @@ func TestKeepAccess(t *testing.T) {
 			others = append(others, grant.Name+"="+strings.Join(grant.Subjects, ","))
 		}
 		slices.Sort(others)
-		if want := []string{"ci=default/ci", "monitoring=" + kubernetesAdminGroup, "shop/theirs=" + kubernetesAdminGroup}; !slices.Equal(others, want) {
+		if want := []string{"by-name=" + kubernetesAdminUser, "ci=default/ci", "monitoring=" + kubernetesAdminGroup, "shop/theirs=" + kubernetesAdminGroup + "," + kubernetesAdminUser}; !slices.Equal(others, want) {
 			t.Errorf("others %v, want %v", others, want)
 		}
 	}
@@ -159,6 +160,38 @@ func TestKeepAccessWhenChangesAreRefused(t *testing.T) {
 		if state := refuse(message, "patch", "delete"); state.Failures["left"] != want {
 			t.Errorf("%s: %+v", message, state.Failures)
 		}
+	}
+}
+
+// The cluster takes the change and writes something else.
+func TestKeepAccessWhenChangesAreUndone(t *testing.T) {
+	open := adminBinding(kubernetesAdminGroup, group(kubernetesAdminGroup))
+	for verb, objects := range map[string][]runtime.Object{"patch": {open}, "create": nil} {
+		c, tenant := testTenant(objects...)
+		tenant.PrependReactor(verb, "clusterrolebindings", func(k8stesting.Action) (bool, runtime.Object, error) { return true, open, nil })
+		state, err := c.KeepAccess(context.Background(), "k8s-1", nil)
+		if err == nil || state.AdminClosed || state.Failures[""].Reason != domain.KubernetesAccessRestored {
+			t.Errorf("%s: %+v %v", verb, state, err)
+		}
+	}
+}
+
+// After a restore there may be more than one page holds.
+func TestKeepAccessReadsAllPages(t *testing.T) {
+	c, tenant := testTenant(adminBinding(kubernetesAdminGroup), account("left", "u2"))
+	pages := 0
+	tenant.PrependReactor("list", "serviceaccounts", func(k8stesting.Action) (bool, runtime.Object, error) {
+		list := &unstructured.UnstructuredList{Object: map[string]any{"apiVersion": "v1", "kind": "ServiceAccountList"}}
+		if pages++; pages < 30 { // the fake client does not say which page is asked for
+			list.SetContinue("more")
+		} else {
+			list.Items = []unstructured.Unstructured{*account("left", "u2")}
+		}
+		return true, list, nil
+	})
+	state, err := c.KeepAccess(context.Background(), "k8s-1", nil)
+	if err != nil || !slices.Equal(state.Removed, []string{"left"}) || state.AccountsUnknown {
+		t.Errorf("%+v %v", state, err)
 	}
 }
 
@@ -302,6 +335,36 @@ func TestAccessForReal(t *testing.T) {
 		time.Sleep(250 * time.Millisecond)
 	}
 	within("after the policy", time.Second, third, false)
+
+	// A policy that puts the administrator back into what is written.
+	admission := func(kind, name string, spec map[string]any) {
+		t.Helper()
+		plural := map[string]string{"MutatingAdmissionPolicy": "mutatingadmissionpolicies", "MutatingAdmissionPolicyBinding": "mutatingadmissionpolicybindings"}[kind]
+		make(schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: plural}, object("admissionregistration.k8s.io/v1", kind, "", name, map[string]any{"spec": spec}))
+	}
+	admission("MutatingAdmissionPolicy", "put-back", map[string]any{
+		"failurePolicy": "Fail", "reinvocationPolicy": "Never",
+		"matchConstraints": map[string]any{"resourceRules": []any{map[string]any{"apiGroups": []any{rbacGroup}, "apiVersions": []any{"*"},
+			"operations": []any{"CREATE", "UPDATE"}, "resources": []any{"clusterrolebindings"}, "resourceNames": []any{kubernetesAdminGroup}}}},
+		"mutations": []any{map[string]any{"patchType": "JSONPatch", "jsonPatch": map[string]any{
+			"expression": `[JSONPatch{op: "add", path: "/subjects", value: []},
+				JSONPatch{op: "add", path: "/subjects/-", value: Object.subjects{apiGroup: "rbac.authorization.k8s.io", kind: "User", name: "kubernetes-admin"}}]`}}},
+	})
+	admission("MutatingAdmissionPolicyBinding", "put-back", map[string]any{"policyName": "put-back"})
+	for range 40 { // it takes a moment to count, and then any change opens it
+		_, err := super.Resource(clusterRoleBindings).Patch(ctx, kubernetesAdminGroup, "application/merge-patch+json", []byte(`{"metadata":{"labels":{"a":"b"}}}`), metav1.PatchOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if can(as(files["admin.conf"])) {
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	within("with a policy that puts it back", 5*time.Second, as(files["admin.conf"]), true)
+	if state, err := c.KeepAccess(ctx, "k8s-1", map[string]string{"stays": again.AccountUID}); err == nil || state.Failures[""].Reason != domain.KubernetesAccessRestored {
+		t.Errorf("a policy puts it back: %+v %v", state.Failures, err)
+	}
 }
 
 // The users of a cluster can make lists that cannot be read. Who is known still goes.
@@ -309,7 +372,7 @@ func TestKeepAccessWithoutLists(t *testing.T) {
 	c, tenant := testTenant(adminBinding(kubernetesAdminGroup, group(kubernetesAdminGroup)), account("left", "u2"), adminBinding(accessAccount("left"), subjectOf("left")))
 	tenant.PrependReactor("list", "*", func(k8stesting.Action) (bool, runtime.Object, error) { return true, nil, errors.New("too long") })
 	state, err := c.KeepAccess(context.Background(), "k8s-1", map[string]string{"left": ""})
-	if err == nil || !slices.Equal(state.Removed, []string{"left"}) || len(state.Failures) != 0 || !state.OthersUnknown {
+	if err == nil || !slices.Equal(state.Removed, []string{"left"}) || len(state.Failures) != 0 || !state.OthersUnknown || !state.AccountsUnknown {
 		t.Errorf("%+v %v", state, err)
 	}
 	if admins, _ := tenant.Resource(clusterRoleBindings).Get(context.Background(), kubernetesAdminGroup, metav1.GetOptions{}); hasSubjects(admins) {

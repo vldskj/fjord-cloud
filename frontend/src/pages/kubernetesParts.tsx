@@ -206,14 +206,16 @@ export function MyKubeconfig({ cluster, onRenew }: { cluster: KubernetesCluster;
 export function StuckAccess({ clusters, named = false }: { clusters: KubernetesCluster[]; named?: boolean }) {
   const { t } = useI18n();
   const stuck = clusters.flatMap((k) => (k.access?.stuck ?? []).map((item) => ({ ...item, cluster: k.name })));
-  if (stuck.length === 0) {
+  const unchecked = clusters.filter((k) => k.access?.unchecked);
+  const reasons = { UNREACHABLE: t.k8sStuckUnreachable, RESTORED: t.k8sStuckRestored, PENDING: t.k8sStuckPending };
+  if (stuck.length === 0 && unchecked.length === 0) {
     return null;
   }
   return (
-    <Alert tone="warning" title={t.k8sStuck}>
+    <Alert tone="warning" title={stuck.length > 0 ? t.k8sStuck : t.k8sUnchecked}>
       {stuck.map((item) => {
         const whose = item.userId === "" ? t.k8sStuckCertificate : fill(t.k8sStuckOf, { name: item.displayName || item.userId });
-        const why = item.reason === "REFUSED" ? fill(t.k8sStuckRefused, { policy: item.by }) : t.k8sStuckUnreachable;
+        const why = item.reason === "REFUSED" ? fill(t.k8sStuckRefused, { policy: item.by }) : reasons[item.reason];
         return (
           <div key={`${item.cluster}/${item.userId}`}>
             {named && `${item.cluster}: `}
@@ -221,6 +223,13 @@ export function StuckAccess({ clusters, named = false }: { clusters: KubernetesC
           </div>
         );
       })}
+      {(stuck.length > 0 || named) &&
+        unchecked.map((k) => (
+          <div key={k.id}>
+            {named && `${k.name}: `}
+            {t.k8sUncheckedOf}
+          </div>
+        ))}
     </Alert>
   );
 }

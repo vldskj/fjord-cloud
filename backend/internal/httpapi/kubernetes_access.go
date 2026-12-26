@@ -149,7 +149,7 @@ func (a *kubernetesAccess) look(ctx context.Context, id string) error {
 	}
 	known, had := map[string]string{}, map[string]bool{}
 	for _, row := range rows {
-		known[row.UserID], had[row.UserID] = "", !row.Allowed || !row.ExpiresAt.IsZero()
+		known[row.UserID], had[row.UserID] = "", hasToGo(row)
 		if row.Allowed {
 			known[row.UserID] = row.AccountUID
 		}
@@ -173,17 +173,28 @@ func (a *kubernetesAccess) look(ctx context.Context, id string) error {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if before, ok := a.states[id]; ok && err != nil {
+	before := a.states[id]
+	if state.AdminWasOpen && before.AdminClosed {
+		// Something in the cluster undoes it after a while. The next look that finds it closed ends the warning.
+		state.Failures[""] = domain.KubernetesAccessFailure{Reason: domain.KubernetesAccessRestored}
+	}
+	if err != nil {
 		// A cluster that does not answer changes nothing about what is known of it.
-		if failure, ok := before.Failures[""]; ok && state.Failures[""].Reason == "" {
+		if failure, ok := before.Failures[""]; ok && !state.AdminClosed && state.Failures[""].Reason == "" {
 			state.Failures[""] = failure
 		}
+		state.AdminClosed = state.AdminClosed || before.AdminClosed
 		if state.OthersUnknown && len(state.Others) == 0 {
 			state.Others = before.Others
 		}
 	}
 	a.states[id] = state
 	return err
+}
+
+// hasToGo says whether somebody may still have an account that has to go. One that is only being made is none.
+func hasToGo(a domain.KubernetesAccess) bool {
+	return !a.Allowed || a.AccountUID == "" && !a.ExpiresAt.IsZero()
 }
 
 // setAccess says who can use a cluster. It is left out when that cannot be read.
@@ -200,13 +211,17 @@ func (s kubernetesRoutes) setAccess(r *http.Request, k *domain.KubernetesCluster
 	state, looked := a.states[k.ID]
 	a.mu.Unlock()
 	out := domain.KubernetesClusterAccess{Stuck: []domain.KubernetesStuckAccess{}, Admins: append([]domain.KubernetesAdminGrant{}, state.Others...),
-		AdminsUnknown: !looked || state.OthersUnknown}
+		AdminsUnknown: !looked || state.OthersUnknown, Unchecked: looked && state.AccountsUnknown}
 	user, _ := CurrentUser(r.Context())
 	names := map[string]string{}
 	for _, row := range rows {
 		names[row.UserID] = row.DisplayName
 		if row.UserID == user.ID && row.Allowed && row.AccountUID != "" {
 			out.Mine = &domain.KubernetesOwnAccess{ExpiresAt: row.ExpiresAt}
+		}
+		if _, failed := state.Failures[row.UserID]; !failed && hasToGo(row) {
+			out.Stuck = append(out.Stuck, domain.KubernetesStuckAccess{UserID: row.UserID, DisplayName: row.DisplayName,
+				KubernetesAccessFailure: domain.KubernetesAccessFailure{Reason: domain.KubernetesAccessPending}})
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(state.Failures)) {
@@ -290,7 +305,11 @@ func (s kubernetesRoutes) issue(ctx context.Context, id, userID string, renew bo
 	if err != nil {
 		return none, issueError(id, err)
 	}
-	if err := s.k.Store.SetKubernetesAccess(ctx, id, userID, made.AccountUID, made.ExpiresAt); err != nil {
+	err = s.k.Store.SetKubernetesAccess(ctx, id, userID, row.AccountUID, made.AccountUID, made.ExpiresAt)
+	if errors.Is(err, storepkg.ErrNotFound) {
+		return none, errKubernetesAccess // all kubeconfigs were ended meanwhile
+	}
+	if err != nil {
 		return none, kubernetesError("record access to "+id, err)
 	}
 	// Who lost the project meanwhile gets nothing, and the account goes with the next look.
@@ -316,23 +335,15 @@ func issueError(id string, err error) *apiError {
 	return errKubernetesAccess
 }
 
-// resetKubeconfigs ends every kubeconfig of a cluster; each member has to get a new one.
+// resetKubeconfigs ends every kubeconfig of a cluster; each member has to get a new one. It only says so in the database,
+// as a cluster can take long to answer. Its page tells which still work.
 func (s kubernetesRoutes) resetKubeconfigs(w http.ResponseWriter, r *http.Request) {
 	k, apiErr := s.read(r)
 	if apiErr != nil {
 		apiErr.write(w)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), changeTimeout)
-	defer cancel()
-	// Under the lock, so that one that is being made is not left out.
-	unlock, err := s.sync.access.lock(ctx, k.ID)
-	if err != nil {
-		errKubernetesAccess.write(w)
-		return
-	}
-	defer unlock()
-	if err := s.k.Store.ResetKubernetesAccess(ctx, k.ID); err != nil {
+	if err := s.k.Store.ResetKubernetesAccess(r.Context(), k.ID); err != nil {
 		kubernetesError("reset access to "+k.ID, err).write(w)
 		return
 	}

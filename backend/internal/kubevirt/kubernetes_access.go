@@ -24,12 +24,12 @@ import (
 // Every member has an account of their own in a user's cluster: a ServiceAccount that is bound to cluster-admin.
 
 const (
-	// kubernetesAdminGroup is whom the administrator's certificate belongs to. Nobody is given that certificate.
+	// kubernetesAdminGroup and kubernetesAdminUser are whom the administrator's certificate is for. Nobody is given it.
 	kubernetesAdminGroup = "kubeadm:cluster-admins"
+	kubernetesAdminUser  = "kubernetes-admin"
 	clusterAdminRole     = "cluster-admin"
 	rbacGroup            = "rbac.authorization.k8s.io"
-	// accessPage and accessPages bound what is read of a cluster whose users make very many bindings.
-	accessPage, accessPages = 250, 20
+	accessPage           = 500
 	// accessGrantsShown is the most grants that are reported of one cluster.
 	accessGrantsShown = 50
 	// accessStrays is the most accounts that nobody is known to have that are taken away at once.
@@ -43,6 +43,8 @@ var (
 
 	// ErrAccessLeaving is returned when a member's earlier account has not gone yet.
 	ErrAccessLeaving = errors.New("the earlier account in the cluster has not gone yet")
+	// errAccessRestored: the cluster took the change and somebody has the rights all the same.
+	errAccessRestored = errors.New("the cluster put the rights back")
 )
 
 // accessAccount names a member's account and its binding. A user's ID may end with a hyphen, and a name may not.
@@ -183,7 +185,14 @@ func hasSubjects(binding *unstructured.Unstructured) bool {
 // emptyBinding takes everybody out of a binding. An object that is asked to go still counts until it has, which its
 // finalizers can put off, so a binding is emptied before it is deleted.
 func emptyBinding(ctx context.Context, client dynamic.Interface, name string) error {
-	_, err := client.Resource(clusterRoleBindings).Patch(ctx, name, types.MergePatchType, []byte(`{"subjects":[]}`), metav1.PatchOptions{})
+	return isEmpty(client.Resource(clusterRoleBindings).Patch(ctx, name, types.MergePatchType, []byte(`{"subjects":[]}`), metav1.PatchOptions{}))
+}
+
+// isEmpty looks at what the cluster made of a change. Its users can have it alter what is written.
+func isEmpty(binding *unstructured.Unstructured, err error) error {
+	if err == nil && hasSubjects(binding) {
+		return errAccessRestored
+	}
 	return err
 }
 
@@ -219,7 +228,7 @@ func withdrawAccess(ctx context.Context, client dynamic.Interface, name string) 
 // them, or "" when it has to go, and closes the administrator's certificate. It returns what became of it also with an
 // error. Who else is an administrator it only names: the cluster's users alone can know why.
 func (c *ControlPlanes) KeepAccess(ctx context.Context, id string, known map[string]string) (domain.KubernetesAccessState, error) {
-	state := domain.KubernetesAccessState{Failures: map[string]domain.KubernetesAccessFailure{}, OthersUnknown: true}
+	state := domain.KubernetesAccessState{Failures: map[string]domain.KubernetesAccessFailure{}, OthersUnknown: true, AccountsUnknown: true}
 	client, _, err := c.tenant(ctx, id)
 	if err != nil {
 		return state, err
@@ -252,45 +261,51 @@ func (c *ControlPlanes) KeepAccess(ctx context.Context, id string, known map[str
 			state.Failures[""] = accessFailure(err)
 		}
 		errs = append(errs, fmt.Errorf("close the administrator's certificate: %w", err))
+	} else {
+		state.AdminClosed, state.AdminWasOpen = true, open
 	}
-	accounts, accountsErr := listTenant(ctx, client.Resource(serviceAccounts).Namespace(kubeSystem))
-	bindings, bindingsErr := listTenant(ctx, client.Resource(clusterRoleBindings))
-	// In a namespace too, a binding of the administrator's group would keep that certificate of use.
-	inNamespaces, inNamespacesErr := listTenant(ctx, client.Resource(roleBindings))
-	strays := 0
-	for _, object := range slices.Concat(accounts, bindings) {
+	var strays []string
+	look := func(object *unstructured.Unstructured) {
 		user, ok := accessUser(object.GetName())
-		_, isKnown := known[user]
-		if !ok || isKnown || slices.Contains(state.Removed, user) || state.Failures[user].Reason != "" {
-			continue
+		if _, isKnown := known[user]; ok && !isKnown && len(strays) <= accessStrays && !slices.Contains(strays, user) {
+			strays = append(strays, user)
 		}
-		if strays++; strays > accessStrays {
-			break // the rest comes the next time
+	}
+	grant := func(name string, subjects []string) {
+		if len(subjects) > 0 && len(state.Others) <= accessGrantsShown {
+			state.Others = append(state.Others, domain.KubernetesAdminGrant{Name: name, Subjects: subjects})
 		}
+	}
+	accountsErr := eachOf(ctx, client.Resource(serviceAccounts).Namespace(kubeSystem), look)
+	bindingsErr := eachOf(ctx, client.Resource(clusterRoleBindings), func(binding *unstructured.Unstructured) {
+		look(binding)
+		grant(binding.GetName(), otherAdmins(binding))
+	})
+	for _, user := range strays[:min(len(strays), accessStrays)] {
 		withdraw(user)
 	}
-	state.Others = otherAdmins(bindings)
-	for _, binding := range inNamespaces {
-		if subjects := subjectNames(&binding, true); len(subjects) > 0 {
-			state.Others = append(state.Others, domain.KubernetesAdminGrant{Name: binding.GetNamespace() + "/" + binding.GetName(), Subjects: subjects})
-		}
-	}
+	state.AccountsUnknown = accountsErr != nil || bindingsErr != nil || len(strays) > accessStrays // the rest comes the next time
+	// In a namespace too, a binding of the administrator's certificate would keep it of use.
+	inNamespacesErr := eachOf(ctx, client.Resource(roleBindings), func(binding *unstructured.Unstructured) {
+		grant(binding.GetNamespace()+"/"+binding.GetName(), subjectNames(binding, true))
+	})
 	state.OthersUnknown = bindingsErr != nil || inNamespacesErr != nil || len(state.Others) > accessGrantsShown
 	state.Others = state.Others[:min(len(state.Others), accessGrantsShown)]
 	return state, errors.Join(append(errs, accountsErr, bindingsErr, inNamespacesErr)...)
 }
 
 // closeAdminGroup leaves the binding of the administrator's group there and empty. Kamaji makes it again when it is
-// gone, and otherwise does not look at whom it names. With an error it says whether the group is known to have rights.
+// gone, and otherwise does not look at whom it names. It says whether the group had rights, which it still has with an
+// error.
 func closeAdminGroup(ctx context.Context, client dynamic.Interface) (open bool, err error) {
 	bindings := client.Resource(clusterRoleBindings)
 	binding, err := bindings.Get(ctx, kubernetesAdminGroup, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		_, err = bindings.Create(ctx, &unstructured.Unstructured{Object: map[string]any{
+		err := isEmpty(bindings.Create(ctx, &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": rbacGroup + "/v1", "kind": "ClusterRoleBinding", "metadata": map[string]any{"name": kubernetesAdminGroup},
 			"roleRef": map[string]any{"apiGroup": rbacGroup, "kind": "ClusterRole", "name": clusterAdminRole},
-		}}, metav1.CreateOptions{})
-		return false, err
+		}}, metav1.CreateOptions{}))
+		return errors.Is(err, errAccessRestored), err
 	}
 	if err != nil || !hasSubjects(binding) {
 		return false, err
@@ -298,32 +313,28 @@ func closeAdminGroup(ctx context.Context, client dynamic.Interface) (open bool, 
 	return true, emptyBinding(ctx, client, kubernetesAdminGroup)
 }
 
-// otherAdmins are the bindings that make somebody an administrator and that Fjord did not make.
-func otherAdmins(bindings []unstructured.Unstructured) []domain.KubernetesAdminGrant {
-	var grants []domain.KubernetesAdminGrant
-	for i := range bindings {
-		name := bindings[i].GetName()
-		// Kubernetes makes the one called cluster-admin itself, for a group that nobody can be put in.
-		if _, ours := accessUser(name); ours || name == kubernetesAdminGroup {
-			continue
-		}
-		subjects := subjectNames(&bindings[i], !givesClusterAdmin(&bindings[i]))
-		if name == clusterAdminRole && slices.Equal(subjects, []string{"system:masters"}) || len(subjects) == 0 {
-			continue
-		}
-		grants = append(grants, domain.KubernetesAdminGrant{Name: name, Subjects: subjects})
+// otherAdmins are whom a binding makes an administrator, if Fjord did not make it.
+func otherAdmins(binding *unstructured.Unstructured) []string {
+	name := binding.GetName()
+	if _, ours := accessUser(name); ours || name == kubernetesAdminGroup {
+		return nil
 	}
-	return grants
+	subjects := subjectNames(binding, !givesClusterAdmin(binding))
+	// Kubernetes makes the one called cluster-admin itself, for a group that nobody can be put in.
+	if name == clusterAdminRole && slices.Equal(subjects, []string{"system:masters"}) {
+		return nil
+	}
+	return subjects
 }
 
-// subjectNames are whom a binding names, or only the administrator's group.
-func subjectNames(binding *unstructured.Unstructured, onlyAdminGroup bool) []string {
+// subjectNames are whom a binding names, or only whom the administrator's certificate is for.
+func subjectNames(binding *unstructured.Unstructured, onlyAdmin bool) []string {
 	subjects, _, _ := unstructured.NestedSlice(binding.Object, "subjects")
 	var names []string
 	for _, item := range subjects {
 		subject, _ := item.(map[string]any)
 		name, _ := subject["name"].(string)
-		if onlyAdminGroup && (subject["kind"] != "Group" || name != kubernetesAdminGroup) {
+		if onlyAdmin && !(subject["kind"] == "Group" && name == kubernetesAdminGroup || subject["kind"] == "User" && name == kubernetesAdminUser) {
 			continue
 		}
 		if namespace, _ := subject["namespace"].(string); subject["kind"] == "ServiceAccount" {
@@ -336,20 +347,21 @@ func subjectNames(binding *unstructured.Unstructured, onlyAdminGroup bool) []str
 	return names
 }
 
-func listTenant(ctx context.Context, resource dynamic.ResourceInterface) ([]unstructured.Unstructured, error) {
-	var items []unstructured.Unstructured
+// eachOf goes through all there are, however many. Only ctx ends it early, with an error.
+func eachOf(ctx context.Context, resource dynamic.ResourceInterface, do func(*unstructured.Unstructured)) error {
 	next := ""
-	for range accessPages {
+	for {
 		list, err := resource.List(ctx, metav1.ListOptions{Limit: accessPage, Continue: next})
 		if err != nil {
-			return items, err
+			return fmt.Errorf("list accounts and bindings: %w", err)
 		}
-		items = append(items, list.Items...)
+		for i := range list.Items {
+			do(&list.Items[i])
+		}
 		if next = list.GetContinue(); next == "" {
-			return items, nil
+			return nil
 		}
 	}
-	return items, errors.New("there are too many to read")
 }
 
 // refusedBy finds the name of what in a cluster refused a change: its users can put policies and webhooks there.
@@ -358,6 +370,9 @@ var refusedBy = regexp.MustCompile(`(?:ValidatingAdmissionPolicy '|admission web
 func accessFailure(err error) domain.KubernetesAccessFailure {
 	if found := refusedBy.FindStringSubmatch(err.Error()); found != nil {
 		return domain.KubernetesAccessFailure{Reason: domain.KubernetesAccessRefused, By: found[1]}
+	}
+	if errors.Is(err, errAccessRestored) {
+		return domain.KubernetesAccessFailure{Reason: domain.KubernetesAccessRestored}
 	}
 	return domain.KubernetesAccessFailure{Reason: domain.KubernetesAccessUnreachable}
 }

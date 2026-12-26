@@ -110,7 +110,8 @@ Only one run at a time works on a cluster. One that was killed leaves its lock, 
 ## Kubeconfigs of members
 
 Every member gets their own: a ServiceAccount `fjord-<user ID>-user` in the cluster's `kube-system`, with a token for 90
-days. Fjord deletes the account when they lose the project. The administrator's certificate that Kamaji makes is given to
+days. Fjord deletes the account when they lose the project. It also deletes accounts of that name that somebody makes in the
+cluster: the name is for Fjord only. The administrator's certificate that Kamaji makes is given to
 nobody and has no rights: Fjord keeps the ClusterRoleBinding `kubeadm:cluster-admins` there and empty, and works with
 `super-admin.svc`. It goes on for the clusters there are when `FJORD_KUBERNETES_VERSIONS` is empty.
 

@@ -234,44 +234,60 @@ function RemoveMembers({ project, picks: initialPicks, onClose }: { project: Pro
   // The list behind the dialog refreshes; what the user confirms does not change.
   const [picks] = useState(initialPicks);
   const [everybody, setEverybody] = useState(false);
+  const [notRevoked, setNotRevoked] = useState<string[]>([]);
   const hasClusters = project.contents?.kubernetesClusters !== 0; // or it is not known
   const clusters = useKubernetesClusters(project.id, hasClusters);
   const admins = (clusters.data ?? []).flatMap((k) => (k.access?.admins ?? []).map((admin) => ({ ...admin, cluster: k.name })));
   const unread = clusters.isError || (clusters.data ?? []).some((k) => k.access?.adminsUnknown !== false);
+  const settled = () => {
+    refresh();
+    void queryClient.invalidateQueries({ queryKey: keys.kubernetesClusters(project.id) });
+  };
+  const revoke = useMutation({
+    mutationFn: async () => {
+      // Those there are now, and not those of when the dialog opened.
+      const all = (await api.kubernetesClusters(project.id)).filter((k) => k.status !== "Deleting");
+      const results = await Promise.allSettled(all.map((k) => api.revokeKubeconfigs(project.id, k.id)));
+      const failures = results.flatMap((result, i) => (result.status === "rejected" ? [`${all[i].name}: ${errorText(result.reason)}`] : []));
+      setNotRevoked(failures);
+      if (failures.length === 0) {
+        onClose();
+      }
+    },
+    onError: (error) => setNotRevoked([errorText(error)]),
+    onSettled: settled,
+  });
   const remove = useMutation({
     mutationFn: async () => {
-      if (everybody) {
-        // First, so that a failure leaves the members to be picked again. Those there are now, and not those of when the dialog opened.
-        for (const k of await api.kubernetesClusters(project.id)) {
-          if (k.status !== "Deleting") {
-            await api.revokeKubeconfigs(project.id, k.id);
-          }
-        }
-      }
       const results = await Promise.allSettled(picks.map((member) => api.admin.removeMember(project.id, member.id)));
       const failed = results.find((result) => result.status === "rejected");
       if (failed) {
         throw failed.reason;
       }
     },
-    onSuccess: onClose,
-    onSettled: () => {
-      refresh();
-      void queryClient.invalidateQueries({ queryKey: keys.kubernetesClusters(project.id) });
-    },
+    // Only then: removing them must not wait for anything a cluster does.
+    onSuccess: () => (everybody ? revoke.mutate() : onClose()),
+    onSettled: settled,
   });
+  const busy = remove.isPending || revoke.isPending;
   return (
     <Modal
       title={t.prjMemberRemove}
-      onClose={() => !remove.isPending && onClose()}
+      onClose={() => !busy && onClose()}
       footer={
         <>
-          <Button onClick={onClose} disabled={remove.isPending}>
-            {t.cancel}
+          <Button onClick={onClose} disabled={busy}>
+            {remove.isSuccess ? t.close : t.cancel}
           </Button>
-          <Button variant="danger" loading={remove.isPending} disabled={remove.isError} onClick={() => remove.mutate()}>
-            {t.prjRemove}
-          </Button>
+          {remove.isSuccess ? (
+            <Button variant="danger" loading={revoke.isPending} onClick={() => revoke.mutate()}>
+              {t.prjRevokeAgain}
+            </Button>
+          ) : (
+            <Button variant="danger" loading={remove.isPending} disabled={remove.isError} onClick={() => remove.mutate()}>
+              {t.prjRemove}
+            </Button>
+          )}
         </>
       }
     >
@@ -318,12 +334,19 @@ function RemoveMembers({ project, picks: initialPicks, onClose }: { project: Pro
                 {clusters.isLoading ? t.loading : unread ? t.prjAdminsUnknown : admins.length === 0 ? t.prjAdminsNone : t.prjAdminsNotAll}
               </p>
             </div>
-            <fieldset className="plain-fieldset" disabled={remove.isPending}>
+            <fieldset className="plain-fieldset" disabled={busy || remove.isSuccess}>
               <Switch checked={everybody} onChange={setEverybody} label={t.prjRevokeAll} />
             </fieldset>
           </>
         )}
         {remove.isError && <Alert tone="error">{errorText(remove.error)}</Alert>}
+        {notRevoked.length > 0 && (
+          <Alert tone="error" title={t.prjRemovedOnly}>
+            {notRevoked.map((line) => (
+              <div key={line}>{line}</div>
+            ))}
+          </Alert>
+        )}
       </div>
     </Modal>
   );

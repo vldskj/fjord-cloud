@@ -333,11 +333,11 @@ test("projects: create, and members of one", async ({ page }) => {
 test("removing a member tells what becomes of their kubeconfig, where there are clusters", async ({ page }) => {
   let clusters = 1;
   let refuse = false;
-  const access = { mine: null, stuck: [] as object[], admins: [{ name: "ci-admin", subjects: ["default/ci"] }], adminsUnknown: false };
+  const access = { mine: null, stuck: [] as object[], admins: [{ name: "ci-admin", subjects: ["default/ci"] }], adminsUnknown: false, unchecked: false };
   const state = await serve(page, admin, {
     "GET /admin/projects/platform": () => ({ status: 200, data: { ...platform, contents: { ...platform.contents, kubernetesClusters: clusters } } }),
     "GET /projects/platform/kubernetes-clusters": () => ({ status: 200, data: [{ id: "k8s-shop", name: "shop", status: "Running", workers: [], access }] }),
-    "DELETE /projects/platform/kubernetes-clusters/k8s-shop/kubeconfigs": () => (refuse ? { status: 502, code: "KUBERNETES_ACCESS_FAILED" } : { status: 204 }),
+    "DELETE /projects/platform/kubernetes-clusters/k8s-shop/kubeconfigs": () => (refuse ? { status: 503, code: "DATABASE_UNAVAILABLE" } : { status: 202 }),
   });
   const dialog = page.getByRole("dialog");
   const open = async () => {
@@ -361,21 +361,26 @@ test("removing a member tells what becomes of their kubeconfig, where there are 
   await expect(dialog.getByText("이 목록에 없다고 안전하다는 뜻은 아닙니다.")).toBeVisible();
   await shot(page, "members-remove");
 
-  // Nobody is removed when the others' could not be revoked.
+  // They are removed first, whatever becomes of the others' kubeconfigs.
   refuse = true;
   await dialog.getByText("남은 멤버의 kubeconfig도 끊기").click();
   await dialog.getByRole("button", { name: "제거" }).click();
-  await expect(dialog.getByText("클러스터가 kubeconfig를")).toBeVisible();
-  expect(calls()).toEqual([revoke]);
-
+  await expect(dialog.getByText("제거했습니다. 남은 멤버의 kubeconfig는 끊지 못했습니다")).toBeVisible();
+  await expect(dialog.getByText("shop: ")).toBeVisible();
+  expect(calls()).toEqual([remove, revoke]);
+  await shot(page, "members-not-revoked");
   refuse = false;
+  await dialog.getByRole("button", { name: "다시 끊기" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(calls()).toEqual([remove, revoke, revoke]);
+
   access.stuck = [{ userId: "minji", displayName: "김민지", reason: "UNREACHABLE", by: "" }];
   await open();
   await expect(page.getByText("shop: 김민지의 것입니다. 클러스터가 응답하지 않아")).toBeVisible();
   await dialog.getByText("남은 멤버의 kubeconfig도 끊기").click();
   await dialog.getByRole("button", { name: "제거" }).click();
   await expect(dialog).toHaveCount(0);
-  expect(calls()).toEqual([revoke, revoke, remove]);
+  expect(calls()).toEqual([remove, revoke, revoke, remove, revoke]);
   await shot(page, "members-stuck");
 });
 

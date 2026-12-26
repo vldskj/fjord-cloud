@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -49,8 +50,11 @@ func TestKubernetesAccess(t *testing.T) {
 	run(`UPDATE users SET disabled = true WHERE id = 'access-off'`)
 	run(`UPDATE users SET disabled = true, deleted_at = now() WHERE id = 'access-gone'`)
 	until := time.Date(2027, 3, 27, 0, 0, 0, 0, time.UTC)
-	if err := db.SetKubernetesAccess(ctx, k.ID, "access-member", "uid", until); err != nil {
+	if err := db.SetKubernetesAccess(ctx, k.ID, "access-member", "", "uid", until); err != nil {
 		t.Fatal(err)
+	}
+	if err := db.SetKubernetesAccess(ctx, k.ID, "access-member", "other", "late", until); !errors.Is(err, ErrNotFound) {
+		t.Errorf("an account that is not the one of the row was replaced: %v", err)
 	}
 	read := func() map[string]domain.KubernetesAccess {
 		t.Helper()

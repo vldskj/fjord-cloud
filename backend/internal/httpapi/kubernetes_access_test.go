@@ -16,6 +16,7 @@ import (
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
+	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 )
 
 // fakeAccess is the part of fakeKubernetes about who can use a cluster. Its accounts are by cluster and user.
@@ -27,6 +28,7 @@ type fakeAccess struct {
 	accessErr   map[string]error // by cluster: it does not answer
 	refuses     string           // a policy that keeps every account
 	hangs       chan struct{}    // k8s-prod answers once this is closed
+	adminOpen   bool             // when it is looked at, each time
 	afterIssued func()
 }
 
@@ -72,9 +74,17 @@ func (f *fakeAccess) StartKubernetesAccess(_ context.Context, id, user string) e
 	})
 	return nil
 }
-func (f *fakeAccess) SetKubernetesAccess(_ context.Context, id, user, uid string, expires time.Time) error {
-	f.access(func() { a := f.rows[id+"/"+user]; a.AccountUID, a.ExpiresAt = uid, expires; f.rows[id+"/"+user] = a })
-	return nil
+func (f *fakeAccess) SetKubernetesAccess(_ context.Context, id, user, read, uid string, expires time.Time) (err error) {
+	f.access(func() {
+		a := f.rows[id+"/"+user]
+		if a.AccountUID != read {
+			err = storepkg.ErrNotFound
+			return
+		}
+		a.AccountUID, a.ExpiresAt = uid, expires
+		f.rows[id+"/"+user] = a
+	})
+	return err
 }
 func (f *fakeAccess) ResetKubernetesAccess(_ context.Context, id string) error {
 	f.access(func() {
@@ -114,14 +124,15 @@ func (f *fakeKubernetes) IssueKubeconfig(_ context.Context, id, user, keep strin
 }
 
 func (f *fakeKubernetes) KeepAccess(_ context.Context, id string, known map[string]string) (domain.KubernetesAccessState, error) {
-	state := domain.KubernetesAccessState{Failures: map[string]domain.KubernetesAccessFailure{}, OthersUnknown: true}
+	state := domain.KubernetesAccessState{Failures: map[string]domain.KubernetesAccessFailure{}, OthersUnknown: true, AccountsUnknown: true}
 	if f.hangs != nil && id == "k8s-prod" {
 		<-f.hangs
 	}
 	if err := f.accessErr[id]; err != nil {
 		return state, err
 	}
-	state.OthersUnknown, state.Others = false, []domain.KubernetesAdminGrant{{Name: "ci", Subjects: []string{"default/ci"}}}
+	state.AdminClosed, state.AdminWasOpen = true, f.adminOpen
+	state.AccountsUnknown, state.OthersUnknown, state.Others = false, false, []domain.KubernetesAdminGrant{{Name: "ci", Subjects: []string{"default/ci"}}}
 	f.access(func() {
 		for key, uid := range f.accounts {
 			user, ok := strings.CutPrefix(key, id+"/")
@@ -185,7 +196,7 @@ func TestKubeconfigOfEachMember(t *testing.T) {
 	}
 	f.kubeconfig("jisu", "{}")
 	f.look()
-	for user, want := range map[string]string{"minji": `"mine":{"expiresAt":"2027-03-27T00:00:00Z"},"stuck":[],"admins":[{"name":"ci"`, "someone": `"mine":null`} {
+	for user, want := range map[string]string{"minji": `"mine":{"expiresAt":"2027-03-27T00:00:00Z"},"stuck":[],"unchecked":false,"admins":[{"name":"ci"`, "someone": `"mine":null`} {
 		for _, path := range []string{clusterPath, "/kubernetes-clusters"} {
 			if _, w := f.as(user, "GET", path, ""); !strings.Contains(w.Body.String(), want) || !strings.Contains(w.Body.String(), `"adminsUnknown":false`) {
 				t.Errorf("%s %s: %s", user, path, w.Body)
@@ -214,7 +225,7 @@ func TestLostProjectEndsAccess(t *testing.T) {
 	stuck(`"stuck":[{"userId":"minji","displayName":"name of minji","reason":"REFUSED","by":"keep-rbac"}]`)
 	f.k.refuses, f.k.accessErr = "", map[string]error{"k8s-prod": errors.New("no answer")}
 	f.look()
-	stuck(`"stuck":[{"userId":"minji","displayName":"name of minji","reason":"UNREACHABLE","by":""}],"admins":[{"name":"ci","subjects":["default/ci"]}],"adminsUnknown":true`)
+	stuck(`"stuck":[{"userId":"minji","displayName":"name of minji","reason":"UNREACHABLE","by":""}],"unchecked":true,"admins":[{"name":"ci","subjects":["default/ci"]}],"adminsUnknown":true`)
 	f.k.accessErr = nil
 	f.look()
 	stuck(`"stuck":[]`)
@@ -272,6 +283,65 @@ func TestResetKubeconfigs(t *testing.T) {
 	if f.k.account("k8s-prod/minji") != "" || f.k.account("k8s-prod/jisu") == "" {
 		t.Errorf("accounts %v", f.k.accounts)
 	}
+}
+
+// All are ended while the cluster does not answer: that is said at once, and somebody who gets one meanwhile gets nothing
+// that stays.
+func TestResetWhileTheClusterIsSlow(t *testing.T) {
+	f := newKubernetesFixture(t).up()
+	f.kubeconfig("minji", "{}")
+	f.kubeconfig("jisu", "{}")
+	f.k.hangs = make(chan struct{})
+	look := f.loop.access.round(context.Background()) // holds the cluster
+	if code, _ := f.as("root", "DELETE", clusterPath+"/kubeconfigs", ""); code != 202 {
+		t.Errorf("reset: %d", code)
+	}
+	for _, user := range []string{"minji", "jisu"} {
+		if _, w := f.as("root", "GET", clusterPath, ""); !strings.Contains(w.Body.String(), `{"userId":"`+user+`","displayName":"name of `+user+`","reason":"PENDING"`) {
+			t.Errorf("not said of %s: %s", user, w.Body)
+		}
+	}
+	close(f.k.hangs)
+	look.Wait()
+	f.look()
+	if _, w := f.as("root", "GET", clusterPath, ""); f.k.account("k8s-prod/minji") != "" || !strings.Contains(w.Body.String(), `"stuck":[]`) {
+		t.Errorf("%v %s", f.k.accounts, w.Body)
+	}
+
+	f.kubeconfig("minji", "{}")
+	f.k.afterIssued = func() { _ = f.k.ResetKubernetesAccess(context.Background(), "k8s-prod") }
+	if code, w := f.kubeconfig("minji", "{}"); code != 502 || strings.Contains(w.Body.String(), "hush") {
+		t.Errorf("made while all are ended: %d %s", code, w.Body)
+	}
+	f.look()
+	if f.k.account("k8s-prod/minji") != "" {
+		t.Error("its account stays")
+	}
+}
+
+// Something in the cluster gives the administrator's certificate its rights back between the looks.
+func TestAdminComesBack(t *testing.T) {
+	f := newKubernetesFixture(t).up()
+	said := func(when string, want bool) {
+		t.Helper()
+		if _, w := f.as("minji", "GET", clusterPath, ""); strings.Contains(w.Body.String(), `"reason":"RESTORED"`) != want {
+			t.Errorf("%s: %s", when, w.Body)
+		}
+	}
+	f.k.adminOpen = true
+	f.look()
+	said("a new cluster", false)
+	f.look()
+	said("open again", true)
+	f.k.accessErr = map[string]error{"k8s-prod": errors.New("no answer")}
+	f.look()
+	said("no answer", true)
+	f.k.accessErr = nil
+	f.look()
+	said("open once more", true)
+	f.k.adminOpen = false
+	f.look()
+	said("stays closed", false)
 }
 
 // A cluster whose users keep it from answering does not hold up the others, nor later looks at them.
