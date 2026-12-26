@@ -17,6 +17,7 @@ type SecurityGroupSync struct {
 	provisioner NetworkProvisioner
 	locks       *vpcLocks
 	failures    failureLog
+	bare        map[string]bool // the VMs without groups that were logged
 }
 
 // Run syncs once and then at every interval until ctx ends.
@@ -41,6 +42,16 @@ func (s *SecurityGroupSync) round(ctx context.Context) {
 		failures["compare with the cluster"] = err
 		return
 	}
+	bare := map[string]bool{}
+	for _, vm := range vms {
+		if len(vm.Groups) == 0 {
+			bare[vm.VM.ID] = true
+			if !s.bare[vm.VM.ID] {
+				log.Printf("security group sync: vm %s has no security group and is left as it is", vm.VM.ID)
+			}
+		}
+	}
+	s.bare = bare
 	// Groups first: a VM's port is open to all while it has only groups the cluster does not have.
 	for _, group := range groups {
 		if drift.Groups[group.OVNName] {

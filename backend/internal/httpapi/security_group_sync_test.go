@@ -1,9 +1,13 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
+	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -114,6 +118,19 @@ func TestSecurityGroupSync(t *testing.T) {
 		loop.round(context.Background())
 		if len(np.appliedGroups) != 2 || len(np.vmGroups) != 2 || len(loop.failures.logged) != 2 {
 			t.Errorf("groups %v, vms %v, failures %v", np.appliedGroups, np.vmGroups, loop.failures.logged)
+		}
+	})
+
+	t.Run("names a vm without groups once", func(t *testing.T) {
+		store, np, loop := newLoop()
+		store.vmGroups["vm-1"] = nil
+		var logged bytes.Buffer
+		log.SetOutput(&logged)
+		defer log.SetOutput(os.Stderr)
+		loop.round(context.Background())
+		loop.round(context.Background())
+		if n := strings.Count(logged.String(), "vm-1"); n != 1 || strings.Contains(logged.String(), "vm-2") || len(np.vmGroups) != 0 {
+			t.Errorf("named %d times, wrote %v:\n%s", n, np.vmGroups, logged.String())
 		}
 	})
 
