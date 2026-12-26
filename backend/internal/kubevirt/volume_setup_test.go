@@ -30,6 +30,12 @@ func containerRuntime(t *testing.T) string {
 // arguments to /work/mounts. $NOW is a window that holds now, $OVER one that ended, $AHEAD one that starts later.
 func runScript(t *testing.T, test string) string {
 	t.Helper()
+	return runScriptIn(t, test)
+}
+
+// runScriptIn runs test as runScript does; with flags such as --privileged, for a tmpfs that fills up.
+func runScriptIn(t *testing.T, test string, flags ...string) string {
+	t.Helper()
 	runtime := containerRuntime(t)
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "setup.sh"), []byte(volumeSetupScript), 0o644); err != nil {
@@ -41,7 +47,8 @@ chmod +x /shim/*; export PATH=/shim:$PATH
 t=$(date +%s); NOW="$((t-60)) $((t+3600))"; OVER="$((t-7200)) $((t-3600))"; AHEAD="$((t+600)) $((t+4200))"
 cd /work
 `
-	out, err := exec.Command(runtime, "run", "--rm", "-v", dir+":/work", "docker.io/library/ubuntu:24.04", "bash", "-c", prelude+test).CombinedOutput()
+	args := append(append([]string{"run", "--rm"}, flags...), "-v", dir+":/work", "docker.io/library/ubuntu:24.04", "bash", "-c", prelude+test)
+	out, err := exec.Command(runtime, args...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
@@ -111,16 +118,17 @@ raw snap; sh setup.sh /work/snap /mnt/snap 0 $NOW 2>/dev/null; echo "from a snap
 	expect(t, got, []string{"first run: ext4", "seen again: none raw=1", "over: none raw=1", "ahead: none raw=1", "from a snapshot: none raw=1"}, nil)
 }
 
-// A disk that cannot be read is not taken for a blank one.
+// A disk that cannot be read is not taken for a blank one, and a system without cmp formats a blank one.
 func TestVolumeSetupScriptDoesNotFormatWhatItCannotRead(t *testing.T) {
 	got := runScript(t, `
 mkdir unreadable    # cmp and blkid fail on it, as on a disk with read errors
 sh setup.sh /work/unreadable /mnt/unreadable 1 $NOW 2>> log
 truncate -s 64M nocmp; mkdir -p /nocmp && ln -s "$(command -v blkid)" /nocmp/blkid
-for c in sh date basename mkdir dirname mkfs.ext4 awk printf cat rm ls chattr sleep; do p=$(command -v $c) && ln -sf $p /nocmp/$c; done
+for c in sh date basename mkdir dirname mkfs.ext4 mke2fs awk printf cat cp mv sync rm ls chattr sleep head tr wc; do p=$(command -v $c) && ln -sf $p /nocmp/$c; done
 PATH=/shim:/nocmp sh setup.sh /work/nocmp /mnt/nocmp 1 $NOW 2>> log
 echo "nocmp: $(blkid -p -o value -s TYPE nocmp || echo none)"; cat log; cat mounts 2>/dev/null || true`)
-	expect(t, got, []string{"nocmp: none", "unreadable is not blank", "nocmp is not blank"}, []string{"mount /work/unreadable", "mount /work/nocmp"})
+	// Rocky Linux 9 has no cmp in its container image; a blank disk is formatted there too.
+	expect(t, got, []string{"nocmp: ext4", "unreadable is not blank", "mount /work/nocmp"}, []string{"mount /work/unreadable"})
 }
 
 // An image made from a VM brings its fstab: the old entry for the mount point is replaced by one for this disk,
@@ -132,4 +140,30 @@ truncate -s 64M data
 sh setup.sh /work/data /mnt/data 1 $NOW 2>/dev/null; sh setup.sh /work/data /mnt/data 1 $NOW 2>/dev/null
 echo "ours=$(grep -c '^# fjord volume$' /etc/fstab) old=$(grep -c HARDDISK_old /etc/fstab) new=$(grep -c '^/work/data /mnt/data auto defaults,nofail 0 0$' /etc/fstab) mine=$(grep -c LABEL=mine /etc/fstab)"`)
 	expect(t, got, []string{"ours=1 old=0 new=1 mine=1"}, nil)
+}
+
+// On a nearly full root disk fstab is either the old one or the new one, never a part of either. The old fstab fills
+// most of a 4 KiB page and the new one needs two. With two pages free, rewriting fstab in place emptied it first and
+// then had room for one page only, which is what a nearly full root disk did to it; with one, no new fstab fits.
+func TestVolumeSetupScriptKeepsFstabWhenTheDiskIsFull(t *testing.T) {
+	got := runScriptIn(t, `
+ulimit -f 65536   # no file grows past 64 MiB in here, whatever else goes wrong
+echo "LABEL=mine /srv ext4 defaults 0 2" >> /etc/fstab
+pad=$((4060 - $(stat -c %s /etc/fstab) - 1)); head -c $pad </dev/zero | tr '\000' '#' >> /etc/fstab; echo >> /etc/fstab
+cp /etc/fstab /work/old; cp /etc/fstab /work/new; printf '# fjord volume\n/work/data /mnt/data auto defaults,nofail 0 0\n' >> /work/new
+# The real mount, not the stub in PATH: only a 4 MiB tmpfs is filled, never the container's own disk.
+mkdir /e && cp -a /etc/. /e && /bin/mount -t tmpfs -o size=4m none /etc
+/bin/mountpoint -q /etc || { echo "no tmpfs on /etc; not filling"; exit 1; }
+truncate -s 64M /work/data
+for free in 1 2; do
+  rm -rf /etc/* && cp -a /e/. /etc && cp /work/old /etc/fstab && rm -rf /var/lib/fjord
+  for i in $(seq 1 $free); do head -c 4096 </dev/zero > /etc/page$i; done
+  dd if=/dev/zero of=/etc/fill bs=4k count=1024 2>/dev/null || true   # 4 MiB at most: the tmpfs is full now
+  rm -f /etc/page*
+  sh setup.sh /work/data /mnt/data 1 $NOW 2>/dev/null || true
+  if cmp -s /etc/fstab /work/old; then echo "$free free: old"; elif cmp -s /etc/fstab /work/new; then echo "$free free: new"; else echo "$free free: broken, $(stat -c %s /etc/fstab) bytes"; fi
+  ls /etc/fstab.fjord 2>/dev/null || echo "$free free: no copy left"
+  rm -f /etc/fill
+done`, "--privileged")
+	expect(t, got, []string{"1 free: old", "1 free: no copy left", "2 free: new", "2 free: no copy left"}, []string{"broken"})
 }

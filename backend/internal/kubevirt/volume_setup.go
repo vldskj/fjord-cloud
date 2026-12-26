@@ -16,13 +16,15 @@ import (
 //     after it, from cloud-init being cleaned, a new instance ID, a reverted root disk, or a clock that is behind,
 //     formats nothing), and the disk was never seen before (a mark on the root disk, left before anything else);
 //   - blkid finds no signature at all (2 is its "nothing found");
-//   - the first MiB reads back as zeros: cmp fails on a read error, and a missing cmp formats nothing either.
+//   - the first MiB reads back as 1048576 zero bytes: a read error ends head early, so fewer are counted. head, tr
+//     and wc are in every image; cmp is not (Rocky Linux 9's container image has none).
 //
 // mkfs runs without -F, so it refuses when it finds something itself. cloud-init's own fs_setup was not used: on a
 // whole disk it formats with -F unless both label and type match what it was asked for.
 // It mounts only a file system (not a RAID or LVM member), by the device itself, and keeps one fstab entry per
 // mount point, its own, marked so that it removes only its own: an image made from a VM may bring an entry for a
-// device that is gone. The entry has nofail, so a boot without the disk goes on, and the empty mount point is made
+// device that is gone. The new fstab is written to a copy beside it and moved over it, so a full root disk leaves
+// the old one whole. The entry has nofail, so a boot without the disk goes on, and the empty mount point is made
 // immutable, so that nothing is written to the root disk when the volume is not mounted. It always ends with 0.
 const volumeSetupScript = `dev=$1 dir=$2 blank=$3 from=$4 until=$5
 i=0
@@ -33,7 +35,8 @@ now=$(date +%s)
 if [ "$blank" = 1 ] && [ ! -e "$seen" ] && [ "$now" -ge "$from" ] && [ "$now" -le "$until" ]; then
   mkdir -p /var/lib/fjord/volumes && : > "$seen" || exit 0
   blkid -p "$dev" >/dev/null 2>&1; found=$?
-  if [ "$found" = 2 ] && cmp -s -n 1048576 "$dev" /dev/zero; then
+  zeros=$( { head -c 1048576 "$dev" || printf E; } | tr -dc '\000' | wc -c)
+  if [ "$found" = 2 ] && [ "$zeros" -eq 1048576 ]; then
     mkfs.ext4 -q "$dev" </dev/null || { echo "fjord: could not format $dev" >&2; exit 0; }
   else
     echo "fjord: $dev is not blank; not formatted" >&2
@@ -42,14 +45,17 @@ fi
 type=$(blkid -p -u filesystem -o value -s TYPE "$dev" 2>/dev/null)
 if [ -z "$type" ]; then echo "fjord: no file system on $dev; not mounted" >&2; exit 0; fi
 mkdir -p "$dir" || exit 0
-awk -v dir="$dir" -v dev="$dev" '
+new=/etc/fstab.fjord
+if cp -p /etc/fstab "$new" 2>/dev/null && awk -v dir="$dir" -v dev="$dev" '
   held != "" { split($0, f, " "); held = ""; if (f[1] == dev || f[2] == dir) next; print "# fjord volume" }
   $0 == "# fjord volume" { held = $0; next }
   { print }
-  END { if (held != "") print held }' /etc/fstab > /etc/fstab.fjord 2>/dev/null &&
-  printf '# fjord volume\n%s %s auto defaults,nofail 0 0\n' "$dev" "$dir" >> /etc/fstab.fjord &&
-  cat /etc/fstab.fjord > /etc/fstab
-rm -f /etc/fstab.fjord
+  END { if (held != "") print held }' /etc/fstab > "$new" &&
+  printf '# fjord volume\n%s %s auto defaults,nofail 0 0\n' "$dev" "$dir" >> "$new" && sync && mv "$new" /etc/fstab; then
+  :
+else
+  rm -f "$new"; echo "fjord: could not write /etc/fstab; $dir is not mounted at boot" >&2
+fi
 if ! mountpoint -q "$dir"; then
   [ -z "$(ls -A "$dir" 2>/dev/null)" ] && chattr +i "$dir" 2>/dev/null
   mount "$dev" "$dir" || echo "fjord: could not mount $dir" >&2
