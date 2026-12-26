@@ -57,8 +57,6 @@ func TestListNetworksFiltersByProject(t *testing.T) {
 }
 
 type recordingNetworkProvisioner struct {
-	handled         func(context.Context) (bool, error) // of ReplaceSecurityGroup
-	guardedLBs      []domain.LoadBalancer
 	createdNetworks []domain.Network
 	deletedNetworks []domain.Network
 	createdSubnets  []domain.Subnet
@@ -93,6 +91,8 @@ type recordingNetworkProvisioner struct {
 	onSubnetGuards func(ovnVPCName string) error
 	guardSyncs     int // calls of SyncNetworkGuards
 	onDrift        func(groups []domain.SecurityGroupDetail, vms []domain.VMSecurityGroups) (domain.SecurityGroupDrift, error)
+	handled        func(context.Context) (bool, error) // of ReplaceSecurityGroup
+	guardedLBs     []domain.LoadBalancer
 }
 
 func (p *recordingNetworkProvisioner) SyncNetworkGuards(context.Context) error {
