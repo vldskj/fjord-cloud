@@ -9,6 +9,7 @@ import { ProjectDetail } from "./pages/admin/ProjectDetail";
 import { Projects } from "./pages/admin/Projects";
 import { PublicImages } from "./pages/admin/PublicImages";
 import { Users } from "./pages/admin/Users";
+import { AuditLog } from "./pages/admin/AuditLog";
 import { ContainerCreate } from "./pages/ContainerCreate";
 import { ContainerDetail } from "./pages/ContainerDetail";
 import { ContainerConsoleWindow } from "./pages/ContainerConsole";
@@ -92,6 +93,7 @@ export function App() {
           <Route path="projects" element={<Projects />} />
           <Route path="projects/:projectId" element={<ProjectDetail />} />
           <Route path="users" element={<Users />} />
+          <Route path="audit" element={<AuditLog />} />
           <Route path="*" element={<NotFound />} />
         </Route>
         <Route element={<Layout />}>

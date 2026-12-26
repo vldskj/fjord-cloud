@@ -54,6 +54,23 @@ export type MachineType = {
   vmCount?: number; // admin listing only
 };
 
+export type AuditEntry = {
+  id: number;
+  at: string;
+  userId: string; // empty for a login with an ID nobody has
+  projectId: string;
+  projectName: string; // as it was then
+  action: string; // method and route
+  targetId: string;
+  status: number;
+  errorCode: string;
+  count: number;
+  detail: string; // such as "name role:admin"
+  result: "ok" | "refused" | "failed" | "unknown";
+};
+
+export type AuditFilter = { projectId: string; result: string; q: string; since?: string; before?: number };
+
 export type MachineTypeInput = {
   name: string;
   cpu: number;
@@ -630,6 +647,15 @@ export const api = {
     images: () => data<Image[]>("GET", "/admin/images"),
     createImage: (image: CreateImageRequest) => data<Image>("POST", "/admin/images", image),
     deleteImage: (id: string) => request<void>("DELETE", `/admin/images/${id}`),
+    audit: (filter: AuditFilter) => {
+      const query = new URLSearchParams();
+      for (const [key, value] of Object.entries(filter)) {
+        if (value) {
+          query.set(key, String(value));
+        }
+      }
+      return data<{ entries: AuditEntry[]; more: boolean }>("GET", `/admin/audit-logs?${query}`);
+    },
     users: () => data<User[]>("GET", "/admin/users"),
     createUser: (user: { id: string; displayName: string; role: Role; projectIds: string[] }) =>
       data<{ user: User; temporaryPassword: string }>("POST", "/admin/users", user),

@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   error_code text NOT NULL DEFAULT '',
   count int NOT NULL DEFAULT 1
 );
+ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS detail text NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS audit_logs_at ON audit_logs (at);
 CREATE INDEX IF NOT EXISTS audit_logs_project ON audit_logs (project_id, id);
 CREATE INDEX IF NOT EXISTS audit_logs_user ON audit_logs (user_id, id);
@@ -37,8 +38,10 @@ func (p *Postgres) StartAudit(ctx context.Context, e domain.AuditEntry) (int64, 
 	return id, err
 }
 
-func (p *Postgres) FinishAudit(ctx context.Context, id int64, targetID string, status int, errorCode string) error {
-	_, err := p.pool.Exec(ctx, `UPDATE audit_logs SET target_id = $2, status = $3, error_code = $4 WHERE id = $1`, id, targetID, status, errorCode)
+// FinishAudit writes how it ended: the target, status, error code and detail.
+func (p *Postgres) FinishAudit(ctx context.Context, id int64, end domain.AuditEntry) error {
+	_, err := p.pool.Exec(ctx, `UPDATE audit_logs SET target_id = $2, status = $3, error_code = $4, detail = $5 WHERE id = $1`,
+		id, end.TargetID, end.Status, end.ErrorCode, end.Detail)
 	return err
 }
 
@@ -58,13 +61,24 @@ SELECT $1, $2, `+auditProjectName+`, $3, $4, $5, $6 WHERE NOT EXISTS (SELECT 1 F
 	return err
 }
 
-// ListAudit lists the newest entries first.
-func (p *Postgres) ListAudit(ctx context.Context, limit int) ([]domain.AuditEntry, error) {
+// auditResult is domain.AuditEntry.Result. To somebody outside it a project is one that does not exist.
+const auditResult = `CASE
+  WHEN status = 0 THEN 'unknown'
+  WHEN status < 400 THEN 'ok'
+  WHEN status IN (401, 403, 429) OR error_code = 'PROJECT_NOT_FOUND' THEN 'refused'
+  ELSE 'failed' END`
+
+func (p *Postgres) ListAudit(ctx context.Context, f domain.AuditFilter) ([]domain.AuditEntry, error) {
 	return queryAll(ctx, p.pool, func(row pgx.CollectableRow) (domain.AuditEntry, error) {
 		var e domain.AuditEntry
-		err := row.Scan(&e.ID, &e.At, &e.UserID, &e.ProjectID, &e.ProjectName, &e.Action, &e.TargetID, &e.Status, &e.ErrorCode, &e.Count)
+		err := row.Scan(&e.ID, &e.At, &e.UserID, &e.ProjectID, &e.ProjectName, &e.Action, &e.TargetID, &e.Status, &e.ErrorCode, &e.Count, &e.Detail, &e.Result)
 		return e, err
-	}, `SELECT id, at, user_id, project_id, project_name, action, target_id, status, error_code, count FROM audit_logs ORDER BY id DESC LIMIT $1`, limit)
+	}, `
+SELECT id, at, user_id, project_id, project_name, action, target_id, status, error_code, count, detail, `+auditResult+`
+FROM audit_logs
+WHERE ($1 = 0 OR id < $1) AND at >= $2 AND ($3 = '' OR project_id = $3) AND ($4 = '' OR `+auditResult+` = $4)
+  AND ($5 = '' OR strpos(lower(user_id || ' ' || target_id), lower($5)) > 0)
+ORDER BY id DESC LIMIT $6`, f.Before, f.Since, f.ProjectID, f.Result, f.Search, f.Limit)
 }
 
 func (p *Postgres) DeleteOldAudit(ctx context.Context, before time.Time) error {

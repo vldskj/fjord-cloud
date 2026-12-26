@@ -89,3 +89,5 @@
 | 관리자가 전달하고 첫 로그인 때 바꾸는 비밀번호 | 임시 비밀번호 | Temporary password | 초기 비밀번호 |
 | 사용자가 로그인하지 못하게 함 / 다시 하게 함 | 비활성화 / 활성화 | Disable / Enable | 정지, 잠금, 차단 |
 | 사용자 상태 | 활성, 첫 로그인 전, 비활성화됨 | Active, Never logged in, Disabled | |
+| 누가 언제 무엇을 했는지 남긴 것 | 작업 기록 | Audit log | 로그, 감사 로그, 활동 로그 |
+| 작업 기록의 결과 | 성공, 거절, 실패, 알 수 없음 | Succeeded, Refused, Failed, Unknown | |

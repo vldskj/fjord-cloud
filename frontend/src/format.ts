@@ -14,7 +14,7 @@ export function formatBytes(bytes: number | undefined): string {
   return `${Number.isInteger(value) ? value : value.toFixed(1).replace(/\.0$/, "")} GiB`;
 }
 
-export function formatDateTime(iso: string, language: Language): string {
+export function formatDateTime(iso: string, language: Language, seconds = false): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) {
     return "";
@@ -25,6 +25,7 @@ export function formatDateTime(iso: string, language: Language): string {
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
+    second: seconds ? "2-digit" : undefined,
     hour12: false,
   });
 }

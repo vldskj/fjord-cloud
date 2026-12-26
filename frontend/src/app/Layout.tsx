@@ -9,6 +9,7 @@ import {
   Gauge,
   Globe,
   HardDrive,
+  History,
   Image as ImageIcon,
   KeyRound,
   LayoutDashboard,
@@ -252,6 +253,9 @@ export function Layout() {
                 </NavItem>
                 <NavItem to="/admin/users" icon={Users}>
                   {t.navUsers}
+                </NavItem>
+                <NavItem to="/admin/audit" icon={History}>
+                  {t.navAudit}
                 </NavItem>
               </>
             )}

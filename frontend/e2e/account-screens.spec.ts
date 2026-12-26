@@ -145,7 +145,7 @@ test("admin mode has a menu of its own", async ({ page }) => {
   await expect(menu(page).getByRole("link", { name: "클러스터" })).toHaveCount(0);
   await page.getByText("관리자 모드").click();
   await expect(page).toHaveURL(/\/admin\/cluster$/);
-  await expect(menu(page).getByRole("link")).toHaveText(["클러스터", "머신 타입", "공용 이미지", "프로젝트", "사용자"]);
+  await expect(menu(page).getByRole("link")).toHaveText(["클러스터", "머신 타입", "공용 이미지", "프로젝트", "사용자", "작업 기록"]);
   await expect(page.getByLabel("프로젝트 선택")).toHaveCount(0);
   await shot(page, "admin-cluster");
   await page.getByRole("switch", { name: "관리자 모드" }).uncheck({ force: true });

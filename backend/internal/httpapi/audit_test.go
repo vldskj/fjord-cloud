@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -18,6 +19,8 @@ import (
 type fakeAudit struct {
 	mu      sync.Mutex
 	entries []domain.AuditEntry
+	filter  domain.AuditFilter
+	listed  []domain.AuditEntry
 }
 
 func (f *fakeAudit) StartAudit(_ context.Context, e domain.AuditEntry) (int64, error) {
@@ -27,20 +30,25 @@ func (f *fakeAudit) StartAudit(_ context.Context, e domain.AuditEntry) (int64, e
 	return int64(len(f.entries)), nil
 }
 
-func (f *fakeAudit) FinishAudit(ctx context.Context, id int64, target string, status int, code string) error {
+func (f *fakeAudit) FinishAudit(ctx context.Context, id int64, end domain.AuditEntry) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	e := &f.entries[id-1]
-	e.TargetID, e.Status, e.ErrorCode = target, status, code
+	e.TargetID, e.Status, e.ErrorCode, e.Detail = end.TargetID, end.Status, end.ErrorCode, end.Detail
 	return nil
 }
 
 func (f *fakeAudit) CountAudit(ctx context.Context, e domain.AuditEntry) error {
 	id, _ := f.StartAudit(ctx, e)
-	return f.FinishAudit(ctx, id, e.TargetID, e.Status, e.ErrorCode)
+	return f.FinishAudit(ctx, id, e)
+}
+
+func (f *fakeAudit) ListAudit(_ context.Context, filter domain.AuditFilter) ([]domain.AuditEntry, error) {
+	f.filter = filter
+	return f.listed, nil
 }
 
 func (f *fakeAudit) take() []domain.AuditEntry {
@@ -174,6 +182,69 @@ func TestAuditSaysWhoWasLetIntoAProject(t *testing.T) {
 		if got := audit.take(); len(got) != 1 || got[0].ProjectID != "mine" || got[0].TargetID != want || (w.Code == 204) != (want != "") {
 			t.Errorf("%s: %d %+v, want %q", body, w.Code, got, want)
 		}
+	}
+}
+
+func TestAuditSaysWhatChangedOfAUser(t *testing.T) {
+	a, audit := newAuditTest(t, reached)
+	for _, c := range []struct{ method, path, body, want string }{
+		{"PATCH", "/member", `{"role":"admin"}`, "role:admin"},
+		{"PATCH", "/member", `{"displayName":"hunter2","disabled":true}`, "name disabled:true"},
+		{"PATCH", "/member", `{"role":"hunter2"}`, ""},
+		{"POST", "", `{"id":"minji","displayName":"M","role":"admin"}`, "role:admin"},
+	} {
+		a.send("root", c.method, "/api/v1/admin/users"+c.path, c.body)
+		if got := audit.take(); len(got) != 1 || got[0].Detail != c.want {
+			t.Errorf("%s: %+v, want %q", c.body, got, c.want)
+		}
+	}
+}
+
+func TestListAudit(t *testing.T) {
+	a, audit := newAuditTest(t, reached)
+	const logs = "/api/v1/admin/audit-logs"
+	a.want(a.send("member", "GET", logs, ""), 403, "ADMIN_REQUIRED")
+	for _, bad := range []string{"?before=x", "?before=-1", "?since=yesterday", "?result=good"} {
+		a.want(a.send("root", "GET", logs+bad, ""), 400, "INVALID_AUDIT_FILTER")
+	}
+
+	audit.listed = make([]domain.AuditEntry, auditPage+1)
+	audit.listed[0].TargetID = "web"
+	w := a.send("root", "GET", logs+"?before=9&since=2026-12-26T00:00:00Z&projectId=data&result=refused&q=+web+", "")
+	want := domain.AuditFilter{Before: 9, Since: time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC), ProjectID: "data", Result: "refused", Search: "web", Limit: auditPage + 1}
+	if audit.filter != want {
+		t.Errorf("filter %+v, want %+v", audit.filter, want)
+	}
+	var page struct {
+		Data struct {
+			Entries []domain.AuditEntry
+			More    bool
+		}
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil || len(page.Data.Entries) != auditPage || page.Data.Entries[0].TargetID != "web" || !page.Data.More {
+		t.Errorf("%v: %d %+v", err, w.Code, page.Data)
+	}
+	audit.listed = nil
+	if w := a.send("root", "GET", logs, ""); strings.TrimSpace(w.Body.String()) != `{"data":{"entries":[],"more":false}}` {
+		t.Errorf("nothing: %s", w.Body)
+	}
+}
+
+// The screen names what was done. A route it does not know would show as it is.
+func TestScreenKnowsEveryAuditedRoute(t *testing.T) {
+	names, err := os.ReadFile("../../../frontend/src/auditActions.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := NewRouter("test", &fakeCatalogStore{})
+	for _, router := range []http.Handler{api, newAccounts(api, newFakeAccounts(t), AccountOptions{Cost: 4}).own} {
+		_ = chi.Walk(router.(chi.Routes), func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+			action := method + " " + strings.TrimSuffix(route, "/")
+			if (method != "GET" || letsIn(action)) && !strings.Contains(string(names), `"`+strings.Replace(action, "/api/v1", "", 1)+`":`) {
+				t.Errorf("no name for %s", action)
+			}
+			return nil
+		})
 	}
 }
 

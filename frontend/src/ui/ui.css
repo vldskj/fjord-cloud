@@ -684,6 +684,22 @@ code,
   overflow-wrap: anywhere;
 }
 
+/* A name in a table that opens more about it on the same page. */
+.text-btn {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--c-primary);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.text-btn:hover {
+  text-decoration: underline;
+}
+
 /* Modal */
 .modal-backdrop {
   position: fixed;

@@ -214,7 +214,7 @@ func (a *accounts) serveUser(w http.ResponseWriter, r *http.Request, account cur
 		writeError(w, http.StatusForbidden, "ADMIN_REQUIRED", "only admins may do this")
 		return
 	}
-	if p == "/api/v1/projects" || under(p, "/api/v1/admin/users") || under(p, "/api/v1/admin/projects") {
+	if p == "/api/v1/projects" || p == "/api/v1/admin/audit-logs" || under(p, "/api/v1/admin/users") || under(p, "/api/v1/admin/projects") {
 		a.own.ServeHTTP(w, r)
 		return
 	}
