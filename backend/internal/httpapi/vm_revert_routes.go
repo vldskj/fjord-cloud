@@ -303,7 +303,8 @@ func removeStaleRootDisks(ctx context.Context, store Store, provisioner Provisio
 		return
 	}
 	for _, generation := range stale {
-		if generation == vm.RootDiskGeneration || (vm.RevertingTo != "" && generation == vm.RevertDisk) {
+		// A disk numbered past what the database knows came after it, as after a restored backup.
+		if generation == vm.RootDiskGeneration || (vm.RevertingTo != "" && generation == vm.RevertDisk) || generation > max(vm.RootDiskGeneration, vm.RevertDisk) {
 			continue
 		}
 		if err := provisioner.DeleteRootDisk(ctx, vm, generation); err != nil {

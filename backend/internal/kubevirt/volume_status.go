@@ -2,6 +2,7 @@ package kubevirt
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -83,10 +84,21 @@ func (r *StatusReader) VolumeStates(ctx context.Context, volumes []domain.Volume
 
 // staleDisks picks, from the names of a volume's DataVolumes, the generations it neither uses nor is making.
 func staleDisks(v domain.Volume, names []string) []int {
+	current := VolumeClaimName(v.ID, v.DiskGeneration)
+	if !slices.Contains(names, current) {
+		if len(names) > 0 {
+			keptDisks.note(v.ID, "its current disk "+current+" is not there; no other disk of it is taken for stale")
+		}
+		return nil
+	}
 	var stale []int
 	for _, name := range names {
 		generation, ok := claimGeneration(v.ID, name)
 		if !ok || generation == v.DiskGeneration || (v.RevertingTo != "" && generation == v.RevertDisk) {
+			continue
+		}
+		if generation > max(v.DiskGeneration, v.RevertDisk) {
+			keptDisks.note(name, "numbered past what the database knows of "+v.ID+"; left as it is")
 			continue
 		}
 		stale = append(stale, generation)

@@ -172,7 +172,8 @@ func removeStaleDisks(ctx context.Context, store Store, provisioner Provisioner,
 		return
 	}
 	for _, generation := range stale {
-		if generation == v.DiskGeneration || (v.RevertingTo != "" && generation == v.RevertDisk) {
+		// A disk numbered past what the database knows came after it, as after a restored backup.
+		if generation == v.DiskGeneration || (v.RevertingTo != "" && generation == v.RevertDisk) || generation > max(v.DiskGeneration, v.RevertDisk) {
 			continue
 		}
 		if err := provisioner.DeleteVolumeDisk(ctx, v, generation); err != nil {

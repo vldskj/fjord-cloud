@@ -2,6 +2,7 @@ package kubevirt
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -81,5 +82,30 @@ func TestVolumeStatesDetachingWhileOldVMIHoldsIt(t *testing.T) {
 	}
 	if states["v1"].Status != "Detaching" || states["v2"].Status != "Available" || states["v3"].Status != "Missing" {
 		t.Fatalf("states %#v", states)
+	}
+}
+
+// A restored database can be older than a volume's disks. A disk numbered past what the database knows is newer than
+// it, and when the volume's current disk is not there, which disk is in use cannot be told: neither is taken for stale.
+func TestStaleDisksLeaveWhatTheDatabaseDoesNotKnow(t *testing.T) {
+	v := domain.Volume{ID: "p-v", DiskGeneration: 1, RevertDisk: 1}
+	names := func(generations ...int) []string {
+		var n []string
+		for _, g := range generations {
+			n = append(n, VolumeClaimName(v.ID, g))
+		}
+		return n
+	}
+	for _, c := range []struct {
+		on    []int
+		stale []int
+	}{
+		{[]int{0, 1}, []int{0}},
+		{[]int{0, 1, 2, 3}, []int{0}}, // 2 and 3 came after the backup
+		{[]int{0, 2}, nil},            // the current disk, 1, is not there
+	} {
+		if got := staleDisks(v, names(c.on...)); !reflect.DeepEqual(got, c.stale) {
+			t.Errorf("disks %v: stale %v, want %v", c.on, got, c.stale)
+		}
 	}
 }
