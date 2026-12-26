@@ -77,6 +77,10 @@ Afterwards the cluster has the nodes it had at the time of the backup. With the 
 - A node whose worker is gone came back with the backup: `kubectl delete node <name>`.
 - A worker without a node joined after the backup: lower the number of workers in the console, and raise it again.
 
+The accounts of members come back as they were too. Fjord takes away those of people who no longer have the project, and
+those a member has replaced since, within a minute of the cluster being up. Look at the cluster in the console before you
+tell its users: it warns while one is left. A member whose kubeconfig stopped working gets a new one there.
+
 #### Undo, and when it stops
 
 ```bash
@@ -102,3 +106,15 @@ time is when etcd stopped using it, so the folder has everything until then.
 
 Only one run at a time works on a cluster. One that was killed leaves its lock, and the next says who took it and when:
 `--unlock $id` takes it away.
+
+## Kubeconfigs of members
+
+Every member gets their own: a ServiceAccount `fjord-<user ID>-user` in the cluster's `kube-system`, with a token for 90
+days. Fjord deletes the account when they lose the project. The administrator's certificate that Kamaji makes is given to
+nobody and has no rights: Fjord keeps the ClusterRoleBinding `kubeadm:cluster-admins` there and empty, and works with
+`super-admin.svc`. It goes on for the clusters there are when `FJORD_KUBERNETES_VERSIONS` is empty.
+
+A Fjord version from before this needs the rights of that certificate. The new table `kubernetes_access` makes
+`scripts/kvirt.sh done` refuse to go back to one. If it has to be, delete the clusters first, or give the rights back in each:
+`kubectl patch clusterrolebinding kubeadm:cluster-admins --type merge -p '{"subjects":[{"apiGroup":"rbac.authorization.k8s.io","kind":"Group","name":"kubeadm:cluster-admins"}]}'`
+with the kubeconfig `super-admin.conf` of the Secret `<cluster ID>-admin-kubeconfig`.

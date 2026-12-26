@@ -181,14 +181,14 @@ func TestKubeconfig(t *testing.T) {
 			"metadata": map[string]any{"name": "k8s-1-admin-kubeconfig", "namespace": "fjord-kubernetes"},
 			"data":     map[string]any{"admin.conf": value}}}
 	}
-	got, err := testControlPlanes(secret(base64.StdEncoding.EncodeToString([]byte("config")))).Kubeconfig(context.Background(), "k8s-1")
+	got, err := testControlPlanes(secret(base64.StdEncoding.EncodeToString([]byte("config")))).kubeconfig(context.Background(), "k8s-1", "admin.conf")
 	if err != nil || string(got) != "config" {
 		t.Errorf("got %q, %v", got, err)
 	}
-	if _, err := testControlPlanes().Kubeconfig(context.Background(), "k8s-1"); !errors.Is(err, ErrNoKubeconfig) {
+	if _, err := testControlPlanes().kubeconfig(context.Background(), "k8s-1", "admin.conf"); !errors.Is(err, ErrNoKubeconfig) {
 		t.Errorf("without a secret: %v", err)
 	}
-	if _, err := testControlPlanes(secret("se!cret")).Kubeconfig(context.Background(), "k8s-1"); err == nil || strings.Contains(err.Error(), "cret") {
+	if _, err := testControlPlanes(secret("se!cret")).kubeconfig(context.Background(), "k8s-1", "admin.conf"); err == nil || strings.Contains(err.Error(), "cret") {
 		t.Errorf("a broken secret: %v", err)
 	}
 }

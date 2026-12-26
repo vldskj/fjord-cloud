@@ -1,11 +1,12 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import { api } from "../api";
 import type { KubernetesCluster, MachineType } from "../api";
 import { keys } from "../app/queries";
-import { fill, formatBytes } from "../format";
+import { fill, formatBytes, formatDate } from "../format";
 import { useI18n } from "../i18n";
 import type { Messages } from "../i18n";
-import { Alert, Badge, Button, Modal } from "../ui";
+import { Alert, Badge, Button, DescriptionList, Modal } from "../ui";
 import type { Tone } from "../ui";
 import { BulkDeleteDialog } from "./listParts";
 import type { DeleteFailure } from "./listParts";
@@ -130,10 +131,17 @@ export function DeleteClustersDialog({
   );
 }
 
-export function KubeconfigDialog({ projectId, cluster, onClose }: { projectId: string; cluster: KubernetesCluster; onClose: () => void }) {
-  const { t, errorText } = useI18n();
+// The API gives a kubeconfig for this long; see domain/kubernetes_access.go.
+const KUBECONFIG_DAYS = 90;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+// KubeconfigDialog gets the user's own kubeconfig. With renew it ends the earlier ones.
+export function KubeconfigDialog({ projectId, cluster, renew, onClose }: { projectId: string; cluster: KubernetesCluster; renew: boolean; onClose: () => void }) {
+  const { t, language, errorText } = useI18n();
+  const refresh = useRefreshClusters(projectId);
+  const [until] = useState(() => new Date(Date.now() + KUBECONFIG_DAYS * DAY_MS).toISOString());
   const download = useMutation({
-    mutationFn: () => api.kubeconfig(projectId, cluster.id),
+    mutationFn: () => api.kubeconfig(projectId, cluster.id, renew),
     gcTime: 0, // it holds a secret
     onSuccess: (file) => {
       const url = URL.createObjectURL(file);
@@ -144,26 +152,75 @@ export function KubeconfigDialog({ projectId, cluster, onClose }: { projectId: s
       setTimeout(() => URL.revokeObjectURL(url), 1000); // some browsers read it after the click
       onClose();
     },
+    onSettled: refresh,
   });
   return (
     <Modal
-      title={t.k8sKubeconfig}
+      title={renew ? t.k8sRenewTitle : t.k8sKubeconfig}
       onClose={() => !download.isPending && onClose()}
       footer={
         <>
           <Button onClick={onClose} disabled={download.isPending}>
             {t.cancel}
           </Button>
-          <Button variant="primary" loading={download.isPending} onClick={() => download.mutate()}>
-            {t.k8sDownload}
+          <Button variant={renew ? "danger" : "primary"} loading={download.isPending} onClick={() => download.mutate()}>
+            {renew ? t.k8sRenew : t.k8sDownload}
           </Button>
         </>
       }
     >
       <div className="stack">
-        <p style={{ margin: 0 }}>{t.k8sKubeconfigWarning}</p>
+        {renew ? <Alert tone="warning">{t.k8sRenewWarning}</Alert> : <p style={{ margin: 0 }}>{t.k8sKubeconfigWarning}</p>}
+        <DescriptionList items={[{ label: t.k8sExpires, value: formatDate(until, language) }]} />
         {download.isError && <Alert tone="error">{errorText(download.error)}</Alert>}
       </div>
     </Modal>
+  );
+}
+
+// MyKubeconfig says until when the user's kubeconfig works.
+export function MyKubeconfig({ cluster, onRenew }: { cluster: KubernetesCluster; onRenew: () => void }) {
+  const { t, language } = useI18n();
+  if (!cluster.access) {
+    return <>—</>;
+  }
+  const mine = cluster.access.mine;
+  if (!mine) {
+    return <>{t.k8sMineNone}</>;
+  }
+  const left = Date.parse(mine.expiresAt) - Date.now();
+  return (
+    <span className="row">
+      <span>{fill(t.k8sMineUntil, { date: formatDate(mine.expiresAt, language) })}</span>
+      {left <= 0 ? <Badge tone="error">{t.k8sMineExpired}</Badge> : left <= 14 * DAY_MS && <Badge tone="warning">{t.k8sMineSoon}</Badge>}
+      {left > 0 && (
+        <Button size="sm" disabled={cluster.status === "Deleting" || cluster.runningVersion === ""} onClick={onRenew}>
+          {t.k8sRenew}
+        </Button>
+      )}
+    </span>
+  );
+}
+
+// StuckAccess warns of kubeconfigs that should have ended. It names the cluster where the screen is not about one.
+export function StuckAccess({ clusters, named = false }: { clusters: KubernetesCluster[]; named?: boolean }) {
+  const { t } = useI18n();
+  const stuck = clusters.flatMap((k) => (k.access?.stuck ?? []).map((item) => ({ ...item, cluster: k.name })));
+  if (stuck.length === 0) {
+    return null;
+  }
+  return (
+    <Alert tone="warning" title={t.k8sStuck}>
+      {stuck.map((item) => {
+        const whose = item.userId === "" ? t.k8sStuckCertificate : fill(t.k8sStuckOf, { name: item.displayName || item.userId });
+        const why = item.reason === "REFUSED" ? fill(t.k8sStuckRefused, { policy: item.by }) : t.k8sStuckUnreachable;
+        return (
+          <div key={`${item.cluster}/${item.userId}`}>
+            {named && `${item.cluster}: `}
+            {whose} {why}
+          </div>
+        );
+      })}
+    </Alert>
   );
 }

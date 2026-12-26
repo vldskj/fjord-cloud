@@ -379,6 +379,16 @@ export type KubernetesCluster = KubernetesClusterInput & {
   workers: KubernetesWorker[]; // also those that come or go, so there may be more than workerCount
   status: string; // Creating | Running | Upgrading | Error | Deleting
   createdAt: string;
+  access: KubernetesAccess | null; // null when it could not be read
+};
+
+export type KubernetesAccess = {
+  mine: { expiresAt: string } | null; // of the kubeconfig the user got last
+  // Who should not be able to use the cluster any more and still can. userId is empty for the certificate the cluster
+  // was made with. by names the policy that refuses.
+  stuck: { userId: string; displayName: string; reason: "REFUSED" | "UNREACHABLE"; by: string }[];
+  admins: { name: string; subjects: string[] }[]; // administrators that Fjord did not make
+  adminsUnknown: boolean; // admins may lack some
 };
 
 export type Container = Omit<ContainerInput, "securityGroupIds"> & {
@@ -646,7 +656,9 @@ export const api = {
   upgradeKubernetesCluster: (projectId: string, id: string, version: string) => request<void>("PUT", `${kubernetesPath(projectId, id)}/version`, { version }),
   setKubernetesWorkerCount: (projectId: string, id: string, workerCount: number) =>
     request<void>("PUT", `${kubernetesPath(projectId, id)}/worker-count`, { workerCount }),
-  kubeconfig: async (projectId: string, id: string) => (await send("GET", `${kubernetesPath(projectId, id)}/kubeconfig`)).blob(),
+  // Each user has their own. With renew, all that the user got before stop working.
+  kubeconfig: async (projectId: string, id: string, renew: boolean) => (await send("POST", `${kubernetesPath(projectId, id)}/kubeconfig`, { renew })).blob(),
+  revokeKubeconfigs: (projectId: string, id: string) => request<void>("DELETE", `${kubernetesPath(projectId, id)}/kubeconfigs`),
   containers: (projectId: string) => data<Container[]>("GET", `/projects/${projectId}/containers`),
   container: (projectId: string, id: string) => data<Container>("GET", containerPath(projectId, id)),
   createContainer: (projectId: string, container: ContainerInput) => data<Container>("POST", `/projects/${projectId}/containers`, container),

@@ -119,8 +119,9 @@ func dialTenant(kubeconfig []byte) (dynamic.Interface, string, error) {
 }
 
 func (c *ControlPlanes) tenant(ctx context.Context, id string) (dynamic.Interface, string, error) {
-	// This one leads to the control plane's address in the cluster network.
-	kubeconfig, err := c.kubeconfig(ctx, id, "admin.svc")
+	// This one leads to the control plane's address in the cluster network. Nothing in the cluster can take its rights
+	// away, so it must never get to a user.
+	kubeconfig, err := c.kubeconfig(ctx, id, "super-admin.svc")
 	if err != nil {
 		return nil, "", err
 	}

@@ -69,6 +69,8 @@ type AccountOptions struct {
 	BodyWait time.Duration
 	// Cost is bcrypt's; 0 is 12. Tests take less.
 	Cost int
+	// AccessChanged is called after somebody may have lost a project; nil is for an API without a cluster.
+	AccessChanged func()
 	// Audit keeps who did what. Without it nothing is kept.
 	Audit AuditStore
 	// ChangesPerMinute is how many changes a user may make in a minute; 0 is changesPerMinute.

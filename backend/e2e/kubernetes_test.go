@@ -207,11 +207,11 @@ func TestKubernetes(t *testing.T) {
 	now := settle("a cluster with one worker, the API restarted meanwhile", 1, 1)
 
 	nobody := &env{api: e.api, session: &http.Cookie{Name: "fjord_session", Value: "made-up"}}
-	nobody.mustCall(t, http.MethodGet, path+"/kubeconfig", nil, http.StatusUnauthorized, nil)
-	e.mustCall(t, http.MethodGet, "/projects/data/kubernetes-clusters/"+id+"/kubeconfig", nil, http.StatusNotFound, nil)
+	nobody.mustCall(t, http.MethodPost, path+"/kubeconfig", nil, http.StatusUnauthorized, nil)
+	e.mustCall(t, http.MethodPost, "/projects/data/kubernetes-clusters/"+id+"/kubeconfig", nil, http.StatusNotFound, nil)
 	theirs := e.member(t, "e2e-k8s-member", "data")
 	theirs.mustCall(t, http.MethodGet, path, nil, http.StatusNotFound, nil)
-	theirs.mustCall(t, http.MethodGet, path+"/kubeconfig", nil, http.StatusNotFound, nil)
+	theirs.mustCall(t, http.MethodPost, path+"/kubeconfig", nil, http.StatusNotFound, nil)
 	theirs.mustCall(t, http.MethodDelete, path, nil, http.StatusNotFound, nil)
 
 	// The way a user takes: the downloaded kubeconfig, used from within the VPC.
@@ -238,6 +238,20 @@ func TestKubernetes(t *testing.T) {
 	if out := kubectl("logs", "logs web"); !strings.Contains(out, "GET / ") {
 		t.Errorf("logs: %s", out)
 	}
+	// Each member has their own, and loses it with the project.
+	leaver := e.member(t, "e2e-k8s-leaver", "platform")
+	writeKubeconfig(t, shell, leaver.download(t, path+"/kubeconfig"), "/tmp/leaver")
+	run("a member's own kubeconfig", "kubectl --kubeconfig /tmp/leaver --request-timeout=30s get secrets -A >/dev/null", time.Minute)
+	e.mustCall(t, http.MethodDelete, "/admin/projects/platform/members/e2e-k8s-leaver", nil, http.StatusNoContent, nil)
+	left := time.Now()
+	within(t, time.Minute, "a member who left is shut out", func() (bool, string) {
+		rc, out := shell.run("kubectl --kubeconfig /tmp/leaver --request-timeout=30s get secrets -A 2>&1 >/dev/null", time.Minute)
+		return rc != 0 && (strings.Contains(out, "orbidden") || strings.Contains(out, "nauthorized")), fmt.Sprint(rc)
+	})
+	t.Logf("a member who left was shut out after %s", time.Since(left).Round(time.Second))
+	kubectl("who stays", "get nodes")
+	run("nobody is in the administrator's group", `test -z "$(kubectl get clusterrolebinding kubeadm:cluster-admins -o jsonpath='{.subjects}' | tr -d '[]')"`, time.Minute)
+
 	run("the token of a joined worker is gone", `test "$(kubectl -n kube-system get secret -l fjord-cloud.io/worker-id -o name | wc -l)" = 0`, time.Minute)
 
 	e.mustCall(t, http.MethodPut, path+"/worker-count", map[string]any{"workerCount": 2}, http.StatusAccepted, nil)
@@ -284,10 +298,10 @@ func (e *env) deleteUntilGoneIn(t *testing.T, path string, timeout time.Duration
 	return false
 }
 
-// download returns the body of an answer that is not JSON.
+// download asks for a file, as for a kubeconfig, and returns it.
 func (e *env) download(t *testing.T, path string) []byte {
 	t.Helper()
-	request, err := http.NewRequest(http.MethodGet, e.api+path, nil)
+	request, err := http.NewRequest(http.MethodPost, e.api+path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
