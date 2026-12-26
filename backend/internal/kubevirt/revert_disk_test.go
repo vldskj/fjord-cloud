@@ -3,6 +3,8 @@ package kubevirt
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/runtime"
@@ -46,6 +48,21 @@ func TestARevertDiskInTheWayIsNotTakenOver(t *testing.T) {
 	p = NewProvisioner("fjord-vms", "", applier)
 	if err := p.CreateRootRevertDisk(context.Background(), vm); !errors.Is(err, domain.ErrDiskInTheWay) || len(applier.resources) != 0 {
 		t.Errorf("root disk in the way: made %d, %v", len(applier.resources), err)
+	}
+}
+
+// The refusal says, for a person to tell what the disk in the way is, when it was made and from what.
+func TestADiskInTheWayIsDescribed(t *testing.T) {
+	v := domain.Volume{ID: "platform-data", ProjectID: "platform", DiskGeneration: 2, RevertDisk: 3, RevertingTo: "s1"}
+	in := clusterDisk("DataVolume", "platform-data-volume-r3", nil, nil)
+	in["metadata"].(map[string]any)["creationTimestamp"] = "2026-12-20T03:04:05Z"
+	in["spec"] = map[string]any{"source": map[string]any{"snapshot": map[string]any{"name": SnapshotName("old-snap")}}}
+	p := NewProvisioner("fjord-vms", "", &recordingApplier{existing: []map[string]any{in}})
+	err := p.CreateRevertDisk(context.Background(), v)
+	for _, want := range []string{"DataVolume platform-data-volume-r3", "made 2026-12-20T03:04:05Z", "from snapshot " + SnapshotName("old-snap")} {
+		if !strings.Contains(fmt.Sprint(err), want) {
+			t.Errorf("%v: no %q", err, want)
+		}
 	}
 }
 

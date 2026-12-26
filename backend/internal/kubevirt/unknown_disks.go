@@ -25,7 +25,7 @@ func diskNumber(name, base string) (int, bool) {
 	return n, err == nil && strconv.Itoa(n) == digits
 }
 
-// VolumeDisksUnknown names, as "kind name", the disks of volume v in the cluster numbered past what the database
+// VolumeDisksUnknown names, as "kind name" with when and from what it was made, the disks of volume v in the cluster numbered past what the database
 // knows, which deleting the volume leaves: after a restored backup one may be what a VM still uses. It logs them
 // for a person to look at. A listing that fails is logged and names none.
 func (p *Provisioner) VolumeDisksUnknown(ctx context.Context, v domain.Volume) []string {
@@ -58,7 +58,7 @@ func (p *Provisioner) disksUnknown(ctx context.Context, of string, unknown func(
 		}
 		for _, obj := range objects {
 			if unknown(obj) {
-				names = append(names, kind.kind+" "+nameOf(obj))
+				names = append(names, describeDisk(kind.kind, obj))
 			}
 		}
 	}
