@@ -179,6 +179,9 @@ type KubernetesCluster struct {
 	WorkerCount   int         `json:"workerCount"`
 	// WorkerCountChange says how the count can change now: any, fewer or none.
 	WorkerCountChange string `json:"workerCountChange"`
+	// WorkersWait says why no worker is made: IMAGE while their image is downloaded, IMAGE_FAILED when that takes too
+	// long, or empty.
+	WorkersWait string `json:"workersWait"`
 	// Workers are those there are, also ones that come or go.
 	Workers []KubernetesWorker `json:"workers"`
 	Status  string             `json:"status"`

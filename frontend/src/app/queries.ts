@@ -233,11 +233,11 @@ const isKubernetesBusy = (k: KubernetesCluster) =>
   k.status !== "Running" || k.workers.length !== k.workerCount || k.workers.some((w) => w.status !== "Ready");
 
 // useKubernetesClusters asks also where no new ones can be made: those there are stay.
-export function useKubernetesClusters(projectId: string) {
+export function useKubernetesClusters(projectId: string, enabled = true) {
   return useQuery({
     queryKey: keys.kubernetesClusters(projectId),
     queryFn: () => api.kubernetesClusters(projectId),
-    enabled: projectId !== "",
+    enabled: projectId !== "" && enabled,
     refetchInterval: (query) => ((query.state.data ?? []).some(isKubernetesBusy) ? BUSY_REFRESH_MS : LIST_REFRESH_MS),
   });
 }

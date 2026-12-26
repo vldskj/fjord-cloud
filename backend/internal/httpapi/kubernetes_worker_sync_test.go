@@ -88,7 +88,7 @@ func (f *fakeKubernetes) DeleteNode(_ context.Context, _, node string) error {
 // fakeWorkers has the methods whose names the store or the control planes have too.
 type fakeWorkers struct{ *fakeKubernetes }
 
-func (f fakeWorkers) ImageReady(context.Context) (bool, error) { return !f.noImage, nil }
+func (f fakeWorkers) ImageReady(context.Context) (bool, error) { return !f.noImage, f.imageErr }
 func (f fakeWorkers) Create(_ context.Context, w kubevirt.KubernetesWorker, join kubevirt.KubernetesWorkerJoin) error {
 	if w.ID != join.NodeName || join.PrivateIP == "" || w.Subnet.ID == "" {
 		return errors.New("incomplete worker")

@@ -115,8 +115,8 @@ func (r dnsStatusReader) VirtualMachineIPs(context.Context, string) (map[string]
 	return *r.ips, *r.err
 }
 
-func (dnsStatusReader) SubnetAddresses(context.Context, domain.Subnet) (map[string]bool, error) {
-	return map[string]bool{}, nil
+func (dnsStatusReader) SubnetAddresses(context.Context, domain.Subnet) (map[string]string, error) {
+	return map[string]string{}, nil
 }
 
 type dnsFixture struct {

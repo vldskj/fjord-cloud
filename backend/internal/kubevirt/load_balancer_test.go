@@ -416,14 +416,14 @@ func TestPickSubnetIP(t *testing.T) {
 func TestSubnetAddresses(t *testing.T) {
 	ip := func(name, subnet, address string) *unstructured.Unstructured {
 		o := clusterObject("kubeovn.io/v1", "IP", "", name, nil, nil)
-		o.Object["spec"] = map[string]any{"subnet": subnet, "v4IpAddress": address}
+		o.Object["spec"] = map[string]any{"subnet": subnet, "v4IpAddress": address, "podName": name}
 		return o
 	}
 	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{ovnIPs: "IPList"},
 		ip("vm-a", "fjord-subnet-a", "10.0.0.2"), ip("vm-b", "fjord-subnet-a", "10.0.0.3"),
 		ip("starting", "fjord-subnet-a", ""), ip("other", "fjord-subnet-b", "10.0.0.4"))
 	got, err := NewStatusReader("fjord-vms", "", client).SubnetAddresses(context.Background(), domain.Subnet{OVNSubnetName: "fjord-subnet-a"})
-	if want := map[string]bool{"10.0.0.2": true, "10.0.0.3": true}; err != nil || !reflect.DeepEqual(got, want) {
+	if want := map[string]string{"10.0.0.2": "vm-a", "10.0.0.3": "vm-b"}; err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("addresses %v %v, want %v", got, err, want)
 	}
 }
