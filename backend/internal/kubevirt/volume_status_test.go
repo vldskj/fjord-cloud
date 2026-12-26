@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -167,7 +168,9 @@ func TestVolumeStatesSayWhenADiskIsGrowing(t *testing.T) {
 			"status":   status}}
 	}
 	config := &unstructured.Unstructured{Object: cdiConfig(map[string]any{"global": "0.06"})}
-	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), volumeLists, config,
+	growable := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass",
+		"metadata": map[string]any{"name": "kvirt"}, "allowVolumeExpansion": true}}
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), volumeLists, config, growable,
 		dvObject("asked", "Succeeded"), pvc("asked", claimBytes(20<<30, 0.06), claimBytes(20<<30, 0.06), nil),
 		dvObject("given", "Succeeded"), pvc("given", want, claimBytes(20<<30, 0.06), nil),
 		dvObject("grown", "Succeeded"), pvc("grown", want, want, nil),
@@ -189,6 +192,19 @@ func TestVolumeStatesSayWhenADiskIsGrowing(t *testing.T) {
 	}
 	if states["refused"].GrowMessage != "no room on the server" || states["given"].GrowMessage != "" {
 		t.Errorf("messages %q %q", states["refused"].GrowMessage, states["given"].GrowMessage)
+	}
+	// Where disks cannot grow, none is growing: a claim asking for less, as after the overhead changed, is as it is.
+	if err := client.Resource(schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "storageclasses"}).
+		Delete(context.Background(), "kvirt", v1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if states, err = r.VolumeStates(context.Background(), volumes); err != nil {
+		t.Fatal(err)
+	}
+	for id, st := range states {
+		if st.Growing || st.GrowMessage != "" {
+			t.Errorf("%s grows where disks cannot: %+v", id, st)
+		}
 	}
 }
 

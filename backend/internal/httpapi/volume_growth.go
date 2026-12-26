@@ -176,6 +176,7 @@ type DiskGrowSync struct {
 		GrowVolumeDisks(context.Context, []domain.Volume) error
 		GrowRootDisks(context.Context, []domain.VirtualMachine) error
 	}
+	growth   VolumeGrowthReader
 	failures failureLog
 }
 
@@ -185,8 +186,8 @@ func NewDiskGrowSync(store interface {
 }, provisioner interface {
 	GrowVolumeDisks(context.Context, []domain.Volume) error
 	GrowRootDisks(context.Context, []domain.VirtualMachine) error
-}) *DiskGrowSync {
-	return &DiskGrowSync{store: store, provisioner: provisioner, failures: failureLog{"disk grow sync", map[string]time.Time{}}}
+}, growth VolumeGrowthReader) *DiskGrowSync {
+	return &DiskGrowSync{store: store, provisioner: provisioner, growth: growth, failures: failureLog{"disk grow sync", map[string]time.Time{}}}
 }
 
 func (s *DiskGrowSync) Run(ctx context.Context, every time.Duration) {
@@ -206,6 +207,11 @@ func (s *DiskGrowSync) round(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, changeTimeout)
 	defer cancel()
 	failures := map[string]error{}
+	// Where disks cannot grow, nothing is asked for: a claim asking for less than now, as after the file system
+	// overhead changed, stays as it is.
+	if !volumeGrowthAvailable(ctx, s.growth) {
+		return
+	}
 	volumes, err := s.store.ListAllVolumes(ctx)
 	if err == nil {
 		err = s.provisioner.GrowVolumeDisks(ctx, volumes)

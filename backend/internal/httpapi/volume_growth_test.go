@@ -125,8 +125,19 @@ func TestDiskGrowSyncAsksForEverySize(t *testing.T) {
 	store := &fakeCatalogStore{volumes: []domain.Volume{{ID: "a", SizeBytes: 1 << 30}, {ID: "b", SizeBytes: 2 << 30}},
 		vms: []domain.VirtualMachine{{ID: "web", RootDiskBytes: 30 << 30}}}
 	prov := &recordingProvisioner{growErr: errors.New("cluster down")}
-	NewDiskGrowSync(store, prov).round(context.Background())
+	NewDiskGrowSync(store, prov, fakeGrowth(true)).round(context.Background())
 	if len(prov.grown) != 2 || prov.grown[1].SizeBytes != 2<<30 || len(prov.grownRoots) != 1 || prov.grownRoots[0].RootDiskBytes != 30<<30 {
+		t.Fatalf("asked %v and %v", prov.grown, prov.grownRoots)
+	}
+}
+
+// Where disks cannot grow, the loop asks for nothing: a claim asking for less than now, as after the file system
+// overhead changed, stays as it is.
+func TestDiskGrowSyncAsksForNothingWhereDisksCannotGrow(t *testing.T) {
+	store := &fakeCatalogStore{volumes: []domain.Volume{{ID: "a", SizeBytes: 1 << 30}}, vms: []domain.VirtualMachine{{ID: "web", RootDiskBytes: 30 << 30}}}
+	prov := &recordingProvisioner{}
+	NewDiskGrowSync(store, prov, fakeGrowth(false)).round(context.Background())
+	if len(prov.grown) != 0 || len(prov.grownRoots) != 0 {
 		t.Fatalf("asked %v and %v", prov.grown, prov.grownRoots)
 	}
 }

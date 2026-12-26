@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
@@ -129,5 +131,20 @@ func TestTheDetailSaysWhenTheRootDiskIsGrowing(t *testing.T) {
 	refused["status"].(map[string]any)["conditions"] = []any{map[string]any{"type": "ControllerResizeError", "status": "True", "message": "no room"}}
 	if detail := runtimeDetail(vm, nil, nil, nil, &unstructured.Unstructured{Object: refused}, nil, nil); detail.RootDiskGrowMessage != "no room" {
 		t.Fatalf("message %q", detail.RootDiskGrowMessage)
+	}
+}
+
+// Where disks cannot grow, a VM's root disk is not growing either.
+func TestARootDiskGrowsOnlyWhereDisksCan(t *testing.T) {
+	growing := domain.VirtualMachineDetail{RootDiskGrowing: true, RootDiskGrowMessage: "no room"}
+	for allow, want := range map[bool]bool{true: true, false: false} {
+		class := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass",
+			"metadata": map[string]any{"name": "kvirt"}, "allowVolumeExpansion": allow}}
+		r := NewStatusReader("fjord-vms", "kvirt", dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), class))
+		detail := growing
+		r.rootDiskGrowthWhereDisksGrow(context.Background(), &detail)
+		if detail.RootDiskGrowing != want || (detail.RootDiskGrowMessage != "") != want {
+			t.Errorf("allowed %v: %+v", allow, detail)
+		}
 	}
 }

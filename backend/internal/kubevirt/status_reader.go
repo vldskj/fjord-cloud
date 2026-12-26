@@ -105,6 +105,7 @@ func (r *StatusReader) GetVirtualMachineDetail(ctx context.Context, vm domain.Vi
 		return domain.VirtualMachineDetail{VirtualMachine: vm, RuntimeStatus: vm.Status}, err
 	}
 	detail := runtimeDetail(vm, kubeVM, vmi, dv, pvc, events, importEvents)
+	r.rootDiskGrowthWhereDisksGrow(ctx, &detail)
 	for _, name := range cdromNames(vm) {
 		cdrom, err := r.get(ctx, schema.GroupVersionResource{Group: "cdi.kubevirt.io", Version: "v1beta1", Resource: "datavolumes"}, name)
 		if apierrors.IsNotFound(err) || (err == nil && dataVolumeDone(cdrom)) {

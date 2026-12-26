@@ -96,6 +96,12 @@ func (r *StatusReader) VolumeStates(ctx context.Context, volumes []domain.Volume
 	if overheadErr != nil {
 		log.Printf("volume states: %v; a disk asking for less than its size is taken for grown", overheadErr)
 	}
+	// Where disks cannot grow, none is growing. A claim may still ask for less than CDI would ask for now, as after
+	// the file system overhead changed; it is as it is.
+	growable, err := r.VolumeGrowthSupported(ctx)
+	if err != nil {
+		log.Printf("volume states: %v; no disk is taken for growing", err)
+	}
 	states := make(map[string]VolumeState, len(volumes))
 	for _, v := range volumes {
 		var st VolumeState
@@ -104,7 +110,7 @@ func (r *StatusReader) VolumeStates(ctx context.Context, volumes []domain.Volume
 		} else {
 			st = volumeState(v, byName[VolumeClaimName(v.ID, v.DiskGeneration)], vmis, vms)
 		}
-		if pvc, ok := claimByName[VolumeClaimName(v.ID, v.DiskGeneration)]; ok {
+		if pvc, ok := claimByName[VolumeClaimName(v.ID, v.DiskGeneration)]; ok && growable {
 			st.Growing, st.GrowMessage = diskGrowth(v, pvc, overhead, overheadErr == nil)
 		}
 		st.StaleDisks = staleDisks(v, byVolume[volumeHash(v.ID)])

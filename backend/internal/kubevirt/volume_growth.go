@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"strconv"
 
@@ -202,4 +203,17 @@ func (r *StatusReader) VolumeGrowthSupported(ctx context.Context) (bool, error) 
 	}
 	allow, _ := sc.Object["allowVolumeExpansion"].(bool)
 	return allow, nil
+}
+
+// rootDiskGrowthWhereDisksGrow clears a root disk's growing where disks cannot grow, as VolumeStates does for volumes.
+func (r *StatusReader) rootDiskGrowthWhereDisksGrow(ctx context.Context, detail *domain.VirtualMachineDetail) {
+	if !detail.RootDiskGrowing {
+		return
+	}
+	if ok, err := r.VolumeGrowthSupported(ctx); !ok {
+		if err != nil {
+			log.Printf("root disk of %s: %v; not taken for growing", detail.VirtualMachine.ID, err)
+		}
+		detail.RootDiskGrowing, detail.RootDiskGrowMessage = false, ""
+	}
 }
