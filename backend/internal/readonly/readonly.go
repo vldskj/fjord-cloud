@@ -52,6 +52,13 @@ func Enable(loops ...string) {
 	current = m
 }
 
+// Disable turns it off again. Only tests need that.
+func Disable() {
+	currentMu.Lock()
+	defer currentMu.Unlock()
+	current = nil
+}
+
 func active() *mode {
 	currentMu.RLock()
 	defer currentMu.RUnlock()
@@ -82,10 +89,11 @@ func Round(loop string, err error) {
 	}
 	last := &round{}
 	for _, err := range parts(err) {
+		text := strings.ReplaceAll(err.Error(), "\n", "; ") // the summary is one line
 		if isImpossible(err) {
-			last.impossible = append(last.impossible, err.Error())
+			last.impossible = append(last.impossible, text)
 		} else {
-			last.unseen = append(last.unseen, err.Error())
+			last.unseen = append(last.unseen, text)
 		}
 	}
 	slices.Sort(last.unseen)
@@ -123,28 +131,36 @@ func parts(err error) []error {
 	return []error{err}
 }
 
-// reasonTenantFails is the answer in place of that of a user's cluster that does not work. Its user can break it, so it
-// must not keep everybody's database from being restored.
-const reasonTenantFails metav1.StatusReason = "UsersClusterFails"
+// causeUsersCluster is in every error from inside a user's own cluster. Its user can break it, which must not keep
+// everybody's database from being restored.
+const causeUsersCluster metav1.CauseType = "UsersCluster"
 
 type impossible struct{ error }
 
 // Impossible marks an error that says something was looked at and cannot be done, however often it is tried.
 func Impossible(err error) error { return impossible{err} }
 
+// isImpossible looks through what wraps err. Of several errors in one, all have to be so.
 func isImpossible(err error) bool {
-	if errors.As(err, new(impossible)) || apierrors.ReasonForError(err) == reasonTenantFails {
-		return true
+	for ; err != nil; err = errors.Unwrap(err) {
+		switch e := err.(type) {
+		case impossible:
+			return true
+		case interface{ Unwrap() []error }:
+			return len(e.Unwrap()) > 0 && !slices.ContainsFunc(e.Unwrap(), func(err error) bool { return !isImpossible(err) })
+		case apierrors.APIStatus:
+			details := e.Status().Details
+			if details == nil {
+				return false
+			}
+			has := func(kind metav1.CauseType) bool {
+				return slices.ContainsFunc(details.Causes, func(cause metav1.StatusCause) bool { return cause.Type == kind })
+			}
+			// Else only something that is not there; an unexpected answer is none about the object.
+			return has(causeUsersCluster) || e.Status().Reason == metav1.StatusReasonNotFound && details.Name != "" && !has(metav1.CauseTypeUnexpectedServerResponse)
+		}
 	}
-	// Something that is not there, but not a kind of things that the cluster does not know.
-	var status apierrors.APIStatus
-	if !apierrors.IsNotFound(err) || !errors.As(err, &status) {
-		return false
-	}
-	details := status.Status().Details
-	return details != nil && details.Name != "" && !slices.ContainsFunc(details.Causes, func(cause metav1.StatusCause) bool {
-		return cause.Type == metav1.CauseTypeUnexpectedServerResponse // no answer about the object
-	})
+	return false
 }
 
 // Summarize logs how much would be done, what keeps the list from being complete, and what cannot be done, when that is not what it said last.

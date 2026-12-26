@@ -39,23 +39,37 @@ func Wrap(cfg *rest.Config, tenant bool) *rest.Config {
 	return cfg
 }
 
-// tenantAnswers tells when a user's cluster does not work, or does not let us in any more.
+// tenantAnswers marks what goes wrong in a user's cluster as such. It reads each answer to its end, as that can fail too.
 type tenantAnswers struct{ next http.RoundTripper }
 
 func (t tenantAnswers) RoundTrip(r *http.Request) (*http.Response, error) {
+	status := metav1.Status{Reason: metav1.StatusReasonServiceUnavailable, Code: http.StatusServiceUnavailable}
 	response, err := t.next.RoundTrip(r)
-	why := ""
-	switch {
-	case err != nil:
-		why = "it does not answer"
-	case response.StatusCode >= 500 || response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden:
-		why = fmt.Sprintf("it answers %d", response.StatusCode)
-		response.Body.Close()
-	default:
-		return response, nil
+	if err == nil {
+		defer response.Body.Close()
+		var body []byte
+		if body, err = io.ReadAll(response.Body); err == nil {
+			if response.StatusCode < 400 {
+				response.Body = io.NopCloser(bytes.NewReader(body))
+				return response, nil
+			}
+			if json.Unmarshal(body, &status) != nil || status.Kind != "Status" {
+				target := parsePath(r.URL.Path)
+				status = apierrors.NewGenericServerResponse(response.StatusCode, r.Method, target.group(), target.name, "", 0, true).Status()
+			}
+			status.Code = int32(response.StatusCode)
+		}
 	}
-	return refuse(r, &apierrors.StatusError{ErrStatus: metav1.Status{Status: metav1.StatusFailure, Code: http.StatusServiceUnavailable,
-		Reason: reasonTenantFails, Message: "the user's own cluster cannot be looked at: " + why}})
+	if err != nil {
+		status.Message = err.Error()
+	}
+	if status.Details == nil {
+		status.Details = &metav1.StatusDetails{}
+	}
+	status.Status = metav1.StatusFailure
+	status.Message = "in the user's own cluster: " + status.Message
+	status.Details.Causes = append(status.Details.Causes, metav1.StatusCause{Type: causeUsersCluster})
+	return refuse(r, &apierrors.StatusError{ErrStatus: status})
 }
 
 // transport sends on what reads. A change it answers as the cluster would, and remembers what the object would be, so
