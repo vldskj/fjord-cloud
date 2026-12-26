@@ -113,7 +113,7 @@ FJORD_VM_DNS_SERVERS=10.0.0.2
 # names on to FJORD_VM_DNS_SERVERS, or to the nodes' servers when that is empty. "none" removes the servers; VMs
 # then ask FJORD_VM_DNS_SERVERS themselves from their next start on.
 # Containers take over a changed server or address when they are restarted from the console or the API.
-FJORD_VPC_DNS_IMAGE=registry.k8s.io/coredns/coredns:v1.12.1
+FJORD_VPC_DNS_IMAGE=registry.k8s.io/coredns/coredns:v1.15.0@sha256:0a9d8c8ddf34347eb59aad9a8784f0710de88d6d112726d11d271f9bc6daca26
 # The address VMs ask, in every VPC. Not a private one, and nothing VMs need may use it.
 FJORD_VPC_DNS_ADDRESS=198.18.0.53
 # Access mode of VM root disks. ReadWriteMany (needs a storage class that supports it, such as NFS) lets

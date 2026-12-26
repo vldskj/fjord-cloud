@@ -159,7 +159,7 @@ func TestLoadReadsSnapshotClass(t *testing.T) {
 }
 
 func TestVPCDNS(t *testing.T) {
-	if image, address, err := Load().VPCDNS(); err != nil || image != "registry.k8s.io/coredns/coredns:v1.12.1" || address != "198.18.0.53" {
+	if image, address, err := Load().VPCDNS(); err != nil || image != "registry.k8s.io/coredns/coredns:v1.15.0@sha256:0a9d8c8ddf34347eb59aad9a8784f0710de88d6d112726d11d271f9bc6daca26" || address != "198.18.0.53" {
 		t.Errorf("default: %q %q %v", image, address, err)
 	}
 	t.Setenv("FJORD_VPC_DNS_IMAGE", "none")
