@@ -129,22 +129,31 @@ func (p *Provisioner) DeleteVirtualMachine(ctx context.Context, vm domain.Virtua
 	if err := p.applier.Delete(ctx, resources.VirtualMachine); err != nil {
 		return err
 	}
-	// Every root disk the VM has had, so none outlives it: older ones whose removal failed, and any a revert made.
 	var errs []error
-	for generation := 0; generation <= max(vm.RootDiskGeneration, vm.RevertDisk); generation++ {
-		errs = append(errs, p.DeleteRootDisk(ctx, vm, generation))
-	}
-	// The CD-ROMs still recorded: an eject records itself only after its disk is deleted.
-	if vm.InstallISOAttached {
-		errs = append(errs, p.deleteDisk(ctx, CDROMName(vm.ID, 0)))
-	}
-	if vm.DriverISOImageID != "" {
-		errs = append(errs, p.deleteDisk(ctx, CDROMName(vm.ID, 1)))
+	for _, name := range vmDiskNames(vm) {
+		errs = append(errs, p.deleteDisk(ctx, name))
 	}
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("%w: %w", domain.ErrVMDisksLeft, err)
 	}
 	return nil
+}
+
+// vmDiskNames are the disks that go with a VM. Every root disk it has had, so none outlives it: older ones whose
+// removal failed, and any a revert made. And the CD-ROMs still recorded: an eject records itself only after its disk
+// is deleted.
+func vmDiskNames(vm domain.VirtualMachine) []string {
+	var names []string
+	for generation := 0; generation <= max(vm.RootDiskGeneration, vm.RevertDisk); generation++ {
+		names = append(names, RootDiskName(vm.ID, generation))
+	}
+	if vm.InstallISOAttached {
+		names = append(names, CDROMName(vm.ID, 0))
+	}
+	if vm.DriverISOImageID != "" {
+		names = append(names, CDROMName(vm.ID, 1))
+	}
+	return names
 }
 
 // EjectCDROM takes a CD-ROM out of a stopped VM and deletes the copy of the ISO in it. Doing it again changes
