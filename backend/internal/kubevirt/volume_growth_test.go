@@ -9,12 +9,15 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
@@ -271,5 +274,36 @@ func TestDiskBytesIsTheSizeAClaimWasMadeFor(t *testing.T) {
 				t.Fatalf("overhead %v, %d GiB: a MiB more asks for no more", overhead, gib)
 			}
 		}
+	}
+}
+
+// Many asking at once while the cluster is slow to answer and fails wait for one read, not one each in a line, and a
+// failure is kept a little while instead of being asked again at once.
+func TestGrowthSettingsAreReadOnceForManyAtOnce(t *testing.T) {
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), volumeLists)
+	var reads atomic.Int32
+	client.PrependReactor("get", "storageclasses", func(k8stesting.Action) (bool, runtime.Object, error) {
+		reads.Add(1)
+		time.Sleep(100 * time.Millisecond)
+		return true, nil, errors.New("the cluster does not answer")
+	})
+	r := NewStatusReader("fjord-vms", "kvirt", client)
+	start := time.Now()
+	var wg sync.WaitGroup
+	for range 10 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if ok, err := r.VolumeGrowthSupported(context.Background()); ok || err == nil {
+				t.Errorf("growable %v, err %v", ok, err)
+			}
+		}()
+	}
+	wg.Wait()
+	if n, took := reads.Load(), time.Since(start); n != 1 || took > 500*time.Millisecond {
+		t.Fatalf("%d reads in %v, want one", n, took)
+	}
+	if _, err := r.VolumeGrowthSupported(context.Background()); err == nil || reads.Load() != 1 {
+		t.Fatalf("a failure just now is read again: %d reads, err %v", reads.Load(), err)
 	}
 }

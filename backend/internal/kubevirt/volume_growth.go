@@ -85,6 +85,9 @@ const (
 	growthReadTimeout = 5 * time.Second
 	// growthSettingsFor is how long what CDIConfig and the storage class say is kept before they are read again.
 	growthSettingsFor = 30 * time.Second
+	// growthFailureFor is how long a failed read of them is kept, so that a cluster that does not answer is not
+	// asked again by every request.
+	growthFailureFor = 5 * time.Second
 )
 
 // claimWant is what one claim is to be asked for.
@@ -263,18 +266,48 @@ func claimGrowth(need int64, pvc map[string]any) (growing bool, message string) 
 // there, keeping both for a while: they change seldom, and a list of volumes reads them each time.
 func (r *StatusReader) growthSettings(ctx context.Context) (growable bool, overhead float64, overheadErr error, err error) {
 	r.settingsMu.Lock()
-	defer r.settingsMu.Unlock()
-	if time.Since(r.settingsRead) < growthSettingsFor && r.settingsErr == nil {
-		return r.growable, r.overhead, r.overheadErr, nil
+	keep := growthSettingsFor
+	if r.settingsErr != nil {
+		keep = growthFailureFor
 	}
+	if r.settingsReading == nil && !r.settingsRead.IsZero() && time.Since(r.settingsRead) < keep {
+		defer r.settingsMu.Unlock()
+		return r.growable, r.overhead, r.overheadErr, r.settingsErr
+	}
+	reading := r.settingsReading
+	if reading == nil {
+		// One reads for all: those asking meanwhile wait for it, not each for a read of their own.
+		reading = make(chan struct{})
+		r.settingsReading = reading
+		go r.readGrowthSettings(context.WithoutCancel(ctx), reading)
+	}
+	r.settingsMu.Unlock()
+	select {
+	case <-reading:
+	case <-ctx.Done():
+		return false, 0, nil, ctx.Err()
+	}
+	r.settingsMu.Lock()
+	defer r.settingsMu.Unlock()
+	return r.growable, r.overhead, r.overheadErr, r.settingsErr
+}
+
+// readGrowthSettings reads the class and CDIConfig with a time limit of its own and a context no caller can cancel,
+// so that a request given up on leaves no error behind for the others, and closes done.
+func (r *StatusReader) readGrowthSettings(ctx context.Context, done chan struct{}) {
 	ctx, cancel := context.WithTimeout(ctx, growthReadTimeout)
 	defer cancel()
-	r.growable, r.settingsErr = r.readGrowable(ctx)
-	if r.settingsErr == nil {
-		r.overhead, r.overheadErr = r.readOverhead(ctx)
+	growable, err := r.readGrowable(ctx)
+	var overhead float64
+	var overheadErr error
+	if err == nil {
+		overhead, overheadErr = r.readOverhead(ctx)
 	}
-	r.settingsRead = time.Now()
-	return r.growable, r.overhead, r.overheadErr, r.settingsErr
+	r.settingsMu.Lock()
+	r.growable, r.settingsErr, r.overhead, r.overheadErr = growable, err, overhead, overheadErr
+	r.settingsRead, r.settingsReading = time.Now(), nil
+	r.settingsMu.Unlock()
+	close(done)
 }
 
 // readOverhead reads the room CDI leaves for the file system on the reader's storage class.

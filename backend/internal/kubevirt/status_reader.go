@@ -27,10 +27,12 @@ type StatusReader struct {
 	// What growthSettings read last, and when.
 	settingsMu   sync.Mutex
 	settingsRead time.Time
-	settingsErr  error
-	growable     bool
-	overhead     float64
-	overheadErr  error
+	// settingsReading is closed when the read under way ends; nil when none is.
+	settingsReading chan struct{}
+	settingsErr     error
+	growable        bool
+	overhead        float64
+	overheadErr     error
 }
 
 func NewStatusReader(namespace string, storageClassName string, client dynamic.Interface) *StatusReader {
