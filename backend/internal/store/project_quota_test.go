@@ -252,6 +252,8 @@ func TestQuotaOfUpgrade(t *testing.T) {
 	workers(3)
 	worker("v1.36.0")
 	workers(3)
+	exec(t, db, `UPDATE kubernetes_workers SET deleting_at = now() WHERE id = (SELECT min(id) FROM kubernetes_workers WHERE version = 'v1.35.0')`)
+	workers(3) // it leaves before the next one comes
 	exec(t, db, `DELETE FROM kubernetes_workers WHERE version = 'v1.35.0'`)
 	workers(2)
 }
@@ -421,9 +423,29 @@ func TestQuotaOfWorkersBesideLeavingOnes(t *testing.T) {
 	if err := set(0, 1); err != nil {
 		t.Errorf("one beside two: %v", err)
 	}
+	// The two that leave and the one to come count for whatever else is made, before that one has a record.
+	other := domain.KubernetesClusterInput{Name: "other", Version: "v1.36.0", SubnetID: subnetID, MachineTypeID: machineType, WorkerCount: 1}
+	_, err = db.CreateKubernetesCluster(ctx, "web", "10.0.0.10", 100, other)
+	wantExcess(t, "another cluster", err, domain.QuotaExcess{Resource: "kubernetesWorkers", Requested: 1, Used: 3, Limit: 3})
 	exec(t, db, `DELETE FROM kubernetes_workers`)
-	if err := set(1, 3); err != nil {
+	if err := set(1, 2); err != nil {
 		t.Errorf("after they left: %v", err)
+	}
+	if _, err := db.CreateKubernetesCluster(ctx, "web", "10.0.0.10", 100, other); err != nil {
+		t.Errorf("another cluster after they left: %v", err)
+	}
+	// While one is replaced, both count. That is not held up.
+	for range 2 {
+		if err := db.CreateKubernetesWorker(ctx, k.ID, k.Version); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(t, db, `UPDATE kubernetes_workers SET deleting_at = now() WHERE id = (SELECT min(id) FROM kubernetes_workers)`)
+	if u, err := db.GetProjectUsage(ctx, "web"); err != nil || u.Usage["kubernetesWorkers"] != 4 {
+		t.Errorf("replacing one: %v %v", u.Usage, err)
+	}
+	if err := db.CreateKubernetesWorker(ctx, k.ID, k.Version); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -445,6 +467,19 @@ func TestQuotaOfISOs(t *testing.T) {
 	setQuota(t, db, limits{"diskBytes": 27*gib - 1})
 	_, err := db.CreateVirtualMachine(ctx, "web", in)
 	wantExcess(t, "vm", err, want)
+	if _, err := db.CreateProject(ctx, "other", "Other", ""); err != nil {
+		t.Fatal(err)
+	}
+	size := 9 * gib
+	foreign, err := db.CreateImage(ctx, "other", domain.CreateImageInput{Name: "i", OSType: "linux", SourceURL: "https://example.com/a.iso", Format: domain.ImageFormatISO, VirtualSizeBytes: &size})
+	if err != nil {
+		t.Fatal(err)
+	}
+	setQuota(t, db, limits{"diskBytes": 20 * gib})
+	if err := db.CheckVirtualMachineQuota(ctx, "web", domain.CreateVirtualMachineInput{Name: "a", MachineTypeID: machineType, Boot: &domain.BootFromISO{ISO: foreign.ID, OSType: "linux"}}, nil); err != nil {
+		t.Errorf("an image that the project cannot use: %v", err) // creating the VM says that
+	}
+	setQuota(t, db, limits{"diskBytes": 27*gib - 1})
 	wantExcess(t, "check before", db.CheckVirtualMachineQuota(ctx, "web", in, nil), want)
 	setQuota(t, db, limits{"diskBytes": 27 * gib})
 	if err := db.CheckVirtualMachineQuota(ctx, "web", in, nil); err != nil {

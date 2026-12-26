@@ -31,18 +31,20 @@ func (e *QuotaError) Error() string {
 const imageVolumeBytes = `COALESCE(ceil(COALESCE(i.min_root_disk_bytes, floor(i.virtual_size_bytes / 0.945) + 1) / 1073741824.0) * 1073741824, 1073741824)`
 
 // projectAmounts selects what a project has, in the order of domain.QuotaResources. VMs count also while stopped.
-// A Kubernetes cluster counts with the workers it is to have, which come some time after they were asked for, and
-// with the one more that an upgrade makes for a while; or with those there are, when some cannot go. A snapshot
+// A Kubernetes cluster counts with the workers it is to have, which come some time after they were asked for, or with
+// those that stay when they are more, and with those that are leaving, as new ones do not wait for them. An upgrade
+// has one more for a while, but adds it only when none is leaving. A snapshot
 // counts with the size of its disk, and an image with the volume it is kept in (domain.ImageCacheBytes), which is deleted when
 // the image fails. A VM also has a copy of each ISO in its CD-ROMs, which counts as disk until it is taken out. id is an
 // SQL expression.
 func projectAmounts(id string) string {
-	workers := `(SELECT k.cpu, k.memory_bytes, k.root_disk_bytes, GREATEST(
-      (SELECT count(*) FROM kubernetes_workers w WHERE w.cluster_id = k.id),
-      CASE WHEN k.deleting OR k.worker_count = 0 THEN 0 ELSE k.worker_count
-        + (EXISTS (SELECT 1 FROM kubernetes_workers w WHERE w.cluster_id = k.id AND w.deleting_at IS NULL AND w.version <> k.version))::int
-      END) AS n
-    FROM kubernetes_clusters k WHERE k.project_id = ` + id + `) k`
+	workers := `(SELECT k.cpu, k.memory_bytes, k.root_disk_bytes, w.leaving + GREATEST(w.staying,
+      CASE WHEN k.deleting OR k.worker_count = 0 THEN 0 ELSE k.worker_count + (w.old AND w.leaving = 0)::int END) AS n
+    FROM kubernetes_clusters k CROSS JOIN LATERAL (
+      SELECT count(*) FILTER (WHERE w.deleting_at IS NOT NULL) AS leaving, count(*) FILTER (WHERE w.deleting_at IS NULL) AS staying,
+        COALESCE(bool_or(w.deleting_at IS NULL AND w.version <> k.version), false) AS old
+      FROM kubernetes_workers w WHERE w.cluster_id = k.id) w
+    WHERE k.project_id = ` + id + `) k`
 	sum := func(what, from string) string { return `(SELECT COALESCE(sum(` + what + `), 0) FROM ` + from + `)` }
 	of := func(table string) string { return table + ` WHERE project_id = ` + id }
 	cdroms := `virtual_machines v JOIN images i ON (i.id = v.image_id AND v.install_iso_attached) OR i.id = v.driver_iso_image_id WHERE v.project_id = ` + id
@@ -109,7 +111,6 @@ func (p *Postgres) GetProjectUsage(ctx context.Context, projectID string) (domai
 type quotaCheck struct {
 	projectID     string
 	quota, before domain.ProjectAmounts
-	toCome        domain.ProjectAmounts // what the change leads to later, beyond what is counted right after it
 }
 
 // beginQuota starts a transaction that gives a project more. It comes before every other lock and holds the project
@@ -135,9 +136,6 @@ func (c quotaCheck) check(ctx context.Context, tx pgx.Tx) error {
 	after, err := readProjectAmounts(ctx, tx, c.projectID)
 	if err != nil {
 		return err
-	}
-	for r, n := range c.toCome {
-		after[r] += n
 	}
 	if over := c.quota.Excess(c.before, after); len(over) > 0 {
 		return &QuotaError{over}
@@ -191,8 +189,8 @@ func (p *Postgres) CheckVirtualMachineQuota(ctx context.Context, projectID strin
 	disk := size.RootDiskBytes
 	if boot := input.Boot; boot != nil {
 		var isos int64
-		if err := p.pool.QueryRow(ctx, `SELECT COALESCE(sum(`+imageVolumeBytes+`), 0)::bigint FROM images i WHERE i.id = ANY($1)`,
-			[]string{strings.TrimSpace(boot.ISO), strings.TrimSpace(boot.DriverISO)}).Scan(&isos); err != nil {
+		if err := p.pool.QueryRow(ctx, `SELECT COALESCE(sum(`+imageVolumeBytes+`), 0)::bigint FROM images i WHERE i.id = ANY($1) AND (i.project_id = $2 OR i.scope = 'public')`,
+			[]string{strings.TrimSpace(boot.ISO), strings.TrimSpace(boot.DriverISO)}, projectID).Scan(&isos); err != nil {
 			return err
 		}
 		disk += isos
