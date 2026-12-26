@@ -89,24 +89,41 @@ func (p *Provisioner) GrowVolumeDisks(ctx context.Context, volumes []domain.Volu
 	if err != nil {
 		return err
 	}
+	wants := make(map[string]int64, len(volumes))
+	for _, v := range volumes {
+		wants[VolumeClaimName(v.ID, v.DiskGeneration)] = claimBytes(v.SizeBytes, overhead)
+	}
+	return p.growClaims(ctx, wants)
+}
+
+// GrowRootDisks asks the cluster to grow each VM's current root disk to the VM's root disk size, as GrowVolumeDisks
+// does for volumes. Root disks are made with the pvc API, which CDI does not add to: a claim asks for the size alone.
+func (p *Provisioner) GrowRootDisks(ctx context.Context, vms []domain.VirtualMachine) error {
+	wants := make(map[string]int64, len(vms))
+	for _, vm := range vms {
+		wants[RootDiskName(vm.ID, vm.RootDiskGeneration)] = claimBytes(vm.RootDiskBytes, 0)
+	}
+	return p.growClaims(ctx, wants)
+}
+
+// growClaims patches each named claim that asks for less than wants says to ask for that, with its size alone. A
+// claim that is not there is left: its disk is not made yet, or has gone.
+func (p *Provisioner) growClaims(ctx context.Context, wants map[string]int64) error {
+	if len(wants) == 0 {
+		return nil
+	}
 	claims, err := p.applier.List(ctx, "v1", "PersistentVolumeClaim", p.namespace, "")
 	if err != nil {
 		return err
 	}
-	byName := make(map[string]map[string]any, len(claims))
-	for _, c := range claims {
-		byName[nameOf(c)] = c
-	}
 	var errs []error
-	for _, v := range volumes {
-		name := VolumeClaimName(v.ID, v.DiskGeneration)
-		pvc, ok := byName[name]
+	for _, pvc := range claims {
+		name := nameOf(pvc)
+		want, ok := wants[name]
 		if !ok {
 			continue
 		}
-		has, ok := claimRequest(pvc)
-		want := claimBytes(v.SizeBytes, overhead)
-		if !ok || has >= want {
+		if has, ok := claimRequest(pvc); !ok || has >= want {
 			continue
 		}
 		err := p.applier.Patch(ctx, map[string]any{
@@ -126,14 +143,20 @@ func (p *Provisioner) GrowVolumeDisks(ctx context.Context, volumes []domain.Volu
 // asks for. Without the overhead (known false) a claim is taken to need size alone. message is what the cluster says
 // against the growth.
 func diskGrowth(v domain.Volume, pvc map[string]any, overhead float64, known bool) (growing bool, message string) {
+	need := v.SizeBytes
+	if known {
+		need = claimBytes(v.SizeBytes, overhead)
+	}
+	return claimGrowth(need, pvc)
+}
+
+// claimGrowth says whether a claim is growing: it asks for less than need, or has been given less than it asks for;
+// message is what the cluster says against it.
+func claimGrowth(need int64, pvc map[string]any) (growing bool, message string) {
 	request, okRequest := claimRequest(pvc)
 	capacity, okCapacity := claimCapacity(pvc)
 	if !okRequest || !okCapacity {
 		return false, ""
-	}
-	need := v.SizeBytes
-	if known {
-		need = claimBytes(v.SizeBytes, overhead)
 	}
 	if request >= need && capacity >= request {
 		return false, ""

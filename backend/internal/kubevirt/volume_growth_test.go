@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
 
@@ -79,5 +81,53 @@ func TestARevertOfAGrownVolumeKeepsItsSize(t *testing.T) {
 	storage := dv["spec"].(map[string]any)["storage"].(map[string]any)
 	if got := storage["resources"].(map[string]any)["requests"].(map[string]any)["storage"]; got != "40Gi" {
 		t.Fatalf("asks for %v", got)
+	}
+}
+
+// A VM's current root disk is asked for the VM's root disk size as it was made: exactly, rounded up to a MiB, since
+// root disks are made with the pvc API, which CDI does not add to. Nothing else of the claim is patched.
+func TestGrowRootDisksAsksForTheirSize(t *testing.T) {
+	applier := &recordingApplier{existing: []map[string]any{
+		claim("platform-web-rootdisk", "20Gi", "20Gi"),
+		claim("platform-web-rootdisk-r2", "20Gi", "20Gi"),
+		claim("platform-db-rootdisk", "40Gi", "40Gi"),
+	}}
+	p := NewProvisioner("fjord-vms", "fjord-sc", applier)
+	vms := []domain.VirtualMachine{
+		{ID: "platform-web", RootDiskBytes: 30 << 30, RootDiskGeneration: 2},
+		{ID: "platform-db", RootDiskBytes: 30 << 30}, // asks for more already
+		{ID: "platform-new", RootDiskBytes: 30 << 30},
+	}
+	if err := p.GrowRootDisks(context.Background(), vms); err != nil {
+		t.Fatal(err)
+	}
+	want := []map[string]any{{"apiVersion": "v1", "kind": "PersistentVolumeClaim",
+		"metadata": map[string]any{"name": "platform-web-rootdisk-r2", "namespace": "fjord-vms"},
+		"spec":     map[string]any{"resources": map[string]any{"requests": map[string]any{"storage": "32212254720"}}}}}
+	if !reflect.DeepEqual(applier.patchedResources, want) {
+		t.Fatalf("patched %v, want %v", applier.patchedResources, want)
+	}
+}
+
+// A VM's detail says when its root disk is growing, and what the cluster says against it.
+func TestTheDetailSaysWhenTheRootDiskIsGrowing(t *testing.T) {
+	vm := domain.VirtualMachine{ID: "platform-web", RootDiskBytes: 30 << 30}
+	for _, c := range []struct {
+		pvc     map[string]any
+		growing bool
+	}{
+		{claim("platform-web-rootdisk", "20Gi", "20Gi"), true},
+		{claim("platform-web-rootdisk", "30Gi", "20Gi"), true},
+		{claim("platform-web-rootdisk", "30Gi", "30Gi"), false},
+	} {
+		detail := runtimeDetail(vm, nil, nil, nil, &unstructured.Unstructured{Object: c.pvc}, nil, nil)
+		if detail.RootDiskGrowing != c.growing {
+			t.Errorf("%v: growing %v", c.pvc["spec"], detail.RootDiskGrowing)
+		}
+	}
+	refused := claim("platform-web-rootdisk", "30Gi", "20Gi")
+	refused["status"].(map[string]any)["conditions"] = []any{map[string]any{"type": "ControllerResizeError", "status": "True", "message": "no room"}}
+	if detail := runtimeDetail(vm, nil, nil, nil, &unstructured.Unstructured{Object: refused}, nil, nil); detail.RootDiskGrowMessage != "no room" {
+		t.Fatalf("message %q", detail.RootDiskGrowMessage)
 	}
 }

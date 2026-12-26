@@ -368,6 +368,9 @@ func runtimeDetail(vm domain.VirtualMachine, kubeVM *unstructured.Unstructured, 
 		ConsoleAvailable: runtime == "Running",
 		Events:           runtimeEvents(events),
 	}
+	if pvc != nil {
+		detail.RootDiskGrowing, detail.RootDiskGrowMessage = claimGrowth(claimBytes(vm.RootDiskBytes, 0), pvc.Object)
+	}
 	if vmi == nil {
 		return detail
 	}

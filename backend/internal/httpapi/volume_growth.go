@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"time"
@@ -33,7 +34,7 @@ func volumeGrowthAvailable(ctx context.Context, reader VolumeGrowthReader) bool 
 // registerVolumeGrowthRoute serves POST .../volumes/{id}/grow {"sizeGiB": n}. A volume grows while it is available
 // or in use, never to a smaller size. The database takes the size within the project's limits first; then the
 // cluster is asked for it. When the cluster does not answer, the volume stays grown in the database, growing, and
-// VolumeGrowSync asks again.
+// DiskGrowSync asks again.
 func registerVolumeGrowthRoute(router chi.Router, store Store, provisioner Provisioner, reader VolumeStateReader, growth VolumeGrowthReader, locks *vpcLocks) {
 	router.Post("/api/v1/projects/{projectID}/volumes/{volumeID}/grow", func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
@@ -86,27 +87,109 @@ func registerVolumeGrowthRoute(router chi.Router, store Store, provisioner Provi
 	})
 }
 
-// VolumeGrowSync asks the cluster again for the size of every volume whose disk asks for less: a grow whose request
-// failed, or never went out because the API stopped between the database and the cluster.
-type VolumeGrowSync struct {
+// registerRootDiskGrowthRoute serves POST .../vms/{id}/grow-root-disk {"sizeGiB": n}, as for volumes: a VM's root
+// disk grows, running or stopped, once it is made, never while it is reverted or the VM deleted.
+func registerRootDiskGrowthRoute(router chi.Router, store Store, provisioner Provisioner, status StatusReader, growth VolumeGrowthReader, locks *vpcLocks) {
+	router.Post("/api/v1/projects/{projectID}/vms/{vmID}/grow-root-disk", func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			SizeGiB int `json:"sizeGiB"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_VM_REQUEST", "the request body is not valid JSON")
+			return
+		}
+		if request.SizeGiB > domain.VolumeMaxGiB {
+			writeError(w, http.StatusBadRequest, "ROOT_DISK_TOO_LARGE", storepkg.ErrRootDiskTooLarge.Error())
+			return
+		}
+		if !volumeGrowthAvailable(r.Context(), growth) {
+			writeError(w, http.StatusConflict, "VOLUME_GROWTH_UNAVAILABLE", "the storage class of this cluster does not let disks grow")
+			return
+		}
+		projectID, vmID := chi.URLParam(r, "projectID"), chi.URLParam(r, "vmID")
+		unlock, ok := lockKey(w, r, locks, "vm/"+vmID)
+		if !ok {
+			return
+		}
+		defer unlock()
+		vm, err := store.GetVirtualMachine(r.Context(), projectID, vmID)
+		if err != nil {
+			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
+			return
+		}
+		if !refuseWhileVMDeleting(w, vm) || !refuseWhileVMReverting(w, vm) {
+			return
+		}
+		detail, err := status.GetVirtualMachineDetail(r.Context(), vm)
+		if err != nil {
+			log.Printf("read root disk of %s: %v", vm.ID, err)
+			writeError(w, http.StatusServiceUnavailable, "VM_STATUS_UNAVAILABLE", "could not read the virtual machine's root disk; try again")
+			return
+		}
+		switch {
+		case detail.DataVolumePhase != "Succeeded":
+			writeError(w, http.StatusConflict, "VM_DISK_NOT_READY", "the virtual machine's root disk is not made yet")
+			return
+		case detail.RootDiskGrowing:
+			writeError(w, http.StatusConflict, "ROOT_DISK_GROWING", "the root disk is still growing to its last size")
+			return
+		}
+		grown, err := store.GrowRootDisk(r.Context(), projectID, vmID, int64(request.SizeGiB)<<30)
+		switch {
+		case writeQuotaError(w, err):
+			return
+		case errors.Is(err, storepkg.ErrVolumeNotLarger):
+			writeError(w, http.StatusBadRequest, "ROOT_DISK_NOT_LARGER", "the new size must be larger than the root disk")
+			return
+		case errors.Is(err, storepkg.ErrRootDiskTooLarge):
+			writeError(w, http.StatusBadRequest, "ROOT_DISK_TOO_LARGE", err.Error())
+			return
+		case errors.Is(err, storepkg.ErrVMReverting):
+			writeError(w, http.StatusConflict, "VM_REVERTING", err.Error())
+			return
+		case errors.Is(err, storepkg.ErrVMDeleting):
+			writeError(w, http.StatusConflict, "VM_DELETING", err.Error())
+			return
+		case errors.Is(err, storepkg.ErrNotFound):
+			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
+			return
+		case err != nil:
+			log.Printf("grow root disk of %s: %v", vmID, err)
+			writeError(w, http.StatusInternalServerError, "VM_REQUEST_FAILED", "failed to grow the root disk")
+			return
+		}
+		if err := provisioner.GrowRootDisks(r.Context(), []domain.VirtualMachine{grown}); err != nil {
+			log.Printf("grow root disk of %s: %v; asked again later", grown.ID, err)
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"data": grown})
+	})
+}
+
+// DiskGrowSync asks the cluster again for the size of every volume and root disk whose claim asks for less: a grow
+// whose request failed, or never went out because the API stopped between the database and the cluster.
+type DiskGrowSync struct {
 	store interface {
 		ListAllVolumes(context.Context) ([]domain.Volume, error)
+		ListAllVirtualMachines(context.Context) ([]domain.VirtualMachine, error)
 	}
 	provisioner interface {
 		GrowVolumeDisks(context.Context, []domain.Volume) error
+		GrowRootDisks(context.Context, []domain.VirtualMachine) error
 	}
 	failures failureLog
 }
 
-func NewVolumeGrowSync(store interface {
+func NewDiskGrowSync(store interface {
 	ListAllVolumes(context.Context) ([]domain.Volume, error)
+	ListAllVirtualMachines(context.Context) ([]domain.VirtualMachine, error)
 }, provisioner interface {
 	GrowVolumeDisks(context.Context, []domain.Volume) error
-}) *VolumeGrowSync {
-	return &VolumeGrowSync{store: store, provisioner: provisioner, failures: failureLog{"volume grow sync", map[string]time.Time{}}}
+	GrowRootDisks(context.Context, []domain.VirtualMachine) error
+}) *DiskGrowSync {
+	return &DiskGrowSync{store: store, provisioner: provisioner, failures: failureLog{"disk grow sync", map[string]time.Time{}}}
 }
 
-func (s *VolumeGrowSync) Run(ctx context.Context, every time.Duration) {
+func (s *DiskGrowSync) Run(ctx context.Context, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
@@ -119,7 +202,7 @@ func (s *VolumeGrowSync) Run(ctx context.Context, every time.Duration) {
 	}
 }
 
-func (s *VolumeGrowSync) round(ctx context.Context) {
+func (s *DiskGrowSync) round(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, changeTimeout)
 	defer cancel()
 	failures := map[string]error{}
@@ -128,7 +211,14 @@ func (s *VolumeGrowSync) round(ctx context.Context) {
 		err = s.provisioner.GrowVolumeDisks(ctx, volumes)
 	}
 	if err != nil {
-		failures["grow"] = err
+		failures["volumes"] = err
+	}
+	vms, err := s.store.ListAllVirtualMachines(ctx)
+	if err == nil {
+		err = s.provisioner.GrowRootDisks(ctx, vms)
+	}
+	if err != nil {
+		failures["root disks"] = err
 	}
 	s.failures.log(failures)
 }

@@ -64,6 +64,8 @@ type Store interface {
 	DeleteVolume(ctx context.Context, projectID string, id string, clusterDelete func(domain.Volume) error) error
 	GrowVolume(ctx context.Context, projectID string, id string, sizeBytes int64) (domain.Volume, error)
 	ListAllVolumes(ctx context.Context) ([]domain.Volume, error)
+	GrowRootDisk(ctx context.Context, projectID string, vmID string, sizeBytes int64) (domain.VirtualMachine, error)
+	ListAllVirtualMachines(ctx context.Context) ([]domain.VirtualMachine, error)
 	AttachVolume(ctx context.Context, projectID string, volumeID string, vmID string) error
 	DetachVolume(ctx context.Context, projectID string, volumeID string) error
 	ListVolumesOfVM(ctx context.Context, projectID string, vmID string) ([]domain.Volume, error)
@@ -177,6 +179,8 @@ type Provisioner interface {
 	DeleteVolume(ctx context.Context, v domain.Volume) error
 	// GrowVolumeDisks asks the cluster for the size of each volume whose disk asks for less; never for less.
 	GrowVolumeDisks(ctx context.Context, volumes []domain.Volume) error
+	// GrowRootDisks does the same for each VM's current root disk.
+	GrowRootDisks(ctx context.Context, vms []domain.VirtualMachine) error
 	// VolumeDisksUnknown and RootDisksUnknown name and log the disks a delete leaves for not being known to the
 	// database, as after a restored backup. They never fail.
 	VolumeDisksUnknown(ctx context.Context, v domain.Volume) []string
@@ -276,6 +280,7 @@ func (noopProvisioner) SetVirtualMachineDNS(context.Context, domain.VirtualMachi
 
 func (noopProvisioner) CreateVolume(context.Context, domain.Volume) error                 { return nil }
 func (noopProvisioner) GrowVolumeDisks(context.Context, []domain.Volume) error            { return nil }
+func (noopProvisioner) GrowRootDisks(context.Context, []domain.VirtualMachine) error      { return nil }
 func (noopProvisioner) DeleteVolume(context.Context, domain.Volume) error                 { return nil }
 func (noopProvisioner) VolumeDisksUnknown(context.Context, domain.Volume) []string        { return nil }
 func (noopProvisioner) RootDisksUnknown(context.Context, domain.VirtualMachine) []string  { return nil }
@@ -1284,6 +1289,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 
 	registerVolumeRoutes(router, store, provisioner, deps.VolumeStateReader, deps.SnapshotStateReader, vmLocks)
 	registerVolumeGrowthRoute(router, store, provisioner, deps.VolumeStateReader, deps.VolumeGrowth, vmLocks)
+	registerRootDiskGrowthRoute(router, store, provisioner, statusReader, deps.VolumeGrowth, vmLocks)
 	registerSnapshotRoutes(router, store, provisioner, deps.SnapshotStateReader, deps.VolumeStateReader, vmLocks)
 	registerRevertRoutes(router, store, provisioner, deps.VolumeStateReader, deps.SnapshotStateReader, vmLocks)
 	registerVMRevertRoutes(router, store, provisioner, deps.SnapshotStateReader, vmLocks)

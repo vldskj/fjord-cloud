@@ -26,7 +26,8 @@ type recordingProvisioner struct {
 	volumes         volumeCalls
 	grown           []domain.Volume // what GrowVolumeDisks was asked, volume by volume
 	growErr         error
-	unknownAsked    []string // "volume <id>" and "vm <id>", each time a delete asked for disks the database does not know
+	grownRoots      []domain.VirtualMachine // what GrowRootDisks was asked, VM by VM
+	unknownAsked    []string                // "volume <id>" and "vm <id>", each time a delete asked for disks the database does not know
 	snaps           snapshotCalls
 	reverts         revertCalls
 	dnsCalls        []string

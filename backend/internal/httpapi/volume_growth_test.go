@@ -1,9 +1,12 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
@@ -117,12 +120,113 @@ func TestAGrowingVolumeSaysSo(t *testing.T) {
 	}
 }
 
-// The loop asks the cluster again for every volume's size, for a grow whose request failed or never went out.
-func TestVolumeGrowSyncAsksForEverySize(t *testing.T) {
-	store := &fakeCatalogStore{volumes: []domain.Volume{{ID: "a", SizeBytes: 1 << 30}, {ID: "b", SizeBytes: 2 << 30}}}
-	prov := &recordingProvisioner{}
-	NewVolumeGrowSync(store, prov).round(context.Background())
-	if len(prov.grown) != 2 || prov.grown[1].SizeBytes != 2<<30 {
-		t.Fatalf("asked %v", prov.grown)
+// The loop asks the cluster again for every volume's and root disk's size, the root disks even when the volumes fail, for a grow whose request failed or never went out.
+func TestDiskGrowSyncAsksForEverySize(t *testing.T) {
+	store := &fakeCatalogStore{volumes: []domain.Volume{{ID: "a", SizeBytes: 1 << 30}, {ID: "b", SizeBytes: 2 << 30}},
+		vms: []domain.VirtualMachine{{ID: "web", RootDiskBytes: 30 << 30}}}
+	prov := &recordingProvisioner{growErr: errors.New("cluster down")}
+	NewDiskGrowSync(store, prov).round(context.Background())
+	if len(prov.grown) != 2 || prov.grown[1].SizeBytes != 2<<30 || len(prov.grownRoots) != 1 || prov.grownRoots[0].RootDiskBytes != 30<<30 {
+		t.Fatalf("asked %v and %v", prov.grown, prov.grownRoots)
+	}
+}
+
+func (s *fakeCatalogStore) GrowRootDisk(_ context.Context, projectID string, vmID string, sizeBytes int64) (domain.VirtualMachine, error) {
+	for i, vm := range s.vms {
+		if vm.ProjectID != projectID || vm.ID != vmID {
+			continue
+		}
+		switch {
+		case s.quotaErr != nil:
+			return domain.VirtualMachine{}, s.quotaErr
+		case sizeBytes <= vm.RootDiskBytes:
+			return domain.VirtualMachine{}, storepkg.ErrVolumeNotLarger
+		}
+		s.vms[i].RootDiskBytes = sizeBytes
+		return s.vms[i], nil
+	}
+	return domain.VirtualMachine{}, storepkg.ErrNotFound
+}
+
+func (s *fakeCatalogStore) ListAllVirtualMachines(context.Context) ([]domain.VirtualMachine, error) {
+	return append([]domain.VirtualMachine{}, s.vms...), nil
+}
+
+func (p *recordingProvisioner) GrowRootDisks(_ context.Context, vms []domain.VirtualMachine) error {
+	p.grownRoots = append(p.grownRoots, vms...)
+	return p.growErr
+}
+
+type rootGrowthEnv struct {
+	store  *fakeCatalogStore
+	prov   *recordingProvisioner
+	status fakeStatusReader
+	router http.Handler
+}
+
+func newRootGrowthEnv(supported bool, detail domain.VirtualMachineDetail) *rootGrowthEnv {
+	vm := domain.VirtualMachine{ID: "platform-web", ProjectID: "platform", Name: "web", RootDiskBytes: 20 << 30, Status: "Running"}
+	e := &rootGrowthEnv{store: &fakeCatalogStore{vms: []domain.VirtualMachine{vm}}, prov: &recordingProvisioner{}}
+	detail.VirtualMachine = vm
+	e.status = fakeStatusReader{details: map[string]domain.VirtualMachineDetail{vm.ID: detail}}
+	e.router = NewRouterWithDependencies(Dependencies{Version: "test", Store: e.store, Provisioner: e.prov, StatusReader: e.status,
+		VolumeGrowth: fakeGrowth(supported)})
+	return e
+}
+
+func (e *rootGrowthEnv) grow(body string) (int, map[string]any) {
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/platform/vms/platform-web/grow-root-disk", bytes.NewBufferString(body))
+	rec := httptest.NewRecorder()
+	e.router.ServeHTTP(rec, req)
+	var out map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	return rec.Code, out
+}
+
+var madeRootDisk = domain.VirtualMachineDetail{DataVolumePhase: "Succeeded", PVCPhase: "Bound"}
+
+// A VM's root disk grows, running or not, as a volume does.
+func TestGrowRootDisk(t *testing.T) {
+	e := newRootGrowthEnv(true, madeRootDisk)
+	if code, body := e.grow(`{"sizeGiB":30}`); code != http.StatusAccepted || body["data"].(map[string]any)["rootDiskBytes"] != float64(30<<30) {
+		t.Fatalf("grow: %d %v", code, body)
+	}
+	if e.store.vms[0].RootDiskBytes != 30<<30 || len(e.prov.grownRoots) != 1 || e.prov.grownRoots[0].RootDiskBytes != 30<<30 {
+		t.Fatalf("store %d, cluster asked %v", e.store.vms[0].RootDiskBytes, e.prov.grownRoots)
+	}
+}
+
+func TestGrowRootDiskRefusals(t *testing.T) {
+	growing := madeRootDisk
+	growing.RootDiskGrowing = true
+	importing := domain.VirtualMachineDetail{DataVolumePhase: "ImportInProgress", PVCPhase: "Bound"}
+	cases := []struct {
+		name      string
+		supported bool
+		detail    domain.VirtualMachineDetail
+		vm        func(*domain.VirtualMachine)
+		body      string
+		code      int
+		errCode   string
+	}{
+		{"storage class does not let disks grow", false, madeRootDisk, nil, `{"sizeGiB":30}`, http.StatusConflict, "VOLUME_GROWTH_UNAVAILABLE"},
+		{"not larger", true, madeRootDisk, nil, `{"sizeGiB":20}`, http.StatusBadRequest, "ROOT_DISK_NOT_LARGER"},
+		{"too large", true, madeRootDisk, nil, `{"sizeGiB":2000}`, http.StatusBadRequest, "ROOT_DISK_TOO_LARGE"},
+		{"still growing", true, growing, nil, `{"sizeGiB":30}`, http.StatusConflict, "ROOT_DISK_GROWING"},
+		{"still being made", true, importing, nil, `{"sizeGiB":30}`, http.StatusConflict, "VM_DISK_NOT_READY"},
+		{"being reverted", true, madeRootDisk, func(vm *domain.VirtualMachine) { vm.RevertingTo = "s" }, `{"sizeGiB":30}`, http.StatusConflict, "VM_REVERTING"},
+		{"being deleted", true, madeRootDisk, func(vm *domain.VirtualMachine) { vm.Status = domain.VirtualMachineDeleting }, `{"sizeGiB":30}`, http.StatusConflict, "VM_DELETING"},
+	}
+	for _, c := range cases {
+		e := newRootGrowthEnv(c.supported, c.detail)
+		if c.vm != nil {
+			c.vm(&e.store.vms[0])
+		}
+		if code, body := e.grow(c.body); code != c.code || errCode(body) != c.errCode {
+			t.Errorf("%s: %d %v", c.name, code, body)
+		}
+		if e.store.vms[0].RootDiskBytes != 20<<30 || len(e.prov.grownRoots) != 0 {
+			t.Errorf("%s: grew to %d, asked %v", c.name, e.store.vms[0].RootDiskBytes, e.prov.grownRoots)
+		}
 	}
 }

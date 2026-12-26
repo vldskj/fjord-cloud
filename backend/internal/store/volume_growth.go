@@ -38,3 +38,51 @@ func (p *Postgres) GrowVolume(ctx context.Context, projectID string, id string, 
 func (p *Postgres) ListAllVolumes(ctx context.Context) ([]domain.Volume, error) {
 	return p.listVolumes(ctx, `ORDER BY created_at, id`)
 }
+
+var (
+	// ErrRootDiskTooLarge is returned for a root disk larger than a disk can be.
+	ErrRootDiskTooLarge = errors.New("a root disk can be at most 1024 GiB")
+	// ErrVMDeleting is returned for a change to a VM being deleted.
+	ErrVMDeleting = errors.New("the virtual machine is being deleted")
+)
+
+// GrowRootDisk records a VM's larger root disk size, checked against its project's limits in the same transaction,
+// as GrowVolume does for volumes.
+func (p *Postgres) GrowRootDisk(ctx context.Context, projectID string, vmID string, sizeBytes int64) (domain.VirtualMachine, error) {
+	if sizeBytes > int64(domain.VolumeMaxGiB)<<30 {
+		return domain.VirtualMachine{}, ErrRootDiskTooLarge
+	}
+	return inQuota(ctx, p, projectID, func(tx pgx.Tx) (domain.VirtualMachine, error) {
+		vm, err := scanVirtualMachine(tx.QueryRow(ctx, `SELECT `+vmSelectColumns+` FROM virtual_machines WHERE project_id = $1 AND id = $2 FOR UPDATE`, projectID, vmID))
+		if err != nil {
+			return domain.VirtualMachine{}, notFound(err)
+		}
+		switch {
+		case vm.Status == domain.VirtualMachineDeleting:
+			return domain.VirtualMachine{}, ErrVMDeleting
+		case vm.RevertingTo != "":
+			return domain.VirtualMachine{}, ErrVMReverting
+		case sizeBytes <= vm.RootDiskBytes:
+			return domain.VirtualMachine{}, ErrVolumeNotLarger
+		}
+		return scanVirtualMachine(tx.QueryRow(ctx, `UPDATE virtual_machines SET root_disk_bytes = $2 WHERE id = $1 RETURNING `+vmSelectColumns, vmID, sizeBytes))
+	})
+}
+
+// ListAllVirtualMachines returns every project's VMs.
+func (p *Postgres) ListAllVirtualMachines(ctx context.Context) ([]domain.VirtualMachine, error) {
+	rows, err := p.pool.Query(ctx, `SELECT `+vmSelectColumns+` FROM virtual_machines ORDER BY created_at, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	vms := []domain.VirtualMachine{}
+	for rows.Next() {
+		vm, err := scanVirtualMachine(rows)
+		if err != nil {
+			return nil, err
+		}
+		vms = append(vms, vm)
+	}
+	return vms, rows.Err()
+}
