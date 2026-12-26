@@ -180,7 +180,7 @@ func TestSecurityGroups(t *testing.T) {
 	// The VPC takes its groups with it, in the cluster too.
 	e.deleteVM(t, project, client)
 	// A group stays while a deleted VM that used it still runs.
-	e.mustCall(t, http.MethodDelete, base+"/vms/"+server, nil, http.StatusNoContent, nil)
+	e.deleteUntilGone(t, base+"/vms/"+server)
 	refused(created.Data.ID, "SECURITY_GROUP_VM_STOPPING")
 	e.deleteVM(t, project, server)
 	e.deleteSubnets(t, base+"/networks/"+networkID+"/subnets")

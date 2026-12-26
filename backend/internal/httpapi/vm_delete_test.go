@@ -1,0 +1,79 @@
+package httpapi
+
+import (
+	"context"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
+)
+
+func (s *fakeCatalogStore) MarkVirtualMachineDeleting(_ context.Context, projectID string, vmID string) error {
+	for i := range s.vms {
+		if s.vms[i].ProjectID == projectID && s.vms[i].ID == vmID {
+			s.vms[i].Status = domain.VirtualMachineDeleting
+			return nil
+		}
+	}
+	return storepkg.ErrNotFound
+}
+
+func (s *fakeCatalogStore) ListDeletingVirtualMachines(context.Context) ([]domain.VirtualMachine, error) {
+	var vms []domain.VirtualMachine
+	for _, vm := range s.vms {
+		if vm.Status == domain.VirtualMachineDeleting {
+			vms = append(vms, vm)
+		}
+	}
+	return vms, nil
+}
+
+// A deleted VM stays, as Deleting, until the cluster has let it go, so it can still be forced off: its address and
+// its row go only then.
+func TestDeleteVirtualMachineWaitsForTheCluster(t *testing.T) {
+	f := newDNSFixture("a")
+	f.store.vms = []domain.VirtualMachine{{ID: "platform-web", ProjectID: "platform", Name: "web", SubnetID: "a"}}
+	f.store.chosenIPs = map[string]string{"platform-web": "10.0.0.7"}
+	held := map[string]bool{"platform-web": true}
+	f.deps.StatusReader = fakeStatusReader{held: held}
+	var loop *VMDeleteSync
+	f.router, _, f.sync, _, _, loop = NewRouterWithSyncs(f.deps)
+
+	if rec := f.do("DELETE", "/vms/platform-web", ""); rec.Code != http.StatusAccepted {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
+	}
+	if len(f.store.vms) != 1 || f.store.vms[0].Status != domain.VirtualMachineDeleting || len(f.np.addressCalls) != 0 {
+		t.Fatalf("after delete: %+v, calls %v", f.store.vms, f.np.addressCalls)
+	}
+	if rec := f.do("GET", "/vms/platform-web", ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"Deleting"`) {
+		t.Fatalf("detail: %d %s", rec.Code, rec.Body)
+	}
+	if rec := f.do("GET", "/vms", ""); !strings.Contains(rec.Body.String(), `"status":"Deleting"`) {
+		t.Fatalf("list: %s", rec.Body)
+	}
+	for _, path := range []string{"/start", "/stop", "/restart"} {
+		if rec := f.do("POST", "/vms/platform-web"+path, ""); rec.Code != http.StatusConflict || errorCode(t, rec) != "VM_DELETING" {
+			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body)
+		}
+	}
+	if rec := f.do("POST", "/vms/platform-web/force-stop", ""); rec.Code != http.StatusAccepted || len(f.vms.forceStoppedVMs) != 1 {
+		t.Fatalf("force stop: %d %s", rec.Code, rec.Body)
+	}
+	// Asked again, the cluster is asked again.
+	if rec := f.do("DELETE", "/vms/platform-web", ""); rec.Code != http.StatusAccepted || len(f.vms.deletedVMs) != 2 {
+		t.Fatalf("delete again: %d %s, %d deletes", rec.Code, rec.Body, len(f.vms.deletedVMs))
+	}
+
+	loop.round(context.Background())
+	if len(f.store.vms) != 1 || len(f.np.addressCalls) != 0 {
+		t.Fatalf("gone while the cluster holds it: %+v, calls %v", f.store.vms, f.np.addressCalls)
+	}
+	held["platform-web"] = false
+	loop.round(context.Background())
+	if len(f.store.vms) != 0 || !slices.Equal(f.np.addressCalls, []string{"release a 10.0.0.7"}) {
+		t.Fatalf("after the cluster let it go: %+v, calls %v", f.store.vms, f.np.addressCalls)
+	}
+}

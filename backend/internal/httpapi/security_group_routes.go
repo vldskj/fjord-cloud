@@ -340,6 +340,9 @@ func (s securityGroupRoutes) setVirtualMachineGroups(w http.ResponseWriter, r *h
 		writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
 		return
 	}
+	if !refuseWhileVMDeleting(w, vm) {
+		return
+	}
 	if vm.SubnetID == "" {
 		writeError(w, http.StatusBadRequest, "INVALID_SECURITY_GROUP", "security groups apply only to virtual machines on a vpc subnet")
 		return

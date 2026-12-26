@@ -5,6 +5,8 @@ import (
 	"errors"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
 
@@ -178,10 +180,12 @@ func (p *Provisioner) ForceStopVirtualMachine(ctx context.Context, vm domain.Vir
 	if p == nil || p.applier == nil {
 		return errors.New("kubevirt applier is not configured")
 	}
-	if err := p.applier.SetVirtualMachineRunStrategy(ctx, p.namespace, vm.ID, "Halted"); err != nil {
+	// A VM being deleted may be gone by now, which is what is wanted.
+	if err := p.applier.SetVirtualMachineRunStrategy(ctx, p.namespace, vm.ID, "Halted"); err != nil && !apierrors.IsNotFound(err) {
 		return err
 	}
-	if err := p.applier.StopVirtualMachineNow(ctx, p.namespace, vm.ID); err != nil && !errors.Is(err, ErrVirtualMachineNotRunning) {
+	err := p.applier.StopVirtualMachineNow(ctx, p.namespace, vm.ID)
+	if err != nil && !errors.Is(err, ErrVirtualMachineNotRunning) && !apierrors.IsNotFound(err) {
 		return err
 	}
 	return nil

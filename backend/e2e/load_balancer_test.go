@@ -664,7 +664,7 @@ func TestLoadBalancer(t *testing.T) {
 
 	// Deleting a VM takes it out of the load balancers first.
 	reloads = cluster.reloads(t, lb.ID)
-	e.mustCall(t, http.MethodDelete, base+"/vms/"+vmB, nil, http.StatusNoContent, nil)
+	e.deleteUntilGone(t, base+"/vms/"+vmB)
 	for _, id := range []string{lb.ID, internal.ID} {
 		if now := getLB(id); !now.all(2, func(target lbTargetView) bool { return target.VMID == vmA }) {
 			t.Errorf("after deleting a vm the targets are %+v", now.Listeners)

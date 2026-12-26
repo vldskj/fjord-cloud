@@ -215,6 +215,9 @@ func (p *Postgres) AttachFloatingIP(ctx context.Context, projectID, id string, t
 		if table == "containers" {
 			alive = " AND NOT deleting"
 		}
+		if table == "virtual_machines" {
+			alive = " AND status <> 'Deleting'"
+		}
 		tag, err := tx.Exec(ctx, `SELECT 1 FROM `+table+` WHERE project_id = $1 AND id = $2`+alive+` FOR SHARE`, projectID, target.ID)
 		if err != nil {
 			return domain.FloatingIP{}, err

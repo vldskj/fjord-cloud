@@ -194,13 +194,15 @@ func main() {
 		var dns *httpapi.VPCDNSSync
 		var containers *httpapi.ContainerSync
 		var kubernetes *httpapi.KubernetesSync
-		handler, loadBalancers, dns, containers, kubernetes = httpapi.NewRouterWithSyncs(deps)
+		var vmDeletes *httpapi.VMDeleteSync
+		handler, loadBalancers, dns, containers, kubernetes, vmDeletes = httpapi.NewRouterWithSyncs(deps)
 		if cfg.NetworkProvisioningEnabled {
 			go containers.Run(context.Background(), 10*time.Second)
 			go kubernetes.Run(context.Background(), 5*time.Second)
 			go loadBalancers.Run(context.Background(), 15*time.Second)
 			go dns.Run(context.Background(), 5*time.Second)
 		}
+		go vmDeletes.Run(context.Background(), 5*time.Second)
 		log.Printf("kubevirt provisioning enabled: namespace=%s storageClass=%s", cfg.KubeVirtNamespace, cfg.KubeVirtStorageClassName)
 	}
 

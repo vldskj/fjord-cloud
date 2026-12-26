@@ -205,4 +205,28 @@ func TestForceStopEndsAGuestThatDoesNotShutDown(t *testing.T) {
 	t.Logf("the instance ended %s after the force stop", time.Since(asked).Round(time.Second))
 	// A second force stop of a VM already off is not an error.
 	e.mustCall(t, http.MethodPost, "/projects/"+project+"/vms/"+vmID+"/force-stop", nil, http.StatusAccepted, nil)
+
+	// Deleted while it runs, the VM stays as Deleting for as long as the guest holds out, and can be forced off.
+	e.mustCall(t, http.MethodPost, "/projects/"+project+"/vms/"+vmID+"/start", nil, http.StatusAccepted, nil)
+	e.waitRunning(t, project, vmID)
+	time.Sleep(45 * time.Second)
+	e.mustCall(t, http.MethodDelete, "/projects/"+project+"/vms/"+vmID, nil, http.StatusAccepted, nil)
+	time.Sleep(30 * time.Second)
+	var detail struct {
+		Data struct {
+			RuntimeStatus string `json:"runtimeStatus"`
+		} `json:"data"`
+	}
+	e.mustCall(t, http.MethodGet, "/projects/"+project+"/vms/"+vmID, nil, http.StatusOK, &detail)
+	if detail.Data.RuntimeStatus != "Deleting" {
+		t.Fatalf("expected Deleting while the guest holds out, got %q", detail.Data.RuntimeStatus)
+	}
+	e.mustCall(t, http.MethodPost, "/projects/"+project+"/vms/"+vmID+"/start", nil, http.StatusConflict, nil)
+	asked = time.Now()
+	e.mustCall(t, http.MethodPost, "/projects/"+project+"/vms/"+vmID+"/force-stop", nil, http.StatusAccepted, nil)
+	eventually(t, 2*time.Minute, "the deleted VM to go after a force stop", func() (bool, string) {
+		status, err := e.request(http.MethodGet, "/projects/"+project+"/vms/"+vmID, nil, nil)
+		return status == http.StatusNotFound, fmt.Sprintf("%d %v", status, err)
+	})
+	t.Logf("the deleted VM went %s after the force stop", time.Since(asked).Round(time.Second))
 }

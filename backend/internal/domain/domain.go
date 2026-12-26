@@ -160,6 +160,10 @@ func NATGatewayAnchor(subnets []Subnet) (Subnet, bool) {
 	return anchor, found
 }
 
+// VirtualMachineDeleting is the status of a VM whose deletion was asked for: its row stays, and its project keeps
+// counting it, until the cluster has let it go.
+const VirtualMachineDeleting = "Deleting"
+
 type VirtualMachine struct {
 	ID        string `json:"id"`
 	ProjectID string `json:"projectId"`
