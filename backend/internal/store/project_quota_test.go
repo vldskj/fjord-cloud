@@ -190,11 +190,7 @@ func TestQuotaOverAlready(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for range 5 { // two that cannot go
-		if err := db.CreateKubernetesWorker(ctx, k.ID, "v1.36.0"); err != nil {
-			t.Fatal(err)
-		}
-	}
+	addWorkers(t, db, k, 5) // two that cannot go
 	v, err := db.CreateVolume(ctx, "web", domain.CreateVolumeInput{Name: "d", SizeGiB: 1})
 	if err != nil {
 		t.Fatal(err)
@@ -206,9 +202,7 @@ func TestQuotaOverAlready(t *testing.T) {
 	if k, err = db.SetKubernetesWorkerCount(ctx, "web", k.ID, k.Version, 3, 1); err != nil || k.WorkerCount != 1 {
 		t.Errorf("fewer workers: %+v %v", k, err)
 	}
-	if err := db.CreateKubernetesWorker(ctx, k.ID, "v1.36.0"); err != nil {
-		t.Errorf("the sync loop is not held up: %v", err)
-	}
+	addWorkers(t, db, k, 1) // the sync loop is not held up
 	if err := db.DeleteVolume(ctx, "web", v.ID, func(domain.Volume) error { return nil }); err != nil {
 		t.Errorf("delete: %v", err)
 	}
@@ -224,20 +218,14 @@ func TestQuotaOfUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	worker := func(version string) {
-		t.Helper()
-		if err := db.CreateKubernetesWorker(ctx, k.ID, version); err != nil {
-			t.Fatal(err)
-		}
-	}
 	workers := func(want int64) {
 		t.Helper()
 		if u, err := db.GetProjectUsage(ctx, "web"); err != nil || u.Usage["kubernetesWorkers"] != want || u.Usage["cpuMillis"] != want*2000 {
 			t.Errorf("%v %v, want %d workers", u.Usage, err, want)
 		}
 	}
-	worker("v1.35.0")
-	worker("v1.35.0")
+	addWorkers(t, db, k, 1)
+	addWorkers(t, db, k, 1)
 	workers(2)
 	upgrade := func() error {
 		_, err := db.UpgradeKubernetesCluster(ctx, "web", k.ID, "v1.35.0", 2, "v1.36.0", []string{"v1.36.0", "v1.35.0"})
@@ -250,7 +238,7 @@ func TestQuotaOfUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	workers(3)
-	worker("v1.36.0")
+	addWorkers(t, db, k, 1)
 	workers(3)
 	exec(t, db, `UPDATE kubernetes_workers SET deleting_at = now() WHERE id = (SELECT min(id) FROM kubernetes_workers WHERE version = 'v1.35.0')`)
 	workers(3) // it leaves before the next one comes
@@ -396,11 +384,7 @@ func TestQuotaOfWorkersBesideLeavingOnes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for range 2 {
-		if err := db.CreateKubernetesWorker(ctx, k.ID, k.Version); err != nil {
-			t.Fatal(err)
-		}
-	}
+	addWorkers(t, db, k, 2)
 	set := func(from, to int) error {
 		_, err := db.SetKubernetesWorkerCount(ctx, "web", k.ID, k.Version, from, to)
 		return err
@@ -435,18 +419,43 @@ func TestQuotaOfWorkersBesideLeavingOnes(t *testing.T) {
 		t.Errorf("another cluster after they left: %v", err)
 	}
 	// While one is replaced, both count. That is not held up.
-	for range 2 {
-		if err := db.CreateKubernetesWorker(ctx, k.ID, k.Version); err != nil {
-			t.Fatal(err)
-		}
-	}
+	addWorkers(t, db, k, 2)
 	exec(t, db, `UPDATE kubernetes_workers SET deleting_at = now() WHERE id = (SELECT min(id) FROM kubernetes_workers)`)
 	if u, err := db.GetProjectUsage(ctx, "web"); err != nil || u.Usage["kubernetesWorkers"] != 4 {
 		t.Errorf("replacing one: %v %v", u.Usage, err)
 	}
-	if err := db.CreateKubernetesWorker(ctx, k.ID, k.Version); err != nil {
-		t.Error(err)
+}
+
+// A broken worker is replaced in one change, also when the project has all it may have. As it counts until it has left,
+// the change makes the project go over the limit.
+func TestQuotaDoesNotHoldUpReplacingAWorker(t *testing.T) {
+	db, subnetID, machineType := quotaDB(t)
+	ctx := context.Background()
+	k, err := db.CreateKubernetesCluster(ctx, "web", "10.0.0.9", 100, domain.KubernetesClusterInput{Name: "k", Version: "v1.36.0", SubnetID: subnetID, MachineTypeID: machineType, WorkerCount: 2})
+	if err != nil {
+		t.Fatal(err)
 	}
+	k = addWorkers(t, db, k, 2)
+	setQuota(t, db, limits{"kubernetesWorkers": 2, "cpuMillis": 4000})
+	if k, err = db.ChangeKubernetesWorkers(ctx, k, 1, []string{k.Workers[0].ID}); err != nil || len(k.Workers) != 3 {
+		t.Fatalf("replace one at the limit: %+v %v", k.Workers, err)
+	}
+	if u, err := db.GetProjectUsage(ctx, "web"); err != nil || u.Usage["kubernetesWorkers"] != 3 {
+		t.Errorf("%v %v", u.Usage, err)
+	}
+}
+
+// addWorkers records workers of a cluster as the sync loop does, and returns the cluster with them.
+func addWorkers(t *testing.T, db *Postgres, k domain.KubernetesCluster, n int) domain.KubernetesCluster {
+	t.Helper()
+	read, err := db.GetKubernetesCluster(context.Background(), k.ProjectID, k.ID)
+	if err == nil {
+		read, err = db.ChangeKubernetesWorkers(context.Background(), read, n, nil)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return read
 }
 
 func TestQuotaOfISOs(t *testing.T) {

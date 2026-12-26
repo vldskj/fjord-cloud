@@ -109,23 +109,36 @@ func TestKubernetesClusterLifecycle(t *testing.T) {
 	if _, err := db.MarkKubernetesClusterDeleting(ctx, "data", k.ID); !errors.Is(err, ErrNotFound) {
 		t.Errorf("delete another project's: %v", err)
 	}
-	for range 2 {
-		if err := db.CreateKubernetesWorker(ctx, k.ID, "v1.37.0"); err != nil {
-			t.Fatal(err)
-		}
+	read, err := db.GetKubernetesCluster(ctx, "platform", k.ID)
+	if err != nil {
+		t.Fatal(err)
 	}
-	got, err := db.GetKubernetesCluster(ctx, "platform", k.ID)
+	got, err := db.ChangeKubernetesWorkers(ctx, read, 2, nil)
 	if err != nil || len(got.Workers) != 2 || got.Workers[0].Status != domain.KubernetesWorkerCreating || !strings.HasPrefix(got.Workers[0].ID, k.ID+"-") {
 		t.Fatalf("workers: %+v, %v", got.Workers, err)
 	}
 	first, second := got.Workers[0].ID, got.Workers[1].ID
 	for _, err := range []error{
 		db.SetKubernetesWorkerNode(ctx, first, true, true), db.SetKubernetesWorkerNode(ctx, first, false, false),
-		db.MarkKubernetesWorkerDeleting(ctx, second),
 	} {
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+	// Worked out from what is not so any more: nothing may change, neither what leaves nor what comes.
+	older, fewer := read, read
+	older.Version = "v1.36.0"
+	fewer.WorkerCount++
+	for _, stale := range []domain.KubernetesCluster{older, fewer} {
+		if _, err := db.ChangeKubernetesWorkers(ctx, stale, 1, []string{first}); !errors.Is(err, ErrKubernetesChanged) {
+			t.Errorf("a change from an old state: %v", err)
+		}
+	}
+	if got, err := db.GetKubernetesCluster(ctx, "platform", k.ID); err != nil || len(got.Workers) != 2 || !got.Workers[0].DeletingAt.IsZero() {
+		t.Errorf("after refused changes: %+v, %v", got.Workers, err)
+	}
+	if _, err := db.ChangeKubernetesWorkers(ctx, read, 0, []string{second}); err != nil {
+		t.Fatal(err)
 	}
 	all, err := db.ListAllKubernetesClusters(ctx)
 	i := slices.IndexFunc(all, func(c domain.KubernetesCluster) bool { return c.ID == k.ID })
@@ -133,7 +146,7 @@ func TestKubernetesClusterLifecycle(t *testing.T) {
 		t.Fatalf("workers later: %+v, %v", all, err)
 	}
 	since := all[i].Workers[1].DeletingAt
-	if err := db.MarkKubernetesWorkerDeleting(ctx, second); err != nil {
+	if _, err := db.ChangeKubernetesWorkers(ctx, read, 0, []string{second}); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := db.GetKubernetesCluster(ctx, "platform", k.ID); !got.Workers[1].DeletingAt.Equal(since) {

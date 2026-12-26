@@ -11,6 +11,7 @@ import (
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
+	"github.com/vldskj/fjord-cloud/backend/internal/store"
 )
 
 func (f *fakeKubernetes) worker(id string) *domain.KubernetesWorker {
@@ -24,23 +25,25 @@ func (f *fakeKubernetes) worker(id string) *domain.KubernetesWorker {
 	return &domain.KubernetesWorker{}
 }
 
-func (f *fakeKubernetes) CreateKubernetesWorker(_ context.Context, clusterID, version string) error {
-	f.made++
-	for i := range f.clusters {
-		if f.clusters[i].ID == clusterID {
-			f.clusters[i].Workers = append(slices.Clone(f.clusters[i].Workers),
-				domain.KubernetesWorker{ID: fmt.Sprintf("w%d", f.made), Version: version, CreatedAt: time.Now()})
-		}
+func (f *fakeKubernetes) ChangeKubernetesWorkers(_ context.Context, read domain.KubernetesCluster, add int, remove []string) (domain.KubernetesCluster, error) {
+	i := slices.IndexFunc(f.clusters, func(k domain.KubernetesCluster) bool { return k.ID == read.ID })
+	k := &f.clusters[i]
+	if k.Version != read.Version || k.WorkerCount != read.WorkerCount {
+		return domain.KubernetesCluster{}, store.ErrKubernetesChanged
 	}
-	return nil
+	k.Workers = slices.Clone(k.Workers)
+	for _, id := range remove {
+		f.worker(id).DeletingAt = time.Now()
+	}
+	for range add {
+		f.made++
+		k.Workers = append(k.Workers, domain.KubernetesWorker{ID: fmt.Sprintf("w%d", f.made), Version: k.Version, CreatedAt: time.Now()})
+	}
+	return *k, nil
 }
 func (f *fakeKubernetes) SetKubernetesWorkerNode(_ context.Context, id string, joined, ready bool) error {
 	w := f.worker(id)
 	w.Joined, w.Ready = w.Joined || joined, ready
-	return nil
-}
-func (f *fakeKubernetes) MarkKubernetesWorkerDeleting(_ context.Context, id string) error {
-	f.worker(id).DeletingAt = time.Now()
 	return nil
 }
 func (f *fakeKubernetes) DeleteKubernetesWorker(_ context.Context, id string) error {
@@ -61,6 +64,10 @@ func (f *fakeKubernetes) InstallNetwork(context.Context, string) error {
 	return errors.Join(f.networkErr, f.call("network"))
 }
 func (f *fakeKubernetes) Nodes(_ context.Context, _ string, names []string) (map[string]bool, error) {
+	if f.whileAsked != nil {
+		f.whileAsked()
+		f.whileAsked = nil
+	}
 	found := map[string]bool{}
 	for _, name := range names {
 		if ready, ok := f.nodes[name]; ok {
@@ -142,6 +149,25 @@ func TestKubernetesWorkersJoinAndLeave(t *testing.T) {
 	f.k.podsLeft = 0
 	f.wantWorkerCalls("empty", "drain w2", "untoken w2", "unnode w2", "unvm w2", "forget w2")
 	f.wantWorkerCalls("settled", []string{}...)
+}
+
+// A user's cluster may answer slowly, and its number of workers or version may change meanwhile.
+func TestKubernetesWorkersFollowAChangeMadeMeanwhile(t *testing.T) {
+	f := newKubernetesFixture(t).up().withWorker()
+	f.expect("PUT", clusterPath+"/worker-count", `{"workerCount":0}`, 202, "")
+	f.k.whileAsked = func() { f.expect("PUT", clusterPath+"/worker-count", `{"workerCount":1}`, 202, "") }
+	f.wantWorkerCalls("wanted again", []string{}...)
+	if w := f.k.worker("w1"); !w.DeletingAt.IsZero() {
+		t.Error("a worker that is wanted again leaves")
+	}
+	f.wantWorkerCalls("settled", []string{}...)
+
+	f.expect("PUT", clusterPath+"/worker-count", `{"workerCount":3}`, 202, "")
+	f.k.whileAsked = func() { f.expect("PUT", clusterPath+"/worker-count", `{"workerCount":1}`, 202, "") }
+	f.wantWorkerCalls("no longer wanted", []string{}...)
+	if n := len(f.k.clusters[0].Workers); n != 1 {
+		t.Errorf("%d workers", n)
+	}
 }
 
 // withWorker adds a worker that is ready, and forgets the calls for it.
