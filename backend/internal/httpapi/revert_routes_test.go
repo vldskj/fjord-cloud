@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
@@ -330,13 +331,13 @@ func TestStaleDisksPastWhatTheDatabaseKnowsStay(t *testing.T) {
 	}
 }
 
-// A revert's new disk found in the cluster already is kept and the revert refused; the next try takes the next
-// number, so it says to try again.
-func TestRevertWithADiskInTheWaySaysTryAgain(t *testing.T) {
+// A revert's new disk found in the cluster already is left and the revert refused, saying to ask an administrator.
+func TestRevertWithADiskInTheWaySaysAskAnAdministrator(t *testing.T) {
 	e := newSnapEnv()
 	vol, snap := e.readySnapshot(t, "data-01")
 	e.prov.reverts.createErr = fmt.Errorf("x: %w", kubevirt.ErrMadeElsewhere)
-	if code, body := e.revert(t, vol, snap); code != http.StatusConflict || errCode(body) != "REVERT_DISK_IN_THE_WAY" {
+	if code, body := e.revert(t, vol, snap); code != http.StatusConflict || errCode(body) != "REVERT_DISK_IN_THE_WAY" ||
+		!strings.Contains(body["error"].(map[string]any)["message"].(string), "administrator") {
 		t.Errorf("volume: %d %v", code, body)
 	}
 	e.stoppedVM()

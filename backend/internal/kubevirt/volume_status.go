@@ -61,9 +61,6 @@ func (r *StatusReader) VolumeStates(ctx context.Context, volumes []domain.Volume
 	byVolume := map[string][]string{} // volume label hash -> DataVolume names
 	for i := range dvs.Items {
 		byName[dvs.Items[i].GetName()] = &dvs.Items[i]
-		if keptInTheWay(&dvs.Items[i]) {
-			continue
-		}
 		hash := dvs.Items[i].GetLabels()["fjord-cloud.io/volume"]
 		byVolume[hash] = append(byVolume[hash], dvs.Items[i].GetName())
 	}

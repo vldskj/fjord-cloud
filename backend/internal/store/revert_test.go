@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
@@ -148,4 +149,26 @@ func containsVolume(list []domain.Volume, id string) bool {
 		}
 	}
 	return false
+}
+
+// A revert whose new disk is in the cluster already, made by something else, does not take its number: the disk is
+// then still past what the database knows, never taken for stale, and the next attempt is refused the same way
+// until a person looks.
+func TestRevertLeavesTheNumberOfADiskInTheWay(t *testing.T) {
+	db, ctx, sfx := openVolumeTestDB(t)
+	v := createTestVolume(t, db, ctx, "platform", "rvk-"+sfx)
+	inTheWay := fmt.Errorf("x: %w", domain.ErrDiskInTheWay)
+	if _, err := db.StartRevert(ctx, "platform", v.ID, "snap-a", func(domain.Volume) error { return inTheWay }); !errors.Is(err, domain.ErrDiskInTheWay) {
+		t.Fatalf("start: %v", err)
+	}
+	if after, _ := db.GetVolume(ctx, "platform", v.ID); after.RevertingTo != "" || after.RevertDisk != 0 {
+		t.Fatalf("after %+v", after)
+	}
+	vm := createTestVM(t, db, ctx, "platform", "vrk-"+sfx)
+	if _, err := db.StartVMRevert(ctx, "platform", vm.ID, "snap-a", func(domain.VirtualMachine) error { return inTheWay }); !errors.Is(err, domain.ErrDiskInTheWay) {
+		t.Fatalf("vm start: %v", err)
+	}
+	if got, _ := db.GetVirtualMachine(ctx, "platform", vm.ID); got.RevertingTo != "" || got.RevertDisk != 0 {
+		t.Fatalf("vm after %+v", got)
+	}
 }

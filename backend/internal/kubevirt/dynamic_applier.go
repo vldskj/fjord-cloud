@@ -288,16 +288,7 @@ func (a *DynamicApplier) Create(ctx context.Context, resource map[string]any) er
 	if !apierrors.IsAlreadyExists(err) {
 		return err
 	}
-	current, err := resourceClient.Get(ctx, obj.GetName(), v1.GetOptions{})
-	if err != nil {
-		return err
-	}
-	if !sameAttempt(current.Object, resource) {
-		return fmt.Errorf("%s %s: %w", gvr.Resource, obj.GetName(), ErrMadeElsewhere)
-	}
-	obj.SetResourceVersion(current.GetResourceVersion())
-	obj.SetUID(current.GetUID())
-	return nil
+	return fmt.Errorf("%s %s: %w", gvr.Resource, obj.GetName(), ErrMadeElsewhere)
 }
 
 func (a *DynamicApplier) List(ctx context.Context, apiVersion string, kind string, namespace string, selector string) ([]map[string]any, error) {

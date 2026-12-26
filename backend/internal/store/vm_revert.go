@@ -40,6 +40,11 @@ WHERE id = $1 RETURNING revert_disk`, vmID, snapshotID).Scan(&vm.RevertDisk); er
 	}
 	vm.RevertingTo, vm.RevertError = snapshotID, ""
 	if err := clusterCreate(vm); err != nil {
+		// A disk in the way was made by something else: its number is not taken, so it stays past what the database
+		// knows, never stale, and the next attempt is refused the same way until a person looks.
+		if errors.Is(err, domain.ErrDiskInTheWay) {
+			return domain.VirtualMachine{}, err
+		}
 		if _, uerr := tx.Exec(ctx, `UPDATE virtual_machines SET reverting_to = NULL WHERE id = $1`, vmID); uerr != nil {
 			return domain.VirtualMachine{}, errors.Join(err, uerr)
 		}

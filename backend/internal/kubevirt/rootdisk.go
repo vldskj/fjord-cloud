@@ -180,7 +180,7 @@ func (r *StatusReader) RootDiskStates(ctx context.Context, vms []domain.VirtualM
 		for name := range byName {
 			generation, ok := rootDiskGeneration(vm.ID, name)
 			if !ok || generation == vm.RootDiskGeneration || (vm.RevertingTo != "" && generation == vm.RevertDisk) ||
-				!rootDiskMayBeStale(vm, name, generation, byName[current] != nil) || keptInTheWay(byName[name]) {
+				!rootDiskMayBeStale(vm, name, generation, byName[current] != nil) {
 				continue
 			}
 			st.StaleDisks = append(st.StaleDisks, generation)

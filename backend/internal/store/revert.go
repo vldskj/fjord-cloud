@@ -34,6 +34,11 @@ WHERE id = $1 RETURNING revert_disk`, volumeID, snapshotID).Scan(&v.RevertDisk);
 	}
 	v.RevertingTo, v.RevertError = snapshotID, ""
 	if err := clusterCreate(v); err != nil {
+		// A disk in the way was made by something else: its number is not taken, so it stays past what the database
+		// knows, never stale, and the next attempt is refused the same way until a person looks.
+		if errors.Is(err, domain.ErrDiskInTheWay) {
+			return domain.Volume{}, err
+		}
 		if _, uerr := tx.Exec(ctx, `UPDATE volumes SET reverting_to = NULL WHERE id = $1`, volumeID); uerr != nil {
 			return domain.Volume{}, errors.Join(err, uerr)
 		}

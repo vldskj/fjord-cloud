@@ -46,17 +46,13 @@ type recordingApplier struct {
 	listErr  error // fails List
 }
 
-// Create makes resource, failing as the cluster would when one of its name is in existing, unless that one is
-// the same attempt.
+// Create makes resource, failing as the cluster would when one of its name is in existing.
 func (a *recordingApplier) Create(_ context.Context, resource map[string]any) error {
 	a.called("create", resource)
 	name := resource["metadata"].(map[string]any)["name"]
 	for _, obj := range a.existing {
 		if obj["kind"] == resource["kind"] && obj["metadata"].(map[string]any)["name"] == name {
-			if sameAttempt(obj, resource) {
-				return nil
-			}
-			return fmt.Errorf("%s %s: %w", resource["kind"], name, ErrMadeElsewhere)
+			return fmt.Errorf("%s %s: %w", resource["kind"], name, domain.ErrDiskInTheWay)
 		}
 	}
 	a.resources = append(a.resources, resource)

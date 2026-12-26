@@ -17,9 +17,9 @@ import (
 // disk from the snapshot beside the old one; reading the volume later moves it onto the new disk once that
 // is ready, or ends the revert and keeps the old disk if it failed. Revert takes the volume's lock and then
 // the snapshot's, after any VM lock, like the other volume routes.
-// diskInTheWay answers a revert whose new disk was in the cluster already: it is kept, and the next try takes the
-// next number.
-const diskInTheWay = "a disk the database does not know was in the way of the new disk; it is kept. Try again"
+// diskInTheWay answers a revert whose new disk was in the cluster already, made by something else: it is left as it
+// is, and every try is refused the same way until a person looks.
+const diskInTheWay = "a disk the database does not know is in the way of the new disk; it is left as it is. Ask an administrator to look at it"
 
 func registerRevertRoutes(router chi.Router, store Store, provisioner Provisioner, volumes VolumeStateReader, snapshots SnapshotStateReader, locks *vpcLocks) {
 	const base = "/api/v1/projects/{projectID}/volumes/{volumeID}/revert"
