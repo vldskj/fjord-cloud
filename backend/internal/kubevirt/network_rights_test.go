@@ -26,7 +26,7 @@ func TestNetworkCallsAreTheOnesInAPINeeds(t *testing.T) {
 		ovnIptablesEIPs: "IptablesEIPList", ovnIptablesFIPRules: "IptablesFIPRuleList",
 		{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachines"}: "VirtualMachineList",
 		dataVolumeGVR: "DataVolumeList", pvcGVR: "PersistentVolumeClaimList", volumeSnapshotGVR: "VolumeSnapshotList",
-		deployments: "DeploymentList", tenantControlPlanes: "TenantControlPlaneList", corePods: "PodList",
+		vmInstances: "VirtualMachineInstanceList", deployments: "DeploymentList", tenantControlPlanes: "TenantControlPlaneList", corePods: "PodList",
 		{Version: "v1", Resource: "nodes"}:                                                    "NodeList",
 		{Group: "kubeovn.io", Version: "v1", Resource: "vpc-nat-gateways"}:                    "VpcNatGatewayList",
 		{Group: "k8s.cni.cncf.io", Version: "v1", Resource: "network-attachment-definitions"}: "NetworkAttachmentDefinitionList",
@@ -45,6 +45,9 @@ func TestNetworkCallsAreTheOnesInAPINeeds(t *testing.T) {
 	eip, node := guardedProvisioner(applier), guardedProvisioner(applier)
 	node.UseNodeEgress("image", nil, nil)
 	for _, p := range []*NetworkProvisioner{eip, node} {
+		p.UseNetworkGuard(func(context.Context) ([]domain.VPCRanges, error) {
+			return []domain.VPCRanges{{ID: "x", CIDRs: []string{network.CIDR}}}, nil
+		})
 		p.UseLoadBalancers("haproxy", func(context.Context, string) ([]string, error) { return nil, nil })
 		p.UseVPCDNS("coredns", "tools", "198.18.0.53", nil)
 	}
@@ -64,6 +67,12 @@ func TestNetworkCallsAreTheOnesInAPINeeds(t *testing.T) {
 			do("guard subnets", p.SyncSubnetGuards(ctx, network.OVNVPCName))
 			do("attach", p.AttachFloatingIP(ctx, network.OVNVPCName, floating, public))
 			do("write group", p.ApplySecurityGroup(ctx, group))
+			_, err := p.ReplaceSecurityGroup(ctx, group)
+			do("replace group", err)
+			do("sync network guards", p.SyncNetworkGuards(ctx))
+			do("guard load balancers", p.GuardLoadBalancerPods(ctx, []domain.LoadBalancer{lb}))
+			_, err = p.SecurityGroupDrift(ctx, []domain.SecurityGroupDetail{group}, []domain.VMSecurityGroups{{VM: domain.VirtualMachine{ID: "vm"}, Subnet: subnet}})
+			do("compare", err)
 			do("write load balancer", p.ApplyLoadBalancer(ctx, lb, subnet, network.OVNVPCName))
 			do("write dns server", p.ApplyVPCDNS(ctx, dns, nil))
 		}

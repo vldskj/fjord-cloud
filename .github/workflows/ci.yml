@@ -75,7 +75,7 @@ jobs:
         run: |
           go test -count=1 -v ./internal/kubevirt -run InOVN > /tmp/ovn.log || { cat /tmp/ovn.log; exit 1; }
           cat /tmp/ovn.log
-          for name in TestSubnetGuardInOVN; do grep -q -e "--- PASS: $name " /tmp/ovn.log; done
+          for name in TestSubnetGuardInOVN TestNetworkGuardInOVN; do grep -q -e "--- PASS: $name " /tmp/ovn.log; done
           if grep -e '--- SKIP' /tmp/ovn.log; then exit 1; fi
 
   frontend:
