@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/netip"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -328,7 +329,35 @@ RETURNING id, network_id, project_id, name, cidr, gateway, type, ovn_subnet_name
 	return s, nil
 }
 
-func (p *Postgres) DeleteSubnet(ctx context.Context, projectID string, subnetID string) (domain.Subnet, error) {
+// DeleteSubnet deletes an unused subnet. clusterDelete, when given, removes it from the cluster once the database would
+// let it go; when that fails the row stays, so that the subnet can be deleted again. The caller holds the VPC's lock.
+func (p *Postgres) DeleteSubnet(ctx context.Context, projectID string, subnetID string, clusterDelete func() error) (domain.Subnet, error) {
+	return clusterFirst(ctx, clusterDelete, func(ctx context.Context, commit bool) (domain.Subnet, error) {
+		return p.deleteSubnet(ctx, projectID, subnetID, commit)
+	})
+}
+
+// clusterFirst deletes a row after what it stands for in the cluster. It tries deleting the row before that, to learn
+// whether it may go. No transaction is open during clusterDelete, which takes long and reads the database too: enough
+// of those at once would each wait for a connection the others hold.
+func clusterFirst[T any](ctx context.Context, clusterDelete func() error, remove func(ctx context.Context, commit bool) (T, error)) (T, error) {
+	if clusterDelete != nil {
+		if row, err := remove(ctx, false); err != nil {
+			return row, err
+		}
+		if err := clusterDelete(); err != nil {
+			var none T
+			return none, err
+		}
+		// It is gone from the cluster, so the row must go, however long that took.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+	}
+	return remove(ctx, true)
+}
+
+func (p *Postgres) deleteSubnet(ctx context.Context, projectID string, subnetID string, commit bool) (domain.Subnet, error) {
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return domain.Subnet{}, err
@@ -411,6 +440,9 @@ FOR UPDATE`, projectID, subnetID).
 		return domain.Subnet{}, err
 	}
 
+	if !commit {
+		return s, nil
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return domain.Subnet{}, err
 	}
@@ -471,7 +503,14 @@ func broadcastAddr(prefix netip.Prefix) netip.Addr {
 	return netip.AddrFrom4(b)
 }
 
-func (p *Postgres) DeleteNetwork(ctx context.Context, projectID string, networkID string) (domain.Network, error) {
+// DeleteNetwork deletes a VPC without subnets. clusterDelete is as for DeleteSubnet.
+func (p *Postgres) DeleteNetwork(ctx context.Context, projectID string, networkID string, clusterDelete func() error) (domain.Network, error) {
+	return clusterFirst(ctx, clusterDelete, func(ctx context.Context, commit bool) (domain.Network, error) {
+		return p.deleteNetwork(ctx, projectID, networkID, commit)
+	})
+}
+
+func (p *Postgres) deleteNetwork(ctx context.Context, projectID string, networkID string, commit bool) (domain.Network, error) {
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return domain.Network{}, err
@@ -510,6 +549,9 @@ DELETE FROM security_group_rules WHERE security_group_id IN (SELECT id FROM secu
 		return domain.Network{}, err
 	}
 
+	if !commit {
+		return n, nil
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return domain.Network{}, err
 	}

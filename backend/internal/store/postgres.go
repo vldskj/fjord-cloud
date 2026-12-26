@@ -283,12 +283,6 @@ UPDATE virtual_machines v SET os_type = i.os_type, firmware = i.firmware
 FROM images i
 WHERE i.id = v.image_id AND i.format = 'disk' AND (v.os_type, v.firmware) IS DISTINCT FROM (i.os_type, i.firmware);
 
-INSERT INTO projects (id, name, description)
-VALUES
-  ('platform', 'Platform', 'Shared platform engineering workspace'),
-  ('data', 'Data', 'Analytics and data engineering workspace')
-ON CONFLICT (id) DO NOTHING;
-
 -- Admins manage machine types; the defaults go into an empty catalog only, so admin edits and deletions stick.
 INSERT INTO machine_types (id, name, cpu, memory_bytes, root_disk_bytes, enabled)
 SELECT * FROM (VALUES
@@ -300,10 +294,29 @@ WHERE NOT EXISTS (SELECT 1 FROM machine_types);
 
 CREATE UNIQUE INDEX IF NOT EXISTS machine_types_name_lower ON machine_types (lower(name));
 
+-- The IDs of deleted projects are not given out again: records of what was done in one would seem to be about the other.
+CREATE TABLE IF NOT EXISTS deleted_projects (
+  id text PRIMARY KEY,
+  name text NOT NULL,
+  deleted_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- Projects and images to start with, only while there has been no project, so that what admins delete stays deleted.
+WITH first AS (
+  INSERT INTO projects (id, name, description)
+  SELECT * FROM (VALUES
+    ('platform', 'Platform', 'Shared platform engineering workspace'),
+    ('data', 'Data', 'Analytics and data engineering workspace')
+  ) AS defaults (id, name, description)
+  WHERE NOT EXISTS (SELECT 1 FROM projects) AND NOT EXISTS (SELECT 1 FROM deleted_projects)
+  RETURNING id
+)
 INSERT INTO images (id, project_id, name, os_type, source_url, status, scope)
-VALUES
+SELECT * FROM (VALUES
   ('platform-cirros', NULL, 'CirrOS 0.6.2', 'linux', 'https://download.cirros-cloud.net/0.6.2/cirros-0.6.2-x86_64-disk.img', 'Ready', 'public'),
   ('data-ubuntu-22', 'data', 'Ubuntu 22.04', 'linux', 'https://cloud-images.ubuntu.com/jammy/current/jammy-server-cloudimg-amd64.img', 'Ready', 'project')
+) AS defaults (id, project_id, name, os_type, source_url, status, scope)
+WHERE EXISTS (SELECT 1 FROM first)
 ON CONFLICT (id) DO NOTHING;
 `+securityGroupSchema+seedDefaultSecurityGroups+floatingIPSchema+loadBalancerSchema+vpcDNSSchema+vmAddressSchema+containerSchema+accountSchema+kubernetesClusterSchema+kubernetesWorkerSchema+auditSchema)
 	return err
@@ -684,6 +697,11 @@ func normalizeCloudInit(input *domain.CloudInitConfig) *domain.CloudInitConfig {
 		cloudInit.Username = "cloudia"
 	}
 	return &cloudInit
+}
+
+// VirtualMachineID is the ID a VM of this name gets.
+func VirtualMachineID(projectID, name string) string {
+	return makeVirtualMachineID(projectID, strings.TrimSpace(name))
 }
 
 func makeVirtualMachineID(projectID string, name string) string {

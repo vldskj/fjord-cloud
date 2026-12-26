@@ -13,22 +13,33 @@ import (
 )
 
 type recordingProvisioner struct {
-	plans        []domain.VirtualMachineProvisioningPlan
-	deletedVMs   []domain.VirtualMachine
-	startedVMs   []domain.VirtualMachine
-	stoppedVMs   []domain.VirtualMachine
-	restartedVMs []domain.VirtualMachine
-	createErr    error
-	volumes      volumeCalls
-	snaps        snapshotCalls
-	reverts      revertCalls
-	dnsCalls     []string
-	roots        rootCalls
-	ejected      []string // vmID@cdrom index
-	createCtxErr error    // the state of CreateVirtualMachine's context
+	plans           []domain.VirtualMachineProvisioningPlan
+	deletedVMs      []domain.VirtualMachine
+	startedVMs      []domain.VirtualMachine
+	forceStoppedVMs []domain.VirtualMachine
+	forceStopErr    error
+	stoppedVMs      []domain.VirtualMachine
+	restartedVMs    []domain.VirtualMachine
+	createErr       error
+	onCreate        func() // runs before a VM, volume or snapshot is made
+	deleteErr       error  // of volumes and snapshots
+	volumes         volumeCalls
+	snaps           snapshotCalls
+	reverts         revertCalls
+	dnsCalls        []string
+	roots           rootCalls
+	ejected         []string // vmID@cdrom index
+	createCtxErr    error    // the state of CreateVirtualMachine's context
+}
+
+func (p *recordingProvisioner) creating() {
+	if p.onCreate != nil {
+		p.onCreate()
+	}
 }
 
 func (p *recordingProvisioner) CreateVirtualMachine(ctx context.Context, plan domain.VirtualMachineProvisioningPlan) error {
+	p.creating()
 	p.plans = append(p.plans, plan)
 	p.createCtxErr = ctx.Err()
 	return p.createErr
@@ -144,7 +155,7 @@ func TestDeleteVirtualMachineDeletesRuntimeResourcesThenStoreRecord(t *testing.T
 }
 
 func TestCreateVirtualMachinePassesSubnetID(t *testing.T) {
-	store := &fakeCatalogStore{}
+	store := &fakeCatalogStore{subnets: []domain.Subnet{{ID: "platform-app-web", ProjectID: "platform", NetworkID: "platform-app"}}}
 	provisioner := &recordingProvisioner{}
 	router := NewRouterWithProvisioner("test", store, provisioner)
 	body := bytes.NewBufferString(`{"name":"web-09","imageId":"platform-cirros","machineTypeId":"small","subnetId":"platform-app-web"}`)
@@ -333,17 +344,30 @@ func TestCreateVirtualMachineRejectsInvalidUsername(t *testing.T) {
 // The browser may leave while a VM is being made, as when its page goes elsewhere. The VM is recorded by then, so
 // it is made in the cluster all the same, not left Provisioning with half its disks.
 func TestCreateVirtualMachineFinishesAfterTheClientLeaves(t *testing.T) {
-	store := &fakeCatalogStore{createdPlan: domain.VirtualMachineProvisioningPlan{
+	ctx, cancel := context.WithCancel(context.Background())
+	store := &leavingStore{leave: cancel, fakeCatalogStore: &fakeCatalogStore{createdPlan: domain.VirtualMachineProvisioningPlan{
 		VirtualMachine: domain.VirtualMachine{ID: "platform-web-01", ProjectID: "platform", Name: "web-01", Status: "Provisioning"},
-	}}
+	}}}
 	provisioner := &recordingProvisioner{}
 	router := NewRouterWithProvisioner("test", store, provisioner)
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/platform/vms",
 		bytes.NewBufferString(`{"name":"web-01","imageId":"platform-cirros","machineTypeId":"small"}`)).WithContext(ctx)
 	router.ServeHTTP(httptest.NewRecorder(), req)
 	if len(provisioner.plans) != 1 || provisioner.createCtxErr != nil {
 		t.Fatalf("provisioned %d times, context %v", len(provisioner.plans), provisioner.createCtxErr)
 	}
+}
+
+// leavingStore is there when the client leaves: as the VM is recorded.
+type leavingStore struct {
+	*fakeCatalogStore
+	leave func()
+}
+
+func (s *leavingStore) CreateVirtualMachine(ctx context.Context, projectID string, input domain.CreateVirtualMachineInput) (domain.VirtualMachineProvisioningPlan, error) {
+	s.leave()
+	if ctx.Err() != nil {
+		return domain.VirtualMachineProvisioningPlan{}, ctx.Err()
+	}
+	return s.fakeCatalogStore.CreateVirtualMachine(ctx, projectID, input)
 }

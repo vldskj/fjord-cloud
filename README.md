@@ -257,13 +257,21 @@ read -rs PASSWORD && printf %s "$PASSWORD" |
 The first login asks for a new password. With `--from-literal=keep-password=true` as well, the password may be short and
 stays. Use that only on a development cluster that nobody else can reach.
 
-Before others can reach the console, change the password of `admin`, disable the user `e2e-admin`, which
+Before others can reach the console, change the password of `admin`, disable (not delete) the user `e2e-admin`, which
 `scripts/kvirt-e2e.py` makes for tests and is an admin too, and delete the Secrets of both. The script would make its
 account again with the first one:
 
 ```bash
 kubectl -n fjord-system delete secret fjord-bootstrap-admin fjord-e2e-admin
 ```
+
+### Changes that outlive their request
+
+Every request but a read and an upload's stream runs to its end after the browser has gone, for at most 30 minutes
+(`backend/internal/httpapi/finish_changes.go`): a VM, volume or snapshot half made would otherwise stay in the
+database without its cluster side. So a change that was waiting for a lock, as on a VPC, still runs when it gets the
+lock, though the person who asked has left. On a restart or a rollout the API takes no new requests and gives those
+under way 75 seconds (`drainTimeout` in `backend/cmd/api`); the pod's `terminationGracePeriodSeconds` is 90.
 
 ### When no admin can log in
 
@@ -274,7 +282,8 @@ everywhere and asks for a new password at the next login:
 HASH=$(htpasswd -nBC 12 "" | tr -d ':\n')   # asks for the temporary password; from apache2-utils
 kubectl -n fjord-system exec -i deploy/fjord-postgres -- psql -U fjord -d fjord -v ON_ERROR_STOP=1 -v hash="$HASH" <<'SQL'
 BEGIN;
-UPDATE users SET password_hash = :'hash', must_change_password = true, disabled = false, role = 'admin' WHERE id = 'admin';
+UPDATE users SET password_hash = :'hash', must_change_password = true, disabled = false, deleted_at = NULL,
+  role = 'admin' WHERE id = 'admin';
 DELETE FROM sessions WHERE user_id = 'admin';
 COMMIT;
 SQL

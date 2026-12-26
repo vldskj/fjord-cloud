@@ -18,7 +18,7 @@ func TestKubernetesClusterLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _, _ = db.DeleteSubnet(ctx, "platform", subnet.ID) })
+	t.Cleanup(func() { _, _ = db.DeleteSubnet(ctx, "platform", subnet.ID, nil) })
 	typeName := func(name string, memory, disk int64) string {
 		m, err := db.CreateMachineType(ctx, domain.MachineTypeInput{Name: name + "-" + network.ID, CPU: 2, MemoryBytes: memory, RootDiskBytes: disk})
 		if err != nil {
@@ -76,7 +76,7 @@ func TestKubernetesClusterLifecycle(t *testing.T) {
 	if ips, err := db.ListSubnetReservedIPs(ctx, subnet.ID); err != nil || !slices.Contains(ips, "10.71.2.250") {
 		t.Errorf("the address is not reserved: %v, %v", ips, err)
 	}
-	if _, err := db.DeleteSubnet(ctx, "platform", subnet.ID); !errors.Is(err, ErrSubnetHasKubernetes) {
+	if _, err := db.DeleteSubnet(ctx, "platform", subnet.ID, nil); !errors.Is(err, ErrSubnetHasKubernetes) {
 		t.Errorf("delete the subnet: %v", err)
 	}
 

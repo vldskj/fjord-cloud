@@ -2,8 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log"
+	"net"
 	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/config"
@@ -41,6 +47,7 @@ func main() {
 	prober := imageprobe.New(reservedCIDRs, imageAllowedCIDRs)
 	go backfillImageSizes(db, prober)
 	handler := httpapi.NewRouterWithDependencies(httpapi.Dependencies{Version: cfg.Version, Store: db, ReservedCIDRs: reservedCIDRs, ImageProber: prober})
+	accountOptions := httpapi.AccountOptions{SecureCookie: cfg.CookieSecure, Audit: db}
 	if cfg.KubeVirtEnabled {
 		applier, err := kubevirt.NewDynamicApplier(cfg.KubeconfigPath)
 		if err != nil {
@@ -99,6 +106,9 @@ func main() {
 			VolumeStateReader: statusReader,
 			// And snapshots'; /api/v1/health reports whether the cluster serves them.
 			SnapshotStateReader: statusReader,
+		}
+		accountOptions.ProjectLeftovers = func(ctx context.Context, projectID string) ([]string, error) {
+			return statusReader.ProjectLeftovers(ctx, cfg.KubernetesNamespace, projectID)
 		}
 		if cfg.NetworkProvisioningEnabled {
 			if err := cfg.CheckEgressMode(); err != nil {
@@ -204,13 +214,60 @@ func main() {
 
 	server := &http.Server{
 		Addr:    cfg.Addr,
-		Handler: httpapi.WithAccounts(handler, db, httpapi.AccountOptions{SecureCookie: cfg.CookieSecure, Audit: db}),
+		Handler: httpapi.WithAccounts(handler, db, accountOptions),
 	}
 
+	listener, err := net.Listen("tcp", cfg.Addr)
+	if err != nil {
+		log.Fatalf("listen on %s: %v", cfg.Addr, err)
+	}
+	stopping, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stop()
 	log.Printf("fjord api listening on %s", cfg.Addr)
-	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+	if err := serve(stopping, server, listener, drainTimeout); err != nil {
 		log.Fatalf("api server failed: %v", err)
 	}
+}
+
+// drainTimeout is how long changes under way get to finish when the pod is told to stop. The pod's
+// terminationGracePeriodSeconds in deploy/dev/fjord.yaml leaves room for it.
+const drainTimeout = 75 * time.Second
+
+// serve answers on listener until ctx ends, then stops taking requests and lets the changes under way finish, for
+// at most drain: a change cut off by a restart would leave its record and the cluster apart. Reads end at once, as a
+// followed container log or a console would otherwise hold the restart up for the whole drain.
+func serve(ctx context.Context, server *http.Server, listener net.Listener, drain time.Duration) error {
+	reads, endReads := context.WithCancel(context.Background())
+	defer endReads()
+	handler := server.Handler
+	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions {
+			readCtx, cancel := context.WithCancel(r.Context())
+			defer cancel()
+			stop := context.AfterFunc(reads, cancel)
+			defer stop()
+			r = r.WithContext(readCtx)
+		}
+		handler.ServeHTTP(w, r)
+	})
+	served := make(chan error, 1)
+	go func() { served <- server.Serve(listener) }()
+	select {
+	case err := <-served:
+		return err
+	case <-ctx.Done():
+	}
+	log.Printf("stopping: ending reads, letting changes under way finish")
+	endReads()
+	draining, cancel := context.WithTimeout(context.Background(), drain)
+	defer cancel()
+	if err := server.Shutdown(draining); err != nil {
+		return fmt.Errorf("finish requests under way: %w", err)
+	}
+	if err := <-served; err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
 }
 
 // securityGroupsToSync lists the users' groups and the load balancers' own. The sync deletes every group it is
