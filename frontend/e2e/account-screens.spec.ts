@@ -330,21 +330,60 @@ test("projects: create, and members of one", async ({ page }) => {
   expect(state.calls.at(-1)?.call).toBe("DELETE /admin/projects/platform/members/minji");
 });
 
-test("removing a member tells that a downloaded kubeconfig stays valid, where there are clusters", async ({ page }) => {
+test("removing a member tells what becomes of their kubeconfig, where there are clusters", async ({ page }) => {
   let clusters = 1;
-  await serve(page, admin, {
+  let refuse = false;
+  const access = { mine: null, stuck: [] as object[], admins: [{ name: "ci-admin", subjects: ["default/ci"] }], adminsUnknown: false, unchecked: false, removed: [] };
+  const state = await serve(page, admin, {
     "GET /admin/projects/platform": () => ({ status: 200, data: { ...platform, contents: { ...platform.contents, kubernetesClusters: clusters } } }),
+    "GET /projects/platform/kubernetes-clusters": () => ({ status: 200, data: ["shop", "blog"].map((name) => ({ id: `k8s-${name}`, name, status: "Running", workers: [], access: name === "shop" ? access : { ...access, stuck: [], admins: [] } })) }),
+    "DELETE /projects/platform/kubernetes-clusters/k8s-blog/kubeconfigs": () => ({ status: 202 }),
+    "DELETE /projects/platform/kubernetes-clusters/k8s-shop/kubeconfigs": () => (refuse ? { status: 503, code: "DATABASE_UNAVAILABLE" } : { status: 202 }),
   });
-  const warning = page.getByRole("dialog").getByText("이미 받은 kubeconfig로는 계속 클러스터에 접속할 수 있습니다");
-  for (const shown of [1, 0]) {
-    clusters = shown;
+  const dialog = page.getByRole("dialog");
+  const open = async () => {
     await page.goto("/admin/projects/platform");
     await page.getByLabel("김민지 선택").check();
     await page.getByRole("button", { name: "제거" }).click();
-    await expect(page.getByRole("dialog").getByText("김민지")).toBeVisible();
-    await expect(warning).toHaveCount(shown);
-    await shot(page, `members-remove-${shown}`);
-  }
+    await expect(dialog.getByText("김민지")).toBeVisible();
+  };
+  const calls = () => state.calls.map((item) => item.call);
+  const revoke = "DELETE /projects/platform/kubernetes-clusters/k8s-shop/kubeconfigs";
+  const remove = "DELETE /admin/projects/platform/members/minji";
+  const other = revoke.replace("shop", "blog");
+
+  clusters = 0;
+  await open();
+  await expect(dialog.getByText("kubeconfig")).toHaveCount(0);
+
+  clusters = 1;
+  await open();
+  await expect(dialog.getByText("받은 kubeconfig는 쓸 수 없게 됩니다")).toBeVisible();
+  await expect(dialog.getByRole("row").filter({ hasText: "ci-admin" })).toContainText("default/ci");
+  await expect(dialog.getByText("이 목록에 없다고 안전하다는 뜻은 아닙니다.")).toBeVisible();
+  await shot(page, "members-remove");
+
+  // They are removed first, whatever becomes of the others' kubeconfigs.
+  refuse = true;
+  await dialog.getByText("남은 멤버의 kubeconfig도 끊기").click();
+  await dialog.getByRole("button", { name: "제거" }).click();
+  await expect(dialog.getByText("제거했습니다. 남은 멤버의 kubeconfig는 끊지 못했습니다")).toBeVisible();
+  await expect(dialog.getByText("shop: ")).toBeVisible();
+  expect(calls()).toEqual([remove, revoke, other]);
+  await shot(page, "members-not-revoked");
+  refuse = false;
+  await dialog.getByRole("button", { name: "다시 끊기" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(calls()).toEqual([remove, revoke, other, revoke]); // the one where it worked is left alone
+
+  access.stuck = [{ userId: "minji", displayName: "김민지", reason: "UNREACHABLE", by: "" }];
+  await open();
+  await expect(page.getByText("shop: 김민지의 것입니다. 클러스터가 응답하지 않아")).toBeVisible();
+  await dialog.getByText("남은 멤버의 kubeconfig도 끊기").click();
+  await dialog.getByRole("button", { name: "제거" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(calls()).toEqual([remove, revoke, other, revoke, remove, revoke, other]);
+  await shot(page, "members-stuck");
 });
 
 test("too many changes: the screen says when to try again", async ({ page }) => {

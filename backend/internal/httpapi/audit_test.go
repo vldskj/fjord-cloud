@@ -73,7 +73,7 @@ func TestEveryChangeIsAudited(t *testing.T) {
 		_ = chi.Walk(router.(chi.Routes), func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
 			route = strings.TrimSuffix(route, "/")
 			// These read, but let somebody in.
-			lets := strings.HasSuffix(route, "/console/stream") || strings.HasSuffix(route, "/vnc") || strings.HasSuffix(route, "/kubeconfig")
+			lets := strings.HasSuffix(route, "/console/stream") || strings.HasSuffix(route, "/vnc")
 			if route == "/api/v1/auth/login" || method == "GET" && !lets {
 				return nil
 			}

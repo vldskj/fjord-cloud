@@ -6,6 +6,7 @@ import { Link, useNavigate, useParams } from "react-router";
 import { api } from "../api";
 import type { KubernetesCluster } from "../api";
 import { projectPath, useProject } from "../app/Layout";
+import { useSession } from "../app/session";
 import { machineTypeMap, useAllMachineTypes, useKubernetesCluster, useKubernetesVersions } from "../app/queries";
 import { fill, formatBytes, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
@@ -16,6 +17,9 @@ import {
   DeleteClustersDialog,
   isApiDown,
   KubeconfigDialog,
+  MyKubeconfig,
+  RevokeAllDialog,
+  StuckAccess,
   upgradesOf,
   useRefreshClusters,
   waitsForRoom,
@@ -39,13 +43,14 @@ export function KubernetesDetail() {
 function ClusterPage({ id }: { id: string }) {
   const { t, language, errorText } = useI18n();
   const { projectId, projectName } = useProject();
+  const { role } = useSession();
   const navigate = useNavigate();
   const detail = useKubernetesCluster(projectId, id);
   const versions = useKubernetesVersions();
   const machineTypes = machineTypeMap(useAllMachineTypes().data);
   const refresh = useRefreshClusters(projectId);
   const failureText = useDeleteFailureText();
-  const [dialog, setDialog] = useState<"upgrade" | "count" | "kubeconfig" | "delete">();
+  const [dialog, setDialog] = useState<"upgrade" | "count" | "kubeconfig" | "renew" | "revoke" | "delete">();
   const [failure, setFailure] = useState("");
   const k = detail.data;
   const close = () => setDialog(undefined);
@@ -81,6 +86,11 @@ function ClusterPage({ id }: { id: string }) {
             <Button icon={Download} disabled={deleting || k.runningVersion === ""} onClick={() => setDialog("kubeconfig")}>
               {t.k8sKubeconfig}
             </Button>
+            {role === "admin" && (
+              <Button disabled={deleting} onClick={() => setDialog("revoke")}>
+                {t.k8sRevokeAll}
+              </Button>
+            )}
             <Button
               variant="danger"
               icon={Trash2}
@@ -102,6 +112,7 @@ function ClusterPage({ id }: { id: string }) {
           {problem.body}
         </Alert>
       )}
+      {!deleting && <StuckAccess clusters={[k]} />}
       {k.storage !== "" && (
         <Alert tone="warning" title={k.storage === "FULL" ? t.k8sFull : t.k8sNearlyFull}>
           {k.storage === "FULL" ? t.k8sFullBody : t.k8sNearlyFullBody}
@@ -139,6 +150,7 @@ function ClusterPage({ id }: { id: string }) {
               ),
             },
             { label: t.k8sApiAddress, value: <WithHint value={`https://${k.privateIp}:6443`} hint={t.k8sApiHint} /> },
+            { label: t.k8sMine, value: <MyKubeconfig cluster={k} onRenew={() => setDialog("renew")} /> },
             {
               label: t.detailSubnet,
               value: (
@@ -211,7 +223,8 @@ function ClusterPage({ id }: { id: string }) {
       </Card>
       {dialog === "upgrade" && <UpgradeDialog projectId={projectId} k={k} upgrades={upgrades} onClose={close} />}
       {dialog === "count" && <WorkerCountDialog projectId={projectId} k={k} onClose={close} />}
-      {dialog === "kubeconfig" && <KubeconfigDialog projectId={projectId} cluster={k} onClose={close} />}
+      {(dialog === "kubeconfig" || dialog === "renew") && <KubeconfigDialog projectId={projectId} cluster={k} renew={dialog === "renew"} onClose={close} />}
+      {dialog === "revoke" && <RevokeAllDialog projectId={projectId} cluster={k} onClose={close} />}
       {dialog === "delete" && (
         <DeleteClustersDialog
           projectId={projectId}

@@ -29,7 +29,11 @@ type KubernetesControlPlanes interface {
 	Delete(ctx context.Context, id string) (bool, error)
 	// KeepStorage says how full a cluster's storage is, and lets a full one that has room again take changes.
 	KeepStorage(ctx context.Context, id string) (string, error)
-	Kubeconfig(ctx context.Context, id string) ([]byte, error)
+	// IssueKubeconfig returns a secret. It keeps the member's account if its UID is keep, and otherwise makes a new one.
+	IssueKubeconfig(ctx context.Context, id, userID, keep string) (domain.KubernetesKubeconfig, error)
+	// KeepAccess takes away the accounts of members with "" in known and those it does not know. Its answer counts also
+	// with an error.
+	KeepAccess(ctx context.Context, id string, known map[string]string) (domain.KubernetesAccessState, error)
 }
 
 // KubernetesTenants work inside users' clusters. Workers' IDs are the names of their nodes.
@@ -86,6 +90,16 @@ type KubernetesStore interface {
 	SetKubernetesWorkerNode(ctx context.Context, id string, joined, ready bool) error
 	// DeleteKubernetesWorker only removes the record.
 	DeleteKubernetesWorker(ctx context.Context, id string) error
+
+	// ListKubernetesAccess returns who has or had an account in a cluster, and whether they still may.
+	ListKubernetesAccess(ctx context.Context, clusterID string) ([]domain.KubernetesAccess, error)
+	// StartKubernetesAccess comes before an account is made, and SetKubernetesAccess after. That fails with ErrNotFound
+	// when the account in the row is not read any more.
+	StartKubernetesAccess(ctx context.Context, clusterID, userID string) error
+	SetKubernetesAccess(ctx context.Context, clusterID, userID, read, accountUID string, expires time.Time) error
+	// ResetKubernetesAccess makes all accounts ones that have to go. The loop does it.
+	ResetKubernetesAccess(ctx context.Context, clusterID string) error
+	DeleteKubernetesAccess(ctx context.Context, clusterID, userID string) error
 }
 
 // Kubernetes is what users' clusters need. Without versions none can be made, and those there are stay.
@@ -189,7 +203,8 @@ func (s kubernetesRoutes) register(router chi.Router) {
 		router.Delete("/{clusterID}", s.delete)
 		router.Put("/{clusterID}/version", s.setVersion)
 		router.Put("/{clusterID}/worker-count", s.setWorkerCount)
-		router.Get("/{clusterID}/kubeconfig", s.kubeconfig)
+		router.Post("/{clusterID}/kubeconfig", s.kubeconfig)
+		router.Delete("/{clusterID}/kubeconfigs", s.resetKubeconfigs)
 	})
 }
 
@@ -208,6 +223,7 @@ func (s kubernetesRoutes) write(w http.ResponseWriter, r *http.Request, status i
 	}
 	s.setState(&k, state)
 	s.explainWorkers(ctx, &k)
+	s.setAccess(r, &k)
 	writeJSON(w, status, map[string]any{"data": k})
 }
 
@@ -263,6 +279,7 @@ func (s kubernetesRoutes) list(w http.ResponseWriter, r *http.Request) {
 	// Last, as the list is fine without it.
 	for i := range clusters {
 		s.explainWorkers(ctx, &clusters[i])
+		s.setAccess(r, &clusters[i])
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": clusters})
 }
@@ -548,37 +565,6 @@ func (s kubernetesRoutes) changed(w http.ResponseWriter, r *http.Request, what s
 	s.write(w, r, http.StatusAccepted, k)
 }
 
-// kubeconfig hands out the administrator's kubeconfig. The log says that, and never what is in it.
-func (s kubernetesRoutes) kubeconfig(w http.ResponseWriter, r *http.Request) {
-	k, apiErr := s.read(r)
-	if apiErr != nil {
-		apiErr.write(w)
-		return
-	}
-	if k.Deleting {
-		kubernetesError("", storepkg.ErrKubernetesDeleting).write(w)
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
-	defer cancel()
-	config, err := s.k.ControlPlanes.Kubeconfig(ctx, k.ID)
-	if errors.Is(err, kubevirt.ErrNoKubeconfig) {
-		writeError(w, http.StatusConflict, "KUBERNETES_NOT_RUNNING", err.Error())
-		return
-	}
-	if err != nil {
-		log.Printf("read kubeconfig of %s: %v", k.ID, err)
-		errKubernetesStatus.write(w)
-		return
-	}
-	log.Printf("kubeconfig of kubernetes cluster %s was handed out", k.ID)
-	w.Header().Set("Content-Type", "application/yaml")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.yaml"`, k.Name))
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	_, _ = w.Write(config)
-}
-
 // KubernetesSync brings users' clusters to what the database says.
 type KubernetesSync struct {
 	store    Store
@@ -602,6 +588,8 @@ type KubernetesSync struct {
 	// stuck says until when a deleted cluster is left alone, as its pod did not go in time. Only the loop uses it.
 	stuck      map[string]time.Time
 	stuckPause time.Duration
+
+	access *kubernetesAccess
 }
 
 // kubernetesStuckPause leaves the VPC to others between two waits for a pod on a dead node.
@@ -611,7 +599,7 @@ func newKubernetesSync(store Store, k *Kubernetes, locks *vpcLocks) *KubernetesS
 	return &KubernetesSync{store: store, k: k, locks: locks, failures: failureLog{"kubernetes sync", map[string]time.Time{}},
 		woken: make(chan struct{}, 1), linked: map[string]string{}, refused: map[string]bool{},
 		storage: map[string]string{}, storageAsked: map[string]time.Time{},
-		stuck: map[string]time.Time{}, stuckPause: kubernetesStuckPause}
+		stuck: map[string]time.Time{}, stuckPause: kubernetesStuckPause, access: newKubernetesAccess(k, locks)}
 }
 
 // wake starts a round soon.
@@ -627,6 +615,7 @@ func (s *KubernetesSync) Run(ctx context.Context, every time.Duration) {
 	if s.k == nil {
 		return
 	}
+	go s.access.run(ctx, kubernetesAccessInterval)
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {

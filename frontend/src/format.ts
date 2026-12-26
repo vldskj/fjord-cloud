@@ -28,6 +28,10 @@ export function formatCpu(millis: number): string {
   return String(Math.round(millis / 10) / 100);
 }
 
+export function formatDate(iso: string, language: Language): string {
+  return new Date(iso).toLocaleDateString(language === "ko" ? "ko-KR" : "en-US", { year: "numeric", month: "2-digit", day: "2-digit" });
+}
+
 export function formatDateTime(iso: string, language: Language, seconds = false): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) {

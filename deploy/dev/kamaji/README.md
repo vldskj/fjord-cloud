@@ -84,6 +84,10 @@ Afterwards the cluster has the nodes it had at the time of the backup. With the 
 Everything that was deleted in the cluster since the backup is back too, also Secrets, ServiceAccounts and RoleBindings that
 were deleted to take access away. Tell the cluster's users the time of the backup, so that they delete those again.
 
+The accounts of members come back as they were too. Fjord takes away those of people who no longer have the project, and
+those a member has replaced since, within a minute of the cluster being up. Look at the cluster in the console before you
+tell its users: it warns while one is left. A member whose kubeconfig stopped working gets a new one there.
+
 #### Undo, and when it stops
 
 ```bash
@@ -136,3 +140,15 @@ not upgrade a cluster in the console meanwhile.
 
 It goes from one patch version to another only. A new minor version may change the data so that the one before cannot read
 it, and needs a way of its own.
+
+## Kubeconfigs of members
+
+Every member gets their own: a ServiceAccount `fjord-<user ID>-user` in the cluster's `kube-system`, with a token for 90
+days. Fjord deletes the account when they lose the project. It also deletes accounts of that name that somebody makes in the
+cluster: the name is for Fjord only. The console names those for an hour, and warns as long after something in the cluster
+gave administrator rights back; a restart of the API forgets both. The administrator's certificate that Kamaji makes is given to
+nobody and has no rights: Fjord keeps the ClusterRoleBinding `kubeadm:cluster-admins` there and empty, and works with
+`super-admin.svc`. It goes on for the clusters there are when `FJORD_KUBERNETES_VERSIONS` is empty.
+
+A Fjord version from before this needs the rights of that certificate, so `scripts/kvirt.sh done` refuses to go back to one
+while there is a user cluster (`deploy/rollback-checks/kubernetes-access.sql`). Delete the clusters first.

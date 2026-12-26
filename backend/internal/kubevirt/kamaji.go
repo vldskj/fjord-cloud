@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -103,7 +105,8 @@ func (c *ControlPlanes) Apply(ctx context.Context, cp domain.KubernetesControlPl
 		}
 		version, _, _ := unstructured.NestedString(current.Object, "spec", "kubernetes", "version")
 		replicas, _, _ := unstructured.NestedInt64(current.Object, "spec", "controlPlane", "deployment", "replicas")
-		if version == cp.Version && replicas == int64(cp.Replicas) {
+		args, _, _ := unstructured.NestedStringSlice(current.Object, apiServerArgsPath...)
+		if version == cp.Version && replicas == int64(cp.Replicas) && slices.Equal(args, apiServerArgs) {
 			return nil
 		}
 		// An update rather than a new object: Kamaji fills in fields that must stay as they are.
@@ -111,6 +114,9 @@ func (c *ControlPlanes) Apply(ctx context.Context, cp domain.KubernetesControlPl
 			return err
 		}
 		if err := unstructured.SetNestedField(current.Object, int64(cp.Replicas), "spec", "controlPlane", "deployment", "replicas"); err != nil {
+			return err
+		}
+		if err := unstructured.SetNestedStringSlice(current.Object, apiServerArgs, apiServerArgsPath...); err != nil {
 			return err
 		}
 		if _, err := c.resources().Update(ctx, current, metav1.UpdateOptions{}); apierrors.IsConflict(err) {
@@ -149,12 +155,7 @@ func (c *ControlPlanes) Delete(ctx context.Context, id string) (bool, error) {
 	return c.deleteStorage(ctx, id)
 }
 
-// Kubeconfig reads the administrator's kubeconfig, which leads to the address in the VPC. It is a secret: it must
-// not be logged or saved.
-func (c *ControlPlanes) Kubeconfig(ctx context.Context, id string) ([]byte, error) {
-	return c.kubeconfig(ctx, id, "admin.conf")
-}
-
+// kubeconfig reads one of the administrator's kubeconfigs. It is a secret: it must not be logged, saved or handed out.
 func (c *ControlPlanes) kubeconfig(ctx context.Context, id, key string) ([]byte, error) {
 	secret, err := c.client.Resource(secrets).Namespace(c.namespace).Get(ctx, id+"-admin-kubeconfig", metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
@@ -174,6 +175,12 @@ func (c *ControlPlanes) kubeconfig(ctx context.Context, id, key string) ([]byte,
 	}
 	return config, nil
 }
+
+// apiServerArgs keep a member from making a token that outlives the one of their kubeconfig by years.
+var (
+	apiServerArgs     = []string{fmt.Sprintf("--service-account-max-token-expiration=%dh", domain.KubeconfigLifetime/time.Hour)}
+	apiServerArgsPath = []string{"spec", "controlPlane", "deployment", "extraArgs", "apiServer"}
+)
 
 func buildTenantControlPlane(namespace string, cp domain.KubernetesControlPlane) map[string]any {
 	resources := func(cpu, memory, limit string) map[string]any {
@@ -203,6 +210,7 @@ func buildTenantControlPlane(namespace string, cp domain.KubernetesControlPlane)
 						"app.kubernetes.io/component": "kubernetes-control-plane",
 					}},
 					"topologySpreadConstraints": []any{spreadOverNodes("kubernetes-control-plane")},
+					"extraArgs":                 map[string]any{"apiServer": []any{apiServerArgs[0]}},
 					"resources": map[string]any{
 						// Enough to list and delete all of an etcd full of large objects (kubernetes_storage.go).
 						"apiServer":         resources("50m", "256Mi", "2Gi"),
