@@ -98,3 +98,32 @@ grep -c /mnt/blank /etc/fstab
 		t.Fatalf("second run changed something:\n%s", out)
 	}
 }
+
+// "Blank" in the user data is true only the first time. A disk the script has seen once is never formatted again,
+// even when it looks blank later (wiped by its user, or raw data past the first MiB) and cloud-init runs again.
+func TestVolumeSetupScriptFormatsADiskOnlyOnce(t *testing.T) {
+	runtime := containerRuntime(t)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "setup.sh"), []byte(volumeSetupScript), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	test := `set -e
+mkdir -p /shim && printf '#!/bin/sh\nexit 0\n' > /shim/mount && printf '#!/bin/sh\nexit 1\n' > /shim/mountpoint
+chmod +x /shim/*; export PATH=/shim:$PATH
+cd /work && truncate -s 64M disk
+sh setup.sh /work/disk /mnt/disk 1
+blkid -p -o value -s TYPE disk
+dd if=/dev/zero of=disk bs=1M count=2 conv=notrunc 2>/dev/null    # its user wipes it, raw data may follow
+printf 'raw data' | dd of=disk bs=1M seek=8 conv=notrunc 2>/dev/null
+sh setup.sh /work/disk /mnt/disk 1
+echo "after: $(blkid -p -o value -s TYPE disk || echo none)"
+grep -c "raw data" disk
+`
+	out, err := exec.Command(runtime, "run", "--rm", "-v", dir+":/work", "docker.io/library/ubuntu:24.04", "bash", "-c", test).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if got := string(out); !strings.Contains(got, "after: none\n1\n") || !strings.HasPrefix(got, "ext4\n") {
+		t.Fatalf("formatted again:\n%s", out)
+	}
+}

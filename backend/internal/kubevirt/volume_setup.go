@@ -13,12 +13,17 @@ import (
 // nothing but zeros, without -F, so mkfs refuses when it finds something itself. cloud-init's own fs_setup was not
 // used: on a whole disk it formats with -F unless both label and type match what it was asked for, so a disk with
 // another file system or a partition table would be lost.
+// "Blank" in the user data is true only the first time it runs: a disk it has seen once is marked on the root disk
+// before anything else, and never formatted again, even when it looks blank later (wiped by its user, or raw data
+// past the first MiB) and cloud-init runs again for a new instance ID. A format cut short is not tried again either.
 // The fstab entry has nofail, so a boot without the disk goes on. Nothing here stops the boot: it ends with 0.
 const volumeSetupScript = `dev=$1 dir=$2 blank=$3
 i=0
 while [ ! -e "$dev" ] && [ "$i" -lt 30 ]; do sleep 1; i=$((i+1)); done
 if [ ! -e "$dev" ]; then echo "fjord: $dev is not there; not mounted" >&2; exit 0; fi
-if [ "$blank" = 1 ]; then
+seen=/var/lib/fjord/volumes/$(basename "$dev")
+if [ "$blank" = 1 ] && [ ! -e "$seen" ]; then
+  mkdir -p /var/lib/fjord/volumes && : > "$seen" || exit 0
   blkid -p "$dev" >/dev/null 2>&1; found=$?
   if [ "$found" = 2 ] && [ "$(head -c 1048576 "$dev" | tr -d '\000' | wc -c)" -eq 0 ]; then
     mkfs.ext4 -q "$dev" </dev/null || { echo "fjord: could not format $dev" >&2; exit 0; }
