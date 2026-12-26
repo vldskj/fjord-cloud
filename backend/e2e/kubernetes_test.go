@@ -468,6 +468,7 @@ func TestKubernetesStorageFull(t *testing.T) {
 	for which, id := range ids {
 		writeKubeconfig(t, shell, e.download(t, clusters+"/"+id+"/kubeconfig"), "/tmp/"+which)
 	}
+	run("a namespace", "kubectl --kubeconfig /tmp/full create namespace old", time.Minute)
 	run("a big file", "head -c 900000 /dev/zero | tr '\\0' x > /tmp/big", 10*time.Second)
 	// The database's file can fill up while there is still room in it. Then Fjord brings it back, so filling goes on.
 	// The names are counted, so that they can be deleted without listing it all: that is too much for the container.
@@ -481,6 +482,10 @@ func TestKubernetesStorageFull(t *testing.T) {
 	t.Logf("full after %s", time.Since(started).Round(time.Second))
 	if rc, out := shell.run("kubectl --kubeconfig /tmp/full --request-timeout=30s create configmap one-more --from-literal=a=b", time.Minute); rc == 0 {
 		t.Errorf("a full cluster takes more: %s", out)
+	}
+	// The console says so: these are changes first.
+	if rc, out := shell.run("kubectl --kubeconfig /tmp/full --request-timeout=30s delete namespace old --wait=false", time.Minute); rc == 0 {
+		t.Errorf("a full cluster deletes a namespace, but the console says that it does not: %s", out)
 	}
 	run("the other cluster takes changes", "kubectl --kubeconfig /tmp/other --request-timeout=30s create configmap here --from-literal=a=b", time.Minute)
 	if k := read(ids["full"]); k.Status != "Running" {
@@ -497,5 +502,6 @@ func TestKubernetesStorageFull(t *testing.T) {
 		return rc == 0, out
 	})
 	t.Logf("takes changes %s after the deletions", time.Since(started).Round(time.Second))
+	run("the namespace goes now", "kubectl --kubeconfig /tmp/full delete namespace old --timeout=2m", 3*time.Minute)
 	within(t, 2*time.Minute, "no word of a full cluster", func() (bool, string) { k := read(ids["full"]); return k.Storage == "", k.Storage })
 }

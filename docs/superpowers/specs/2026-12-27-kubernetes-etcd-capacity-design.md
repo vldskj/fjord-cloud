@@ -92,6 +92,8 @@ Kubernetes v1.36.0, 워커 없음)에서 API를 거쳐 가득 채우고, API 서
   못하기 때문이다. 업그레이드는 409 `KUBERNETES_STORAGE_FULL`로 거절한다.
 - 화면: 80%를 넘거나(`storage`: `HIGH`) 가득 차면(`FULL`) 클러스터 상세에 알린다. etcd라는 말은 쓰지 않는다. 가득 차면 사용자가
   `kubectl`로 필요 없는 것을 지우고, 나머지는 위의 돌보기가 한다. 사용자가 따로 누를 것은 없다.
+  가득 찼을 때 ConfigMap, Secret, Deployment는 지워지지만 네임스페이스와 파드는 거절된다. 이 둘은 지우기 전에 지우는 중이라고 적는 쓰기가
+  먼저이기 때문으로 본다(로컬 API 서버 v1.36.0에서 확인, 2026-12-27). 그래서 화면은 ConfigMap과 Secret부터 지우라고 한다.
 - 백업과 복구: 클러스터마다 한다(`2026-12-27-kubernetes-cluster-backup-design.md`). `feat/kubernetes-etcd-backup`은 합치지 않는다.
 - 옮기기: 140.99에 사용자 클러스터가 없으므로 옮기는 코드는 없다. 옛 etcd를 쓰는 클러스터가 있어도 계속 동작한다.
 - 돌보기는 컨트롤 플레인이 죽어 있을 때도 한다. 가득 찬 것이 까닭일 수 있다. 답하지 않는 etcd는 5초만 기다린다. 10분이 지나도
@@ -101,6 +103,8 @@ Kubernetes v1.36.0, 워커 없음)에서 API를 거쳐 가득 채우고, API 서
   `defaultDatastoreName: ""`와 `kamaji-etcd.deploy: false`를 넣어 다시 적용하고 ④ 남은 `DataStore default`와 볼륨을 지운다. 두 값은
   차트에 있다([controller.yaml:32](https://github.com/clastix/kamaji/blob/f03acf7145c411c1d606ef19303e6a24a57188b8/charts/kamaji/templates/controller.yaml#L32),
   [Chart.yaml:25](https://github.com/clastix/kamaji/blob/f03acf7145c411c1d606ef19303e6a24a57188b8/charts/kamaji/Chart.yaml#L25)). 아직 해 보지 않았다.
+- 상태 포트 2381은 인증이 없다. 사용자 클러스터의 파드는 나가는 정책 때문에 닿지 못하지만, 관리 클러스터의 다른 파드는 닿는다. 나중에
+  들어오는 정책으로 막을지 본다.
 - 되돌릴 때: 옛 버전은 전용 etcd를 모른다. 있는 클러스터는 계속 쓸 수 있지만, 옛 버전에서 클러스터를 지우면 etcd와 볼륨, DataStore가
   남는다. 다시 올린 뒤에도 저절로 지워지지 않으니 `app.kubernetes.io/component=kubernetes-etcd` 라벨로 찾아 지운다.
 
