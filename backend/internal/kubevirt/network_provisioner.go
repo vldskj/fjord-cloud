@@ -147,28 +147,30 @@ func (p *NetworkProvisioner) DeleteSubnet(ctx context.Context, ovnVPCName string
 	if subnet.Type == "public" {
 		// A Vpc that is already gone has no routes left to clear; its subnets must still be deletable.
 		// Leave its gateway alone too, so no gateway is made for a VPC that is not there.
-		if err := p.patchEgressRoutes(ctx, ovnVPCName, remainingPublicSubnets); apierrors.IsNotFound(err) {
-			return p.deleteSubnetResources(ctx, ovnVPCName, subnet)
-		} else if err != nil {
+		err := p.patchEgressRoutes(ctx, ovnVPCName, remainingPublicSubnets)
+		vpcGone := apierrors.IsNotFound(err)
+		if err != nil && !vpcGone {
 			return err
 		}
-		if p.nodeEgress != nil {
-			if len(remainingPublicSubnets) == 0 {
-				if err := p.applier.Delete(ctx, egressGatewayRef(p.namespace, ovnVPCName)); err != nil {
-					return err
-				}
-			} else if err := p.applyEgressGateway(ctx, ovnVPCName, remainingPublicSubnets); err != nil {
+		if p.nodeEgress == nil {
+			egress := BuildSubnetEgressResources(ovnVPCName, p.externalNetwork, subnet)
+			// Nothing deletes these once the database no longer has the subnet, and the EIP holds an external address.
+			if err := errors.Join(p.applier.Delete(ctx, egress.SnatRule), p.applier.Delete(ctx, egress.EIP)); err != nil {
+				return fmt.Errorf("delete egress: %w", err)
+			}
+		}
+		switch {
+		case vpcGone:
+		case len(remainingPublicSubnets) == 0:
+			gateway := natGatewayRef(ovnVPCName)
+			if p.nodeEgress != nil {
+				gateway = egressGatewayRef(p.namespace, ovnVPCName)
+			}
+			if err := p.applier.Delete(ctx, gateway); err != nil {
 				return err
 			}
-			return p.deleteSubnetResources(ctx, ovnVPCName, subnet)
-		}
-		egress := BuildSubnetEgressResources(ovnVPCName, p.externalNetwork, subnet)
-		// Nothing deletes these once the database no longer has the subnet, and the EIP holds an external address.
-		if err := errors.Join(p.applier.Delete(ctx, egress.SnatRule), p.applier.Delete(ctx, egress.EIP)); err != nil {
-			return fmt.Errorf("delete egress: %w", err)
-		}
-		if len(remainingPublicSubnets) == 0 {
-			if err := p.applier.Delete(ctx, natGatewayRef(ovnVPCName)); err != nil {
+		case p.nodeEgress != nil:
+			if err := p.applyEgressGateway(ctx, ovnVPCName, remainingPublicSubnets); err != nil {
 				return err
 			}
 		}

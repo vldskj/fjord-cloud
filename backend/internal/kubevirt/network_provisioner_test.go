@@ -7,6 +7,9 @@ import (
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
 
@@ -205,6 +208,19 @@ func TestDeleteSubnetFailsWhileItsEgressIsLeft(t *testing.T) {
 			t.Errorf("%s: again: %v", kind, err)
 		}
 	}
+}
+
+func TestDeleteSubnetOfAVPCThatIsGoneDeletesItsEgress(t *testing.T) {
+	gone := apierrors.NewNotFound(schema.GroupResource{Group: "kubeovn.io", Resource: "vpcs"}, "fjord-vpc-x")
+	applier := &recordingApplier{patchErrs: map[string]error{"Vpc": gone}}
+	p := NewNetworkProvisioner("fjord-vms", "ovn-vpc-external-network", applier)
+
+	if err := p.DeleteSubnet(context.Background(), "fjord-vpc-x", publicSubnet("a", "10.0.0.0/24", 0), nil); err != nil {
+		t.Fatalf("DeleteSubnet: %v", err)
+	}
+	assertKinds(t, "deleted", applier.deletedResources, []string{
+		"IptablesSnatRule", "IptablesEIP", "NetworkAttachmentDefinition", "Subnet",
+	})
 }
 
 func TestDeleteSubnetLastPublicClearsRoutesAndGateway(t *testing.T) {
