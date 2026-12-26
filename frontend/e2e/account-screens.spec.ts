@@ -356,6 +356,25 @@ test("a file that comes when the user has too many uploads leaves no image behin
   await expect.poll(() => state.calls.at(-1)?.call).toBe("DELETE /projects/platform/images/platform-disk");
 });
 
+test("a file refused for too many changes says so, and that its image is still there", async ({ page }) => {
+  await serve(page, minji, {
+    "POST /projects/platform/images": (body) => ({ status: 201, data: { id: "platform-disk", name: body.name, scope: "project", status: "Uploading" } }),
+    "DELETE /projects/platform/images/platform-disk": () => ({ status: 429, code: "TOO_MANY_CHANGES", retryAfter: 41 }),
+  });
+  await page.route("**/images/platform-disk/upload", (route) =>
+    route.fulfill({ status: 429, headers: { "Retry-After": "42" }, json: { error: { code: "TOO_MANY_CHANGES", message: "too many" } } }),
+  );
+  await page.goto("/projects/platform/images");
+  await page.getByRole("button", { name: "이미지 등록" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText("파일", { exact: false }).first().click();
+  await dialog.getByLabel("이미지 이름").fill("disk");
+  await dialog.getByLabel("이미지 파일").setInputFiles({ name: "disk.raw", mimeType: "application/octet-stream", buffer: Buffer.alloc(1024) });
+  await dialog.getByRole("button", { name: "이미지 등록" }).click();
+  await expect(page.getByText("disk: 짧은 시간에 변경을 너무 많이 요청했습니다. 42초 뒤에", { exact: false })).toBeVisible();
+  await expect(page.getByText("1개를 삭제하지 못했습니다 (disk)", { exact: false })).toBeVisible();
+});
+
 test("users: only disabled ones are deleted", async ({ page }) => {
   const state = await serve(page, admin, {
     "DELETE /admin/users/seoyeon": () => {

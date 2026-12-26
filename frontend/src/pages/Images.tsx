@@ -3,7 +3,7 @@ import { Plus, Search, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { api, imageUploadPath } from "../api";
 import { startUpload, useUploads } from "../uploads";
-import type { CreateImageRequest, Image } from "../api";
+import type { ApiError, CreateImageRequest, Image } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { keys, useImages, useVMs } from "../app/queries";
 import { fill } from "../format";
@@ -28,9 +28,12 @@ export function Images() {
   const [deleteError, setDeleteError] = useState("");
   const invalidate = () => queryClient.invalidateQueries({ queryKey: keys.images(projectId) });
   const uploads = useUploads();
-  const refused = (image: Image) => {
-    setDeleteError(`${image.name}: ${t.errorTOO_MANY_UPLOADS}`);
-    void api.deleteImage(projectId, image.id).catch(() => undefined).finally(invalidate);
+  const refused = (image: Image, reason: ApiError) => {
+    const why = `${image.name}: ${errorText(reason)}`;
+    setDeleteError(why);
+    void api.deleteImage(projectId, image.id)
+      .catch((error: unknown) => setDeleteError(`${why} / ${failureText([{ pick: image, error }])}`))
+      .finally(invalidate);
   };
   const create = useMutation({
     mutationFn: ({ image, file }: { image: CreateImageRequest; reset: () => void; file?: File }) =>
