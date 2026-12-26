@@ -95,8 +95,8 @@ func createImage(w http.ResponseWriter, r *http.Request, prober ImageProber, cac
 		return
 	}
 	if prober != nil {
-		// An image that is not qcow2 still registers with an unknown size (no disk size check, no cache). A URL
-		// that cannot be fetched is refused now rather than failing every VM later.
+		// An image whose size cannot be told still registers (no disk size check, no cache). A URL that cannot be
+		// fetched is refused now rather than failing every VM later.
 		size, err := prober.VirtualSize(r.Context(), input.SourceURL)
 		switch {
 		case err == nil:
@@ -105,6 +105,12 @@ func createImage(w http.ResponseWriter, r *http.Request, prober ImageProber, cac
 			// Without the address, which would tell what a name inside resolves to.
 			log.Printf("image %q: %v", input.Name, err)
 			writeError(w, http.StatusBadRequest, "IMAGE_SOURCE_BLOCKED", "the image url leads to an internal address")
+			return
+		case errors.Is(err, imageprobe.ErrOtherFiles):
+			writeError(w, http.StatusBadRequest, "IMAGE_READS_OTHER_FILES", "the qcow2 image reads other files; convert it into one file")
+			return
+		case errors.Is(err, imageprobe.ErrUploadFormat):
+			writeError(w, http.StatusBadRequest, "IMAGE_FORMAT_UNSUPPORTED", err.Error())
 			return
 		case errors.Is(err, imageprobe.ErrUnreachable):
 			writeError(w, http.StatusBadRequest, "IMAGE_SOURCE_UNREACHABLE", "the image url cannot be fetched: "+err.Error())
