@@ -347,7 +347,7 @@ func newContainerFixture(t *testing.T) containerFixture {
 		return cluster.call(call)
 	}
 	var loop *ContainerSync
-	f.router, f.sync, _, loop, _, _, _ = NewRouterWithSyncs(f.deps)
+	f.router, f.sync, _, loop, _, _, _, _ = NewRouterWithSyncs(f.deps)
 	loop.interval = time.Millisecond
 	t.Cleanup(func() {
 		cluster.mu.Lock()
@@ -830,7 +830,7 @@ func TestContainerImagesComeFromOutside(t *testing.T) {
 	f := newContainerFixture(t)
 	registries := &fakeRegistries{}
 	f.deps.Registries = registries
-	f.router, _, _, _, _, _, _ = NewRouterWithSyncs(f.deps)
+	f.router, _, _, _, _, _, _, _ = NewRouterWithSyncs(f.deps)
 	f.expect("POST", "/containers", strings.Replace(apiBody, "nginx:1.27", "inside.example/a", 1), 400, "CONTAINER_IMAGE_BLOCKED")
 	f.expect("POST", "/containers", apiBody, 201, "")
 	f.expect("PUT", apiPath+"/image", `{"image":" inside.example/a"}`, 400, "CONTAINER_IMAGE_BLOCKED")

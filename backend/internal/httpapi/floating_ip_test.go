@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/netip"
 	"reflect"
 	"testing"
@@ -231,5 +232,20 @@ func TestFloatingIPsUnavailable(t *testing.T) {
 			f.expect("GET", "/floating-ips", "", 200, "")
 			f.expect("DELETE", "/floating-ips/fip-1", "", 204, "")
 		})
+	}
+}
+
+// A target deleted while its floating IP was being attached is named by its kind.
+func TestFloatingIPTargetGoneIsNamedByKind(t *testing.T) {
+	for kind, code := range map[string]string{
+		domain.FloatingIPTargetVM: "VM_NOT_FOUND", domain.FloatingIPTargetContainer: "CONTAINER_NOT_FOUND",
+		domain.FloatingIPTargetLoadBalancer: "LOAD_BALANCER_NOT_FOUND",
+	} {
+		if got := attachFloatingIPError(kind, storepkg.ErrFloatingIPTargetGone); got.status != http.StatusNotFound || got.code != code {
+			t.Errorf("%s: %d %s, want 404 %s", kind, got.status, got.code, code)
+		}
+	}
+	if got := attachFloatingIPError(domain.FloatingIPTargetContainer, storepkg.ErrFloatingIPAttached); got.code != "FLOATING_IP_ATTACHED" {
+		t.Errorf("other errors: %s", got.code)
 	}
 }

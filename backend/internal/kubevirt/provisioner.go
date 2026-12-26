@@ -3,6 +3,7 @@ package kubevirt
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -140,7 +141,10 @@ func (p *Provisioner) DeleteVirtualMachine(ctx context.Context, vm domain.Virtua
 	if vm.DriverISOImageID != "" {
 		errs = append(errs, p.deleteDisk(ctx, CDROMName(vm.ID, 1)))
 	}
-	return errors.Join(errs...)
+	if err := errors.Join(errs...); err != nil {
+		return fmt.Errorf("%w: %w", domain.ErrVMDisksLeft, err)
+	}
+	return nil
 }
 
 // EjectCDROM takes a CD-ROM out of a stopped VM and deletes the copy of the ISO in it. Doing it again changes

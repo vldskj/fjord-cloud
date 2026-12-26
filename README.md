@@ -282,8 +282,16 @@ changes, and the locks that keep changes apart are each process's own: a new API
 server back into a subnet the old one was deleting. So an API first takes a Postgres advisory lock on a connection
 of its own (`backend/internal/store/lead.go`), and applies the schema, starts its loops and listens only then; until
 then it is not ready. When that connection fails, Postgres lets the lock go, and the API exits at once rather than
-change things beside another. The connection asks Postgres for short keepalives, so the lock of a node that died
-goes after about 25 seconds, not two hours.
+change things beside another. The connection asks Postgres for short keepalives and a TCP user timeout, so the lock
+of a node that died goes after about 25 seconds, not two hours, also when Postgres was sending to it at the time
+(measured with a cut client: over 300 seconds without the user timeout, 26 with it). An API that had to wait for the
+lock waits 12 seconds more before it changes anything, the longest the one before it takes to notice that it lost
+the lock (a check every 2 seconds that may take 6). One that gets the lock at once does not wait, as nobody held it.
+
+This is a trade. An API that loses its lock stops in the middle of whatever it was doing, and what it did not finish
+is left as a failed or half-made VM, volume or network for its user to delete; two APIs changing things side by side
+could break what neither knows about. The deployment keeps the `Recreate` strategy for the same reason: with
+`RollingUpdate` every release would start the new pod beside the old, and it would wait out the old pod's drain.
 
 ### When no admin can log in
 

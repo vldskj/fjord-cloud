@@ -41,6 +41,20 @@ func floatingIPError(action string, err error) *apiError {
 	}
 }
 
+// attachFloatingIPError translates a store error of an attach to a target of kind: one deleted meanwhile is named
+// as what it was.
+func attachFloatingIPError(kind string, err error) *apiError {
+	if errors.Is(err, storepkg.ErrFloatingIPTargetGone) {
+		switch kind {
+		case domain.FloatingIPTargetContainer:
+			return &apiError{http.StatusNotFound, "CONTAINER_NOT_FOUND", "container was not found"}
+		case domain.FloatingIPTargetLoadBalancer:
+			return &apiError{http.StatusNotFound, "LOAD_BALANCER_NOT_FOUND", "load balancer was not found"}
+		}
+	}
+	return floatingIPError("attach floating ip", err)
+}
+
 // floatingIPsAvailable says whether addresses can be given out: a range is set and the external network they
 // are on exists. When the cluster cannot be asked, it says yes and leaves the failure to attaching.
 func floatingIPsAvailable(ctx context.Context, deps Dependencies) bool {
@@ -213,7 +227,7 @@ func (s floatingIPRoutes) attach(w http.ResponseWriter, r *http.Request) {
 	}
 	f, err := s.store.AttachFloatingIP(ctx, projectID, id, domain.FloatingIPTarget{Type: request.Type, ID: target.ID, NetworkID: network.ID, PrivateIP: privateIP})
 	if err != nil {
-		floatingIPError("attach floating ip", err).write(w)
+		attachFloatingIPError(request.Type, err).write(w)
 		return
 	}
 	if err := s.provisioner.AttachFloatingIP(ctx, network.OVNVPCName, f, publicSubnets); err != nil {

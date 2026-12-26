@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -41,7 +42,7 @@ func TestDeleteVirtualMachineWaitsForTheCluster(t *testing.T) {
 	held := map[string]bool{"platform-web": true}
 	f.deps.StatusReader = fakeStatusReader{held: held}
 	var loop *VMDeleteSync
-	f.router, _, f.sync, _, _, loop, _ = NewRouterWithSyncs(f.deps)
+	f.router, _, f.sync, _, _, loop, _, _ = NewRouterWithSyncs(f.deps)
 
 	if rec := f.do("DELETE", "/vms/platform-web", ""); rec.Code != http.StatusAccepted {
 		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
@@ -88,5 +89,85 @@ func TestDeleteVirtualMachineWaitsForTheCluster(t *testing.T) {
 	loop.round(context.Background())
 	if len(f.store.vms) != 0 || !slices.Equal(f.np.addressCalls, []string{"release a 10.0.0.7"}) {
 		t.Fatalf("after the cluster let it go: %+v, calls %v", f.store.vms, f.np.addressCalls)
+	}
+}
+
+type disksLeftProvisioner struct {
+	recordingProvisioner
+	fail bool
+}
+
+func (p *disksLeftProvisioner) DeleteVirtualMachine(ctx context.Context, vm domain.VirtualMachine) error {
+	p.recordingProvisioner.DeleteVirtualMachine(ctx, vm)
+	if p.fail {
+		return fmt.Errorf("%w: root disk: no", domain.ErrVMDisksLeft)
+	}
+	return nil
+}
+
+// Once the cluster has the VM's delete, the delete is under way even when a disk could not go yet: the VM is marked
+// Deleting so the loop deletes the disks and then the row, rather than a 502 that leaves the VM looking whole.
+func TestDeleteVirtualMachineWhoseDiskStaysIsTakenOverByTheLoop(t *testing.T) {
+	f := newDNSFixture("a")
+	f.store.vms = []domain.VirtualMachine{{ID: "platform-web", ProjectID: "platform", Name: "web", SubnetID: "a"}}
+	provisioner := &disksLeftProvisioner{fail: true}
+	f.deps.Provisioner = provisioner
+	f.deps.StatusReader = fakeStatusReader{held: map[string]bool{}}
+	var loop *VMDeleteSync
+	f.router, _, f.sync, _, _, loop, _, _ = NewRouterWithSyncs(f.deps)
+
+	if rec := f.do("DELETE", "/vms/platform-web", ""); rec.Code != http.StatusAccepted {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
+	}
+	if len(f.store.vms) != 1 || f.store.vms[0].Status != domain.VirtualMachineDeleting {
+		t.Fatalf("after delete: %+v", f.store.vms)
+	}
+	loop.round(context.Background())
+	if len(f.store.vms) != 1 {
+		t.Fatal("the row went while a disk stayed")
+	}
+	provisioner.fail = false
+	loop.round(context.Background())
+	if len(f.store.vms) != 0 || len(provisioner.deletedVMs) != 3 {
+		t.Fatalf("after the disk went: %+v, %d deletes", f.store.vms, len(provisioner.deletedVMs))
+	}
+}
+
+// deadlineStore records the deadline its VM is marked Deleting under.
+type deadlineStore struct {
+	*fakeCatalogStore
+	marked time.Time
+}
+
+func (s *deadlineStore) MarkVirtualMachineDeleting(ctx context.Context, projectID, vmID string) error {
+	s.marked, _ = ctx.Deadline()
+	return s.fakeCatalogStore.MarkVirtualMachineDeleting(ctx, projectID, vmID)
+}
+
+type deadlineProvisioner struct {
+	disksLeftProvisioner
+	deleted time.Time
+}
+
+func (p *deadlineProvisioner) DeleteVirtualMachine(ctx context.Context, vm domain.VirtualMachine) error {
+	p.deleted, _ = ctx.Deadline()
+	return p.disksLeftProvisioner.DeleteVirtualMachine(ctx, vm)
+}
+
+// The mark has time of its own: a disk delete that took all of the request's time must not leave the VM unmarked,
+// which no loop would finish.
+func TestDeleteVirtualMachineMarksWithTimeOfItsOwn(t *testing.T) {
+	f := newDNSFixture("a")
+	f.store.vms = []domain.VirtualMachine{{ID: "platform-web", ProjectID: "platform", Name: "web", SubnetID: "a"}}
+	store := &deadlineStore{fakeCatalogStore: f.store}
+	provisioner := &deadlineProvisioner{disksLeftProvisioner: disksLeftProvisioner{fail: true}}
+	f.deps.Store, f.deps.Provisioner = store, provisioner
+	f.deps.StatusReader = fakeStatusReader{held: map[string]bool{}}
+	f.router, _, f.sync, _, _, _, _, _ = NewRouterWithSyncs(f.deps)
+	if rec := f.do("DELETE", "/vms/platform-web", ""); rec.Code != http.StatusAccepted {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
+	}
+	if provisioner.deleted.IsZero() || store.marked.IsZero() || store.marked.Equal(provisioner.deleted) {
+		t.Fatalf("marked under the delete's deadline: delete %v, mark %v", provisioner.deleted, store.marked)
 	}
 }

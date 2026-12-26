@@ -280,7 +280,9 @@ metadata:
 spec:
   replicas: 1
   # Never two at once: changes to a VPC are serialized inside the process, and a starting API writes every
-  # security group it read, which could bring back a rule the old one deletes meanwhile.
+  # security group it read, which could bring back a rule the old one deletes meanwhile. Do not change this to
+  # RollingUpdate: the API also takes a database lock so only one changes things, and a rolling update would start
+  # every new pod beside the old one, unready until the old one has drained and let go (see README).
   strategy:
     type: Recreate
   selector:

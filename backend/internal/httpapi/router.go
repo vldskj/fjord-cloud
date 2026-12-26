@@ -466,6 +466,8 @@ type Dependencies struct {
 	Registries RegistryChecker
 	// NetworkStatusReader reports VPCs' and subnets' state in the cluster; nil keeps the stored status.
 	NetworkStatusReader NetworkStatusReader
+	// FloatingIPNetworks lists the attached floating IPs for the loop that finishes attaches; nil runs no loop.
+	FloatingIPNetworks FloatingIPNetworks
 	// OVNExternalNetwork names the kube-ovn external network public subnets egress through.
 	OVNExternalNetwork string
 	// FloatingIPRanges are the addresses floating IPs are allocated from; none turns them off.
@@ -520,14 +522,14 @@ func NewRouterWithProvisionerStatusReaderAndConsoleStreamer(version string, stor
 }
 
 func NewRouterWithDependencies(deps Dependencies) http.Handler {
-	router, _, _, _, _, _, _ := NewRouterWithSyncs(deps)
+	router, _, _, _, _, _, _, _ := NewRouterWithSyncs(deps)
 	return router
 }
 
 // NewRouterWithSyncs also returns the loops that keep load balancers, DNS servers, containers, Kubernetes clusters
 // and what subnets reach up to date. They
 // share the VPC locks of the router's handlers, so no two change a VPC at the same time.
-func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VPCDNSSync, *ContainerSync, *KubernetesSync, *VMDeleteSync, *SubnetGuardSync) {
+func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VPCDNSSync, *ContainerSync, *KubernetesSync, *VMDeleteSync, *SubnetGuardSync, *FloatingIPSync) {
 	version := deps.Version
 	store := deps.Store
 	provisioner := deps.Provisioner
@@ -1012,17 +1014,28 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		defer unlock()
 		ctx, cancel := changeContext(r)
 		defer cancel()
-		if err := provisioner.DeleteVirtualMachine(ctx, vm); err != nil {
+		deleteErr := provisioner.DeleteVirtualMachine(ctx, vm)
+		disksLeft := errors.Is(deleteErr, domain.ErrVMDisksLeft)
+		if deleteErr != nil && !disksLeft {
 			keepVM()
 			writeError(w, http.StatusBadGateway, "VM_DELETE_FAILED", "failed to delete virtual machine resources")
 			return
 		}
-		// The row stays until the cluster lets the VM go, which a guest that does not shut down can hold up.
-		if err := store.MarkVirtualMachineDeleting(ctx, projectID, vmID); err != nil {
+		// The row stays until the cluster lets the VM go, which a guest that does not shut down can hold up. The mark
+		// has time of its own: a disk delete may have used all of ctx, and a VM left unmarked has no loop to finish it.
+		markCtx, cancelMark := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancelMark()
+		if err := store.MarkVirtualMachineDeleting(markCtx, projectID, vmID); err != nil {
 			writeError(w, http.StatusInternalServerError, "VM_RECORD_DELETE_FAILED", "failed to delete virtual machine record")
 			return
 		}
 		vm.Status = domain.VirtualMachineDeleting
+		if disksLeft {
+			// The VM is going; the loop deletes the disks left, and the row after them.
+			log.Printf("vm %s: delete: %v", vm.ID, deleteErr)
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
 		gone, err := finishVMDelete(ctx, store, statusReader, networkProvisioner, vm)
 		if err != nil {
 			log.Printf("vm %s: finish delete: %v", vm.ID, err) // the loop tries again
@@ -1546,7 +1559,8 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		kubernetes,
 		&VMDeleteSync{store: store, provisioner: provisioner, reader: statusReader, network: networkProvisioner, vmLocks: vmLocks, locks: locks,
 			failures: failureLog{"vm delete sync", map[string]time.Time{}}},
-		&SubnetGuardSync{store: store, provisioner: networkProvisioner, locks: locks, failures: failureLog{"subnet guard sync", map[string]time.Time{}}}
+		&SubnetGuardSync{store: store, provisioner: networkProvisioner, locks: locks, failures: failureLog{"subnet guard sync", map[string]time.Time{}}},
+		&FloatingIPSync{list: deps.FloatingIPNetworks, ready: deps.NetworkStatusReader, network: networkProvisioner, locks: locks}
 }
 
 var linuxUsername = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)

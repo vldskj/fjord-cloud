@@ -59,7 +59,7 @@ func TestSubnetGuardsAreWrittenAfterASubnetIsGone(t *testing.T) {
 func TestSubnetGuardSync(t *testing.T) {
 	store := &fakeCatalogStore{subnets: []domain.Subnet{{ID: "a", NetworkID: "v1"}, {ID: "b", NetworkID: "v2"}}}
 	np := &recordingNetworkProvisioner{}
-	_, _, _, _, _, _, loop := NewRouterWithSyncs(Dependencies{Version: "test", Store: store, NetworkProvisioner: np})
+	_, _, _, _, _, _, loop, _ := NewRouterWithSyncs(Dependencies{Version: "test", Store: store, NetworkProvisioner: np})
 	var synced []string
 	np.onSubnetGuards = func(vpc string) error {
 		synced = append(synced, vpc)
