@@ -2,9 +2,11 @@ package kubevirt
 
 import (
 	"encoding/json"
+	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/GehirnInc/crypt/sha512_crypt"
 	"sigs.k8s.io/yaml"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
@@ -88,7 +90,7 @@ func TestBuildResourcesAddsCloudInitNoCloudWhenProvided(t *testing.T) {
 		"name: cloudia",
 		"shell: /bin/sh",
 		"ssh_pwauth: true",
-		"cloudia:cloudia",
+		"    cloudia:$6$",
 		"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey cloudia@test",
 	} {
 		if !strings.Contains(userData, want) {
@@ -120,7 +122,7 @@ func TestBuildResourcesUsesCirrOSDefaultUserWithoutDuplicateUserBlock(t *testing
 	if strings.Contains(userData, "name: cirros") {
 		t.Fatalf("expected CirrOS default user to avoid duplicate user block, got:\n%s", userData)
 	}
-	if !strings.Contains(userData, "cirros:gocubsgo") {
+	if !strings.Contains(userData, "    cirros:$6$") {
 		t.Fatalf("expected userData to set CirrOS password, got:\n%s", userData)
 	}
 }
@@ -251,6 +253,48 @@ func TestVirtualMachineObjectHasNoPassword(t *testing.T) {
 	plan.CloudInit = nil
 	if r := BuildResources("fjord-vms", "s", plan); r.FirstBoot != nil {
 		t.Errorf("a Secret without anything to put in: %v", r.FirstBoot)
+	}
+}
+
+// The Secret holds what the VM needs to check a password, not the password.
+func TestFirstBootDataHasOnlyAHashOfThePassword(t *testing.T) {
+	const password = `s3cret: "pw" $6$ 한글`
+	hashOf := func() string {
+		data := buildCloudInitUserData(domain.CloudInitConfig{Username: "dev", Password: " " + password + "\n"})
+		if strings.Contains(data, "s3cret") {
+			t.Fatalf("the password is in\n%s", data)
+		}
+		var parsed struct {
+			Chpasswd struct{ List string }
+		}
+		if err := yaml.Unmarshal([]byte(data), &parsed); err != nil {
+			t.Fatal(err)
+		}
+		user, hash, _ := strings.Cut(strings.TrimSpace(parsed.Chpasswd.List), ":")
+		// How cloud-init tells a hash from a password (cc_set_passwords.py), which it would otherwise set as it is.
+		if user != "dev" || !regexp.MustCompile(`^\$(1|2a|2y|5|6)(\$.+){2}`).MatchString(hash) || strings.Contains(hash, ":") {
+			t.Fatalf("cloud-init takes no hash from %q", parsed.Chpasswd.List)
+		}
+		return hash
+	}
+	first, second := hashOf(), hashOf()
+	if first == second {
+		t.Error("the same password gives the same hash twice: no salt")
+	}
+	if err := sha512_crypt.New().Verify(first, []byte(password)); err != nil {
+		t.Errorf("%s: %v", first, err)
+	}
+}
+
+// What openssl passwd -6 makes of the same: guests check with their own crypt.
+func TestPasswordHashIsWhatGuestsExpect(t *testing.T) {
+	for salt, want := range map[string]string{
+		"$6$saltstring":              "$6$saltstring$svn8UoSVapNtMuq1ukKS4tPQd8iKwSMHWjl/O817G3uBnIFNjnQJuesI68u4OTLiBFdcbYEdFCoEOfaS35inz1",
+		"$6$rounds=10000$saltstring": "$6$rounds=10000$saltstring$buk9gc9MDdd3Z11.ZzxK8sKnFNbxNdTnCf.XHjjiTHcgFuFgkKvBQPLIaUn4Ixl3TLN8ZgCk52MPgbWjATwhH0",
+	} {
+		if got, err := sha512_crypt.New().Generate([]byte("Hello world!"), []byte(salt)); err != nil || got != want {
+			t.Errorf("%s: %v %s, want %s", salt, err, got, want)
+		}
 	}
 }
 
