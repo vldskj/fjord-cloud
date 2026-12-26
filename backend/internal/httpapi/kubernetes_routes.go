@@ -65,7 +65,8 @@ type KubernetesStore interface {
 	GetKubernetesCluster(ctx context.Context, projectID, id string) (domain.KubernetesCluster, error)
 	CreateKubernetesCluster(ctx context.Context, projectID, privateIP string, limit int, in domain.KubernetesClusterInput) (domain.KubernetesCluster, error)
 	UpgradeKubernetesCluster(ctx context.Context, projectID, id, from, version string, versions []string) (domain.KubernetesCluster, error)
-	SetKubernetesWorkerCount(ctx context.Context, projectID, id string, count int) (domain.KubernetesCluster, error)
+	// SetKubernetesWorkerCount fails when the version is not from any more.
+	SetKubernetesWorkerCount(ctx context.Context, projectID, id, from string, count int) (domain.KubernetesCluster, error)
 	// MarkKubernetesClusterDeleting comes before DeleteKubernetesCluster, which only removes the record.
 	MarkKubernetesClusterDeleting(ctx context.Context, projectID, id string) (domain.KubernetesCluster, error)
 	DeleteKubernetesCluster(ctx context.Context, id string) error
@@ -379,7 +380,24 @@ func (s kubernetesRoutes) setWorkerCount(w http.ResponseWriter, r *http.Request)
 		errNoWorkerCount.write(w)
 		return
 	}
-	k, err := s.k.Store.SetKubernetesWorkerCount(r.Context(), chi.URLParam(r, "projectID"), chi.URLParam(r, "clusterID"), *request.WorkerCount)
+	k, apiErr := s.read(r)
+	if apiErr != nil {
+		apiErr.write(w)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
+	defer cancel()
+	state, err := s.k.ControlPlanes.State(ctx, k.ID)
+	if err != nil {
+		log.Printf("read control plane of %s: %v", k.ID, err)
+		errKubernetesStatus.write(w)
+		return
+	}
+	if !k.Deleting && k.Upgrading(state) {
+		writeError(w, http.StatusConflict, "KUBERNETES_UPGRADING", "the number of workers cannot change during an upgrade")
+		return
+	}
+	k, err = s.k.Store.SetKubernetesWorkerCount(r.Context(), k.ProjectID, k.ID, k.Version, *request.WorkerCount)
 	s.changed(w, r, "change the workers of", k, err)
 }
 

@@ -1,6 +1,6 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { api } from "../api";
-import type { MachineType, Image, Network, Subnet, Snapshot, VirtualMachine, Volume } from "../api";
+import type { MachineType, Image, KubernetesCluster, Network, Subnet, Snapshot, VirtualMachine, Volume } from "../api";
 
 // How often lists that reflect cluster state are refreshed.
 export const LIST_REFRESH_MS = 15000;
@@ -26,6 +26,8 @@ export const keys = {
   loadBalancer: (projectId: string, id: string) => ["load-balancers", projectId, id] as const,
   containers: (projectId: string) => ["containers", projectId] as const,
   container: (projectId: string, id: string) => ["containers", projectId, id] as const,
+  kubernetesClusters: (projectId: string) => ["kubernetes-clusters", projectId] as const,
+  kubernetesCluster: (projectId: string, id: string) => ["kubernetes-clusters", projectId, id] as const,
   volumes: (projectId: string) => ["volumes", projectId] as const,
   snapshots: (projectId: string) => ["snapshots", projectId] as const,
   adminMachineTypes: ["admin", "machine-types"] as const,
@@ -213,6 +215,38 @@ export function useContainers(projectId: string) {
 // useContainer refreshes often: a container that ends and starts again changes within seconds.
 export function useContainer(projectId: string, id: string) {
   return useQuery({ queryKey: keys.container(projectId, id), queryFn: () => api.container(projectId, id), refetchInterval: BUSY_REFRESH_MS });
+}
+
+// useKubernetesOn says whether this cluster can run Kubernetes clusters, undefined until the API answers.
+export function useKubernetesOn() {
+  const health = useHealth().data;
+  return health && health.kubernetes === true;
+}
+
+export function useKubernetesVersions() {
+  return useHealth().data?.kubernetesVersions ?? [];
+}
+
+// A cluster also changes while it runs, as workers come and go.
+const isKubernetesBusy = (k: KubernetesCluster) =>
+  k.status !== "Running" || k.workers.length !== k.workerCount || k.workers.some((w) => w.status !== "Ready");
+
+export function useKubernetesClusters(projectId: string) {
+  const on = useKubernetesOn() === true;
+  return useQuery({
+    queryKey: keys.kubernetesClusters(projectId),
+    queryFn: () => api.kubernetesClusters(projectId),
+    enabled: projectId !== "" && on,
+    refetchInterval: (query) => ((query.state.data ?? []).some(isKubernetesBusy) ? BUSY_REFRESH_MS : LIST_REFRESH_MS),
+  });
+}
+
+export function useKubernetesCluster(projectId: string, id: string) {
+  return useQuery({
+    queryKey: keys.kubernetesCluster(projectId, id),
+    queryFn: () => api.kubernetesCluster(projectId, id),
+    refetchInterval: (query) => (!query.state.data || isKubernetesBusy(query.state.data) ? BUSY_REFRESH_MS : LIST_REFRESH_MS),
+  });
 }
 
 // useLoadBalancer refreshes often: a target's state changes within seconds.

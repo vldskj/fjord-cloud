@@ -3,6 +3,7 @@ import {
   Activity,
   Archive,
   Box,
+  Boxes,
   Camera,
   FolderOpen,
   Gauge,
@@ -28,7 +29,7 @@ import { languageOptions, useI18n } from "../i18n";
 import type { Language } from "../i18n";
 import { ActionMenu, Alert, Badge, Empty, Select, Spinner, Switch } from "../ui";
 import { Logo } from "../ui/Logo";
-import { keys, useContainersOn, useProjects, useSnapshotsOn } from "./queries";
+import { keys, useContainersOn, useKubernetesOn, useProjects, useSnapshotsOn } from "./queries";
 import { useSession, useSetMe, withNext } from "./session";
 
 const LAST_PROJECT_KEY = "fjord-project";
@@ -69,6 +70,7 @@ export function Layout() {
   const { t, language, setLanguage, errorText } = useI18n();
   const snapshotsOn = useSnapshotsOn();
   const containersOn = useContainersOn();
+  const kubernetesOn = useKubernetesOn();
   const params = useParams();
   const location = useLocation();
   const navigate = useNavigate();
@@ -194,6 +196,14 @@ export function Layout() {
                   {t.navImages}
                 </NavItem>
                 <PlannedItem icon={KeyRound}>{t.navKeyPairs}</PlannedItem>
+                {kubernetesOn && (
+                  <>
+                    <span className="nav-section">{t.navKubernetes}</span>
+                    <NavItem to={projectPath(projectId, "kubernetes")} icon={Boxes}>
+                      {t.navCluster}
+                    </NavItem>
+                  </>
+                )}
                 <span className="nav-section">{t.navNetwork}</span>
                 <NavItem to={projectPath(projectId, "vpcs")} icon={Network}>
                   {t.navVPCs}

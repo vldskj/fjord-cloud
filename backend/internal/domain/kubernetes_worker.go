@@ -91,8 +91,8 @@ func PlanKubernetesWorkers(c KubernetesCluster, now time.Time) (add int, remove 
 		if excess == 0 && hasOld && pending < 0 && !leaving && len(remove) == 0 {
 			add = 1
 		}
-		// Those that go still take their room.
-		return max(0, min(add, MaxKubernetesWorkers+1-len(c.Workers))), remove
+		// Those that go still take their room: however often workers are replaced, there is never more than one too many.
+		return max(0, min(add, c.WorkerCount+1-len(c.Workers))), remove
 	}
 	if hasOld && pending >= 0 {
 		stay = slices.Delete(stay, pending, pending+1)

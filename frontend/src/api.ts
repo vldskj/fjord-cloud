@@ -13,6 +13,9 @@ export type HealthResponse = {
   snapshots?: boolean;
   // True when the cluster can run containers. Absent from older APIs, which means false.
   containers?: boolean;
+  // True when the cluster can run Kubernetes clusters, of these versions, newest first. Absent from older APIs.
+  kubernetes?: boolean;
+  kubernetesVersions?: string[];
 };
 
 export type Role = "admin" | "user";
@@ -290,6 +293,29 @@ export type ContainerInput = {
   env: { name: string; value: string }[];
 };
 
+export type KubernetesClusterInput = { name: string; version: string; subnetId: string; machineTypeId: string; workerCount: number };
+
+export type KubernetesWorker = {
+  id: string;
+  version: string;
+  status: string; // Creating | Ready | NotReady | Deleting
+  createdAt: string;
+};
+
+export type KubernetesCluster = KubernetesClusterInput & {
+  id: string;
+  projectId: string;
+  networkId: string;
+  networkName: string;
+  subnetName: string;
+  runningVersion: string; // what the API server runs, empty until it is up
+  privateIp: string; // of the API, on port 6443
+  workerSize: { cpu: number; memoryBytes: number; rootDiskBytes: number };
+  workers: KubernetesWorker[]; // also those that come or go, so there may be more than workerCount
+  status: string; // Creating | Running | Upgrading | Error | Deleting
+  createdAt: string;
+};
+
 export type Container = Omit<ContainerInput, "securityGroupIds"> & {
   id: string;
   projectId: string;
@@ -461,6 +487,7 @@ async function data<T>(method: string, path: string, body?: unknown): Promise<T>
 }
 
 const vmPath = (projectId: string, vmId: string) => `/projects/${projectId}/vms/${vmId}`;
+const kubernetesPath = (projectId: string, id: string) => `/projects/${projectId}/kubernetes-clusters/${id}`;
 const containerPath = (projectId: string, id: string) => `/projects/${projectId}/containers/${id}`;
 
 export const api = {
@@ -527,6 +554,15 @@ export const api = {
   setVMSecurityGroups: (projectId: string, vmId: string, securityGroupIds: string[]) =>
     data<SecurityGroupRef[]>("PUT", `${vmPath(projectId, vmId)}/security-groups`, { securityGroupIds }),
 
+  kubernetesClusters: (projectId: string) => data<KubernetesCluster[]>("GET", `/projects/${projectId}/kubernetes-clusters`),
+  kubernetesCluster: (projectId: string, id: string) => data<KubernetesCluster>("GET", kubernetesPath(projectId, id)),
+  createKubernetesCluster: (projectId: string, cluster: KubernetesClusterInput) =>
+    data<KubernetesCluster>("POST", `/projects/${projectId}/kubernetes-clusters`, cluster),
+  deleteKubernetesCluster: (projectId: string, id: string) => request<void>("DELETE", kubernetesPath(projectId, id)),
+  upgradeKubernetesCluster: (projectId: string, id: string, version: string) => request<void>("PUT", `${kubernetesPath(projectId, id)}/version`, { version }),
+  setKubernetesWorkerCount: (projectId: string, id: string, workerCount: number) =>
+    request<void>("PUT", `${kubernetesPath(projectId, id)}/worker-count`, { workerCount }),
+  kubeconfig: async (projectId: string, id: string) => (await send("GET", `${kubernetesPath(projectId, id)}/kubeconfig`)).blob(),
   containers: (projectId: string) => data<Container[]>("GET", `/projects/${projectId}/containers`),
   container: (projectId: string, id: string) => data<Container>("GET", containerPath(projectId, id)),
   createContainer: (projectId: string, container: ContainerInput) => data<Container>("POST", `/projects/${projectId}/containers`, container),

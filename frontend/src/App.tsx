@@ -16,6 +16,9 @@ import { Containers } from "./pages/Containers";
 import { Dashboard } from "./pages/Dashboard";
 import { FloatingIPs } from "./pages/FloatingIPs";
 import { Images } from "./pages/Images";
+import { KubernetesClusters } from "./pages/KubernetesClusters";
+import { KubernetesCreate } from "./pages/KubernetesCreate";
+import { KubernetesDetail } from "./pages/KubernetesDetail";
 import { LoadBalancerCreate } from "./pages/LoadBalancerCreate";
 import { LoadBalancerDetail } from "./pages/LoadBalancerDetail";
 import { LoadBalancerListenerEdit } from "./pages/LoadBalancerListenerEdit";
@@ -58,6 +61,9 @@ export function App() {
           <Route path="containers/new" element={<ContainerCreate />} />
           <Route path="containers/:containerId" element={<ContainerDetail />} />
           <Route path="containers/:containerId/:tab" element={<ContainerDetail />} />
+          <Route path="kubernetes" element={<KubernetesClusters />} />
+          <Route path="kubernetes/new" element={<KubernetesCreate />} />
+          <Route path="kubernetes/:clusterId" element={<KubernetesDetail />} />
           <Route path="images" element={<Images />} />
           <Route path="vpcs" element={<VPCList />} />
           <Route path="vpcs/new" element={<VPCCreate />} />

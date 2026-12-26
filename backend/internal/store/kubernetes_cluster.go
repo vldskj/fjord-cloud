@@ -205,11 +205,14 @@ func (p *Postgres) UpgradeKubernetesCluster(ctx context.Context, projectID, id, 
 	})
 }
 
-func (p *Postgres) SetKubernetesWorkerCount(ctx context.Context, projectID, id string, count int) (domain.KubernetesCluster, error) {
+func (p *Postgres) SetKubernetesWorkerCount(ctx context.Context, projectID, id, from string, count int) (domain.KubernetesCluster, error) {
 	if err := domain.CheckKubernetesWorkerCount(count); err != nil {
 		return domain.KubernetesCluster{}, err
 	}
-	return p.changeKubernetesCluster(ctx, projectID, id, func(tx pgx.Tx, _ domain.KubernetesCluster) error {
+	return p.changeKubernetesCluster(ctx, projectID, id, func(tx pgx.Tx, before domain.KubernetesCluster) error {
+		if before.Version != from { // an upgrade began meanwhile
+			return ErrKubernetesChanged
+		}
 		_, err := tx.Exec(ctx, `UPDATE kubernetes_clusters SET worker_count = $2 WHERE id = $1`, id, count)
 		return err
 	})

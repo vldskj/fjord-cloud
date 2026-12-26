@@ -23,7 +23,9 @@ const (
 	KubernetesPodCIDR     = "100.112.0.0/16"
 	KubernetesServiceCIDR = "100.113.0.0/16"
 
-	MaxKubernetesWorkers = 10
+	// MaxKubernetesWorkers is what KubernetesPodCIDR has room for: every node takes a /24 of it, and an upgrade needs
+	// one node more for a while.
+	MaxKubernetesWorkers = 255
 
 	// A smaller worker does not hold what Kubernetes itself runs.
 	MinKubernetesWorkerCPU         = 2
@@ -188,6 +190,12 @@ type KubernetesCluster struct {
 	Deleting bool `json:"-"`
 }
 
+// Upgrading says whether the cluster is on its way to its version, with the control plane or with the workers.
+func (c *KubernetesCluster) Upgrading(state *KubernetesControlPlaneState) bool {
+	return state != nil && state.Version != "" && (state.Version != c.Version ||
+		slices.ContainsFunc(c.Workers, func(w KubernetesWorker) bool { return w.DeletingAt.IsZero() && w.Version != c.Version }))
+}
+
 // SetState works out the status from the control plane, nil when there is none.
 func (c *KubernetesCluster) SetState(state *KubernetesControlPlaneState) {
 	c.Status, c.RunningVersion, c.Message = KubernetesCreating, "", ""
@@ -200,9 +208,7 @@ func (c *KubernetesCluster) SetState(state *KubernetesControlPlaneState) {
 	case state == nil || state.Version == "":
 	case !state.Ready:
 		c.Status, c.Message = KubernetesError, state.Message
-	case state.Version != c.Version || slices.ContainsFunc(c.Workers, func(w KubernetesWorker) bool {
-		return w.DeletingAt.IsZero() && w.Version != c.Version
-	}):
+	case c.Upgrading(state):
 		c.Status = KubernetesUpgrading
 	default:
 		c.Status = KubernetesRunning

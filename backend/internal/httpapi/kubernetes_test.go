@@ -99,8 +99,17 @@ func (f *fakeKubernetes) UpgradeKubernetesCluster(_ context.Context, projectID, 
 		return nil
 	})
 }
-func (f *fakeKubernetes) SetKubernetesWorkerCount(_ context.Context, projectID, id string, count int) (domain.KubernetesCluster, error) {
-	return f.change(projectID, id, func(k *domain.KubernetesCluster) error { k.WorkerCount = count; return nil })
+func (f *fakeKubernetes) SetKubernetesWorkerCount(_ context.Context, projectID, id, from string, count int) (domain.KubernetesCluster, error) {
+	return f.change(projectID, id, func(k *domain.KubernetesCluster) error {
+		if f.beforeUpgrade != nil {
+			f.beforeUpgrade(k)
+		}
+		if k.Version != from {
+			return storepkg.ErrKubernetesChanged
+		}
+		k.WorkerCount = count
+		return nil
+	})
 }
 func (f *fakeKubernetes) MarkKubernetesClusterDeleting(_ context.Context, projectID, id string) (domain.KubernetesCluster, error) {
 	return f.change(projectID, id, func(k *domain.KubernetesCluster) error { k.Deleting = true; return nil })
@@ -226,8 +235,11 @@ func TestKubernetesClusterLife(t *testing.T) {
 
 	f.answers("PUT", clusterPath+"/version", `{"version":"v1.37.0"}`, 202, `"status":"Upgrading"`)
 	f.expect("PUT", clusterPath+"/version", `{"version":"v1.37.0"}`, 409, "KUBERNETES_NOT_RUNNING")
+	f.expect("PUT", clusterPath+"/worker-count", `{"workerCount":5}`, 409, "KUBERNETES_UPGRADING")
 	f.loop.round(ctx)
 	f.wantCalls("upgrade", "apply k8s-prod v1.37.0 "+ip)
+	state.Ready = false // the control plane is changing over: the upgrade still goes on
+	f.expect("PUT", clusterPath+"/worker-count", `{"workerCount":5}`, 409, "KUBERNETES_UPGRADING")
 
 	f.k.keepPlane = true
 	f.answers("DELETE", clusterPath, "", 202, `"status":"Deleting"`)
@@ -294,6 +306,10 @@ func TestKubernetesUpgradesAtOnce(t *testing.T) {
 	f := newKubernetesFixture(t).up()
 	f.k.beforeUpgrade = func(k *domain.KubernetesCluster) { k.Version = "v1.37.0" }
 	f.expect("PUT", clusterPath+"/version", `{"version":"v1.37.0"}`, 409, "KUBERNETES_NOT_RUNNING")
+
+	f = newKubernetesFixture(t).up()
+	f.k.beforeUpgrade = func(k *domain.KubernetesCluster) { k.Version = "v1.37.0" }
+	f.expect("PUT", clusterPath+"/worker-count", `{"workerCount":5}`, 409, "KUBERNETES_NOT_RUNNING")
 }
 
 func TestKubernetesControlPlaneRefused(t *testing.T) {
@@ -365,10 +381,10 @@ func TestKubernetesRequestsWakeTheLoop(t *testing.T) {
 	f.expect("POST", "/kubernetes-clusters", clusterBody, 201, "")
 	woken("create")
 	f.k.states["k8s-prod"] = &domain.KubernetesControlPlaneState{Ready: true, Version: "v1.36.0"}
-	f.expect("PUT", clusterPath+"/version", `{"version":"v1.37.0"}`, 202, "")
-	woken("upgrade")
 	f.expect("PUT", clusterPath+"/worker-count", `{"workerCount":2}`, 202, "")
 	woken("worker count")
+	f.expect("PUT", clusterPath+"/version", `{"version":"v1.37.0"}`, 202, "")
+	woken("upgrade")
 	f.expect("DELETE", clusterPath, "", 202, "")
 	woken("delete")
 }

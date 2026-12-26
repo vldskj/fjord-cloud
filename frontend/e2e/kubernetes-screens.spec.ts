@@ -1,0 +1,241 @@
+import { readFile } from "node:fs/promises";
+import { expect, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
+
+// The Kubernetes screens with the API answered here: what they send, and how they show each state. That clusters
+// really run is tested by backend/e2e.
+const createdAt = "2026-12-26T11:14:00Z";
+const GB = 1024 ** 3;
+
+type Worker = { id: string; version: string; status: string; createdAt: string };
+type Cluster = Record<string, unknown> & { id: string; name: string; status: string; version: string; workerCount: number; workers: Worker[] };
+
+const worker = (id: string, status = "Ready", version = "v1.36.0"): Worker => ({ id, version, status, createdAt });
+
+const cluster = (name: string, fields: Partial<Cluster> = {}): Cluster => ({
+  id: `k8s-${name}`, projectId: "p", networkId: "net-1", networkName: "app", subnetId: "pub", subnetName: "web", name,
+  version: "v1.36.0", runningVersion: "v1.36.0", privateIp: "10.20.1.50", machineTypeId: "small",
+  workerSize: { cpu: 2, memoryBytes: 4 * GB, rootDiskBytes: 40 * GB }, workerCount: 2, workers: [worker(`${name}-a`), worker(`${name}-b`)],
+  status: "Running", message: "", createdAt, ...fields,
+});
+
+const shot = async (page: Page, name: string) => {
+  if (process.env.SHOTS) {
+    await page.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true });
+  }
+};
+
+async function serve(page: Page, clusters: Cluster[], health: Record<string, unknown> = {}) {
+  const state = { clusters, calls: [] as { call: string; body?: unknown }[], refuse: "" };
+  await page.addInitScript(() => window.localStorage.setItem("fjord-language", "ko"));
+  await page.route("**/api/v1/**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.replace("/api/v1", "").replace("/projects/p/", "");
+    const method = request.method();
+    const reply = (data: unknown, status = 200) => route.fulfill({ status, json: { data } });
+    if (method !== "GET") {
+      state.calls.push({ call: `${method} ${path}`, body: request.postDataJSON() ?? undefined });
+      if (state.refuse) {
+        return route.fulfill({ status: 409, json: { error: { code: state.refuse, message: "" } } });
+      }
+    }
+    if (path === "/health") {
+      return route.fulfill({ json: { status: "ok", vpcNetworking: true, publicSubnets: true, kubernetes: true, kubernetesVersions: ["v1.37.0", "v1.36.0"], ...health } });
+    }
+    if (path === "/auth/me") {
+      return reply({ id: "minji", displayName: "김민지", role: "user", mustChangePassword: false });
+    }
+    if (path === "/projects") {
+      return reply([{ id: "p", name: "Platform" }]);
+    }
+    if (path === "/machine-types") {
+      const size = (id: string, cpu: number, memory: number, disk: number) => ({ id, name: id, cpu, memoryBytes: memory * GB, rootDiskBytes: disk * GB, enabled: true });
+      return reply([size("tiny", 1, 1, 10), size("small", 2, 4, 40), size("medium", 4, 8, 80)]);
+    }
+    if (path === "networks") {
+      const network = { projectId: "p", status: "Ready", createdAt };
+      return reply([
+        { ...network, id: "net-1", name: "app", cidr: "10.20.0.0/16" },
+        { ...network, id: "net-2", name: "lab", cidr: "10.30.0.0/16" },
+      ]);
+    }
+    if (/^networks\/net-\d\/subnets$/.test(path)) {
+      const subnet = { networkId: path.split("/")[1], projectId: "p", gateway: "", status: "Ready", createdAt };
+      const closed = { ...subnet, id: `priv-${subnet.networkId}`, name: "db", cidr: "10.20.2.0/24", type: "private" };
+      return reply(subnet.networkId === "net-1" ? [closed, { ...subnet, id: "pub", name: "web", cidr: "10.20.1.0/24", type: "public" }] : [closed]);
+    }
+    if (path === "kubernetes-clusters" && method === "POST") {
+      const made = cluster(request.postDataJSON().name, { ...request.postDataJSON(), status: "Creating", runningVersion: "", workers: [] });
+      state.clusters.push(made);
+      return reply(made, 201);
+    }
+    if (path === "kubernetes-clusters") {
+      return reply(state.clusters);
+    }
+    const [, id, action] = /^kubernetes-clusters\/([^/]+)(?:\/(.*))?$/.exec(path) ?? [];
+    const found = state.clusters.find((item) => item.id === id);
+    if (id && !found) {
+      return route.fulfill({ status: 404, json: { error: { code: "KUBERNETES_CLUSTER_NOT_FOUND", message: "" } } });
+    }
+    if (found && action === "kubeconfig") {
+      return route.fulfill({ contentType: "application/yaml", body: "kind: Config\n" });
+    }
+    if (found && method === "DELETE") {
+      state.clusters = state.clusters.filter((item) => item !== found);
+    } else if (found && action === "version") {
+      Object.assign(found, request.postDataJSON(), { status: "Upgrading" });
+    } else if (found && action === "worker-count") {
+      Object.assign(found, request.postDataJSON());
+    }
+    return reply(found ?? [], found && method !== "GET" ? 202 : 200);
+  });
+  return state;
+}
+
+const field = (page: Page, name: string) => page.getByLabel(name, { exact: true });
+const menu = (page: Page) => page.getByRole("navigation", { name: "주 메뉴" });
+
+test("the list shows how clusters are, and deletes the checked ones", async ({ page }) => {
+  const state = await serve(page, [
+    cluster("prod"),
+    cluster("staging", { status: "Upgrading", version: "v1.37.0", runningVersion: "v1.37.0", workers: [worker("s-a"), worker("s-b"), worker("s-c", "Creating", "v1.37.0")] }),
+    cluster("dev", { status: "Creating", runningVersion: "", workers: [] }),
+    cluster("broken", { status: "Error", message: "TenantControlPlane is not ready", privateIp: "10.20.1.53" }),
+  ]);
+  await page.goto("/projects/p");
+  await expect(menu(page).getByText("쿠버네티스", { exact: true })).toBeVisible();
+  await menu(page).getByRole("link", { name: "클러스터" }).click();
+  await expect(page.getByRole("heading", { name: "클러스터", exact: true })).toBeVisible();
+  const row = (name: string) => page.getByRole("row").filter({ has: page.getByRole("link", { name, exact: true }) });
+  await expect(row("prod")).toContainText("실행 중");
+  await expect(row("prod")).toContainText("2대");
+  await expect(row("staging")).toContainText("업그레이드 중");
+  await expect(row("staging")).not.toContainText("준비됨"); // the third is only there for the upgrade
+  await expect(row("dev")).toContainText("2대 중 0대 준비됨");
+  await expect(row("broken")).toContainText("클러스터 API가 응답하지 않습니다");
+  await expect(page.getByText("TenantControlPlane")).toHaveCount(0);
+
+  await page.getByRole("searchbox").fill("1.53");
+  await expect(page.getByRole("checkbox", { name: /선택$/ })).toHaveCount(2);
+  await page.getByRole("searchbox").fill("");
+  await page.getByRole("checkbox", { name: "dev 선택" }).check();
+  await page.getByRole("checkbox", { name: "broken 선택" }).check();
+  await shot(page, "k8s-list");
+  await page.getByRole("button", { name: "삭제", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText("워커 2대")).toHaveCount(2);
+  await shot(page, "k8s-delete");
+  await dialog.getByRole("button", { name: "2개 삭제" }).click();
+  await expect(dialog).toBeHidden();
+  expect(state.calls.map((item) => item.call).sort()).toEqual(["DELETE kubernetes-clusters/k8s-broken", "DELETE kubernetes-clusters/k8s-dev"]);
+  await expect(row("dev")).toHaveCount(0);
+});
+
+test("a new cluster takes only what the API does", async ({ page }) => {
+  const state = await serve(page, []);
+  await page.goto("/projects/p/kubernetes/new");
+  await expect(field(page, "버전")).toHaveValue("v1.37.0");
+  await expect(field(page, "서브넷").getByRole("option")).toHaveText(["web (10.20.1.0/24)"]);
+  await expect(page.getByRole("radio", { name: /tiny/ })).toBeDisabled();
+  await expect(page.getByRole("radio", { name: /small/ })).toBeChecked();
+  const make = page.getByRole("button", { name: "만들기", exact: true });
+  await expect(make).toBeDisabled();
+
+  await field(page, "VPC").selectOption({ label: "lab (10.30.0.0/16)" });
+  await expect(page.getByText("이 VPC에 퍼블릭 서브넷이 없습니다")).toBeVisible();
+  await field(page, "VPC").selectOption({ label: "app (10.20.0.0/16)" });
+  for (const bad of ["1prod", "Prod", "prod-"]) {
+    await field(page, "이름").fill(bad);
+    await expect(make).toBeDisabled();
+  }
+  await field(page, "이름").fill("prod");
+  for (const bad of ["", "-1", "1.5", "256"]) {
+    await field(page, "워커 수").fill(bad);
+    await expect(page.getByText("0에서 255 사이의 정수")).toBeVisible();
+    await expect(make).toBeDisabled();
+  }
+  await page.getByText("medium", { exact: true }).click();
+  await field(page, "워커 수").fill("12");
+  await expect(page.getByText("960 GB")).toBeVisible();
+  await shot(page, "k8s-create");
+
+  state.refuse = "KUBERNETES_NAME_TAKEN";
+  await make.click();
+  await expect(page.getByText("이 프로젝트에 같은 이름의 클러스터가 이미 있습니다")).toBeVisible();
+  state.refuse = "";
+  await make.click();
+  await expect(page).toHaveURL(/\/kubernetes\/k8s-prod$/);
+  expect(state.calls.at(-1)).toEqual({
+    call: "POST kubernetes-clusters",
+    body: { name: "prod", version: "v1.37.0", subnetId: "pub", machineTypeId: "medium", workerCount: 12 },
+  });
+  await expect(page.getByText("12대 중 0대 준비됨")).toBeVisible();
+  await expect(page.getByRole("button", { name: "kubeconfig 받기" })).toBeDisabled();
+});
+
+test("a cluster's page changes workers, upgrades and hands out the kubeconfig", async ({ page }) => {
+  const state = await serve(page, [cluster("prod")], { kubernetesVersions: ["v1.38.0", "v1.37.0", "v1.36.0"] });
+  await page.goto("/projects/p/kubernetes/k8s-prod");
+  await expect(page.getByText("https://10.20.1.50:6443")).toBeVisible();
+  await shot(page, "k8s-detail");
+  const dialog = page.getByRole("dialog");
+
+  await page.getByRole("button", { name: "kubeconfig 받기" }).click();
+  await shot(page, "k8s-kubeconfig");
+  const downloading = page.waitForEvent("download");
+  await dialog.getByRole("button", { name: "받기", exact: true }).click();
+  const file = await downloading;
+  expect(file.suggestedFilename()).toBe("prod.yaml");
+  expect(await readFile(await file.path(), "utf8")).toBe("kind: Config\n");
+  await expect(dialog).toBeHidden();
+
+  await page.getByRole("button", { name: "워커 수 변경" }).click();
+  const change = dialog.getByRole("button", { name: "변경", exact: true });
+  await expect(change).toBeDisabled();
+  await field(page, "워커 수").fill("0");
+  await expect(dialog.getByText("워커 2대를 지웁니다")).toBeVisible();
+  await shot(page, "k8s-count");
+  await field(page, "워커 수").fill("3");
+  await expect(dialog.getByText("지웁니다")).toHaveCount(0);
+  state.refuse = "KUBERNETES_UPGRADING"; // somebody else began one
+  await change.click();
+  await expect(dialog.getByText("업그레이드 중에는 워커 수를 바꿀 수 없습니다")).toBeVisible();
+  state.refuse = "";
+  await change.click();
+  await expect(dialog).toBeHidden();
+  expect(state.calls.at(-1)).toEqual({ call: "PUT kubernetes-clusters/k8s-prod/worker-count", body: { workerCount: 3 } });
+
+  await page.getByRole("button", { name: "업그레이드", exact: true }).click();
+  await expect(dialog.getByText("v1.36.0 → v1.37.0")).toBeVisible(); // not v1.38.0: one minor version at a time
+  await expect(dialog.getByRole("combobox")).toHaveCount(0);
+  await shot(page, "k8s-upgrade");
+  await dialog.getByRole("button", { name: "업그레이드" }).click();
+  await expect(dialog).toBeHidden();
+  expect(state.calls.at(-1)).toEqual({ call: "PUT kubernetes-clusters/k8s-prod/version", body: { version: "v1.37.0" } });
+  await expect(page.getByText("업그레이드 중에는 바꿀 수 없습니다")).toBeVisible();
+  await expect(page.getByRole("button", { name: "워커 수 변경" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "업그레이드", exact: true })).toBeDisabled();
+  await shot(page, "k8s-upgrading");
+
+  await page.getByRole("button", { name: "삭제", exact: true }).click();
+  await dialog.getByRole("button", { name: "1개 삭제" }).click();
+  await expect(page).toHaveURL(/\/kubernetes$/);
+  await expect(page.getByText("클러스터가 없습니다")).toBeVisible();
+});
+
+test("a stuck upgrade still locks the worker count", async ({ page }) => {
+  await serve(page, [cluster("prod", { status: "Error", version: "v1.37.0" })]);
+  await page.goto("/projects/p/kubernetes/k8s-prod");
+  await expect(page.getByText("업그레이드하지 못했습니다")).toBeVisible();
+  await expect(page.getByRole("button", { name: "워커 수 변경" })).toBeDisabled();
+});
+
+test("without support there is no menu", async ({ page }) => {
+  await serve(page, [], { kubernetes: false, kubernetesVersions: [] });
+  await page.goto("/projects/p");
+  await expect(menu(page).getByRole("link", { name: "VPC" })).toBeVisible();
+  await expect(menu(page).getByText("쿠버네티스")).toHaveCount(0);
+  await page.goto("/projects/p/kubernetes");
+  await expect(page.getByText("여기서는 쿠버네티스 클러스터를 만들 수 없습니다")).toBeVisible();
+  await expect(page.getByRole("button", { name: "클러스터 만들기" })).toBeDisabled();
+});
