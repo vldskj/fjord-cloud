@@ -11,7 +11,7 @@ func TestAccountRules(t *testing.T) {
 			t.Errorf("user id %q: ok = %v", id, !ok)
 		}
 	}
-	for id, ok := range map[string]bool{"platform2": true, "a": true, "a-b": false, "public": false, "image": false, "k8s": false, "images": true, "2x": false, "Web": false, "": false, "a\n": false, strings.Repeat("a", 20): true, strings.Repeat("a", 21): false} {
+	for id, ok := range map[string]bool{"platform2": true, "a": true, "a-b": false, "public": false, "image": false, "k8s": false, "fjord": false, "images": true, "2x": false, "Web": false, "": false, "a\n": false, strings.Repeat("a", 20): true, strings.Repeat("a", 21): false} {
 		if (CheckProjectID(id) == nil) != ok {
 			t.Errorf("project id %q: ok = %v", id, !ok)
 		}
