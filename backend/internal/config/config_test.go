@@ -222,3 +222,16 @@ func TestKubernetes(t *testing.T) {
 		t.Error("took a limit that is no number")
 	}
 }
+
+func TestReadOnlyIsOffUnlessOn(t *testing.T) {
+	for value, want := range map[string]bool{"": false, "off": false, "on": true} {
+		t.Setenv("FJORD_READ_ONLY", value)
+		if on, err := Load().ReadOnly(); err != nil || on != want {
+			t.Errorf("%q: %v, %v", value, on, err)
+		}
+	}
+	t.Setenv("FJORD_READ_ONLY", "true")
+	if _, err := Load().ReadOnly(); err == nil {
+		t.Error("a value that is neither on nor off is taken")
+	}
+}

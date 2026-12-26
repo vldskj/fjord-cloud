@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	"github.com/vldskj/fjord-cloud/backend/internal/readonly"
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 )
 
@@ -141,6 +142,7 @@ type failureLog struct {
 
 // log takes the failures of one round, by what they are about.
 func (l failureLog) log(failures map[string]error) {
+	readonly.Failures(l.loop, failures)
 	for what := range l.logged {
 		if failures[what] == nil {
 			log.Printf("%s: %s: no longer fails", l.loop, what)

@@ -8,8 +8,10 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -19,11 +21,31 @@ import (
 	"github.com/vldskj/fjord-cloud/backend/internal/httpapi"
 	"github.com/vldskj/fjord-cloud/backend/internal/imageprobe"
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
+	"github.com/vldskj/fjord-cloud/backend/internal/readonly"
 	"github.com/vldskj/fjord-cloud/backend/internal/store"
 )
 
 func main() {
 	cfg := config.Load()
+	readOnly, err := cfg.ReadOnly()
+	if err != nil {
+		log.Fatalf("config: %v", err)
+	}
+	if readOnly {
+		loops := []string{"image cache", "disks", "vm delete sync", "floating ip sync"}
+		if cfg.NetworkProvisioningEnabled {
+			loops = append(loops, "security groups", "floating ips", "leftover floating ips", "container sync", "kubernetes sync",
+				"load balancer sync", "dns sync", "subnet guard sync")
+		}
+		readonly.Enable(loops...)
+		log.Printf("read only: nothing is changed in the cluster; what would be is only logged")
+		copyCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		cfg.DatabaseURL, err = store.CopyForLooking(copyCtx, cfg.DatabaseURL)
+		cancel()
+		if err != nil {
+			log.Fatalf("copy the database: %v", err)
+		}
+	}
 	db, err := store.NewPostgres(cfg.DatabaseURL)
 	if err != nil {
 		log.Fatalf("database setup failed: %v", err)
@@ -87,6 +109,7 @@ func main() {
 		if err != nil {
 			log.Fatalf("config: %v", err)
 		}
+		statusReader.UseBackups(cfg.BackupCronJob)
 		uploads := httpapi.NewUploadTable()
 		imageCache := kubevirt.NewImageCache(cfg.KubeVirtNamespace, cfg.KubeVirtStorageClassName, cfg.KubeVirtDiskAccessMode, applier, statusReader, db,
 			httpapi.NewImageSnapshotSource(db, statusReader)).WithUploads(uploads, time.Now())
@@ -148,7 +171,9 @@ func main() {
 			// Before serving, so VPCs from before security groups have their default group in the cluster when a
 			// VM is attached to it. A failure leaves the groups as they were; the API is still useful.
 			syncCtx, cancelSync := context.WithTimeout(context.Background(), time.Minute)
-			if err := networkProvisioner.SyncSecurityGroups(syncCtx, securityGroupsToSync(db.ListAllSecurityGroups, db.ListAllLoadBalancers)); err != nil {
+			err = networkProvisioner.SyncSecurityGroups(syncCtx, securityGroupsToSync(db.ListAllSecurityGroups, db.ListAllLoadBalancers))
+			readonly.Round("security groups", err)
+			if err != nil {
 				log.Printf("sync security groups: %v", err)
 			}
 			cancelSync()
@@ -176,7 +201,9 @@ func main() {
 			// After the egress mode is set, which decides the gateway. Without a range there may still be
 			// attached addresses from before it was removed.
 			syncCtx, cancelSync = context.WithTimeout(context.Background(), time.Minute)
-			if err := networkProvisioner.SyncFloatingIPs(syncCtx, db.ListFloatingIPNetworks); err != nil {
+			err = networkProvisioner.SyncFloatingIPs(syncCtx, db.ListFloatingIPNetworks)
+			readonly.Round("floating ips", err)
+			if err != nil {
 				log.Printf("sync floating ips: %v", err)
 			}
 			cancelSync()
@@ -224,6 +251,9 @@ func main() {
 		}
 		go vmDeletes.Run(context.Background(), 5*time.Second)
 		go fipSync.Run(context.Background(), time.Minute)
+		if readOnly {
+			go lookAtEverything(db, statusReader, handler)
+		}
 		log.Printf("kubevirt provisioning enabled: namespace=%s storageClass=%s", cfg.KubeVirtNamespace, cfg.KubeVirtStorageClassName)
 	}
 
@@ -238,6 +268,9 @@ func main() {
 	server := &http.Server{
 		Addr:    cfg.Addr,
 		Handler: httpapi.WithAccounts(handler, db, accountOptions),
+	}
+	if readOnly {
+		server.Handler = httpapi.RefuseChanges(server.Handler)
 	}
 
 	listener, err := net.Listen("tcp", cfg.Addr)
@@ -376,11 +409,45 @@ func securityGroupsToSync(
 	}
 }
 
+// lookAtEverything does while the API is read only what otherwise happens when somebody looks: listing volumes and VMs
+// ends their reverts and deletes disks they do not use. api is the one without accounts.
+func lookAtEverything(db *store.Postgres, reader *kubevirt.StatusReader, api http.Handler) {
+	started := time.Now()
+	for ; ; time.Sleep(15 * time.Second) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		projects, err := db.ListProjects(ctx)
+		errs := []error{err}
+		for _, project := range projects {
+			// The lists leave out what they cannot read.
+			volumes, err := db.ListVolumes(ctx, project.ID)
+			_, readErr := reader.VolumeStates(ctx, volumes)
+			vms, vmErr := db.ListVirtualMachines(ctx, project.ID)
+			_, vmReadErr := reader.RootDiskStates(ctx, vms)
+			errs = append(errs, err, readErr, vmErr, vmReadErr)
+			for _, what := range []string{"volumes", "vms"} {
+				path := "/api/v1/projects/" + project.ID + "/" + what
+				answer := httptest.NewRecorder()
+				if api.ServeHTTP(answer, httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil)); answer.Code != http.StatusOK {
+					errs = append(errs, fmt.Errorf("GET %s: %d %s", path, answer.Code, strings.TrimSpace(answer.Body.String())))
+				}
+			}
+		}
+		cancel()
+		readonly.Round("disks", errors.Join(errs...))
+		// The slowest loops go every minute, and some begin with waiting.
+		if time.Since(started) > 75*time.Second {
+			readonly.Summarize()
+		}
+	}
+}
+
 // deleteLeftoverFloatingIPs keeps removing floating IPs from the cluster that the database does not have.
 func deleteLeftoverFloatingIPs(provisioner *kubevirt.NetworkProvisioner, db *store.Postgres, every time.Duration) {
 	for range time.Tick(every) {
 		ctx, cancel := context.WithTimeout(context.Background(), every)
-		if err := provisioner.DeleteLeftoverFloatingIPs(ctx, db.ListFloatingIPNetworks); err != nil {
+		err := provisioner.DeleteLeftoverFloatingIPs(ctx, db.ListFloatingIPNetworks)
+		readonly.Round("leftover floating ips", err)
+		if err != nil {
 			log.Printf("delete leftover floating ips: %v", err)
 		}
 		cancel()

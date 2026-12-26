@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/vldskj/fjord-cloud/backend/internal/readonly"
 	"reflect"
 	"slices"
 	"strings"
@@ -596,6 +597,14 @@ func (a *DynamicApplier) StopVirtualMachineNow(ctx context.Context, namespace st
 }
 
 func buildRESTConfig(kubeconfigPath string) (*rest.Config, error) {
+	cfg, err := loadRESTConfig(kubeconfigPath)
+	if err != nil {
+		return nil, err
+	}
+	return readonly.Wrap(cfg, false), nil
+}
+
+func loadRESTConfig(kubeconfigPath string) (*rest.Config, error) {
 	if kubeconfigPath != "" {
 		return clientcmd.BuildConfigFromFlags("", kubeconfigPath)
 	}

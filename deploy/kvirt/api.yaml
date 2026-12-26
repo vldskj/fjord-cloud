@@ -20,7 +20,7 @@ spec:
       initContainers:
         - name: backup
           image: postgres:16-alpine
-          command: ["sh", "/scripts/backup.sh", "before-start"]
+          command: ["sh", "/scripts/backup.sh", "before-start", "30"]
           env:
             - name: PGHOST
               value: fjord-postgres
@@ -49,6 +49,8 @@ spec:
         - name: api
           imagePullPolicy: IfNotPresent
           env:
+            - name: FJORD_BACKUP_CRONJOB
+              value: fjord-system/fjord-postgres-backup
             - name: FJORD_KUBEVIRT_STORAGE_CLASS
               value: kvirt
             - name: FJORD_FLOATING_IP_RANGE

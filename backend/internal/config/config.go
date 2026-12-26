@@ -76,6 +76,12 @@ type Config struct {
 	ImageUploadMax string
 	// CDIUploadProxyURL is where uploaded image files go: CDI's upload proxy service.
 	CDIUploadProxyURL string
+	// ReadOnlyMode is "off", or "on" to only log what the API would change in the cluster. It is on while a restored
+	// database is looked at, see docs/database-restore.md.
+	ReadOnlyMode string
+	// BackupCronJob is the CronJob that backs up the database, as "namespace/name", whose last success the cluster page
+	// shows. Empty shows none.
+	BackupCronJob string
 }
 
 func Load() Config {
@@ -114,7 +120,21 @@ func Load() Config {
 		ImageUploadMax:         env("FJORD_IMAGE_UPLOAD_MAX_BYTES", "1099511627776"),
 		CDIUploadProxyURL:      env("FJORD_CDI_UPLOAD_PROXY_URL", "https://cdi-uploadproxy.cdi.svc"),
 		ReservedCIDRs:          env("FJORD_RESERVED_CIDRS", "10.244.0.0/16,10.96.0.0/12,10.16.0.0/16,100.64.0.0/16"),
+		ReadOnlyMode:           env("FJORD_READ_ONLY", "off"),
+		BackupCronJob:          env("FJORD_BACKUP_CRONJOB", ""),
 	}
+}
+
+// ReadOnly tells whether the API may change nothing. Anything but "on" and "off" is an error: somebody who writes
+// "true" must not find out by what is gone.
+func (c Config) ReadOnly() (bool, error) {
+	switch c.ReadOnlyMode {
+	case "on":
+		return true, nil
+	case "off":
+		return false, nil
+	}
+	return false, fmt.Errorf("FJORD_READ_ONLY: %q is neither on nor off", c.ReadOnlyMode)
 }
 
 // VPCDNS returns the image and address of the VPCs' DNS servers. The image is empty when they are turned off; the
