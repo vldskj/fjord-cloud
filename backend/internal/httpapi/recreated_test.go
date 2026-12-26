@@ -4,10 +4,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
 )
 
 func TestDeleteMeansTheOneThatWasSeen(t *testing.T) {
@@ -88,5 +90,70 @@ func TestPowerMeansTheVMThatWasSeen(t *testing.T) {
 				t.Errorf("%s %q: %d %s", action, createdAt, w.Code, w.Body)
 			}
 		}
+	}
+}
+
+func TestChangesMeanTheVMThatWasSeen(t *testing.T) {
+	now := time.Date(2026, 12, 27, 3, 4, 5, 678901000, time.UTC)
+	seen := func(param string, at time.Time) string {
+		return "?" + param + "=" + url.QueryEscape(at.Format(time.RFC3339Nano))
+	}
+	for _, c := range []struct {
+		name, method, path, param, body string
+		status                          int
+		prepare                         func(*snapEnv)
+	}{
+		{"eject", "DELETE", "/vms/" + testVM + "/cdroms/0", "createdAt", "", 204, func(e *snapEnv) { e.isoVM() }},
+		{"revert", "POST", "/vms/" + testVM + "/revert", "createdAt", `{"snapshotId":"s"}`, 202, func(e *snapEnv) {
+			e.store.snapshots = []domain.Snapshot{{ID: "s", ProjectID: "platform", Name: "s", Source: domain.SnapshotSourceRootDisk, VMID: testVM}}
+			e.ready("s")
+		}},
+		{"cancel revert", "DELETE", "/vms/" + testVM + "/revert", "createdAt", "", 204, func(e *snapEnv) {
+			e.store.vms[0].RevertingTo, e.store.vms[0].RevertDisk = "s", 1
+		}},
+		{"root disk snapshot", "POST", "/snapshots", "vmCreatedAt", `{"name":"s","vmId":"` + testVM + `"}`, 201, nil},
+		{"image", "POST", "/images", "vmCreatedAt", `{"name":"web-base","osType":"linux","source":"vm","vmId":"` + testVM + `"}`, 201, nil},
+		{"new volume", "POST", "/volumes", "vmCreatedAt", `{"name":"v","sizeGiB":1,"vmId":"` + testVM + `"}`, 201, nil},
+		{"attach volume", "POST", "/volumes/platform-v-1/attach", "vmCreatedAt", `{"vmId":"` + testVM + `"}`, 204, func(e *snapEnv) {
+			e.store.volumes = []domain.Volume{{ID: "platform-v-1", ProjectID: "platform", Name: "v"}}
+			e.states["platform-v-1"] = kubevirt.VolumeState{Status: kubevirt.VolumeAvailable}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newSnapEnv()
+			e.store.vms[0].CreatedAt = now
+			e.snaps.halted[testVM] = true
+			if c.prepare != nil {
+				c.prepare(e)
+			}
+			vm, volumes, snapshots := e.vm(), len(e.store.volumes), len(e.store.snapshots)
+			if code, body := e.do(t, c.method, c.path+"?"+c.param+"=yesterday", c.body); code != 400 || errCode(body) != "INVALID_CREATED_AT" {
+				t.Errorf("not a time: %d %v", code, body)
+			}
+			if code, body := e.do(t, c.method, c.path+seen(c.param, now.Add(-time.Microsecond)), c.body); code != 409 || errCode(body) != "RECREATED" {
+				t.Errorf("another VM: %d %v", code, body)
+			}
+			if got := e.vm(); !reflect.DeepEqual(got, vm) || len(e.store.volumes) != volumes || len(e.store.snapshots) != snapshots {
+				t.Errorf("a refused request changed something: %+v", got)
+			}
+			if code, body := e.do(t, c.method, c.path+seen(c.param, now), c.body); code != c.status {
+				t.Errorf("the same VM: %d %v", code, body)
+			}
+		})
+	}
+
+	f := newFloatingIPFixture(t, nil)
+	f.store.vms[0].CreatedAt = now
+	for _, c := range []struct{ path, param, body string }{
+		{"/vms/platform-vm/security-groups", "createdAt", `{"securityGroupIds":["sg-web"]}`},
+		{"/floating-ips/fip-1/target", "vmCreatedAt", `{"type":"vm","id":"platform-vm"}`},
+	} {
+		calls := len(f.provisioner.vmGroups) + len(f.provisioner.floatingIPCalls)
+		f.expect("PUT", c.path+"?"+c.param+"=yesterday", c.body, 400, "INVALID_CREATED_AT")
+		f.expect("PUT", c.path+seen(c.param, now.Add(-time.Microsecond)), c.body, 409, "RECREATED")
+		if len(f.provisioner.vmGroups)+len(f.provisioner.floatingIPCalls) != calls {
+			t.Errorf("%s: a refused request reached the cluster", c.path)
+		}
+		f.expect("PUT", c.path+seen(c.param, now), c.body, 200, "")
 	}
 }

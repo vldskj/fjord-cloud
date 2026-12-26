@@ -389,10 +389,14 @@ function NetworkTab({ projectId, data, subnetLabel }: { projectId: string; data:
         title={t.detailTabNetwork}
         actions={
           <>
-            <Button disabled={!networking || !groups.isSuccess} title={networking ? undefined : t.networkingOffTitle} onClick={() => {
+            <Button
+              disabled={!networking || !groups.isSuccess}
+              title={networking ? undefined : t.networkingOffTitle}
+              onClick={() => {
                 setSeenAt(vm.createdAt);
                 setDialog("groups");
-              }}>
+              }}
+            >
               {t.sgChange}
             </Button>
             {floatingIp ? (
