@@ -29,6 +29,18 @@ func main() {
 		log.Fatalf("database setup failed: %v", err)
 	}
 	defer db.Close()
+	// Before anything changes, the schema too: when a pod is deleted, its replacement starts while it still
+	// finishes what it was doing, and the locks that keep changes apart are each process's own. Until then nothing
+	// listens, so the pod is not ready.
+	lead, err := db.Lead(context.Background(), leadCheckInterval)
+	if err != nil {
+		log.Fatalf("take the lead: %v", err)
+	}
+	go func() {
+		<-lead.Lost()
+		// Another API may lead now; going on would change things beside it.
+		log.Fatalf("stopping: lost the database lock that lets this api change things")
+	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := db.ApplySchema(ctx); err != nil {
@@ -232,6 +244,9 @@ func main() {
 		log.Fatalf("api server failed: %v", err)
 	}
 }
+
+// leadCheckInterval is how often a waiting API asks for the lead, and how often the leader checks it still has it.
+const leadCheckInterval = 2 * time.Second
 
 // drainTimeout is how long changes under way get to finish when the pod is told to stop. The pod's
 // terminationGracePeriodSeconds in deploy/dev/fjord.yaml leaves room for it.

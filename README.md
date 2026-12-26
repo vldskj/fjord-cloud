@@ -277,6 +277,13 @@ on the kvirt cluster a pod that fails its readiness probe while stopping loses t
 Service within about 15 seconds, and a change running then lost its answer (a 502 from nginx) and could be done in the
 cluster without being saved. Connections straight to the pod's address were kept.
 
+Only one API changes things at a time. A deleted pod's replacement starts while the old one still finishes its
+changes, and the locks that keep changes apart are each process's own: a new API's VPC DNS loop once put a DNS
+server back into a subnet the old one was deleting. So an API first takes a Postgres advisory lock on a connection
+of its own (`backend/internal/store/lead.go`), and applies the schema, starts its loops and listens only then; until
+then it is not ready. When that connection fails, Postgres lets the lock go, and the API exits at once rather than
+change things beside another.
+
 ### When no admin can log in
 
 Another admin resets a password in the console. When there is none, set one in the database; this logs the user out
