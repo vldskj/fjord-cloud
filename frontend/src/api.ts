@@ -95,7 +95,9 @@ export type MachineType = {
   memoryBytes: number;
   rootDiskBytes: number;
   enabled: boolean;
-  vmCount?: number; // admin listing only
+  // Admin listing only.
+  vmCount?: number;
+  kubernetesClusterCount?: number;
 };
 
 export type AuditEntry = {

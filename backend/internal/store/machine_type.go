@@ -18,8 +18,8 @@ var (
 	ErrMachineTypeInvalid = errors.New("machine type is invalid")
 	// ErrMachineTypeNameTaken is returned when another machine type already has the name.
 	ErrMachineTypeNameTaken = errors.New("a machine type with this name already exists")
-	// ErrMachineTypeInUse is returned when resizing or deleting a machine type that VMs use.
-	ErrMachineTypeInUse = errors.New("machine type is used by virtual machines")
+	// ErrMachineTypeInUse is returned when resizing or deleting a machine type that VMs or Kubernetes clusters use.
+	ErrMachineTypeInUse = errors.New("machine type is used by virtual machines or kubernetes clusters")
 )
 
 const gib = int64(1) << 30
@@ -43,10 +43,11 @@ func machineTypeColumns(f *domain.MachineType) []any {
 	return []any{&f.ID, &f.Name, &f.CPU, &f.MemoryBytes, &f.RootDiskBytes, &f.Enabled}
 }
 
-// ListAllMachineTypes returns every machine type, disabled ones included, with how many VMs use each.
+// ListAllMachineTypes returns every machine type, disabled ones included, with how many VMs and Kubernetes clusters use each.
 func (p *Postgres) ListAllMachineTypes(ctx context.Context) ([]domain.MachineType, error) {
 	rows, err := p.pool.Query(ctx, `
-SELECT `+machineTypeSelectColumns+`, (SELECT count(*) FROM virtual_machines v WHERE v.machine_type_id = machine_types.id)
+SELECT `+machineTypeSelectColumns+`, (SELECT count(*) FROM virtual_machines v WHERE v.machine_type_id = machine_types.id),
+  (SELECT count(*) FROM kubernetes_clusters k WHERE k.machine_type_id = machine_types.id)
 FROM machine_types
 ORDER BY cpu, memory_bytes, root_disk_bytes`)
 	if err != nil {
@@ -56,11 +57,11 @@ ORDER BY cpu, memory_bytes, root_disk_bytes`)
 	var machineTypes []domain.MachineType
 	for rows.Next() {
 		var f domain.MachineType
-		var vmCount int
-		if err := rows.Scan(append(machineTypeColumns(&f), &vmCount)...); err != nil {
+		var vmCount, clusterCount int
+		if err := rows.Scan(append(machineTypeColumns(&f), &vmCount, &clusterCount)...); err != nil {
 			return nil, err
 		}
-		f.VMCount = &vmCount
+		f.VMCount, f.KubernetesClusterCount = &vmCount, &clusterCount
 		machineTypes = append(machineTypes, f)
 	}
 	return machineTypes, rows.Err()
@@ -105,8 +106,8 @@ func isUniqueViolation(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
-// UpdateMachineType applies the set fields. Resizing is refused while a VM uses the machine type, because that VM was
-// created with the old size and the catalog would no longer describe it.
+// UpdateMachineType applies the set fields. Resizing is refused while the machine type is used, because VMs and
+// clusters keep the size they were created with and the catalog would no longer describe it.
 func (p *Postgres) UpdateMachineType(ctx context.Context, id string, update domain.MachineTypeUpdate) (domain.MachineType, error) {
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
@@ -127,12 +128,8 @@ func (p *Postgres) UpdateMachineType(ctx context.Context, id string, update doma
 		(update.MemoryBytes != nil && *update.MemoryBytes != f.MemoryBytes) ||
 		(update.RootDiskBytes != nil && *update.RootDiskBytes != f.RootDiskBytes)
 	if resize {
-		var inUse bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM virtual_machines WHERE machine_type_id = $1)`, id).Scan(&inUse); err != nil {
+		if err := checkMachineTypeUnused(ctx, tx, id); err != nil {
 			return domain.MachineType{}, err
-		}
-		if inUse {
-			return domain.MachineType{}, ErrMachineTypeInUse
 		}
 	}
 	if update.Name != nil {
@@ -167,14 +164,28 @@ UPDATE machine_types SET name = $2, cpu = $3, memory_bytes = $4, root_disk_bytes
 	return f, tx.Commit(ctx)
 }
 
-// DeleteMachineType removes a machine type no VM uses. A machine type still in use can be disabled instead.
+// checkMachineTypeUnused needs the machine type's row locked FOR UPDATE: that waits out the creations of VMs and clusters,
+// which hold it FOR SHARE.
+func checkMachineTypeUnused(ctx context.Context, tx pgx.Tx, id string) error {
+	var inUse bool
+	if err := tx.QueryRow(ctx, `
+SELECT EXISTS (SELECT 1 FROM virtual_machines WHERE machine_type_id = $1) OR EXISTS (SELECT 1 FROM kubernetes_clusters WHERE machine_type_id = $1)`,
+		id).Scan(&inUse); err != nil {
+		return err
+	}
+	if inUse {
+		return ErrMachineTypeInUse
+	}
+	return nil
+}
+
+// DeleteMachineType removes a machine type nothing uses. A machine type still in use can be disabled instead.
 func (p *Postgres) DeleteMachineType(ctx context.Context, id string) error {
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	// Locking the row waits out VM creations holding it FOR SHARE, so the in-use check below is final.
 	var locked string
 	if err := tx.QueryRow(ctx, `SELECT id FROM machine_types WHERE id = $1 FOR UPDATE`, id).Scan(&locked); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -182,12 +193,8 @@ func (p *Postgres) DeleteMachineType(ctx context.Context, id string) error {
 		}
 		return err
 	}
-	var inUse bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM virtual_machines WHERE machine_type_id = $1)`, id).Scan(&inUse); err != nil {
+	if err := checkMachineTypeUnused(ctx, tx, id); err != nil {
 		return err
-	}
-	if inUse {
-		return ErrMachineTypeInUse
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM machine_types WHERE id = $1`, id); err != nil {
 		return err

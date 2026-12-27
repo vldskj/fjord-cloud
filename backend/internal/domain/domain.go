@@ -19,8 +19,9 @@ type MachineType struct {
 	MemoryBytes   int64  `json:"memoryBytes"`
 	RootDiskBytes int64  `json:"rootDiskBytes"`
 	Enabled       bool   `json:"enabled"`
-	// VMCount is the number of VMs using the machine type; only the admin machine type list sets it.
-	VMCount *int `json:"vmCount,omitempty"`
+	// VMCount and KubernetesClusterCount are how many use the machine type; only the admin machine type list sets them.
+	VMCount                *int `json:"vmCount,omitempty"`
+	KubernetesClusterCount *int `json:"kubernetesClusterCount,omitempty"`
 }
 
 // MachineTypeInput defines a new machine type.

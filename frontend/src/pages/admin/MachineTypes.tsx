@@ -4,11 +4,13 @@ import type { FormEvent } from "react";
 import { useState } from "react";
 import { api } from "../../api";
 import type { CustomMachineTypeSettings, MachineType } from "../../api";
-import { keys, useCustomMachineType } from "../../app/queries";
+import { keys, useCustomMachineType, useKubernetesOn } from "../../app/queries";
 import { bytesToGib, fill, formatBytes, gibToBytes } from "../../format";
 import { useI18n } from "../../i18n";
 import { Alert, Button, Card, Empty, Field, IconButton, Input, ListCard, Modal, Spinner, Switch, useSelection } from "../../ui";
 import { BulkDeleteDialog, useDeleteFailureText, StaleAlert } from "../listParts";
+
+const usedBy = (machineType?: MachineType) => (machineType?.vmCount ?? 0) + (machineType?.kubernetesClusterCount ?? 0);
 
 // MachineTypes lists the vCPU, memory and root disk combinations projects pick from when creating a VM.
 export function MachineTypes() {
@@ -27,6 +29,9 @@ export function MachineTypes() {
     onSettled: invalidateMachineTypes,
   });
   const all = machineTypes.data ?? [];
+  // Clusters stay when Kubernetes is turned off, and keep their machine types.
+  const kubernetesOn = useKubernetesOn();
+  const showClusters = kubernetesOn || all.some((machineType) => (machineType.kubernetesClusterCount ?? 0) > 0);
   const selection = useSelection(all, (machineType) => machineType.id);
   const failureText = useDeleteFailureText();
   const [deleting, setDeleting] = useState(false);
@@ -82,6 +87,7 @@ export function MachineTypes() {
                   <th>{t.memory}</th>
                   <th>{t.createRootDisk}</th>
                   <th>{t.adminMachineTypeInUse}</th>
+                  {showClusters && <th>{t.adminMachineTypeClusters}</th>}
                   <th>{t.adminMachineTypeToggle}</th>
                   <th className="col-actions">
                     <span className="muted">{t.actions}</span>
@@ -112,6 +118,7 @@ export function MachineTypes() {
                     <td>{formatBytes(machineType.memoryBytes)}</td>
                     <td>{formatBytes(machineType.rootDiskBytes)}</td>
                     <td>{machineType.vmCount ?? 0}</td>
+                    {showClusters && <td>{machineType.kubernetesClusterCount ?? 0}</td>}
                     <td>
                       <Switch
                         checked={enabled}
@@ -138,12 +145,13 @@ export function MachineTypes() {
           noun={t.nounMachineType}
           message={t.adminMachineTypeDeleteMessage}
           picks={selection.picked.map((machineType) => {
-            const n = machineType.vmCount ?? 0;
+            const [n, m] = [machineType.vmCount ?? 0, machineType.kubernetesClusterCount ?? 0];
+            const reasons = [n > 0 && fill(t.imgSkipVms, { n }), m > 0 && fill(t.adminMachineTypeSkipClusters, { n: m })];
             return {
               id: machineType.id,
               name: machineType.name,
               detail: `${machineType.cpu} vCPU · ${formatBytes(machineType.memoryBytes)}`,
-              skip: n > 0 ? fill(t.imgSkipVms, { n }) : undefined,
+              skip: reasons.filter(Boolean).join(" · ") || undefined,
             };
           })}
           skipTitle={t.adminMachineTypeSkipTitle}
@@ -179,8 +187,8 @@ function MachineTypeDialog({ machineType, onClose, onSaved }: { machineType?: Ma
   const [cpu, setCpu] = useState(String(machineType?.cpu ?? 1));
   const [memory, setMemory] = useState(machineType ? bytesToGib(machineType.memoryBytes) : "1");
   const [disk, setDisk] = useState(machineType ? bytesToGib(machineType.rootDiskBytes) : "10");
-  // A machine type in use keeps its size: running VMs were sized by it.
-  const locked = (machineType?.vmCount ?? 0) > 0;
+  // A machine type in use keeps its size: what uses it was sized by it.
+  const locked = usedBy(machineType) > 0;
   const save = useMutation({
     mutationFn: () => {
       const input = { name: name.trim(), cpu: Number(cpu), memoryBytes: gibToBytes(memory), rootDiskBytes: gibToBytes(disk) };

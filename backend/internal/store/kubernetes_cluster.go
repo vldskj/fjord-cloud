@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS kubernetes_clusters (
   name text NOT NULL,
   version text NOT NULL,
   private_ip text NOT NULL,
-  -- Not a reference: the workers' size is saved, so the machine type may go.
+  -- Not a reference: machine types that clusters used could be deleted once. The workers' size is saved.
   machine_type_id text NOT NULL,
   cpu integer NOT NULL,
   memory_bytes bigint NOT NULL,

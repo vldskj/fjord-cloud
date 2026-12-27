@@ -175,3 +175,118 @@ func TestKubernetesClusterLifecycle(t *testing.T) {
 		t.Errorf("after deleting: %v", err)
 	}
 }
+
+// A machine type stays while a cluster uses it, also one that is being made. One that is gone all the same, as nothing
+// kept it before, leaves the cluster whole: its workers' size is saved with it.
+func TestMachineTypeOfAKubernetesCluster(t *testing.T) {
+	db := sgTestDB(t)
+	ctx := context.Background()
+	network, _ := sgTestVPC(t, db, "k8stype", 72)
+	subnet, err := db.CreateSubnet(ctx, "platform", network.ID, "p", "10.72.2.0/24", "public", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = db.DeleteSubnet(ctx, "platform", subnet.ID, nil) })
+	size := domain.MachineSize{CPU: 2, MemoryBytes: 4 << 30, RootDiskBytes: 20 << 30}
+	machineType, err := db.CreateMachineType(ctx, domain.MachineTypeInput{Name: "k8s-" + network.ID, CPU: size.CPU, MemoryBytes: size.MemoryBytes, RootDiskBytes: size.RootDiskBytes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.DeleteMachineType(ctx, machineType.ID) })
+
+	// The creation has read the machine type and waits here for the clusters' table; reading that is still possible.
+	hold, err := db.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Rollback(ctx)
+	if _, err := hold.Exec(ctx, `LOCK TABLE kubernetes_clusters IN SHARE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	waiting := func(n int) {
+		t.Helper()
+		var got int
+		for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			if err := db.pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			if got >= n {
+				return
+			}
+		}
+		t.Errorf("%d wait for a lock, want %d", got, n)
+	}
+	var k domain.KubernetesCluster
+	created, deleted := make(chan error, 1), make(chan error, 1)
+	go func() {
+		var err error
+		k, err = db.CreateKubernetesCluster(ctx, "platform", "10.72.2.250", 1000, domain.KubernetesClusterInput{Name: "typed", Version: "v1.36.0", SubnetID: subnet.ID, MachineTypeID: machineType.ID, WorkerCount: 1})
+		created <- err
+	}()
+	waiting(1)
+	go func() { deleted <- db.DeleteMachineType(ctx, machineType.ID) }()
+	waiting(2)
+	if err := hold.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-created; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.DeleteKubernetesCluster(ctx, k.ID) })
+	if err := <-deleted; !errors.Is(err, ErrMachineTypeInUse) {
+		t.Errorf("deleted while a cluster is made with it: %v", err)
+	}
+
+	cpu, name := 4, "renamed-"+network.ID
+	if _, err := db.UpdateMachineType(ctx, machineType.ID, domain.MachineTypeUpdate{CPU: &cpu}); !errors.Is(err, ErrMachineTypeInUse) {
+		t.Errorf("resized: %v", err)
+	}
+	if _, err := db.UpdateMachineType(ctx, machineType.ID, domain.MachineTypeUpdate{Name: &name}); err != nil {
+		t.Errorf("not renamed: %v", err)
+	}
+	all, err := db.ListAllMachineTypes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(all, func(m domain.MachineType) bool { return m.ID == machineType.ID })
+	if i < 0 || all[i].KubernetesClusterCount == nil || *all[i].KubernetesClusterCount != 1 || *all[i].VMCount != 0 {
+		t.Errorf("listed at %d of %+v", i, all)
+	}
+	if _, err := db.MarkKubernetesClusterDeleting(ctx, "platform", k.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DeleteMachineType(ctx, machineType.ID); !errors.Is(err, ErrMachineTypeInUse) {
+		t.Errorf("deleted while the cluster goes: %v", err)
+	}
+	if err := db.DeleteKubernetesCluster(ctx, k.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	k, err = db.CreateKubernetesCluster(ctx, "platform", "10.72.2.250", 1000, domain.KubernetesClusterInput{Name: "typed", Version: "v1.36.0", SubnetID: subnet.ID, MachineTypeID: machineType.ID, WorkerCount: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.pool.Exec(ctx, `DELETE FROM machine_types WHERE id = $1`, machineType.ID); err != nil {
+		t.Fatal(err)
+	}
+	if k, err = db.SetKubernetesWorkerCount(ctx, "platform", k.ID, "v1.36.0", 1, 2); err != nil || k.WorkerSize != size {
+		t.Errorf("another worker: %+v, %v", k, err)
+	}
+	if k, err = db.ChangeKubernetesWorkers(ctx, k, 2, nil); err != nil || len(k.Workers) != 2 || k.WorkerSize != size {
+		t.Errorf("its workers: %+v, %v", k, err)
+	}
+	if k, err = db.UpgradeKubernetesCluster(ctx, "platform", k.ID, "v1.36.0", 2, "v1.37.0", []string{"v1.37.0", "v1.36.0"}); err != nil || k.WorkerSize != size {
+		t.Errorf("upgrade: %+v, %v", k, err)
+	}
+	for _, w := range k.Workers {
+		if err := db.DeleteKubernetesWorker(ctx, w.ID); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, err := db.MarkKubernetesClusterDeleting(ctx, "platform", k.ID); err != nil {
+		t.Error(err)
+	}
+	if err := db.DeleteKubernetesCluster(ctx, k.ID); err != nil {
+		t.Error(err)
+	}
+}
