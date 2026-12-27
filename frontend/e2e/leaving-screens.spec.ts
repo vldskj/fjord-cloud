@@ -144,6 +144,8 @@ test("a delete from a list that was left with Back is told too", async ({ page }
   await page.getByRole("dialog").getByRole("button", { name: /삭제/ }).click();
   await expect.poll(() => waiting.length).toBe(1);
   await page.goBack();
+  // Until the list has gone it shows the failure itself.
+  await expect(page.getByRole("checkbox", { name: "web 선택" })).toHaveCount(0);
   await refuse(waiting[0], "VM_DELETING");
   await expect(notices(page)).toHaveCount(1);
   await expect(notices(page)).toContainText("가상 머신 삭제 실패: web");
