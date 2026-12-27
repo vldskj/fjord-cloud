@@ -357,6 +357,28 @@ func TestConflictsAreCountedAgainAfterAGrowOrAGap(t *testing.T) {
 	}
 }
 
+// A count is not kept for a claim whose row went with it: a round with nothing left to grow on its side clears it,
+// and a round of the other side leaves it.
+func TestConflictsGoWithTheirRow(t *testing.T) {
+	applier := &recordingApplier{existing: []map[string]any{claim("platform-web-rootdisk", "10Gi", "10Gi")}, patchErr: conflict}
+	p := NewProvisioner("fjord-vms", "fjord-sc", applier)
+	if err := growWeb(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.GrowVolumeDisks(context.Background(), nil, sameVolume); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.conflicts[rootDiskSide]) != 1 {
+		t.Fatalf("a round of volumes changed the root disks' counts: %v", p.conflicts)
+	}
+	if err := p.GrowRootDisks(context.Background(), nil, sameVM); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.conflicts[rootDiskSide]) != 0 {
+		t.Fatalf("the count outlived the VM: %v", p.conflicts)
+	}
+}
+
 // A disk larger than the database says, as after a restore of an older database, is left as it is, and said once.
 func TestADiskLargerThanTheDatabaseSaysIsToldOnce(t *testing.T) {
 	var logged bytes.Buffer
