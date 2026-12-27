@@ -127,6 +127,20 @@ func (r *StatusReader) GetVirtualMachineStatus(ctx context.Context, vm domain.Vi
 	return status, nil
 }
 
+// VirtualMachineConsoleOpen says whether a VM's console can be opened. It reads only what its status is told from, so
+// slow events or claims do not hold a console back, and a CD-ROM copy that failed, which fails the VM on its page,
+// does not close a running VM's console.
+func (r *StatusReader) VirtualMachineConsoleOpen(ctx context.Context, vm domain.VirtualMachine) (bool, error) {
+	if r == nil || r.client == nil {
+		return vm.Status == "Running", nil
+	}
+	found, err := r.readVM(ctx, vm)
+	if err != nil {
+		return false, err
+	}
+	return consoleOpen(runtimeStatus(found.vm, found.vmi, found.dv), statusField(found.vmi, "phase")), nil
+}
+
 // GetVirtualMachineDetail reads a VM for its page. It fails when the status cannot be told. What else could not be read
 // is left out and StateUnread set; Events is nil then, as none would mean that there are none.
 func (r *StatusReader) GetVirtualMachineDetail(ctx context.Context, vm domain.VirtualMachine) (domain.VirtualMachineDetail, error) {
@@ -206,7 +220,8 @@ func applyCDROMState(detail *domain.VirtualMachineDetail, cdrom *unstructured.Un
 		detail.RuntimeStatus, detail.FailureReason, detail.FailureMessage = "Failed", "CDROMFailed", failure
 		return
 	}
-	if detail.RuntimeStatus == "Failed" || detail.RuntimeStatus == "Running" {
+	switch detail.RuntimeStatus {
+	case "Failed", "Running", "Stopping", "Paused":
 		return
 	}
 	detail.RuntimeStatus = "Importing"
@@ -419,6 +434,11 @@ func runtimeStatus(vm *unstructured.Unstructured, vmi *unstructured.Unstructured
 	if strings.Contains(strings.ToLower(vmStatus), "error") || strings.Contains(strings.ToLower(vmStatus), "failed") {
 		return "Failed"
 	}
+	// KubeVirt's own order puts Stopping before Paused and Paused before Running
+	// (kubevirt v1.9.1 pkg/virt-controller/watch/vm/vm.go setPrintableStatus).
+	if vmStatus == "Stopping" || vmStatus == "Paused" {
+		return vmStatus
+	}
 	if vmiPhase == "Running" || vmStatus == "Running" {
 		return "Running"
 	}
@@ -455,11 +475,14 @@ func runtimeDetail(vm domain.VirtualMachine, kubeVM *unstructured.Unstructured, 
 		DataVolumeStatus: statusField(dv, "progress"),
 		PVCPhase:         statusField(pvc, "phase"),
 		PVCCapacity:      pvcCapacity(pvc),
-		ConsoleAvailable: runtime == "Running",
+		ConsoleAvailable: consoleOpen(runtime, statusField(vmi, "phase")),
 		Events:           runtimeEvents(events),
 	}
 	if vmi == nil {
 		return detail
+	}
+	if runtime == "Paused" {
+		detail.PauseReason = pauseReason(vmi)
 	}
 	detail.VMIIP = instanceIP(vmi)
 	return detail

@@ -81,7 +81,7 @@ export function AttachDialog({ projectId, ip, onClose }: { projectId: string; ip
     const subnet = subnets.byId.get(subnetId ?? "");
     return `${networks.data?.find((item) => item.id === subnet?.networkId)?.name} / ${subnet?.name}`;
   };
-  const vmTargets = (vms.data ?? []).filter((vm) => vm.status === "Running" && free(vm));
+  const vmTargets = (vms.data ?? []).filter((vm) => (vm.status === "Running" || vm.status === "Paused") && free(vm));
   const lbTargets = (loadBalancers.data ?? []).filter((lb) => lb.status !== "Deleting" && free(lb));
   const containerTargets = (containers.data ?? []).filter((c) => c.status !== "Deleting" && free(c));
   const targets = [...vmTargets, ...containerTargets, ...lbTargets];

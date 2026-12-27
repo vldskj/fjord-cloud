@@ -301,6 +301,9 @@ type VirtualMachineDetail struct {
 	// SecurityGroups is empty for a VM on the pod network and for one created before security groups existed.
 	SecurityGroups []SecurityGroupRef `json:"securityGroups"`
 	FloatingIP     *FloatingIPRef     `json:"floatingIp,omitempty"`
+	// PauseReason says why a Paused VM is paused: IOError when KubeVirt paused it on a disk error, User when someone
+	// paused it in the cluster, Other otherwise. Empty unless the VM is Paused.
+	PauseReason string `json:"pauseReason,omitempty"`
 	// StateUnread says that the cluster did not answer in time, so what only it knows is left out.
 	StateUnread bool `json:"stateUnread,omitempty"`
 }

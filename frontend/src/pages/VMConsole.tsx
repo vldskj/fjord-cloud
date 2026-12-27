@@ -318,12 +318,13 @@ export function ConsoleWindow() {
   if (detail.isLoading) {
     return <Empty title={<Spinner label={t.loading} />} />;
   }
+  const consoleOpen = detail.data?.runtimeStatus === "Running" || detail.data?.runtimeStatus === "Stopping";
   return (
     <div className="console-window">
       {screen ? (
-        <ScreenConsole projectId={projectId} vmId={vmId} running={detail.data?.runtimeStatus === "Running"} standalone />
+        <ScreenConsole projectId={projectId} vmId={vmId} running={consoleOpen} standalone />
       ) : (
-        <SerialConsole projectId={projectId} vmId={vmId} running={detail.data?.runtimeStatus === "Running"} standalone />
+        <SerialConsole projectId={projectId} vmId={vmId} running={consoleOpen} standalone />
       )}
     </div>
   );

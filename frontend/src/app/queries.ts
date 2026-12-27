@@ -48,6 +48,19 @@ export function isVMBusy(status: string) {
   return busyVMStatuses.has(status);
 }
 
+// Right after a stop or restart a VM may still read as running for a moment. Its project's VMs are asked for at the
+// busy pace for a short while after one, so "Stopping" and the force stop show without a whole list interval's wait.
+const VM_ACTION_SETTLE_MS = 30000;
+const vmActionAt = new Map<string, number>();
+
+export function noteVMAction(projectId: string) {
+  vmActionAt.set(projectId, Date.now());
+}
+
+export function vmActionSettling(projectId: string) {
+  return Date.now() - (vmActionAt.get(projectId) ?? -Infinity) < VM_ACTION_SETTLE_MS;
+}
+
 // readVM reads a VM for its pages. When the cluster did not answer it keeps what the cluster said before, with stateUnread:
 // one slow answer must not cut an open console off. That it was reverting is not kept: the database tells that itself.
 export async function readVM(client: QueryClient, projectId: string, vmId: string): Promise<VirtualMachineDetail> {
@@ -107,7 +120,7 @@ export function useVMs(projectId: string) {
     queryFn: () => api.vms(projectId),
     enabled: projectId !== "",
     refetchInterval: (query) =>
-      (query.state.data ?? []).some((vm: VirtualMachine) => isVMBusy(vm.status)) ? BUSY_REFRESH_MS : LIST_REFRESH_MS,
+      vmActionSettling(projectId) || (query.state.data ?? []).some((vm: VirtualMachine) => isVMBusy(vm.status)) ? BUSY_REFRESH_MS : LIST_REFRESH_MS,
   });
 }
 

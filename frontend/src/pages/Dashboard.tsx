@@ -35,9 +35,11 @@ export function Dashboard() {
   const list = vms.data ?? [];
   const running = list.filter((vm) => vm.status === "Running");
   const stopped = list.filter((vm) => vm.status === "Stopped");
-  const attention = list.filter((vm) => vm.status === "Failed" || vm.status === "Missing" || isVMBusy(vm.status));
-  const cpu = running.reduce((sum, vm) => sum + vm.cpu, 0);
-  const memory = running.reduce((sum, vm) => sum + vm.memoryBytes, 0);
+  const attention = list.filter((vm) => vm.status === "Failed" || vm.status === "Missing" || vm.status === "Paused" || isVMBusy(vm.status));
+  // A paused or stopping VM still holds its CPUs and memory.
+  const up = list.filter((vm) => vm.status === "Running" || vm.status === "Paused" || vm.status === "Stopping");
+  const cpu = up.reduce((sum, vm) => sum + vm.cpu, 0);
+  const memory = up.reduce((sum, vm) => sum + vm.memoryBytes, 0);
   const disk = list.reduce((sum, vm) => sum + vm.rootDiskBytes, 0);
   const subnetCount = [...subnets.byNetwork.values()].reduce((sum, items) => sum + items.length, 0);
   const projectImages = (images.data ?? []).filter((image) => image.scope === "project");

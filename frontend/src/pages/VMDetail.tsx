@@ -5,7 +5,7 @@ import { Link, useNavigate, useParams } from "react-router";
 import { api } from "../api";
 import type { VirtualMachineDetail } from "../api";
 import { projectPath, useProject } from "../app/Layout";
-import { BUSY_REFRESH_MS, isVMBusy, keys, LIST_REFRESH_MS, machineTypeMap, machineTypeName, readVM, untilLost, useAllMachineTypes, useFloatingIPs, useFloatingIPsOn, useImages, useSecurityGroups, useSnapshotsOn, useVPCNetworking } from "../app/queries";
+import { BUSY_REFRESH_MS, isVMBusy, keys, LIST_REFRESH_MS, machineTypeMap, machineTypeName, noteVMAction, readVM, untilLost, useAllMachineTypes, useFloatingIPs, useFloatingIPsOn, useImages, useSecurityGroups, useSnapshotsOn, useVPCNetworking, vmActionSettling } from "../app/queries";
 import { fill, formatBytes, formatQuantity, formatDateTime, formatRelative } from "../format";
 import { statusTone, useI18n } from "../i18n";
 import { Alert, Badge, Button, Card, DescriptionList, Empty, PageHeader, Segmented, Spinner, Tabs, useConfirm } from "../ui";
@@ -43,7 +43,9 @@ export function VMDetail() {
   const detail = useQuery({
     queryKey: keys.vm(projectId, vmId),
     queryFn: () => readVM(queryClient, projectId, vmId),
-    refetchInterval: untilLost((query) => (isVMBusy(query.state.data?.runtimeStatus ?? "") ? BUSY_REFRESH_MS : LIST_REFRESH_MS)),
+    refetchInterval: untilLost((query) =>
+      vmActionSettling(projectId) || isVMBusy(query.state.data?.runtimeStatus ?? "") ? BUSY_REFRESH_MS : LIST_REFRESH_MS,
+    ),
   });
 
   const refresh = () => {
@@ -63,6 +65,7 @@ export function VMDetail() {
         navigate(projectPath(projectId, "vms"));
         return;
       }
+      noteVMAction(projectId);
       refresh();
     },
   });
@@ -89,6 +92,9 @@ export function VMDetail() {
   const stopped = status === "Stopped";
   const reverting = status === "Reverting";
   const deleting = status === "Deleting";
+  const paused = status === "Paused";
+  // A stopping guest still runs, and one that does not shut down is watched from its console.
+  const consoleOpen = running || status === "Stopping";
   // Off at once, for a guest that does not shut down when asked or holds up its deletion. A VM being deleted whose
   // guest is gone already waits only for its disks, which a force stop does nothing for.
   const forceStoppable = status === "Stopping" || (deleting && data.vmiPhase !== "");
@@ -169,7 +175,7 @@ export function VMDetail() {
         subtitle={<span className="mono">{vm.id}</span>}
         actions={
           <>
-            <Button variant="primary" icon={Terminal} disabled={!running} onClick={() => setTab("console")}>
+            <Button variant="primary" icon={Terminal} disabled={!consoleOpen} title={paused ? t.vmConsolePaused : undefined} onClick={() => setTab("console")}>
               {t.vmConsole}
             </Button>
             {stopped || reverting ? (
@@ -230,6 +236,11 @@ export function VMDetail() {
       {vm.revertError && !reverting && (
         <Alert tone="warning" title={t.revertFailedTitle}>
           {vm.revertError}
+        </Alert>
+      )}
+      {paused && (
+        <Alert tone={data.pauseReason === "IOError" ? "error" : "warning"}>
+          {data.pauseReason === "IOError" ? t.vmPausedIOError : data.pauseReason === "User" ? t.vmPausedUser : t.vmPausedOther}
         </Alert>
       )}
       {(data.failureReason || data.failureMessage) && (
@@ -318,17 +329,17 @@ export function VMDetail() {
             />
           </div>
           {consoleView === "screen" ? (
-            <ScreenConsole projectId={projectId} vmId={vmId} running={running} />
+            <ScreenConsole projectId={projectId} vmId={vmId} running={consoleOpen} />
           ) : (
             <>
               <SerialConsole
                 projectId={projectId}
                 vmId={vmId}
-                running={running}
+                running={consoleOpen}
                 onShowBootLog={() => document.getElementById("boot-log")?.scrollIntoView({ behavior: "smooth" })}
               />
               <div id="boot-log">
-                <BootLog projectId={projectId} vmId={vmId} running={running} />
+                <BootLog projectId={projectId} vmId={vmId} running={consoleOpen || paused} />
               </div>
             </>
           )}

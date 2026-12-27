@@ -206,6 +206,8 @@ type BootLogReader interface {
 
 type StatusReader interface {
 	GetVirtualMachineStatus(ctx context.Context, vm domain.VirtualMachine) (string, error)
+	// VirtualMachineConsoleOpen says whether a VM's console can be opened now.
+	VirtualMachineConsoleOpen(ctx context.Context, vm domain.VirtualMachine) (bool, error)
 	// VirtualMachineStatuses reads those of a project's VMs at once, for showing: they can be a second old. One it
 	// could not read is left out.
 	VirtualMachineStatuses(ctx context.Context, projectID string, vms []domain.VirtualMachine) (map[string]string, error)
@@ -296,6 +298,10 @@ type noopStatusReader struct{}
 
 func (noopStatusReader) GetVirtualMachineStatus(_ context.Context, vm domain.VirtualMachine) (string, error) {
 	return vm.Status, nil
+}
+
+func (noopStatusReader) VirtualMachineConsoleOpen(_ context.Context, vm domain.VirtualMachine) (bool, error) {
+	return vm.Status == "Running", nil
 }
 
 func (noopStatusReader) VirtualMachineStatuses(context.Context, string, []domain.VirtualMachine) (map[string]string, error) {
@@ -1297,14 +1303,14 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
 		defer cancel()
-		status, err := statusReader.GetVirtualMachineStatus(ctx, vm)
+		open, err := statusReader.VirtualMachineConsoleOpen(ctx, vm)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "VM_CONSOLE_UNAVAILABLE", "failed to read console capability")
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"data": map[string]any{
-				"available":   status == "Running",
+				"available":   open,
 				"inUse":       consoleStreamer.ConsoleInUse(vm.ID),
 				"screenInUse": consoleStreamer.ScreenInUse(vm.ID),
 				"message":     "KubeVirt console streaming is available while the VM is running",
@@ -1322,12 +1328,12 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			}
 			ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
 			defer cancel()
-			status, err := statusReader.GetVirtualMachineStatus(ctx, vm)
+			open, err := statusReader.VirtualMachineConsoleOpen(ctx, vm)
 			if err != nil {
 				writeError(w, http.StatusInternalServerError, "VM_CONSOLE_UNAVAILABLE", "failed to read console capability")
 				return
 			}
-			if status != "Running" {
+			if !open {
 				writeError(w, http.StatusConflict, "VM_CONSOLE_UNAVAILABLE", "virtual machine console is available only while the VM is running")
 				return
 			}
