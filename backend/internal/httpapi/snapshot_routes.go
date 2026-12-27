@@ -131,8 +131,8 @@ func refuseWhileSnapshotting(w http.ResponseWriter, r *http.Request, store Store
 
 // lockKey takes one of the locks, or answers the request and returns false when the client went away while
 // waiting. Locks are taken VM first, then volume, then snapshot.
-func lockKey(w http.ResponseWriter, r *http.Request, locks *vpcLocks, key string) (func(), bool) {
-	unlock, err := locks.lock(r.Context(), key)
+func takeLock(w http.ResponseWriter, r *http.Request, locks *vpcLocks, name lockName) (func(), bool) {
+	unlock, err := locks.lock(r.Context(), name)
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "REQUEST_CANCELLED", "the request ended while waiting for another change to finish")
 		return nil, false
@@ -182,7 +182,7 @@ func createVolumeFromSnapshot(w http.ResponseWriter, r *http.Request, store Stor
 		writeError(w, http.StatusServiceUnavailable, "SNAPSHOTS_UNAVAILABLE", "this cluster does not support snapshots")
 		return domain.Volume{}, false
 	}
-	unlock, ok := lockKey(w, r, locks, "snapshot/"+in.SnapshotID)
+	unlock, ok := takeLock(w, r, locks, snapshotLock(projectID, in.SnapshotID))
 	if !ok {
 		return domain.Volume{}, false
 	}
@@ -206,7 +206,7 @@ func createVolumeFromSnapshot(w http.ResponseWriter, r *http.Request, store Stor
 		writeError(w, http.StatusConflict, "SNAPSHOT_NOT_READY", "the snapshot is not ready yet")
 		return domain.Volume{}, false
 	}
-	unlockNew, ok := lockKey(w, r, locks, newKey("volume", projectID, in.Name))
+	unlockNew, ok := takeLock(w, r, locks, newVolumeLock(projectID, in.Name))
 	if !ok {
 		return domain.Volume{}, false
 	}
@@ -294,13 +294,13 @@ func registerSnapshotRoutes(router chi.Router, store Store, provisioner Provisio
 		}
 		lockedVM := v.VMID
 		if lockedVM != "" {
-			unlockVM, ok := lockKey(w, r, locks, "vm/"+lockedVM)
+			unlockVM, ok := lockVM(w, r, locks, projectID, lockedVM)
 			if !ok {
 				return
 			}
 			defer unlockVM()
 		}
-		unlockVolume, ok := lockKey(w, r, locks, "volume/"+v.ID)
+		unlockVolume, ok := takeLock(w, r, locks, volumeLock(projectID, v.ID))
 		if !ok {
 			return
 		}
@@ -336,7 +336,7 @@ func registerSnapshotRoutes(router chi.Router, store Store, provisioner Provisio
 			writeError(w, http.StatusConflict, "VOLUME_IN_USE", "a snapshot can be taken only of an available volume or one attached to a stopped virtual machine; it is "+state)
 			return
 		}
-		unlockNew, ok := lockKey(w, r, locks, newKey("snapshot", projectID, request.Name))
+		unlockNew, ok := takeLock(w, r, locks, newSnapshotLock(projectID, request.Name))
 		if !ok {
 			return
 		}
@@ -360,7 +360,7 @@ func registerSnapshotRoutes(router chi.Router, store Store, provisioner Provisio
 			return
 		}
 		projectID, id := chi.URLParam(r, "projectID"), chi.URLParam(r, "snapshotID")
-		unlock, ok := lockKey(w, r, locks, "snapshot/"+id)
+		unlock, ok := takeLock(w, r, locks, snapshotLock(projectID, id))
 		if !ok {
 			return
 		}
@@ -416,7 +416,7 @@ func registerSnapshotRoutes(router chi.Router, store Store, provisioner Provisio
 			writeSnapshotError(w, err)
 			return
 		}
-		unlockNew, ok := lockKey(w, r, locks, newKey("snapshot", projectID, s.Name))
+		unlockNew, ok := takeLock(w, r, locks, newSnapshotLock(projectID, s.Name))
 		if !ok {
 			return
 		}

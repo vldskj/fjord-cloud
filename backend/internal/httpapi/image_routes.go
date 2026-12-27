@@ -188,7 +188,7 @@ func createImageFromSnapshot(w http.ResponseWriter, r *http.Request, store Store
 	var snapshot domain.Snapshot
 	fresh := request.Source == imageSourceVM
 	if fresh {
-		unlock, ok := lockKey(w, r, locks, "vm/"+request.VMID)
+		unlock, ok := lockVM(w, r, locks, projectID, request.VMID)
 		if !ok {
 			return
 		}
@@ -212,7 +212,7 @@ func createImageFromSnapshot(w http.ResponseWriter, r *http.Request, store Store
 		}
 	} else {
 		// The snapshot's lock keeps it from being deleted before the image is recorded as filling from it.
-		unlock, ok := lockKey(w, r, locks, "snapshot/"+request.SnapshotID)
+		unlock, ok := takeLock(w, r, locks, snapshotLock(projectID, request.SnapshotID))
 		if !ok {
 			return
 		}

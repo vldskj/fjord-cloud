@@ -77,7 +77,7 @@ func changeContext(r *http.Request) (context.Context, context.CancelFunc) {
 
 // lock takes a VPC's lock, or answers 503 and returns nil.
 func (s securityGroupRoutes) lock(w http.ResponseWriter, r *http.Request, networkID string) func() {
-	unlock, err := s.locks.lock(r.Context(), networkID)
+	unlock, err := s.locks.lock(r.Context(), vpcLock(networkID))
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "NETWORK_BUSY", "the vpc is busy; try again")
 		return nil
@@ -187,13 +187,24 @@ func (s securityGroupRoutes) create(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_SECURITY_GROUP_REQUEST", "name and networkId are required")
 		return
 	}
+	// Before the lock and under it: the VPC may have been deleted meanwhile.
+	missing := func() bool {
+		_, err := s.store.GetNetwork(r.Context(), projectID, request.NetworkID)
+		if errors.Is(err, storepkg.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "NETWORK_NOT_FOUND", "network was not found")
+			return true
+		}
+		return false
+	}
+	if missing() {
+		return
+	}
 	unlock := s.lock(w, r, request.NetworkID)
 	if unlock == nil {
 		return
 	}
 	defer unlock()
-	if _, err := s.store.GetNetwork(r.Context(), projectID, request.NetworkID); errors.Is(err, storepkg.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "NETWORK_NOT_FOUND", "network was not found")
+	if missing() {
 		return
 	}
 	ctx, cancel := changeContext(r)

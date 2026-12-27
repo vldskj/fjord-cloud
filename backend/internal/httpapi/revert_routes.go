@@ -38,7 +38,7 @@ func registerRevertRoutes(router chi.Router, store Store, provisioner Provisione
 			return
 		}
 		projectID, volumeID := chi.URLParam(r, "projectID"), chi.URLParam(r, "volumeID")
-		unlock, ok := lockKey(w, r, locks, "volume/"+volumeID)
+		unlock, ok := takeLock(w, r, locks, volumeLock(projectID, volumeID))
 		if !ok {
 			return
 		}
@@ -48,7 +48,7 @@ func registerRevertRoutes(router chi.Router, store Store, provisioner Provisione
 			writeVolumeError(w, 0, err)
 			return
 		}
-		unlockSnap, ok := lockKey(w, r, locks, "snapshot/"+request.SnapshotID)
+		unlockSnap, ok := takeLock(w, r, locks, snapshotLock(projectID, request.SnapshotID))
 		if !ok {
 			return
 		}
@@ -118,7 +118,7 @@ func registerRevertRoutes(router chi.Router, store Store, provisioner Provisione
 
 	router.Delete(base, func(w http.ResponseWriter, r *http.Request) {
 		projectID, volumeID := chi.URLParam(r, "projectID"), chi.URLParam(r, "volumeID")
-		unlock, ok := lockKey(w, r, locks, "volume/"+volumeID)
+		unlock, ok := takeLock(w, r, locks, volumeLock(projectID, volumeID))
 		if !ok {
 			return
 		}
@@ -177,7 +177,7 @@ func settleReverts(ctx context.Context, store Store, provisioner Provisioner, re
 // lock, since every disk is made under that lock: a disk a revert made after the states were read is then
 // the volume's reverting disk and is kept.
 func removeStaleDisks(ctx context.Context, store Store, provisioner Provisioner, locks *vpcLocks, projectID string, volumeID string, stale []int) {
-	unlock, err := locks.lock(ctx, "volume/"+volumeID)
+	unlock, err := locks.lock(ctx, volumeLock(projectID, volumeID))
 	if err != nil {
 		return
 	}
@@ -200,7 +200,7 @@ func removeStaleDisks(ctx context.Context, store Store, provisioner Provisioner,
 // settleRevert says whether the volume is another now. It is also when another request that read the same state was
 // first, or a cancel; that is then no error.
 func settleRevert(ctx context.Context, store Store, provisioner Provisioner, locks *vpcLocks, projectID string, v domain.Volume, st kubevirt.VolumeState) bool {
-	unlock, err := locks.lock(ctx, "volume/"+v.ID)
+	unlock, err := locks.lock(ctx, volumeLock(projectID, v.ID))
 	if err != nil {
 		return false
 	}

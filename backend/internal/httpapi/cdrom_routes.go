@@ -21,7 +21,7 @@ func registerCDROMRoutes(router chi.Router, store Store, provisioner Provisioner
 			return
 		}
 		projectID, vmID := chi.URLParam(r, "projectID"), chi.URLParam(r, "vmID")
-		unlock, ok := lockVM(w, r, vmLocks, vmID)
+		unlock, ok := lockVM(w, r, vmLocks, projectID, vmID)
 		if !ok {
 			return
 		}

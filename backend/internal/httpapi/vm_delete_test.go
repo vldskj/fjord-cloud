@@ -81,7 +81,7 @@ func TestDeleteVirtualMachineWaitsForTheCluster(t *testing.T) {
 	}
 	held["platform-web"] = false
 	// It gives the address back only under its VPC's lock, which a VM being made there holds.
-	unlockVPC, err := loop.locks.lock(context.Background(), "platform-app")
+	unlockVPC, err := loop.locks.lock(context.Background(), vpcLock("platform-app"))
 	if err != nil {
 		t.Fatal(err)
 	}

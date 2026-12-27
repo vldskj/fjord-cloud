@@ -184,7 +184,7 @@ func (s floatingIPRoutes) attach(w http.ResponseWriter, r *http.Request) {
 		apiErr.write(w)
 		return
 	}
-	unlock, err := s.locks.lock(r.Context(), target.Subnet.NetworkID)
+	unlock, err := s.locks.lock(r.Context(), vpcLock(target.Subnet.NetworkID))
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "NETWORK_BUSY", "the vpc is busy; try again")
 		return
@@ -262,7 +262,7 @@ func (s floatingIPRoutes) detach(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if f.Target != nil {
-		unlock, err := s.locks.lock(r.Context(), f.Target.NetworkID)
+		unlock, err := s.locks.lock(r.Context(), vpcLock(f.Target.NetworkID))
 		if err != nil {
 			writeError(w, http.StatusServiceUnavailable, "NETWORK_BUSY", "the vpc is busy; try again")
 			return
@@ -398,7 +398,7 @@ func (s floatingIPRoutes) lockForDelete(ctx context.Context, vm domain.VirtualMa
 	if err != nil {
 		return nil, nil, floatingIPError("read subnet "+vm.SubnetID, errors.New(err.Error()))
 	}
-	unlock, err = s.locks.lock(ctx, subnet.NetworkID)
+	unlock, err = s.locks.lock(ctx, vpcLock(subnet.NetworkID))
 	if err != nil {
 		return nil, nil, &apiError{http.StatusServiceUnavailable, "NETWORK_BUSY", "the vpc is busy; try again"}
 	}

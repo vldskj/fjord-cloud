@@ -93,13 +93,6 @@ func checkNewVolumes(volumes []domain.CreateVolumeInput) error {
 	return nil
 }
 
-// newKey is held from before a volume or snapshot is recorded until it is in the cluster, and to delete one: deleting
-// it in between would remove nothing from the cluster, and then the disk comes. Its ID is not known yet, so the key is
-// its name. Nothing else is locked while holding it.
-func newKey(kind, projectID, name string) string {
-	return "new-" + kind + "/" + projectID + "/" + strings.TrimSpace(name)
-}
-
 // removeFailed undoes a volume or snapshot the cluster refused, or may have made without saying so. The record stays
 // when the cluster cannot be asked to delete it.
 func removeFailed(ctx context.Context, what string, remove func(ctx context.Context) error) {
@@ -125,7 +118,7 @@ func removeFailedSnapshot(ctx context.Context, store Store, provisioner Provisio
 // createVolume records a volume and creates it in the cluster, removing the record if the cluster refuses.
 // The int is the HTTP status for the error.
 func createVolume(ctx context.Context, store Store, provisioner Provisioner, locks *vpcLocks, projectID string, in domain.CreateVolumeInput) (domain.Volume, int, error) {
-	unlock, err := locks.lock(ctx, newKey("volume", projectID, in.Name))
+	unlock, err := locks.lock(ctx, newVolumeLock(projectID, in.Name))
 	if err != nil {
 		return domain.Volume{}, 0, err
 	}
@@ -250,8 +243,8 @@ func undoAttach(ctx context.Context, store Store, provisioner Provisioner, v dom
 
 // lockVM takes the VM's lock for a volume change, or answers the request and returns false when the client
 // went away while waiting.
-func lockVM(w http.ResponseWriter, r *http.Request, vmLocks *vpcLocks, vmID string) (func(), bool) {
-	return lockKey(w, r, vmLocks, "vm/"+vmID)
+func lockVM(w http.ResponseWriter, r *http.Request, vmLocks *vpcLocks, projectID, vmID string) (func(), bool) {
+	return takeLock(w, r, vmLocks, vmLock(projectID, vmID))
 }
 
 // registerVolumeRoutes serves volumes. Attach, detach and VM delete hold the VM's lock across their store
@@ -334,7 +327,7 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 		}
 		// A new volume is still being created, so it is attached without waiting for it to be available.
 		if request.VMID != "" {
-			unlock, ok := lockVM(w, r, vmLocks, request.VMID)
+			unlock, ok := lockVM(w, r, vmLocks, projectID, request.VMID)
 			if !ok {
 				return
 			}
@@ -365,7 +358,7 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 	})
 
 	router.Delete(base+"/{volumeID}", func(w http.ResponseWriter, r *http.Request) {
-		unlockVolume, ok := lockKey(w, r, vmLocks, "volume/"+chi.URLParam(r, "volumeID"))
+		unlockVolume, ok := takeLock(w, r, vmLocks, volumeLock(chi.URLParam(r, "projectID"), chi.URLParam(r, "volumeID")))
 		if !ok {
 			return
 		}
@@ -378,7 +371,7 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 		if !refuseWhileSnapshotting(w, r, store, snapshots, v.ProjectID, []string{v.ID}) {
 			return
 		}
-		unlockNew, ok := lockKey(w, r, vmLocks, newKey("volume", v.ProjectID, v.Name))
+		unlockNew, ok := takeLock(w, r, vmLocks, newVolumeLock(v.ProjectID, v.Name))
 		if !ok {
 			return
 		}
@@ -421,12 +414,12 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 			return
 		}
 		projectID := chi.URLParam(r, "projectID")
-		unlock, ok := lockVM(w, r, vmLocks, request.VMID)
+		unlock, ok := lockVM(w, r, vmLocks, projectID, request.VMID)
 		if !ok {
 			return
 		}
 		defer unlock()
-		unlockVolume, ok := lockKey(w, r, vmLocks, "volume/"+chi.URLParam(r, "volumeID"))
+		unlockVolume, ok := takeLock(w, r, vmLocks, volumeLock(projectID, chi.URLParam(r, "volumeID")))
 		if !ok {
 			return
 		}
@@ -467,12 +460,12 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		unlock, ok := lockVM(w, r, vmLocks, v.VMID)
+		unlock, ok := lockVM(w, r, vmLocks, projectID, v.VMID)
 		if !ok {
 			return
 		}
 		defer unlock()
-		unlockVolume, ok := lockKey(w, r, vmLocks, "volume/"+v.ID)
+		unlockVolume, ok := takeLock(w, r, vmLocks, volumeLock(projectID, v.ID))
 		if !ok {
 			return
 		}

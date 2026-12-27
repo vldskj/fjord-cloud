@@ -96,7 +96,7 @@ func refuseUnlessRootDiskReady(w http.ResponseWriter, r *http.Request, reader Sn
 // createRootDiskSnapshot takes a snapshot of a stopped VM's root disk, under the VM's lock so the VM cannot
 // start, be reverted or be deleted between the checks and the snapshot.
 func createRootDiskSnapshot(w http.ResponseWriter, r *http.Request, store Store, provisioner Provisioner, reader SnapshotStateReader, locks *vpcLocks, projectID string, name string, vmID string) {
-	unlock, ok := lockKey(w, r, locks, "vm/"+vmID)
+	unlock, ok := lockVM(w, r, locks, projectID, vmID)
 	if !ok {
 		return
 	}
@@ -119,7 +119,7 @@ func takeRootDiskSnapshot(w http.ResponseWriter, r *http.Request, store Store, p
 	if refuseOtherVM(w, r, "vmCreatedAt", vm) || !refuseWhileVMReverting(w, vm) || !refuseUnlessHalted(w, r, reader, vm) || !refuseUnlessRootDiskReady(w, r, reader, vm) {
 		return domain.Snapshot{}, false
 	}
-	unlockNew, ok := lockKey(w, r, locks, newKey("snapshot", projectID, name))
+	unlockNew, ok := takeLock(w, r, locks, newSnapshotLock(projectID, name))
 	if !ok {
 		return domain.Snapshot{}, false
 	}
@@ -158,7 +158,7 @@ func registerVMRevertRoutes(router chi.Router, store Store, provisioner Provisio
 			return
 		}
 		projectID, vmID := chi.URLParam(r, "projectID"), chi.URLParam(r, "vmID")
-		unlock, ok := lockKey(w, r, locks, "vm/"+vmID)
+		unlock, ok := lockVM(w, r, locks, projectID, vmID)
 		if !ok {
 			return
 		}
@@ -171,7 +171,7 @@ func registerVMRevertRoutes(router chi.Router, store Store, provisioner Provisio
 		if refuseOtherVM(w, r, "createdAt", vm) {
 			return
 		}
-		unlockSnap, ok := lockKey(w, r, locks, "snapshot/"+request.SnapshotID)
+		unlockSnap, ok := takeLock(w, r, locks, snapshotLock(projectID, request.SnapshotID))
 		if !ok {
 			return
 		}
@@ -233,7 +233,7 @@ func registerVMRevertRoutes(router chi.Router, store Store, provisioner Provisio
 
 	router.Delete(base, func(w http.ResponseWriter, r *http.Request) {
 		projectID, vmID := chi.URLParam(r, "projectID"), chi.URLParam(r, "vmID")
-		unlock, ok := lockKey(w, r, locks, "vm/"+vmID)
+		unlock, ok := lockVM(w, r, locks, projectID, vmID)
 		if !ok {
 			return
 		}
@@ -304,7 +304,7 @@ func settleVMReverts(ctx, readCtx context.Context, store Store, provisioner Prov
 // removeStaleRootDisks removes root disks the VM neither uses nor is making, reading the VM again under its
 // lock as every root disk is made under it.
 func removeStaleRootDisks(ctx context.Context, store Store, provisioner Provisioner, locks *vpcLocks, projectID string, vmID string, stale []int) {
-	unlock, err := locks.lock(ctx, "vm/"+vmID)
+	unlock, err := locks.lock(ctx, vmLock(projectID, vmID))
 	if err != nil {
 		return
 	}
@@ -325,7 +325,7 @@ func removeStaleRootDisks(ctx context.Context, store Store, provisioner Provisio
 }
 
 func settleVMRevert(ctx context.Context, store Store, provisioner Provisioner, locks *vpcLocks, projectID string, read domain.VirtualMachine, st kubevirt.RootDiskState) bool {
-	unlock, err := locks.lock(ctx, "vm/"+read.ID)
+	unlock, err := locks.lock(ctx, vmLock(projectID, read.ID))
 	if err != nil {
 		return false
 	}

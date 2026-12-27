@@ -73,7 +73,7 @@ func TestSecurityGroupSync(t *testing.T) {
 	locked := func(loop *SecurityGroupSync) bool {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
 		defer cancel()
-		unlock, err := loop.locks.lock(ctx, "vpc")
+		unlock, err := loop.locks.lock(ctx, vpcLock("vpc"))
 		if err == nil {
 			unlock()
 		}

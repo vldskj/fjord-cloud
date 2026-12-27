@@ -66,7 +66,7 @@ func TestSubnetGuardSync(t *testing.T) {
 		// No request may change the VPC between reading its subnets and writing them.
 		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
 		defer cancel()
-		if unlock, err := loop.locks.lock(ctx, vpc[len("ovn-"):]); err == nil {
+		if unlock, err := loop.locks.lock(ctx, vpcLock(vpc[len("ovn-"):])); err == nil {
 			unlock()
 			t.Errorf("%s is not locked", vpc)
 		}

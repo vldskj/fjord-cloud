@@ -260,7 +260,7 @@ func (s containerRoutes) createLocked(r *http.Request, request domain.ContainerI
 	if err != nil {
 		return none, containerError("read subnet "+request.SubnetID, err)
 	}
-	unlock, err := s.locks.lock(r.Context(), subnet.NetworkID)
+	unlock, err := s.locks.lock(r.Context(), vpcLock(subnet.NetworkID))
 	if err != nil {
 		return none, errNetworkBusy
 	}
@@ -366,7 +366,7 @@ func (s containerRoutes) lock(r *http.Request) (domain.Container, func(), *apiEr
 	if apiErr != nil {
 		return c, nil, apiErr
 	}
-	unlock, err := s.locks.lock(r.Context(), c.NetworkID)
+	unlock, err := s.locks.lock(r.Context(), vpcLock(c.NetworkID))
 	if err != nil {
 		return c, nil, errNetworkBusy
 	}

@@ -265,7 +265,7 @@ func (s *SecurityGroupSync) compare(ctx context.Context, group, vm string) ([]do
 func (s *SecurityGroupSync) sync(ctx context.Context, networkID, group, vm string) error {
 	waitCtx, cancelWait := context.WithTimeout(ctx, changeTimeout)
 	defer cancelWait()
-	unlock, err := s.locks.lock(waitCtx, networkID)
+	unlock, err := s.locks.lock(waitCtx, vpcLock(networkID))
 	if err != nil {
 		return fmt.Errorf("wait for the vpc: %w", err)
 	}

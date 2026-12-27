@@ -357,7 +357,7 @@ func (s *VPCDNSSync) setVMDNS(ctx context.Context, vm domain.VirtualMachine, vpc
 func (s *VPCDNSSync) locked(ctx context.Context, networkID string, change func(context.Context) error) error {
 	waitCtx, cancelWait := context.WithTimeout(ctx, changeTimeout)
 	defer cancelWait()
-	unlock, err := s.dns.locks.lock(waitCtx, networkID)
+	unlock, err := s.dns.locks.lock(waitCtx, vpcLock(networkID))
 	if err != nil {
 		return fmt.Errorf("wait for the vpc: %w", err)
 	}

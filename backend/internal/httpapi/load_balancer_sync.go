@@ -100,7 +100,7 @@ func (s *LoadBalancerSync) round(ctx context.Context) {
 func (s *LoadBalancerSync) update(ctx context.Context, listed domain.LoadBalancer) error {
 	waitCtx, cancelWait := context.WithTimeout(ctx, changeTimeout)
 	defer cancelWait()
-	unlock, err := s.routes.locks.lock(waitCtx, listed.NetworkID)
+	unlock, err := s.routes.locks.lock(waitCtx, vpcLock(listed.NetworkID))
 	if err != nil {
 		return fmt.Errorf("wait for the vpc: %w", err)
 	}

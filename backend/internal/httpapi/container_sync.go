@@ -249,7 +249,7 @@ func (s *ContainerSync) replaced(c domain.Container) {
 func (s *ContainerSync) step(ctx context.Context, listed domain.Container) (settled bool, err error) {
 	waitCtx, cancelWait := context.WithTimeout(ctx, changeTimeout)
 	defer cancelWait()
-	unlock, err := s.locks.lock(waitCtx, listed.NetworkID)
+	unlock, err := s.locks.lock(waitCtx, vpcLock(listed.NetworkID))
 	if err != nil {
 		return false, fmt.Errorf("wait for the vpc: %w", err)
 	}

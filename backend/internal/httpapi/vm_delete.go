@@ -269,7 +269,7 @@ func (s *VMDeleteSync) finish(ctx context.Context, vm domain.VirtualMachine) err
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	unlock, err := s.vmLocks.lock(ctx, "vm/"+vm.ID)
+	unlock, err := s.vmLocks.lock(ctx, vmLock(vm.ProjectID, vm.ID))
 	if err != nil {
 		return err
 	}
@@ -287,7 +287,7 @@ func (s *VMDeleteSync) finish(ctx context.Context, vm domain.VirtualMachine) err
 		if err != nil {
 			return err
 		}
-		unlockVPC, err := s.locks.lock(ctx, subnet.NetworkID)
+		unlockVPC, err := s.locks.lock(ctx, vpcLock(subnet.NetworkID))
 		if err != nil {
 			return err
 		}
