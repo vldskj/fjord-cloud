@@ -33,6 +33,9 @@ type KubernetesControlPlanes interface {
 	Maintenance(ctx context.Context, id string) (*domain.KubernetesMaintenance, error)
 	// KeepStorage says how full a cluster's storage is, and lets a full one that has room again take changes.
 	KeepStorage(ctx context.Context, id string) (string, error)
+	// CertificatesEnd says when the first of a cluster's certificates that nobody renews ends. It fails with
+	// kubevirt.ErrNoKubeconfig for a cluster that is still being made.
+	CertificatesEnd(ctx context.Context, id string) (time.Time, error)
 	// IssueKubeconfig returns a secret. It keeps the member's account if its UID is keep, and otherwise makes a new one.
 	IssueKubeconfig(ctx context.Context, id, userID, keep string) (domain.KubernetesKubeconfig, error)
 	// KeepAccess takes away the accounts of members with "" in known and those it does not know. Its answer counts also
@@ -272,6 +275,9 @@ func (s kubernetesRoutes) setKept(r *http.Request, k *domain.KubernetesCluster) 
 	k.Maintenance = forReader(r, s.sync.heldBy(k.ID))
 	if !k.Deleting {
 		k.Storage = s.sync.storageOf(k.ID)
+		if byAdmin(r) {
+			k.Certificates = s.sync.certificatesOf(k)
+		}
 	}
 }
 
@@ -501,9 +507,14 @@ func (s kubernetesRoutes) checkMaintenance(r *http.Request, id string) *apiError
 	return &apiError{http.StatusConflict, "KUBERNETES_MAINTENANCE", kubernetesMaintenance(*forReader(r, held))}
 }
 
+func byAdmin(r *http.Request) bool {
+	user, ok := CurrentUser(r.Context())
+	return ok && user.IsAdmin()
+}
+
 // forReader leaves the script out for everybody but admins.
 func forReader(r *http.Request, held *domain.KubernetesMaintenance) *domain.KubernetesMaintenance {
-	if user, ok := CurrentUser(r.Context()); held != nil && (!ok || !user.IsAdmin()) {
+	if held != nil && !byAdmin(r) {
 		held.Script = ""
 	}
 	return held
@@ -650,6 +661,10 @@ type KubernetesSync struct {
 	storageAsked map[string]time.Time
 	// storageErr is what came of it. It counts until it is asked again. Only the loop uses it.
 	storageErr map[string]error
+	// certificates has when those that nobody renews end.
+	certificates map[string]certificatesEnd
+	// certificatesLook is what came of the last look at them. Only the loop uses it.
+	certificatesLook map[string]certificatesLook
 	// held has the scripts that work on clusters.
 	held map[string]domain.KubernetesMaintenance
 	// stuck says until when a deleted cluster is left alone, as its pod did not go in time. Only the loop uses it.
@@ -666,6 +681,7 @@ func newKubernetesSync(store Store, k *Kubernetes, locks *vpcLocks) *KubernetesS
 	return &KubernetesSync{store: store, k: k, locks: locks, failures: failureLog{"kubernetes sync", map[string]time.Time{}},
 		woken: make(chan struct{}, 1), linked: map[string]string{}, refused: map[string]bool{},
 		storage: map[string]string{}, storageAsked: map[string]time.Time{}, storageErr: map[string]error{}, held: map[string]domain.KubernetesMaintenance{},
+		certificates: map[string]certificatesEnd{}, certificatesLook: map[string]certificatesLook{},
 		stuck: map[string]stuckDelete{}, stuckPause: kubernetesStuckPause, access: newKubernetesAccess(k, locks)}
 }
 
@@ -721,7 +737,7 @@ func (s *KubernetesSync) round(ctx context.Context) {
 // step does what a cluster needs next: first its control plane, then its workers.
 func (s *KubernetesSync) step(ctx context.Context, listed domain.KubernetesCluster) (err error) {
 	defer crash.Into(&err, "kubernetes cluster "+listed.ID)
-	lateErr := s.removeLateWorkers(ctx, listed)
+	lateErr := errors.Join(s.removeLateWorkers(ctx, listed), s.lookAtCertificates(ctx, listed))
 	k, state, err := s.controlPlane(ctx, listed)
 	lateErr = errors.Join(lateErr, s.oldLock(listed.ID))
 	if err != nil || state == nil {
@@ -1003,6 +1019,10 @@ func (s *KubernetesSync) remove(ctx context.Context, k domain.KubernetesCluster)
 	s.setStorage(k.ID, "")
 	delete(s.storageAsked, k.ID)
 	delete(s.storageErr, k.ID)
+	delete(s.certificatesLook, k.ID)
+	s.mu.Lock()
+	delete(s.certificates, k.ID)
+	s.mu.Unlock()
 	if err := s.k.Store.DeleteKubernetesCluster(ctx, k.ID); err != nil {
 		return fmt.Errorf("delete record: %w", err)
 	}

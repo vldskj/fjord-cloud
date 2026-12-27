@@ -26,15 +26,18 @@ type fakeKubernetes struct {
 	held         *domain.KubernetesMaintenance
 	lockErr      error
 	storageAsked int
-	onState      func()        // when a control plane is next asked for
-	saveFor      time.Duration // how long saving a change may take, when it was last asked
-	clusters     []domain.KubernetesCluster
-	states       map[string]*domain.KubernetesControlPlaneState
-	missing      bool
-	askErr       error
-	stateErr     error // what reading a control plane fails with
-	calls        []string
-	fail         string // calls that begin so fail
+	// certificatesEnd is in ten years when it is zero.
+	certificatesEnd time.Time
+	certificatesErr error
+	onState         func()        // when a control plane is next asked for
+	saveFor         time.Duration // how long saving a change may take, when it was last asked
+	clusters        []domain.KubernetesCluster
+	states          map[string]*domain.KubernetesControlPlaneState
+	missing         bool
+	askErr          error
+	stateErr        error // what reading a control plane fails with
+	calls           []string
+	fail            string // calls that begin so fail
 	// beforeUpgrade stands for what another request does just before an upgrade is saved.
 	beforeUpgrade                   func(k *domain.KubernetesCluster)
 	unlinkFor                       time.Duration // how long deleting a link may take, when it was last asked
@@ -170,6 +173,12 @@ func (f *fakeKubernetes) Delete(_ context.Context, id string) (bool, error) {
 func (f *fakeKubernetes) KeepStorage(context.Context, string) (string, error) {
 	f.storageAsked++
 	return f.storage, nil
+}
+func (f *fakeKubernetes) CertificatesEnd(context.Context, string) (time.Time, error) {
+	if f.certificatesErr == nil && f.certificatesEnd.IsZero() {
+		return time.Now().AddDate(10, 0, 0), nil
+	}
+	return f.certificatesEnd, f.certificatesErr
 }
 func (f *fakeKubernetes) Maintenance(context.Context, string) (*domain.KubernetesMaintenance, error) {
 	if f.held == nil {

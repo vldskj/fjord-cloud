@@ -5,7 +5,7 @@ import type { KubernetesCluster, MachineType } from "../api";
 import { keys } from "../app/queries";
 import { fill, formatBytes, formatDate } from "../format";
 import { useI18n } from "../i18n";
-import type { Messages } from "../i18n";
+import type { Language, Messages } from "../i18n";
 import { Alert, Badge, Button, DescriptionList, Modal } from "../ui";
 import type { Tone } from "../ui";
 import { BulkDeleteDialog } from "./listParts";
@@ -58,6 +58,13 @@ export function WorkerStatus({ status, unknown }: { status: string; unknown: boo
       {texts[status] ?? status}
     </Badge>
   );
+}
+
+export function certificatesText(t: Messages, language: Language, { endsAt }: { endsAt: string | null }): string {
+  if (!endsAt) {
+    return t.k8sCertificatesUnknown;
+  }
+  return fill(Date.parse(endsAt) < Date.now() ? t.k8sCertificatesOver : t.k8sCertificates, { date: formatDate(endsAt, language) });
 }
 
 export const waitsForRoom = (k: KubernetesCluster) => k.workers.some((w) => w.reason === "NO_CAPACITY");

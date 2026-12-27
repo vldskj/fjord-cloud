@@ -1,6 +1,6 @@
 # 사용자 클러스터의 인증서: 언제 끝나고 누가 갱신하나
 
-확인일 2026-12-27. 우리 코드와 설치된 Kamaji 26.12.4-edge(커밋 `d0c5657`), Kubernetes v1.37의 원문을 읽었다. 실제 클러스터에서 갱신해 보지는 않았다.
+확인일 2026-12-27, 고친 날 2026-12-28. 우리 코드와 설치된 Kamaji 26.12.4-edge(커밋 `d0c5657`), Kubernetes v1.37의 원문을 읽었다. 실제 클러스터에서 갱신해 보지는 않았다.
 
 ## 1. 결론
 
@@ -8,21 +8,22 @@
   인증서와 그 갱신 코드다.
 - **갱신이 막히면 멈춘다.** Kamaji의 기본값은 만료 하루 전에 갱신을 시작한다. 그 하루 동안 Kamaji가 꺼져 있으면 그 클러스터의 API가 멈추고,
   Kamaji가 다시 켜져야 갱신된다. 여유를 30일로 넓힌다(3절).
-- **10년짜리는 아무도 갱신하지 않는다.** etcd의 CA와 인증서, 클러스터의 CA다. 만든 날부터 10년 뒤에 그 클러스터가 멈춘다.
-- **받아 둔 kubeconfig는 1년 안에 끝난다.** 클러스터는 계속 돌지만 사용자가 다시 받아야 하고, 화면은 이를 알려 주지 않는다.
-  화면에 만료일을 보여 주는 일은 따로 한다.
+- **10년짜리 둘은 사람이 갱신해야 한다.** etcd의 CA와 인증서는 아무도 갱신하지 않아, 끝나면 그 클러스터가 멈춘다. 클러스터의 CA는 그냥 두면
+  Kamaji가 만료 30일 전에 묻지 않고 새로 만들고([ca_certificate.go][ca]), 그때 워커가 모두 떨어진다. 둘 다 그 전에 날을 잡아 한다.
+  Fjord는 만료 1년 전부터 관리자에게 알린다(6절).
+- **받아 둔 kubeconfig는 90일 뒤에 끝난다.** 멤버마다 따로 받는 토큰이고, 만료일은 클러스터 상세에 나온다.
 
 ## 2. 인증서마다
 
 | 인증서 | 유효 기간 | 갱신 | 새것을 쓰게 되는 방법 |
 |---|---|---|---|
 | etcd의 CA, 서버·클라이언트 겸용 인증서 | 10년(`kubernetes_storage.go`의 `etcdCertificateLife`) | 없다 | - |
-| API 서버가 etcd에 내는 인증서 | 10년([crypto.go:286][crypto]) | Kamaji | 다시 띄우는 기준에 없다. 10년 뒤에는 CA도 함께 끝난다 |
-| 클러스터 CA, front-proxy CA | 10년([constants.go][kubeadm]) | Kamaji가 CA를 새로 만들지만 워커가 모두 떨어진다 | 자동 갱신 대상으로 삼지 않는다([문서][docs]) |
+| API 서버가 etcd에 내는 인증서 | 10년([crypto.go:286][crypto]) | Kamaji | 컨트롤 플레인 파드를 새로 띄운다([deployment.go:156][rollout]) |
+| 클러스터 CA, front-proxy CA | 10년([constants.go][kubeadm]) | 만료 30일 전에 Kamaji가 새로 만든다([ca_certificate.go][ca], [front_proxy_ca_certificate.go][fpca]) | 새 CA를 쓰려면 워커를 모두 바꾸고 kubeconfig를 다시 받아야 한다([문서][docs]) |
 | API 서버, kubelet 접속용, front-proxy 인증서 | 1년([constants.go][kubeadm]) | Kamaji([수명 관리][lifecycle]) | 컨트롤 플레인 파드를 새로 띄운다([deployment.go][labels]) |
 | controller-manager, scheduler의 kubeconfig | 1년 | Kamaji | 위와 같다 |
 | 파드 로그와 `exec`이 지나는 통로(konnectivity) | API 서버의 인증서를 쓴다([konnectivity_server.go:63][tunnel]) | 위와 같다 | 통로 서버는 시작할 때만 인증서를 읽지만([server.go:409][proxy]) 같은 파드라 함께 새로 뜬다 |
-| 관리자 kubeconfig | 1년 | Kamaji | Fjord는 쓸 때마다 Secret을 읽는다. 사용자가 받아 둔 파일은 바뀌지 않는다 |
+| 관리자 kubeconfig | 1년 | Kamaji | Fjord만 쓰고, 쓸 때마다 Secret을 읽는다. 사용자에게는 주지 않는다 |
 | 워커의 kubelet 클라이언트 인증서 | 1년([defaults.go:38][signer]) | kubelet이 유효 기간의 70~90%에서([certificate_manager.go:737][kubelet]). Kamaji가 켜고([uploadconfig.go:87][rotate]) 승인 규칙을 넣는다([bootstraptoken.go:39][approve]) | kubelet이 스스로 |
 | Kamaji 웹훅과 공용 etcd | 90일 | cert-manager. 140.99에서 갱신 예정일이 만료보다 앞선 것을 봤다 | - |
 
@@ -34,8 +35,7 @@
 ## 3. 바꾸는 것
 
 `deploy/dev/kamaji/values.yaml`에 `--certificate-expiration-deadline=720h`를 넣는다. Kamaji는 이 값으로 갱신 시작과 "아직 쓸 만한가"를 함께
-판단한다([cmd.go][flag]). 10년짜리에는 영향이 없다. Kamaji 문서의 예시 `7d`는 Go의 시간 형식이 아니어서 시간 단위로 적는다. 사용자가 받는 관리자
-kubeconfig도 받은 날부터 적어도 30일은 쓸 수 있게 된다.
+판단한다([cmd.go][flag]). 10년짜리 클러스터 CA도 이 값을 따른다. Kamaji 문서의 예시 `7d`는 Go의 시간 형식이 아니어서 시간 단위로 적는다.
 
 이미 설치된 Kamaji에는 `helm upgrade`가 있어야 적용된다. 140.99에는 전용 etcd를 시험할 차례에 함께 한다.
 
@@ -55,13 +55,19 @@ Secret에 `certs.kamaji.clastix.io/rotate=""`를 달면 1년을 기다리지 않
 
 ## 6. 나중에
 
-- **10년짜리의 갱신.** etcd 인증서는 같은 CA로 새로 만들어 Secret을 바꾸면 되고, etcd의 CA는 옛것과 새것을 함께 믿는 단계를 거쳐야 한다. 첫
-  클러스터가 끝나기 전에만 있으면 된다. 만료가 1년 안으로 들어오면 관리자에게 알리는 것을 먼저 만든다.
+- **10년짜리의 알림(있음).** Fjord가 10분마다 etcd의 CA와 인증서, 클러스터 CA의 만료일을 읽는다. 가장 이른 날이 1년 안이면 클러스터 목록과 상세에
+  관리자에게만 보이고, 하루에 한 번 로그에 남긴다. 한 시간 넘게 읽지 못하면 확인하지 못했다고 보인다. front-proxy CA는 읽지 않는다.
+  클러스터 CA와 함께 만들어지고 기간이 같다.
+- **10년짜리의 갱신.** etcd 것은 `upgrade-etcd.sh`에 선택지로 넣는다. etcd가 하나라 멈추고 CA와 인증서를 한 번에 바꾼다. 클러스터 CA는 날을 잡아
+  돌리고 워커를 모두 바꾼다. 고장 난 워커를 바꾸는 일과 함께 만든다. 쿠버네티스를 여는 조건은 아니다.
 - **갱신 실패를 알리기.** Kamaji는 인증서의 만료일을 지표로 낸다([collector_certificates.go][metrics]). 백업 실패 알림과 함께 한다.
 
 [crypto]: https://github.com/clastix/kamaji/blob/d0c56578b9d77f9dd3071a24f685d554dba5a6ba/internal/crypto/crypto.go#L286
 [kubeadm]: https://github.com/kubernetes/kubernetes/blob/v1.37.4/cmd/kubeadm/app/constants/constants.go#L47-L50
 [docs]: https://github.com/clastix/kamaji/blob/f03acf7145c411c1d606ef19303e6a24a57188b8/docs/content/guides/certs-lifecycle.md
+[ca]: https://github.com/clastix/kamaji/blob/d0c56578b9d77f9dd3071a24f685d554dba5a6ba/internal/resources/ca_certificate.go#L103-L125
+[fpca]: https://github.com/clastix/kamaji/blob/d0c56578b9d77f9dd3071a24f685d554dba5a6ba/internal/resources/front_proxy_ca_certificate.go#L96-L110
+[rollout]: https://github.com/clastix/kamaji/blob/d0c56578b9d77f9dd3071a24f685d554dba5a6ba/internal/builders/controlplane/deployment.go#L156-L162
 [lifecycle]: https://github.com/clastix/kamaji/blob/d0c56578b9d77f9dd3071a24f685d554dba5a6ba/controllers/certificate_lifecycle_controller.go#L98-L114
 [labels]: https://github.com/clastix/kamaji/blob/d0c56578b9d77f9dd3071a24f685d554dba5a6ba/internal/builders/controlplane/deployment.go#L1232-L1239
 [tunnel]: https://github.com/clastix/kamaji/blob/d0c56578b9d77f9dd3071a24f685d554dba5a6ba/internal/builders/controlplane/konnectivity_server.go#L63

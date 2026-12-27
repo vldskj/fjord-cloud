@@ -23,6 +23,7 @@ import {
   upgradesOf,
   useRefreshClusters,
   waitsForRoom,
+  certificatesText,
   workerCountOf,
   workerSizeText,
   WorkerStatus,
@@ -120,6 +121,11 @@ function ClusterPage({ id }: { id: string }) {
         </Alert>
       )}
       {!deleting && <StuckAccess clusters={[k]} />}
+      {k.certificates && (
+        <Alert tone="warning" title={certificatesText(t, language, k.certificates)}>
+          {k.certificates.endsAt && t.k8sCertificatesBody}
+        </Alert>
+      )}
       {k.storage !== "" && (
         <Alert tone="warning" title={k.storage === "FULL" ? t.k8sFull : t.k8sNearlyFull}>
           {k.storage === "FULL" ? t.k8sFullBody : t.k8sNearlyFullBody}

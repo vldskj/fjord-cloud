@@ -159,6 +159,15 @@ func parseKubernetesVersion(v string) (minor, patch int, ok bool) {
 	return minor, patch, true
 }
 
+// KubernetesCertificateNotice is how long before their end the certificates that nobody renews are told of.
+const KubernetesCertificateNotice = 365 * 24 * time.Hour
+
+// KubernetesCertificates says when the first of a cluster's certificates that nobody renews ends: soon, or, when it is
+// null, at a time that is not known.
+type KubernetesCertificates struct {
+	EndsAt *time.Time `json:"endsAt"`
+}
+
 // KubernetesCluster is a user's cluster. It keeps the address of its API until it is deleted.
 type KubernetesCluster struct {
 	ID          string `json:"id"`
@@ -186,6 +195,8 @@ type KubernetesCluster struct {
 	Storage string `json:"storage"`
 	// Maintenance is set while an administrator's script works on the cluster. Upgrades and deletions wait for its end.
 	Maintenance *KubernetesMaintenance `json:"maintenance,omitempty"`
+	// Certificates is only for administrators, and only set when they have to know.
+	Certificates *KubernetesCertificates `json:"certificates,omitempty"`
 	// Access is left out when it could not be read.
 	Access *KubernetesClusterAccess `json:"access"`
 	// Workers are those there are, also ones that come or go.

@@ -422,7 +422,7 @@ func issueError(id string, err error) *apiError {
 // resetKubeconfigs ends every kubeconfig of a cluster; each member has to get a new one. It only says so in the database,
 // as a cluster can take long to answer. Its page tells which still work.
 func (s kubernetesRoutes) resetKubeconfigs(w http.ResponseWriter, r *http.Request) {
-	if user, ok := CurrentUser(r.Context()); !ok || !user.IsAdmin() {
+	if !byAdmin(r) {
 		writeError(w, http.StatusForbidden, "ADMIN_REQUIRED", "only admins may do this")
 		return
 	}

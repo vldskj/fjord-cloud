@@ -7,13 +7,13 @@ import { machineTypeName, useAllMachineTypes, useKubernetesClusters, useKubernet
 import { fill } from "../format";
 import { useI18n } from "../i18n";
 import { Alert, Breadcrumbs, Button, Empty, Input, ListCard, Select, Spinner, useSelection } from "../ui";
-import { clusterFailure, ClusterStatus, clusterStatuses, clusterStatusText, DeleteClustersDialog, useRefreshClusters, waitsForRoom, workersText } from "./kubernetesParts";
+import { certificatesText, clusterFailure, ClusterStatus, clusterStatuses, clusterStatusText, DeleteClustersDialog, useRefreshClusters, waitsForRoom, workersText } from "./kubernetesParts";
 import { useDeleteFailureText, StaleAlert } from "./listParts";
 import { NetworkingOffNotice } from "./networkingOff";
 
 // KubernetesClusters lists the project's Kubernetes clusters.
 export function KubernetesClusters() {
-  const { t, errorText } = useI18n();
+  const { t, language, errorText } = useI18n();
   const { projectId, projectName } = useProject();
   const networking = useVPCNetworking();
   const on = useKubernetesOn();
@@ -109,7 +109,7 @@ export function KubernetesClusters() {
               </thead>
               <tbody>
                 {visible.map((k) => {
-                  const why = clusterFailure(t, k)?.title ?? (k.maintenance ? t.k8sMaintenance : k.storage === "FULL" ? t.k8sFull : k.workersWait === "IMAGE_FAILED" ? t.k8sImageFailed : waitsForRoom(k) ? t.k8sNoCapacityShort : "");
+                  const why = clusterFailure(t, k)?.title ?? (k.maintenance ? t.k8sMaintenance : k.storage === "FULL" ? t.k8sFull : k.workersWait === "IMAGE_FAILED" ? t.k8sImageFailed : waitsForRoom(k) ? t.k8sNoCapacityShort : k.certificates ? certificatesText(t, language, k.certificates) : "");
                   return (
                     <tr key={k.id} className={selection.isPicked(k) ? "is-selected" : undefined}>
                       <td className="col-check">
