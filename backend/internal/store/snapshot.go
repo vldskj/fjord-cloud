@@ -140,6 +140,8 @@ func (p *Postgres) DeleteSnapshot(ctx context.Context, projectID string, id stri
 	if err := clusterDelete(s); err != nil {
 		return err
 	}
+	ctx, cancel := afterCluster(ctx)
+	defer cancel()
 	if _, err := tx.Exec(ctx, `DELETE FROM snapshots WHERE id = $1`, id); err != nil {
 		return err
 	}

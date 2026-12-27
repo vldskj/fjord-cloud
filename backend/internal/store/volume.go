@@ -136,6 +136,8 @@ func (p *Postgres) DeleteVolume(ctx context.Context, projectID string, id string
 	if err := clusterDelete(v); err != nil {
 		return err
 	}
+	ctx, cancel := afterCluster(ctx)
+	defer cancel()
 	if _, err := tx.Exec(ctx, `DELETE FROM volumes WHERE id = $1`, id); err != nil {
 		return err
 	}

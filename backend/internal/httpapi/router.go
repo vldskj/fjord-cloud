@@ -83,7 +83,7 @@ type Store interface {
 	CreateUploadImage(ctx context.Context, projectID *string, input domain.CreateUploadImageInput) (domain.Image, error)
 	FinishImageUpload(ctx context.Context, imageID string, createdAt time.Time) (bool, error)
 	FailImageUpload(ctx context.Context, imageID string, createdAt time.Time, message string) (bool, error)
-	SetImageProgress(ctx context.Context, imageID string, progress *int) error
+	SetImageProgress(ctx context.Context, imageID string, createdAt time.Time, progress *int) error
 	ImageFirmwareOfVM(ctx context.Context, projectID, vmID string) (osType string, firmware string, err error)
 	CreateSnapshot(ctx context.Context, projectID string, name string, v domain.Volume) (domain.Snapshot, error)
 	ListSnapshots(ctx context.Context, projectID string) ([]domain.Snapshot, error)
@@ -1011,6 +1011,8 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 				writeError(w, http.StatusBadRequest, "IMAGE_NOT_ISO", "boot.iso and boot.driverIso must be iso images")
 			case errors.Is(err, storepkg.ErrImageOSTypeInvalid):
 				writeError(w, http.StatusBadRequest, "IMAGE_OS_TYPE_INVALID", "osType must be linux or windows")
+			case errors.Is(err, storepkg.ErrImageDeleting):
+				writeError(w, http.StatusConflict, "IMAGE_DELETING", "the image is being deleted")
 			case errors.Is(err, storepkg.ErrImageNotReady):
 				writeError(w, http.StatusConflict, "IMAGE_NOT_READY", "image has not finished importing")
 			case errors.Is(err, storepkg.ErrMachineTypeNotFound):

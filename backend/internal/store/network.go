@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/netip"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -349,9 +348,8 @@ func clusterFirst[T any](ctx context.Context, clusterDelete func() error, remove
 			var none T
 			return none, err
 		}
-		// It is gone from the cluster, so the row must go, however long that took.
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		ctx, cancel = afterCluster(ctx)
 		defer cancel()
 	}
 	return remove(ctx, true)

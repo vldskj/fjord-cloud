@@ -140,6 +140,7 @@ func writeImageDeleteResult(w http.ResponseWriter, imageID string, err error) {
 	switch {
 	case err == nil:
 		w.WriteHeader(http.StatusNoContent)
+	case writeClusterBusy(w, err):
 	case errors.Is(err, storepkg.ErrImageNotFound):
 		writeError(w, http.StatusNotFound, "IMAGE_NOT_FOUND", "image was not found")
 	case errors.Is(err, storepkg.ErrRecreated):
@@ -243,10 +244,7 @@ func createImageFromSnapshot(w http.ResponseWriter, r *http.Request, store Store
 		if !fresh {
 			return
 		}
-		cleanup := context.WithoutCancel(ctx)
-		if derr := store.DeleteSnapshot(cleanup, projectID, snapshot.ID, func(s domain.Snapshot) error { return provisioner.DeleteSnapshot(cleanup, s) }); derr != nil {
-			log.Printf("roll back snapshot %s: %v", snapshot.ID, derr)
-		}
+		removeFailedSnapshot(ctx, store, provisioner, snapshot)
 	}
 	osType, firmware, err := store.ImageFirmwareOfVM(ctx, projectID, snapshot.VMID)
 	switch {

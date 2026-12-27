@@ -177,35 +177,48 @@ func (p *Postgres) DeleteImage(ctx context.Context, projectID string, imageID st
 
 // deleteImage deletes an image that is of its owner. An image made after another of the same name was deleted has the
 // ID of that one, so createdAt says which of them is meant; zero is whichever there is.
-// deleteCache, if any, runs once the image is sure to go and before its row does: the cache is named after the ID, so the
-// name stays taken until the cache has gone. No VM can be made from the image meanwhile (imageForVM).
+// deleteCache, if any, runs once the image is sure to go and before its row does: the cache is named after the ID, and
+// until deleteCache has returned the name stays taken and no VM is made from the image (imageForVM). A cache it could not
+// delete in time is left: the image cache replaces or sweeps it.
 func (p *Postgres) deleteImage(ctx context.Context, owned, owner, imageID string, createdAt time.Time, deleteCache func()) error {
+	mayGo := func(q queryer, lock string) error {
+		var created time.Time
+		err := q.QueryRow(ctx, `SELECT created_at FROM images WHERE `+owned+` AND id = $2`+lock, owner, imageID).Scan(&created)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrImageNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if !createdAt.IsZero() && !createdAt.Equal(created) {
+			return ErrRecreated
+		}
+		var inUse bool
+		if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM virtual_machines WHERE image_id = $1 OR driver_iso_image_id = $1)`, imageID).Scan(&inUse); err != nil {
+			return err
+		}
+		if inUse {
+			return ErrImageInUse
+		}
+		return nil
+	}
+	// First without the lock, which would refuse a VM made meanwhile from an image that stays.
+	if err := mayGo(p.pool, ""); err != nil {
+		return err
+	}
 	tx, end, err := p.beginForCluster(ctx)
 	if err != nil {
 		return err
 	}
 	defer end()
-	var created time.Time
-	err = tx.QueryRow(ctx, `SELECT created_at FROM images WHERE `+owned+` AND id = $2 FOR UPDATE`, owner, imageID).Scan(&created)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrImageNotFound
-	}
-	if err != nil {
+	if err := mayGo(tx, " FOR UPDATE"); err != nil {
 		return err
-	}
-	if !createdAt.IsZero() && !createdAt.Equal(created) {
-		return ErrRecreated
-	}
-	var inUse bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM virtual_machines WHERE image_id = $1 OR driver_iso_image_id = $1)`, imageID).Scan(&inUse); err != nil {
-		return err
-	}
-	if inUse {
-		return ErrImageInUse
 	}
 	if deleteCache != nil {
 		deleteCache()
 	}
+	ctx, cancel := afterCluster(ctx)
+	defer cancel()
 	if _, err := tx.Exec(ctx, `DELETE FROM images WHERE id = $1`, imageID); err != nil {
 		return err
 	}
@@ -462,9 +475,9 @@ ORDER BY created_at`, projectID, snapshotID)
 	return images, rows.Err()
 }
 
-// SetImageProgress records how far an image has been filled; nil clears it.
-func (p *Postgres) SetImageProgress(ctx context.Context, imageID string, progress *int) error {
-	_, err := p.pool.Exec(ctx, `UPDATE images SET progress = $2 WHERE id = $1`, imageID, progress)
+// SetImageProgress records how far an image has been filled; nil clears it. See FinishImageUpload for createdAt.
+func (p *Postgres) SetImageProgress(ctx context.Context, imageID string, createdAt time.Time, progress *int) error {
+	_, err := p.pool.Exec(ctx, `UPDATE images SET progress = $3 WHERE id = $1 AND created_at = $2`, imageID, createdAt, progress)
 	return err
 }
 

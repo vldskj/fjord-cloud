@@ -82,7 +82,7 @@ type fakeImageCacheStore struct {
 	failedUploads map[string]string
 }
 
-func (s *fakeImageCacheStore) SetImageProgress(_ context.Context, id string, progress *int) error {
+func (s *fakeImageCacheStore) SetImageProgress(_ context.Context, id string, _ time.Time, progress *int) error {
 	if s.progress == nil {
 		s.progress = map[string]*int{}
 	}

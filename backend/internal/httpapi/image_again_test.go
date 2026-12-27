@@ -189,3 +189,33 @@ func TestUploadEndsAfterItsNameWasRegisteredAgain(t *testing.T) {
 		})
 	}
 }
+
+// A file that waits for the cluster while its image is deleted and the name registered again is not sent, and does not
+// hold up the new image's.
+func TestUploadWaitsWhileItsNameIsRegisteredAgain(t *testing.T) {
+	w := newImageWorld(t)
+	oldFile, newFile := qcow2File(1<<30, 1000), qcow2File(1<<30, 2000)
+	old, err := w.registerAgain(oldFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/projects/web/images/" + old.ID + "/upload"
+	w.uploader.waiting = func() {
+		w.uploader.waiting = nil
+		w.delete(old.ID)
+		image, err := w.registerAgain(newFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rec := w.put(path, bytes.NewReader(newFile), int64(len(newFile))); rec.Code != http.StatusNoContent {
+			t.Errorf("the new file: %d %s", rec.Code, rec.Body.String())
+			w.wantUploading(image)
+		}
+	}
+	if rec := w.put(path, bytes.NewReader(oldFile), int64(len(oldFile))); rec.Code < 400 {
+		t.Errorf("the old file: %d", rec.Code)
+	}
+	if !bytes.Equal(w.uploader.received, newFile) {
+		t.Errorf("the image got %d bytes, want the %d of its own file", len(w.uploader.received), len(newFile))
+	}
+}

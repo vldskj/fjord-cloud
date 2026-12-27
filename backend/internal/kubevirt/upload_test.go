@@ -16,12 +16,26 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
 )
+
+var alpineUpload = domain.Image{ID: "platform-alpine", CacheVolume: "image-platform-alpine", SourceKind: domain.ImageSourceUpload,
+	CreatedAt: time.Unix(1700000000, 1000)}
+
+// uploadVolume is the DataVolume the image cache makes for an image.
+func uploadVolume(image domain.Image, phase string) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "cdi.kubevirt.io/v1beta1", "kind": "DataVolume",
+		"metadata": map[string]any{"name": image.CacheVolume, "namespace": "fjord-vms",
+			"annotations": map[string]any{"fjord-cloud.io/source-url": imageSourceKey(image)}},
+		"status": map[string]any{"phase": phase},
+	}}
+}
 
 func uploadProxyCA(server *httptest.Server) *unstructured.Unstructured {
 	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
@@ -62,8 +76,8 @@ func TestUploaderSendsWithToken(t *testing.T) {
 		gotBody = string(body)
 	}))
 	defer server.Close()
-	uploader := NewUploader("fjord-vms", uploadClient(uploadProxyCA(server)), server.URL)
-	if err := uploader.Send(context.Background(), "image-platform-alpine", strings.NewReader("disk bytes"), 10); err != nil {
+	uploader := NewUploader("fjord-vms", uploadClient(uploadProxyCA(server), uploadVolume(alpineUpload, "UploadReady")), server.URL)
+	if err := uploader.Send(context.Background(), alpineUpload, strings.NewReader("disk bytes"), 10); err != nil {
 		t.Fatal(err)
 	}
 	if gotAuth != "Bearer tok-123" || gotBody != "disk bytes" || gotType != "application/octet-stream" {
@@ -83,8 +97,8 @@ func TestUploaderRefusesAnUnknownCertificate(t *testing.T) {
 	}
 	ca := uploadProxyCA(server)
 	ca.Object["data"] = map[string]any{"ca-bundle.crt": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))}
-	uploader := NewUploader("fjord-vms", uploadClient(ca), server.URL)
-	if err := uploader.Send(context.Background(), "image-platform-alpine", strings.NewReader("x"), 1); err == nil {
+	uploader := NewUploader("fjord-vms", uploadClient(ca, uploadVolume(alpineUpload, "UploadReady")), server.URL)
+	if err := uploader.Send(context.Background(), alpineUpload, strings.NewReader("x"), 1); err == nil {
 		t.Fatal("sent to a proxy whose certificate CDI did not sign")
 	}
 }
@@ -95,28 +109,42 @@ func TestUploaderReportsAProxyError(t *testing.T) {
 		http.Error(w, "no space left", http.StatusInternalServerError)
 	}))
 	defer server.Close()
-	uploader := NewUploader("fjord-vms", uploadClient(uploadProxyCA(server)), server.URL)
-	err := uploader.Send(context.Background(), "image-platform-alpine", strings.NewReader("x"), 1)
+	uploader := NewUploader("fjord-vms", uploadClient(uploadProxyCA(server), uploadVolume(alpineUpload, "UploadReady")), server.URL)
+	err := uploader.Send(context.Background(), alpineUpload, strings.NewReader("x"), 1)
 	if err == nil || !strings.Contains(err.Error(), "no space left") {
 		t.Fatalf("err %v", err)
 	}
 }
 
 func TestWaitUploadReady(t *testing.T) {
-	dv := func(phase string) *unstructured.Unstructured {
-		return &unstructured.Unstructured{Object: map[string]any{
-			"apiVersion": "cdi.kubevirt.io/v1beta1", "kind": "DataVolume",
-			"metadata": map[string]any{"name": "image-platform-alpine", "namespace": "fjord-vms"},
-			"status":   map[string]any{"phase": phase},
-		}}
-	}
+	dv := func(phase string) *unstructured.Unstructured { return uploadVolume(alpineUpload, phase) }
 	ready := NewUploader("fjord-vms", uploadClient(dv("UploadReady")), "https://proxy")
-	if err := ready.WaitUploadReady(context.Background(), "image-platform-alpine"); err != nil {
+	if err := ready.WaitUploadReady(context.Background(), alpineUpload); err != nil {
 		t.Fatal(err)
 	}
 	waiting := NewUploader("fjord-vms", uploadClient(dv("UploadScheduled")), "https://proxy")
 	waiting.readyTimeout, waiting.pollInterval = 50*time.Millisecond, 10*time.Millisecond
-	if err := waiting.WaitUploadReady(context.Background(), "image-platform-alpine"); err == nil {
+	if err := waiting.WaitUploadReady(context.Background(), alpineUpload); err == nil {
 		t.Fatal("ready while CDI still schedules the upload server")
+	}
+}
+
+// A file goes only into the volume made for its image, not into one of another image registered under the same name.
+func TestUploaderLeavesAnotherImagesVolume(t *testing.T) {
+	asked := false
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { asked = true }))
+	defer server.Close()
+	later := alpineUpload
+	later.CreatedAt = later.CreatedAt.Add(time.Second)
+	uploader := NewUploader("fjord-vms", uploadClient(uploadProxyCA(server), uploadVolume(later, "UploadReady")), server.URL)
+	uploader.readyTimeout, uploader.pollInterval = 50*time.Millisecond, 10*time.Millisecond
+	if err := uploader.WaitUploadReady(context.Background(), alpineUpload); err == nil {
+		t.Error("ready though the volume is another image's")
+	}
+	if err := uploader.Send(context.Background(), alpineUpload, strings.NewReader("x"), 1); err == nil || asked {
+		t.Errorf("sent: %v, %v", asked, err)
+	}
+	if err := uploader.Send(context.Background(), later, strings.NewReader("x"), 1); err != nil || !asked {
+		t.Errorf("its own: %v, %v", asked, err)
 	}
 }

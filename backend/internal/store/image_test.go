@@ -139,13 +139,13 @@ func TestSetImageProgress(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := 42
-	if err := db.SetImageProgress(ctx, image.ID, &p); err != nil {
+	if err := db.SetImageProgress(ctx, image.ID, image.CreatedAt, &p); err != nil {
 		t.Fatal(err)
 	}
 	if got := findImage(t, db, ctx, "platform", image.ID); got.Progress == nil || *got.Progress != 42 {
 		t.Fatalf("progress %v", got.Progress)
 	}
-	if err := db.SetImageProgress(ctx, image.ID, nil); err != nil {
+	if err := db.SetImageProgress(ctx, image.ID, image.CreatedAt, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := findImage(t, db, ctx, "platform", image.ID); got.Progress != nil {
@@ -224,7 +224,7 @@ func TestFinishAndFailImageUpload(t *testing.T) {
 		t.Fatal(err)
 	}
 	pct := 40
-	if err := db.SetImageProgress(ctx, done.ID, &pct); err != nil {
+	if err := db.SetImageProgress(ctx, done.ID, done.CreatedAt, &pct); err != nil {
 		t.Fatal(err)
 	}
 	if ok, err := db.FinishImageUpload(ctx, done.ID, done.CreatedAt); err != nil || !ok {

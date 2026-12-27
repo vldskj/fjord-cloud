@@ -421,10 +421,10 @@ func registerSnapshotRoutes(router chi.Router, store Store, provisioner Provisio
 			return
 		}
 		defer unlockNew()
-		err = store.DeleteSnapshot(r.Context(), projectID, id, func(s domain.Snapshot) error {
-			return provisioner.DeleteSnapshot(r.Context(), s)
-		})
-		if err != nil {
+		if err := deleteSnapshot(r.Context(), store, provisioner, projectID, id); err != nil {
+			if writeClusterBusy(w, err) {
+				return
+			}
 			if errors.Is(err, storepkg.ErrSnapshotNotFound) {
 				writeSnapshotError(w, err)
 				return

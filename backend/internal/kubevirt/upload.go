@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -44,28 +45,45 @@ func NewUploader(namespace string, client dynamic.Interface, proxyURL string) *U
 		readyTimeout: 5 * time.Minute, pollInterval: 2 * time.Second}
 }
 
-// WaitUploadReady waits until CDI's upload server for the DataVolume takes files, at most a minute.
-func (u *Uploader) WaitUploadReady(ctx context.Context, dataVolume string) error {
+// WaitUploadReady waits until CDI's upload server for the image's DataVolume takes files, at most readyTimeout. A
+// DataVolume of an earlier image of the same name is not it: the image cache replaces that one.
+func (u *Uploader) WaitUploadReady(ctx context.Context, image domain.Image) error {
 	ctx, cancel := context.WithTimeout(ctx, u.readyTimeout)
 	defer cancel()
 	for {
-		dv, err := u.client.Resource(dataVolumeGVR).Namespace(u.namespace).Get(ctx, dataVolume, v1.GetOptions{})
-		if err == nil && statusField(dv, "phase") == "UploadReady" {
+		phase, err := u.phase(ctx, image)
+		if err == nil && phase == "UploadReady" {
 			return nil
 		}
 		select {
 		case <-ctx.Done():
 			if err != nil {
-				return fmt.Errorf("upload of %s not ready: %w", dataVolume, err)
+				return fmt.Errorf("upload of %s not ready: %w", image.CacheVolume, err)
 			}
-			return fmt.Errorf("upload of %s not ready: phase %q", dataVolume, statusField(dv, "phase"))
+			return fmt.Errorf("upload of %s not ready: phase %q", image.CacheVolume, phase)
 		case <-time.After(u.pollInterval):
 		}
 	}
 }
 
-// Send streams body (size bytes) into the DataVolume's volume. It returns when the proxy has taken it all.
-func (u *Uploader) Send(ctx context.Context, dataVolume string, body io.Reader, size int64) error {
+// errNotItsVolume is returned when the DataVolume of an image's name was made for another image.
+var errNotItsVolume = errors.New("the volume is of another image of the same name")
+
+// phase reads the phase of the DataVolume made for an image.
+func (u *Uploader) phase(ctx context.Context, image domain.Image) (string, error) {
+	dv, err := u.client.Resource(dataVolumeGVR).Namespace(u.namespace).Get(ctx, image.CacheVolume, v1.GetOptions{})
+	if err != nil {
+		return "", err
+	}
+	if dv.GetAnnotations()[imageSourceAnnotation] != imageSourceKey(image) {
+		return "", errNotItsVolume
+	}
+	return statusField(dv, "phase"), nil
+}
+
+// Send streams body (size bytes) into the image's DataVolume. It returns when the proxy has taken it all.
+func (u *Uploader) Send(ctx context.Context, image domain.Image, body io.Reader, size int64) error {
+	dataVolume := image.CacheVolume
 	token, err := u.token(ctx, dataVolume)
 	if err != nil {
 		return err
@@ -73,6 +91,10 @@ func (u *Uploader) Send(ctx context.Context, dataVolume string, body io.Reader, 
 	client, err := u.httpClient(ctx)
 	if err != nil {
 		return err
+	}
+	// The token is for a volume of that name. Last, so that little can happen between this and the file.
+	if _, err := u.phase(ctx, image); err != nil {
+		return fmt.Errorf("upload to %s: %w", dataVolume, err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.proxyURL+"/v1beta1/upload", body)
 	if err != nil {
