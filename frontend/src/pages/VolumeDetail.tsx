@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Archive, Camera, HardDrive, History, Link2, Link2Off, Trash2, X } from "lucide-react";
+import { Archive, Camera, Check, HardDrive, History, Link2, Link2Off, Trash2, X } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { api } from "../api";
@@ -31,6 +31,10 @@ export function VolumeDetail() {
   const backupRefresh = useBackupRefresh(projectId);
   const cancelRestore = useMutation({
     mutationFn: () => api.cancelRestore(projectId, volumeId),
+    onSettled: backupRefresh,
+  });
+  const acceptRestore = useMutation({
+    mutationFn: () => api.acceptRestore(projectId, volumeId),
     onSettled: backupRefresh,
   });
   const detail = useQuery({
@@ -79,6 +83,18 @@ export function VolumeDetail() {
   const backupBlocked = !backups.data ? unknown(backups) : !backups.data.store.known ? t.backupStoreUnknown : backupBlockReason(t, volume);
   const revertBlocked = reverting ? undefined : snapshots.data ? revertBlockReason(t, volume, own) : unknown(snapshots);
 
+  async function onKeep() {
+    const ok = await confirm({
+      title: t.volRestoreKeep,
+      message: `${volume.name} — ${t.volKeepMessage}`,
+      confirmLabel: t.volRestoreKeep,
+      cancelLabel: t.cancel,
+    });
+    if (ok) {
+      acceptRestore.mutate();
+    }
+  }
+
   async function onDelete() {
     const ok = await confirm({
       title: fill(t.bulkDeleteTitle, { noun: t.nounVolume, verb: t.delete }),
@@ -108,6 +124,11 @@ export function VolumeDetail() {
             {restoringNow && (
               <Button variant="danger" icon={X} loading={cancelRestore.isPending} onClick={() => cancelRestore.mutate()}>
                 {t.volRestoreCancel}
+              </Button>
+            )}
+            {volume.status === "Held" && (
+              <Button icon={Check} loading={acceptRestore.isPending} onClick={onKeep}>
+                {t.volRestoreKeep}
               </Button>
             )}
             {backupsOn && (
@@ -168,6 +189,12 @@ export function VolumeDetail() {
       {remove.isError && <Alert tone="error">{errorText(remove.error)}</Alert>}
       {cancelRevert.isError && <Alert tone="error">{errorText(cancelRevert.error)}</Alert>}
       {cancelRestore.isError && <Alert tone="error">{errorText(cancelRestore.error)}</Alert>}
+      {acceptRestore.isError && <Alert tone="error">{errorText(acceptRestore.error)}</Alert>}
+      {volume.status === "Held" && (
+        <Alert tone="warning" title={t.volHeldTitle}>
+          {volume.statusMessage}
+        </Alert>
+      )}
       {volume.revertError && !reverting && (
         <Alert tone="warning" title={t.revertFailedTitle}>
           {volume.revertError}

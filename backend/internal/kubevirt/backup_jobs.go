@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -64,9 +66,26 @@ func MoverJobName(kind string, id string) string {
 	return "fjord-mover-" + kind + "-" + hex.EncodeToString(sum[:])[:16]
 }
 
-// backupFolder is the backup's own folder in the store, made of IDs only.
-func backupFolder(b domain.Backup) string {
-	return b.ProjectID + "/" + b.ID
+// safeID is what an ID must look like to name a folder: never empty, never a path.
+var safeID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+
+// backupFolder is the backup's own folder in the store, made of IDs only. An empty or odd ID is refused: the folder
+// would then be the project's, or the whole store.
+func backupFolder(b domain.Backup) (string, error) {
+	if !safeID.MatchString(b.ProjectID) || !safeID.MatchString(b.ID) {
+		return "", fmt.Errorf("backup %q of project %q cannot name a folder", b.ID, b.ProjectID)
+	}
+	return b.ProjectID + "/" + b.ID, nil
+}
+
+// markArgs and markMount let a copy check, before it touches anything, that the store carries the mark of storeID,
+// the store the database knows.
+func (m *MoverJobs) markArgs(storeID string) ([]string, moverMount, error) {
+	if !safeID.MatchString(storeID) {
+		return nil, moverMount{}, errors.New("the backup store's mark is not known")
+	}
+	return []string{"--mark-dir", "/mark", "--store-id", storeID},
+		moverMount{name: "mark", claim: m.settings.StoreClaim, path: "/mark", subPath: ".fjord-store", readOnly: true}, nil
 }
 
 type moverMount struct {
@@ -145,29 +164,57 @@ func (m *MoverJobs) start(ctx context.Context, job *batchv1.Job) (string, error)
 func (m *MoverJobs) rate() string { return strconv.FormatInt(m.settings.ReadMiBps, 10) }
 
 // StartBackup starts the Job that copies a volume's disk into the backup's folder, keeping reservePercent of the store
-// free.
-func (m *MoverJobs) StartBackup(ctx context.Context, b domain.Backup, reservePercent int64) (string, error) {
+// free, in the store marked storeID only.
+func (m *MoverJobs) StartBackup(ctx context.Context, b domain.Backup, reservePercent int64, storeID string) (string, error) {
+	folder, err := backupFolder(b)
+	if err != nil {
+		return "", err
+	}
+	args, mark, err := m.markArgs(storeID)
+	if err != nil {
+		return "", err
+	}
 	name := MoverJobName("backup", b.ID)
 	return m.start(ctx, m.job(name, "backup", b, m.deadline(b.SizeBytes),
-		[]string{"--source", "/source/disk.img", "--store", "/store", "--read-mibps", m.rate(), "--reserve-percent", strconv.FormatInt(reservePercent, 10)},
+		append([]string{"--source", "/source/disk.img", "--store", "/store", "--read-mibps", m.rate(), "--reserve-percent", strconv.FormatInt(reservePercent, 10)}, args...),
 		moverMount{name: "source", claim: VolumeClaimName(b.SourceID, b.SourceDiskGeneration), path: "/source", readOnly: true},
-		moverMount{name: "store", claim: m.settings.StoreClaim, path: "/store", subPath: backupFolder(b)}))
+		moverMount{name: "store", claim: m.settings.StoreClaim, path: "/store", subPath: folder}, mark))
 }
 
-// StartRestore starts the Job that fills a new volume's blank disk from a backup.
-func (m *MoverJobs) StartRestore(ctx context.Context, b domain.Backup, v domain.Volume) (string, error) {
+// StartRestore starts the Job that fills a new volume's blank disk from a backup in the store marked storeID. It reads
+// the disk three times: to see it is blank, to fill it, and to check it.
+func (m *MoverJobs) StartRestore(ctx context.Context, b domain.Backup, v domain.Volume, storeID string) (string, error) {
+	folder, err := backupFolder(b)
+	if err != nil {
+		return "", err
+	}
+	if !safeID.MatchString(v.ID) {
+		return "", fmt.Errorf("volume %q cannot be filled", v.ID)
+	}
+	args, mark, err := m.markArgs(storeID)
+	if err != nil {
+		return "", err
+	}
 	name := MoverJobName("restore", v.ID)
-	return m.start(ctx, m.job(name, "restore", b, m.deadline(b.SizeBytes),
-		[]string{"--store", "/store", "--target", "/target/disk.img", "--read-mibps", m.rate()},
-		moverMount{name: "store", claim: m.settings.StoreClaim, path: "/store", subPath: backupFolder(b), readOnly: true},
-		moverMount{name: "target", claim: VolumeClaimName(v.ID, v.DiskGeneration), path: "/target"}))
+	return m.start(ctx, m.job(name, "restore", b, 3*m.deadline(b.SizeBytes),
+		append([]string{"--store", "/store", "--target", "/target/disk.img", "--read-mibps", m.rate()}, args...),
+		moverMount{name: "store", claim: m.settings.StoreClaim, path: "/store", subPath: folder, readOnly: true},
+		moverMount{name: "target", claim: VolumeClaimName(v.ID, v.DiskGeneration), path: "/target"}, mark))
 }
 
-// StartDelete starts the Job that empties a backup's folder.
-func (m *MoverJobs) StartDelete(ctx context.Context, b domain.Backup) (string, error) {
+// StartDelete starts the Job that empties a backup's folder in the store marked storeID.
+func (m *MoverJobs) StartDelete(ctx context.Context, b domain.Backup, storeID string) (string, error) {
+	folder, err := backupFolder(b)
+	if err != nil {
+		return "", err
+	}
+	args, mark, err := m.markArgs(storeID)
+	if err != nil {
+		return "", err
+	}
 	name := MoverJobName("delete", b.ID)
-	return m.start(ctx, m.job(name, "delete", b, 1800, []string{"--store", "/store"},
-		moverMount{name: "store", claim: m.settings.StoreClaim, path: "/store", subPath: backupFolder(b)}))
+	return m.start(ctx, m.job(name, "delete", b, 1800, append([]string{"--store", "/store"}, args...),
+		moverMount{name: "store", claim: m.settings.StoreClaim, path: "/store", subPath: folder}, mark))
 }
 
 // StartCheck starts the Job that reads the store's mark, its room and which backups are there; with mark it may write
@@ -199,7 +246,18 @@ type MoverState struct {
 	Progress int64
 	// Result is the JSON of its last "result" line, Message why it failed.
 	Result, Message string
+	// Refused says why the mover would not start, when it is one the line handles apart: RefusedHasData or
+	// RefusedOtherStore.
+	Refused string
 }
+
+// The refusals the mover tells apart, on a "refused <reason>" line.
+const (
+	// RefusedHasData: the volume to fill holds data, and nothing was written.
+	RefusedHasData = "has-data"
+	// RefusedOtherStore: the store's mark is not the one the database knows, and nothing was touched.
+	RefusedOtherStore = "other-store"
+)
 
 func (m *MoverJobs) pods(ctx context.Context, job string) ([]corev1.Pod, error) {
 	list, err := m.client.CoreV1().Pods(m.namespace).List(ctx, metav1.ListOptions{LabelSelector: "job-name=" + job})
@@ -234,13 +292,19 @@ func (m *MoverJobs) State(ctx context.Context, name string) (MoverState, error) 
 	if err != nil {
 		return s, err
 	}
+	var present []string
 	for _, p := range pods {
 		if p.Status.Phase == corev1.PodPending {
 			continue
 		}
 		log, err := m.logs(ctx, p.Name)
 		if err != nil {
-			return s, err
+			// A log that cannot be read does not hold the line: a Job that ended is told without it, and one that runs
+			// shows no progress, which the line gives up on in time.
+			if s.Failed {
+				s.Message = strings.TrimSpace(s.Message + "; its log could not be read: " + err.Error())
+			}
+			continue
 		}
 		for _, line := range strings.Split(log, "\n") {
 			switch {
@@ -248,19 +312,48 @@ func (m *MoverJobs) State(ctx context.Context, name string) (MoverState, error) 
 				if n, err := strconv.ParseInt(strings.TrimPrefix(line, "progress "), 10, 64); err == nil {
 					s.Progress = n
 				}
+			case strings.HasPrefix(line, "present "):
+				present = append(present, strings.TrimPrefix(line, "present "))
 			case strings.HasPrefix(line, "result "):
 				s.Result = strings.TrimPrefix(line, "result ")
+			case strings.HasPrefix(line, "refused "):
+				s.Refused = strings.TrimPrefix(line, "refused ")
 			case strings.HasPrefix(line, "error ") && s.Failed:
 				s.Message = strings.TrimPrefix(line, "error ")
 			}
 		}
 	}
+	if s.Done && s.Result != "" && strings.HasPrefix(name, "fjord-mover-check-") {
+		s.Result, err = wholeCheck(s.Result, present)
+		if err != nil {
+			s.Done, s.Failed, s.Message, s.Result = false, true, err.Error(), ""
+		}
+	}
 	return s, nil
 }
 
+// wholeCheck puts a check's "present" lines into its result, and fails when they are fewer than its last line counts.
+func wholeCheck(result string, present []string) (string, error) {
+	var c struct {
+		CheckResult
+		Count int `json:"count"`
+	}
+	if err := json.Unmarshal([]byte(result), &c); err != nil {
+		return "", fmt.Errorf("the check's result could not be read: %v", err)
+	}
+	if len(present) != c.Count {
+		return "", fmt.Errorf("the check's list was cut short: %d of %d backups read", len(present), c.Count)
+	}
+	c.CheckResult.Present = present
+	b, err := json.Marshal(c.CheckResult)
+	return string(b), err
+}
+
 func (m *MoverJobs) readLog(ctx context.Context, pod string) (string, error) {
-	tail, limit := int64(50), int64(64<<10)
-	stream, err := m.client.CoreV1().Pods(m.namespace).GetLogs(pod, &corev1.PodLogOptions{TailLines: &tail, LimitBytes: &limit}).Stream(ctx)
+	// The whole log: a check lists every backup on a line of its own. What is past the limit is lost, which the check's
+	// count tells.
+	limit := int64(16 << 20)
+	stream, err := m.client.CoreV1().Pods(m.namespace).GetLogs(pod, &corev1.PodLogOptions{LimitBytes: &limit}).Stream(ctx)
 	if err != nil {
 		return "", err
 	}

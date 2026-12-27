@@ -555,3 +555,110 @@ func TestLineWaitsAfterAFailedDelete(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+// readyStoreBackup makes a backup the line has copied.
+func readyStoreBackup(t *testing.T, db *Postgres, ctx context.Context, name string) domain.Backup {
+	t.Helper()
+	src := createTestVolume(t, db, ctx, "platform", name+"-src")
+	b := mustBackup(t, db, "platform", name, src)
+	if err := db.StartBackupWork(ctx, domain.BackupWork{Kind: BackupWorkBackup, Backup: b}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.FinishBackup(ctx, b.ID, []domain.BackupDisk{{File: "disk-0.img.gz"}}, ""); err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// A volume that may hold data it was not filled with, as found by the mover, or one whose fill vanished, is held: kept,
+// not attachable, until its owner keeps it as it is or deletes it.
+func TestHeldRestoreKeepsTheVolume(t *testing.T) {
+	db, ctx, sfx := backupTestDB(t)
+	b := readyStoreBackup(t, db, ctx, "hb-"+sfx)
+	vm := createTestVM(t, db, ctx, "platform", "hvm-"+sfx)
+	v, err := db.CreateVolumeFromBackup(ctx, "platform", "hv-"+sfx, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, _, _ := db.NextBackupWork(ctx)
+	if err := db.StartBackupWork(ctx, w); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.HoldRestore(ctx, v.ID, "the volume already holds data"); err != nil {
+		t.Fatal(err)
+	}
+	if cur, _ := db.CurrentBackupWork(ctx); cur.Busy {
+		t.Fatal("line still busy")
+	}
+	got := mustVolume(t, db, v.ID)
+	if got.RestoreState != domain.RestoreHeld || got.RestoreError != "the volume already holds data" {
+		t.Fatalf("held %q %q", got.RestoreState, got.RestoreError)
+	}
+	if err := db.AttachVolume(ctx, "platform", v.ID, vm.ID); !errors.Is(err, ErrVolumeRestoring) {
+		t.Fatalf("attach a held volume: %v", err)
+	}
+	if err := db.CheckVolumeFree(ctx, "platform", v.ID); !errors.Is(err, ErrVolumeRestoring) {
+		t.Fatalf("change a held volume: %v", err)
+	}
+	if _, err := db.AcceptRestore(ctx, "platform", "platform-nope"); !errors.Is(err, ErrVolumeNotFound) {
+		t.Fatalf("keep another: %v", err)
+	}
+	kept, err := db.AcceptRestore(ctx, "platform", v.ID)
+	if err != nil || kept.RestoreState != "" || kept.RestoreError != "" {
+		t.Fatalf("keep it: %+v %v", kept, err)
+	}
+	if err := db.AttachVolume(ctx, "platform", v.ID, vm.ID); err != nil {
+		t.Fatalf("attach once kept: %v", err)
+	}
+	// Only a held volume is kept as it is: a waiting one is not.
+	v2, _ := db.CreateVolumeFromBackup(ctx, "platform", "hv2-"+sfx, b)
+	if _, err := db.AcceptRestore(ctx, "platform", v2.ID); !errors.Is(err, ErrVolumeRestoring) {
+		t.Fatalf("keep a waiting one: %v", err)
+	}
+	// One held while it waits, as its disk is found attached, can be deleted.
+	if err := db.HoldQueuedRestore(ctx, v2.ID, "attached"); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustVolume(t, db, v2.ID); got.RestoreState != domain.RestoreHeld {
+		t.Fatalf("held while waiting: %q", got.RestoreState)
+	}
+	if err := db.DeleteVolume(ctx, "platform", v2.ID, noCluster); err != nil {
+		t.Fatalf("delete a held volume: %v", err)
+	}
+}
+
+// The line can pass over restores whose disks are not ready, and take what comes after them.
+func TestNextBackupWorkSkips(t *testing.T) {
+	db, ctx, sfx := backupTestDB(t)
+	b := readyStoreBackup(t, db, ctx, "sb-"+sfx)
+	first, _ := db.CreateVolumeFromBackup(ctx, "platform", "s1-"+sfx, b)
+	second, _ := db.CreateVolumeFromBackup(ctx, "platform", "s2-"+sfx, b)
+	if w, ok, err := db.NextBackupWork(ctx); err != nil || !ok || w.Volume.ID != first.ID {
+		t.Fatalf("first: %+v %v %v", w.Volume.ID, ok, err)
+	}
+	if w, ok, err := db.NextBackupWork(ctx, first.ID); err != nil || !ok || w.Volume.ID != second.ID || w.Age < 0 || w.Age > time.Minute {
+		t.Fatalf("second: %+v %v %v %v", w.Volume.ID, w.Age, ok, err)
+	}
+	src := createTestVolume(t, db, ctx, "platform", "sq-"+sfx)
+	queued := mustBackup(t, db, "platform", "sq-"+sfx, src)
+	if w, ok, err := db.NextBackupWork(ctx, first.ID, second.ID); err != nil || !ok || w.Kind != BackupWorkBackup || w.Backup.ID != queued.ID {
+		t.Fatalf("after both: %+v %v %v", w, ok, err)
+	}
+	restores, err := db.ListUnfinishedRestores(ctx)
+	if err != nil || len(restores) != 2 || restores[0].ID != first.ID {
+		t.Fatalf("unfinished restores %d %v", len(restores), err)
+	}
+}
+
+// A backup a volume is being made from says which volume keeps it.
+func TestBackupInUseNamesTheVolume(t *testing.T) {
+	db, ctx, sfx := backupTestDB(t)
+	b := readyStoreBackup(t, db, ctx, "ub-"+sfx)
+	if _, err := db.CreateVolumeFromBackup(ctx, "platform", "uv-"+sfx, b); err != nil {
+		t.Fatal(err)
+	}
+	err := db.MarkBackupDeleting(ctx, "platform", b.ID)
+	if !errors.Is(err, ErrBackupInUse) || !strings.Contains(err.Error(), "uv-"+sfx) {
+		t.Fatalf("delete: %v", err)
+	}
+}

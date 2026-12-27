@@ -65,9 +65,15 @@ export function BackupDetail() {
   const made = shown.volumes ?? [];
   const store = list.data?.store;
   const waiting = backup.status === "Queued" || backup.status === "Running";
-  const restoringNow = made.some((v) => v.restoreState && v.restoreState !== "Failed");
+  // A volume still tied to its backup, being made, failed or held, keeps it: the API names them, and so does this.
+  const holding = made.filter((v) => v.restoreState).map((v) => v.name);
   const ready = shownStatus(backup) === "Ready";
-  const deleteBlocked = restoringNow ? t.errorBACKUP_IN_USE : backup.status === "Ready" && store && !store.known ? t.errorBACKUP_STORE_UNKNOWN : undefined;
+  const deleteBlocked =
+    holding.length > 0
+      ? `${t.backupHeldBy}: ${holding.join(", ")}`
+      : (backup.status === "Ready" || backup.status === "Failed") && store && !store.known
+        ? t.errorBACKUP_STORE_UNKNOWN
+        : undefined;
 
   async function onRemove() {
     const ok = await confirm({

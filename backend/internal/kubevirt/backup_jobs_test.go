@@ -2,6 +2,9 @@ package kubevirt
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -28,7 +31,7 @@ var testBackup = domain.Backup{ID: "platform-bk-1a2b3c", ProjectID: "platform", 
 // no token, no root, no added capability, a read-only root file system, and not on a control-plane node.
 func TestBackupJobIsConfined(t *testing.T) {
 	m, client := testMover()
-	name, err := m.StartBackup(context.Background(), testBackup, 20)
+	name, err := m.StartBackup(context.Background(), testBackup, 20, "store-a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,14 +69,18 @@ func TestBackupJobIsConfined(t *testing.T) {
 		len(csc.Capabilities.Drop) != 1 || csc.Capabilities.Drop[0] != "ALL" || len(csc.Capabilities.Add) != 0 {
 		t.Fatalf("container %+v", c)
 	}
-	if got := strings.Join(c.Command, " "); got != "/fjord-mover backup --source /source/disk.img --store /store --read-mibps 40 --reserve-percent 20" {
+	if got := strings.Join(c.Command, " "); got != "/fjord-mover backup --source /source/disk.img --store /store --read-mibps 40 --reserve-percent 20 --mark-dir /mark --store-id store-a" {
 		t.Fatalf("command %s", got)
 	}
 	mounts := map[string]corev1.VolumeMount{}
 	for _, vm := range c.VolumeMounts {
 		mounts[vm.Name] = vm
 	}
-	if len(mounts) != 2 || !mounts["source"].ReadOnly || mounts["source"].MountPath != "/source" ||
+	// The store's mark, read-only, to check it is the store this database knows.
+	if !mounts["mark"].ReadOnly || mounts["mark"].SubPath != ".fjord-store" || mounts["mark"].MountPath != "/mark" {
+		t.Fatalf("mark %+v", mounts["mark"])
+	}
+	if len(mounts) != 3 || !mounts["source"].ReadOnly || mounts["source"].MountPath != "/source" ||
 		mounts["store"].ReadOnly || mounts["store"].SubPath != "platform/platform-bk-1a2b3c" || mounts["store"].MountPath != "/store" {
 		t.Fatalf("mounts %+v", mounts)
 	}
@@ -112,21 +119,21 @@ func TestOtherJobsMountWhatTheyNeed(t *testing.T) {
 		return strings.Join(c.Command, " "), mounts, claims
 	}
 	v := domain.Volume{ID: "platform-new-112233", ProjectID: "platform", SizeBytes: 10 << 30}
-	name, err := m.StartRestore(ctx, testBackup, v)
+	name, err := m.StartRestore(ctx, testBackup, v, "store-a")
 	if err != nil {
 		t.Fatal(err)
 	}
 	cmd, mounts, claims := mountsOf(name)
-	if cmd != "/fjord-mover restore --store /store --target /target/disk.img --read-mibps 40" || !mounts["store"].ReadOnly ||
+	if cmd != "/fjord-mover restore --store /store --target /target/disk.img --read-mibps 40 --mark-dir /mark --store-id store-a" || !mounts["store"].ReadOnly || !mounts["mark"].ReadOnly ||
 		mounts["store"].SubPath != "platform/platform-bk-1a2b3c" || mounts["target"].ReadOnly || claims["target"] != "platform-new-112233-volume" {
 		t.Fatalf("restore %s %+v %+v", cmd, mounts, claims)
 	}
-	name, err = m.StartDelete(ctx, testBackup)
+	name, err = m.StartDelete(ctx, testBackup, "store-a")
 	if err != nil {
 		t.Fatal(err)
 	}
 	cmd, mounts, claims = mountsOf(name)
-	if cmd != "/fjord-mover delete --store /store" || len(mounts) != 1 || mounts["store"].ReadOnly || mounts["store"].SubPath != "platform/platform-bk-1a2b3c" {
+	if cmd != "/fjord-mover delete --store /store --mark-dir /mark --store-id store-a" || len(mounts) != 2 || !mounts["mark"].ReadOnly || mounts["store"].ReadOnly || mounts["store"].SubPath != "platform/platform-bk-1a2b3c" {
 		t.Fatalf("delete %s %+v %+v", cmd, mounts, claims)
 	}
 	name, err = m.StartCheck(ctx, false)
@@ -154,11 +161,11 @@ func TestOtherJobsMountWhatTheyNeed(t *testing.T) {
 func TestStartIsOnce(t *testing.T) {
 	m, client := testMover()
 	ctx := context.Background()
-	a, err := m.StartBackup(ctx, testBackup, 20)
+	a, err := m.StartBackup(ctx, testBackup, 20, "store-a")
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := m.StartBackup(ctx, testBackup, 20)
+	b, err := m.StartBackup(ctx, testBackup, 20, "store-a")
 	if err != nil || a != b {
 		t.Fatalf("again: %s %s %v", a, b, err)
 	}
@@ -178,7 +185,7 @@ func moverPod(job string, phase corev1.PodPhase) *corev1.Pod {
 func TestJobState(t *testing.T) {
 	m, client := testMover()
 	ctx := context.Background()
-	name, _ := m.StartBackup(ctx, testBackup, 20)
+	name, _ := m.StartBackup(ctx, testBackup, 20, "store-a")
 	logs := "progress 1048576\nprogress 2097152\n"
 	m.logs = func(context.Context, string) (string, error) { return logs, nil }
 	client.CoreV1().Pods("fjord-vms").Create(ctx, moverPod(name, corev1.PodRunning), metav1.CreateOptions{})
@@ -214,6 +221,99 @@ func TestJobState(t *testing.T) {
 	}
 	if s, _ := m.State(ctx, name); !s.Gone {
 		t.Fatalf("state of a gone job %+v", s)
+	}
+}
+
+// A Job is not made for work that does not name its backup and project, nor without the store's mark: its folder would
+// then be the project's, or the whole store, or another store.
+func TestJobsNeedIDs(t *testing.T) {
+	m, client := testMover()
+	ctx := context.Background()
+	v := domain.Volume{ID: "platform-new-112233", ProjectID: "platform"}
+	for name, start := range map[string]func() (string, error){
+		"no backup ID": func() (string, error) { b := testBackup; b.ID = ""; return m.StartBackup(ctx, b, 20, "store-a") },
+		"no project":   func() (string, error) { b := testBackup; b.ProjectID = ""; return m.StartDelete(ctx, b, "store-a") },
+		"no volume ID": func() (string, error) {
+			return m.StartRestore(ctx, testBackup, domain.Volume{ProjectID: "platform"}, "store-a")
+		},
+		"no store mark": func() (string, error) { return m.StartRestore(ctx, testBackup, v, "") },
+		"a path":        func() (string, error) { b := testBackup; b.ID = "../x"; return m.StartDelete(ctx, b, "store-a") },
+	} {
+		if _, err := start(); err == nil {
+			t.Errorf("%s: started", name)
+		}
+	}
+	if jobs, _ := client.BatchV1().Jobs("fjord-vms").List(ctx, metav1.ListOptions{}); len(jobs.Items) != 0 {
+		t.Fatalf("%d jobs", len(jobs.Items))
+	}
+}
+
+// A check's list comes in lines, one backup each, and its last line counts them: a list of thousands is read whole,
+// and a log cut short is told, not taken for a store without those backups.
+func TestCheckListIsWhole(t *testing.T) {
+	m, client := testMover()
+	ctx := context.Background()
+	name, _ := m.StartCheck(ctx, false)
+	client.CoreV1().Pods("fjord-vms").Create(ctx, moverPod(name, corev1.PodSucceeded), metav1.CreateOptions{})
+	job, _ := client.BatchV1().Jobs("fjord-vms").Get(ctx, name, metav1.GetOptions{})
+	job.Status.Succeeded = 1
+	client.BatchV1().Jobs("fjord-vms").UpdateStatus(ctx, job, metav1.UpdateOptions{})
+	var lines strings.Builder
+	for i := range 5000 {
+		fmt.Fprintf(&lines, "present project-%04d-abcdefabcdef/project-%04d-backup-name-012345abcdef\n", i, i)
+	}
+	result := `result {"storeId":"store-a","count":5000,"freeBytes":1,"totalBytes":2}` + "\n"
+	logs := lines.String() + result
+	m.logs = func(context.Context, string) (string, error) { return logs, nil }
+	s, err := m.State(ctx, name)
+	if err != nil || !s.Done || s.Failed {
+		t.Fatalf("state %+v %v", s.Failed, err)
+	}
+	var c CheckResult
+	if err := json.Unmarshal([]byte(s.Result), &c); err != nil || c.StoreID != "store-a" || len(c.Present) != 5000 ||
+		c.Present[4999] != "project-4999-abcdefabcdef/project-4999-backup-name-012345abcdef" || c.TotalBytes != 2 {
+		t.Fatalf("result %d %v", len(c.Present), err)
+	}
+	logs = strings.Join(strings.Split(lines.String(), "\n")[100:], "\n") + result
+	if s, _ := m.State(ctx, name); !s.Failed || !strings.Contains(s.Message, "4900 of 5000") {
+		t.Fatalf("cut short %+v", s.Message)
+	}
+}
+
+// A mover that finds data on the volume it is to fill says so apart from other failures, and so does one that finds
+// another store.
+func TestJobStateTellsRefusals(t *testing.T) {
+	m, client := testMover()
+	ctx := context.Background()
+	name, _ := m.StartRestore(ctx, testBackup, domain.Volume{ID: "platform-new-112233", ProjectID: "platform"}, "store-a")
+	client.CoreV1().Pods("fjord-vms").Create(ctx, moverPod(name, corev1.PodFailed), metav1.CreateOptions{})
+	job, _ := client.BatchV1().Jobs("fjord-vms").Get(ctx, name, metav1.GetOptions{})
+	job.Status.Failed = 1
+	client.BatchV1().Jobs("fjord-vms").UpdateStatus(ctx, job, metav1.UpdateOptions{})
+	m.logs = func(context.Context, string) (string, error) {
+		return "refused has-data\nerror the volume already holds data: a byte near offset 0 is not zero\n", nil
+	}
+	if s, _ := m.State(ctx, name); !s.Failed || s.Refused != RefusedHasData || !strings.Contains(s.Message, "already holds data") {
+		t.Fatalf("has data %+v", s)
+	}
+}
+
+// A pod whose log cannot be read does not hold the line: a failed Job ends without it, and a running one is read as
+// making no progress, which the line gives up on in time.
+func TestJobStateWithoutLogs(t *testing.T) {
+	m, client := testMover()
+	ctx := context.Background()
+	name, _ := m.StartBackup(ctx, testBackup, 20, "store-a")
+	client.CoreV1().Pods("fjord-vms").Create(ctx, moverPod(name, corev1.PodRunning), metav1.CreateOptions{})
+	m.logs = func(context.Context, string) (string, error) { return "", errors.New("the kubelet does not answer") }
+	if s, err := m.State(ctx, name); err != nil || s.Failed || s.Done || s.Progress != 0 {
+		t.Fatalf("running %+v %v", s, err)
+	}
+	job, _ := client.BatchV1().Jobs("fjord-vms").Get(ctx, name, metav1.GetOptions{})
+	job.Status.Failed = 1
+	client.BatchV1().Jobs("fjord-vms").UpdateStatus(ctx, job, metav1.UpdateOptions{})
+	if s, err := m.State(ctx, name); err != nil || !s.Failed || !strings.Contains(s.Message, "log could not be read") {
+		t.Fatalf("failed %+v %v", s, err)
 	}
 }
 

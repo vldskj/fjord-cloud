@@ -76,19 +76,24 @@ func TestBackupThenRestore(t *testing.T) {
 	if err := os.Truncate(target, 7*mib); err != nil {
 		t.Fatal(err)
 	}
-	if err := Restore(context.Background(), store, target, Options{Progress: &log}); err != nil {
+	log.Reset()
+	if err := Restore(context.Background(), store, target, Options{Progress: &log, CheckEvery: mib}); err != nil {
 		t.Fatal(err)
+	}
+	// Progress goes on through the three passes, reading the target, writing it and reading it back, so a long one
+	// is not taken for stalled.
+	for _, at := range []string{"progress 1048576\n", "progress 8388608\n", "progress 15728640\n", "progress 22020096\n"} {
+		if !strings.Contains(log.String(), at) {
+			t.Fatalf("no %q in %q", at, log.String())
+		}
 	}
 	got, _ := os.ReadFile(target)
 	if !bytes.Equal(got, want) {
 		t.Fatal("restored disk differs")
 	}
-	if err := Verify(store); err != nil {
-		t.Fatalf("verify: %v", err)
-	}
 }
 
-// A changed file in the store fails the restore, and the check of the backup.
+// A changed file in the store fails the restore.
 func TestRestoreRefusesAChangedFile(t *testing.T) {
 	src, _ := disk(t, t.TempDir(), 4*mib)
 	store := t.TempDir()
@@ -107,9 +112,6 @@ func TestRestoreRefusesAChangedFile(t *testing.T) {
 	swapped, _ := os.ReadFile(filepath.Join(other, "disk-0.img.gz"))
 	if err := os.WriteFile(filepath.Join(store, "disk-0.img.gz"), swapped, 0o660); err != nil {
 		t.Fatal(err)
-	}
-	if err := Verify(store); !errors.Is(err, ErrChecksum) {
-		t.Fatalf("verify: %v", err)
 	}
 	target := filepath.Join(t.TempDir(), "disk.img")
 	os.WriteFile(target, nil, 0o660)
@@ -226,23 +228,92 @@ func TestCheck(t *testing.T) {
 	}
 }
 
-// One changed byte in the file fails Verify, though the file is as long as it was.
-func TestVerifyFindsOneChangedByte(t *testing.T) {
+// blank makes a target as CDI does: sparse, all zeros.
+func blank(t *testing.T, size int64) string {
+	t.Helper()
+	target := filepath.Join(t.TempDir(), "disk.img")
+	if err := os.WriteFile(target, nil, 0o660); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(target, size); err != nil {
+		t.Fatal(err)
+	}
+	return target
+}
+
+// A target that holds any data is not written to at all: it may be a volume in use, as after the database went back to
+// a time when its restore still waited.
+func TestRestoreRefusesADiskWithData(t *testing.T) {
 	src, _ := disk(t, t.TempDir(), 4*mib)
 	store := t.TempDir()
 	if _, err := Backup(context.Background(), src, store, backupOpts(&bytes.Buffer{})); err != nil {
 		t.Fatal(err)
 	}
-	f, err := os.OpenFile(filepath.Join(store, "disk-0.img.gz"), os.O_RDWR, 0)
+	target := blank(t, 4*mib)
+	f, _ := os.OpenFile(target, os.O_RDWR, 0)
+	f.WriteAt([]byte{1}, 4*mib-1) // one byte, at the very end
+	f.Close()
+	before, _ := os.ReadFile(target)
+	if err := Restore(context.Background(), store, target, Options{Progress: &bytes.Buffer{}}); !errors.Is(err, ErrTargetHasData) {
+		t.Fatalf("restore: %v", err)
+	}
+	if after, _ := os.ReadFile(target); !bytes.Equal(after, before) {
+		t.Fatal("the target was written to")
+	}
+}
+
+// What was written is read back from the target and checked: a disk that does not keep what it is given fails.
+func TestRestoreReadsBackWhatItWrote(t *testing.T) {
+	src, _ := disk(t, t.TempDir(), 4*mib)
+	store := t.TempDir()
+	if _, err := Backup(context.Background(), src, store, backupOpts(&bytes.Buffer{})); err != nil {
+		t.Fatal(err)
+	}
+	target := blank(t, 4*mib)
+	defer func() { afterWrite = func(*os.File) error { return nil } }()
+	afterWrite = func(f *os.File) error {
+		_, err := f.WriteAt([]byte("lost"), mib)
+		return err
+	}
+	if err := Restore(context.Background(), store, target, Options{Progress: &bytes.Buffer{}}); !errors.Is(err, ErrChecksum) {
+		t.Fatalf("restore: %v", err)
+	}
+}
+
+// Copies go only into the store this database knows: one whose mark is another's, or missing, is not touched.
+func TestMarkMustMatch(t *testing.T) {
+	root := t.TempDir()
+	if _, err := Check(root, true, plenty); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Check(root, false, plenty)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := []byte{0}
-	f.ReadAt(b, 100)
-	b[0] ^= 1
-	f.WriteAt(b, 100)
-	f.Close()
-	if err := Verify(store); !errors.Is(err, ErrChecksum) {
-		t.Fatalf("verify: %v", err)
+	mark := filepath.Join(root, ".fjord-store")
+	if err := CheckMark(mark, got.StoreID); err != nil {
+		t.Fatalf("own mark: %v", err)
+	}
+	if err := CheckMark(mark, "another"); !errors.Is(err, ErrOtherStore) {
+		t.Fatalf("other mark: %v", err)
+	}
+	if err := CheckMark(t.TempDir(), got.StoreID); !errors.Is(err, ErrOtherStore) {
+		t.Fatalf("no mark: %v", err)
+	}
+	if err := CheckMark(mark, ""); !errors.Is(err, ErrOtherStore) {
+		t.Fatalf("no id: %v", err)
+	}
+}
+
+// A check is written one backup a line, then its result with how many there were, so a long list fits in a log and a
+// cut one is told.
+func TestCheckLines(t *testing.T) {
+	var out bytes.Buffer
+	r := CheckResult{StoreID: "s", Present: []string{"p/a", "p/b"}, FreeBytes: 1, TotalBytes: 2}
+	if err := r.WriteLines(&out); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "present p/a\npresent p/b\nresult {\"storeId\":\"s\",\"count\":2,\"freeBytes\":1,\"totalBytes\":2}\n" {
+		t.Fatalf("%q", out.String())
 	}
 }

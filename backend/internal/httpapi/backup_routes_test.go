@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
@@ -177,7 +179,8 @@ func TestRestoreRoutes(t *testing.T) {
 	if code, body := e.do(t, http.MethodGet, projectBase+"/volumes/"+id, ""); data(body)["status"] != volumeRestoring {
 		t.Fatalf("get: %d %v", code, body)
 	}
-	if code, body := e.do(t, http.MethodDelete, projectBase+"/backups/"+b.ID, ""); code != http.StatusConflict || errCode(body) != "BACKUP_IN_USE" {
+	if code, body := e.do(t, http.MethodDelete, projectBase+"/backups/"+b.ID, ""); code != http.StatusConflict || errCode(body) != "BACKUP_IN_USE" ||
+		!strings.Contains(fmt.Sprint(body), "restored") {
 		t.Fatalf("delete the backup: %d %v", code, body)
 	}
 	if code, body := e.do(t, http.MethodPost, projectBase+"/volumes/"+id+"/restore/cancel", ""); code != http.StatusNoContent {
@@ -213,6 +216,66 @@ func TestBackupDeleteNeedsAKnownStore(t *testing.T) {
 	}
 	if got, _ := e.db.GetBackup(context.Background(), "platform", b.ID); got.Status != domain.BackupDeleting {
 		t.Fatalf("status %s", got.Status)
+	}
+	// A failed backup may have left files too.
+	ctx := context.Background()
+	f, err := e.db.CreateBackup(ctx, "platform", "f", e.volume(t, "f-src"), "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.FinishBackupDelete(ctx, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.StartBackupWork(ctx, domain.BackupWork{Kind: storepkg.BackupWorkBackup, Backup: f}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.FinishBackup(ctx, f.ID, nil, "the mover failed"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.RecordStoreCheck(ctx, storepkg.StoreCheck{}, "the pod did not start"); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := e.do(t, http.MethodDelete, projectBase+"/backups/"+f.ID, ""); code != http.StatusConflict || errCode(body) != "BACKUP_STORE_UNKNOWN" {
+		t.Fatalf("delete a failed backup: %d %v", code, body)
+	}
+}
+
+// A held volume may hold data it was not made from: it is shown so, cannot be attached, and its owner keeps it as it is
+// or deletes it. Cancelling it is not how.
+func TestHeldRestoreRoutes(t *testing.T) {
+	e := newBackupEnv(t, true)
+	e.known(t)
+	ctx := context.Background()
+	b := e.readyBackup(t, "h")
+	v, err := e.db.CreateVolumeFromBackup(ctx, "platform", "held", b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.HoldQueuedRestore(ctx, v.ID, "its disk was found attached"); err != nil {
+		t.Fatal(err)
+	}
+	e.states[v.ID] = kubevirt.VolumeState{Status: kubevirt.VolumeAvailable}
+	code, body := e.do(t, http.MethodGet, projectBase+"/volumes/"+v.ID, "")
+	if code != http.StatusOK || data(body)["status"] != volumeHeld || data(body)["restoreState"] != domain.RestoreHeld ||
+		!strings.Contains(fmt.Sprint(data(body)["statusMessage"]), "found attached") {
+		t.Fatalf("get: %d %v", code, body)
+	}
+	if code, body := e.do(t, http.MethodPost, projectBase+"/volumes/"+v.ID+"/restore/cancel", ""); code != http.StatusConflict || errCode(body) != "RESTORE_NOT_RUNNING" {
+		t.Fatalf("cancel a held one: %d %v", code, body)
+	}
+	if code, body := e.do(t, http.MethodPost, projectBase+"/volumes/"+v.ID+"/restore/accept", ""); code != http.StatusOK || data(body)["status"] != kubevirt.VolumeAvailable {
+		t.Fatalf("keep it: %d %v", code, body)
+	}
+	if code, body := e.do(t, http.MethodPost, projectBase+"/volumes/"+v.ID+"/restore/accept", ""); code != http.StatusConflict {
+		t.Fatalf("keep it twice: %d %v", code, body)
+	}
+	// One held can be deleted like any volume.
+	d, _ := e.db.CreateVolumeFromBackup(ctx, "platform", "held-2", b)
+	if err := e.db.HoldQueuedRestore(ctx, d.ID, "attached"); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := e.do(t, http.MethodDelete, projectBase+"/volumes/"+d.ID, ""); code != http.StatusNoContent && code != http.StatusAccepted {
+		t.Fatalf("delete a held one: %d %v", code, body)
 	}
 }
 

@@ -1272,6 +1272,10 @@ const ko = {
   nounBackup: "백업",
   volStatusRestoring: "복원 중",
   volRestoreCancel: "복원 취소",
+  volStatusHeld: "확인 필요",
+  volRestoreKeep: "그대로 쓰기",
+  volHeldTitle: "백업과 다른 데이터가 있을 수 있습니다",
+  volKeepMessage: "지금 들어 있는 데이터 그대로 씁니다.",
   volRestoreFailedTitle: "백업으로 채우지 못했습니다",
   volFromBackup: "원본 백업",
   backupStoreCard: "백업 저장소",
@@ -1305,7 +1309,10 @@ const ko = {
   errorINVALID_BACKUP_NAME: "이름은 소문자, 숫자, -로 63자까지입니다",
   errorBACKUP_NOT_FOUND: "백업을 찾을 수 없습니다",
   errorBACKUP_NOT_READY: "백업이 아직 사용 가능하지 않습니다",
-  errorBACKUP_IN_USE: "이 백업으로 볼륨을 만드는 중입니다. 끝난 뒤에 지우세요",
+  errorBACKUP_IN_USE: "이 백업으로 만든 볼륨이 끝나지 않았습니다. 그 볼륨이 다 만들어지거나 지워진 뒤에 지우세요",
+  backupHeldBy: "이 백업으로 만든 볼륨이 끝나지 않았습니다",
+  errorRESTORE_NOT_RUNNING: "복원 중인 볼륨이 아닙니다",
+  errorRESTORE_NOT_HELD: "확인이 필요한 볼륨이 아닙니다",
 };
 
 export type Messages = Record<keyof typeof ko, string>;
@@ -2571,6 +2578,10 @@ const en: Messages = {
   nounBackup: "backup",
   volStatusRestoring: "Restoring",
   volRestoreCancel: "Cancel restore",
+  volStatusHeld: "Needs a look",
+  volRestoreKeep: "Keep as it is",
+  volHeldTitle: "It may hold data other than the backup's",
+  volKeepMessage: "It is used with the data it holds now.",
   volRestoreFailedTitle: "Could not be filled from its backup",
   volFromBackup: "Source backup",
   backupStoreCard: "Backup store",
@@ -2604,7 +2615,10 @@ const en: Messages = {
   errorINVALID_BACKUP_NAME: "Use lowercase letters, digits and -, up to 63 characters",
   errorBACKUP_NOT_FOUND: "Backup not found",
   errorBACKUP_NOT_READY: "The backup is not ready yet",
-  errorBACKUP_IN_USE: "A volume is being made from this backup; delete it once that is done",
+  errorBACKUP_IN_USE: "A volume made from this backup is not finished; delete the backup once that volume is made or deleted",
+  backupHeldBy: "Volumes made from this backup are not finished",
+  errorRESTORE_NOT_RUNNING: "The volume is not being restored",
+  errorRESTORE_NOT_HELD: "The volume does not need a look",
 };
 
 export const messages: Record<Language, Messages> = { ko, en };

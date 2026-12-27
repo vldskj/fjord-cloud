@@ -73,6 +73,10 @@ const (
 	RestoreRunning    = "Running"
 	RestoreFailed     = "Failed"
 	RestoreCancelling = "Cancelling"
+	// RestoreHeld is a volume that may hold data it was not filled with: the mover found its disk not blank, or its
+	// fill vanished, or its disk was found attached. It is kept, not attachable, until its owner keeps it as it is
+	// (AcceptRestore) or deletes it.
+	RestoreHeld = "Held"
 )
 
 // BackupWork is the next thing the line of disk copies has to do: a backup to copy, a volume to fill from a backup,
@@ -83,6 +87,8 @@ type BackupWork struct {
 	Backup Backup
 	// Volume is the volume a restore fills.
 	Volume Volume
+	// Age is how long ago the volume of a restore was asked for, by the database's clock.
+	Age time.Duration
 }
 
 // BackupStoreState is the one row of what is known of the backup store.

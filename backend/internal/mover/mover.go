@@ -29,7 +29,23 @@ var (
 	ErrChecksum = errors.New("the backup's files are not the ones written")
 	// ErrTargetSize is returned when the volume to fill is not the size of the backup's disk.
 	ErrTargetSize = errors.New("the volume is not the size of the backup's disk")
+	// ErrTargetHasData is returned, before anything is written, when the volume to fill is not blank.
+	ErrTargetHasData = errors.New("the volume already holds data")
+	// ErrOtherStore is returned when the store's mark is not the one the database knows, or there is none.
+	ErrOtherStore = errors.New("the backup store is not the one this cloud's database knows")
 )
+
+// afterWrite runs on the target after it is written and synced, before it is read back. Tests break it there.
+var afterWrite = func(*os.File) error { return nil }
+
+// CheckMark says whether the store whose mark folder is dir carries the id the database knows.
+func CheckMark(dir string, id string) error {
+	got, err := os.ReadFile(filepath.Join(dir, markFile))
+	if err != nil || id == "" || strings.TrimSpace(string(got)) != id {
+		return ErrOtherStore
+	}
+	return nil
+}
 
 // The names in a backup's folder.
 const (
@@ -266,7 +282,8 @@ func readManifest(dir string) (Manifest, error) {
 }
 
 // expand reads a disk file of dir and gives each chunk of the disk to each, then checks the disk's size and hash.
-func expand(ctx context.Context, dir string, d Disk, o Options, each func(off int64, b []byte) error) error {
+// Its progress is reported from base on.
+func expand(ctx context.Context, dir string, d Disk, o Options, base int64, each func(off int64, b []byte) error) error {
 	f, err := os.Open(filepath.Join(dir, d.File))
 	if err != nil {
 		return err
@@ -293,7 +310,7 @@ func expand(ctx context.Context, dir string, d Disk, o Options, each func(off in
 			off += int64(n)
 			if o.Progress != nil && off-reported >= o.checkEvery() {
 				reported = off
-				fmt.Fprintf(o.Progress, "progress %d\n", off)
+				fmt.Fprintf(o.Progress, "progress %d\n", base+off)
 			}
 			if err := pace.wait(ctx, n); err != nil {
 				return err
@@ -315,21 +332,22 @@ func expand(ctx context.Context, dir string, d Disk, o Options, each func(off in
 		return fmt.Errorf("%w: the disk's SHA-256 differs", ErrChecksum)
 	}
 	if o.Progress != nil {
-		fmt.Fprintf(o.Progress, "progress %d\n", off)
+		fmt.Fprintf(o.Progress, "progress %d\n", base+off)
 	}
 	return nil
 }
 
 // Restore fills target, a blank disk the size of the backup's (as CDI makes one: sparse, all zeros), from the backup
-// in dir. Chunks of zeros are not written, so the disk stays sparse. The target is synced; whether it is fit to use
-// is told by the error alone: on any, the volume is not to be used.
+// in dir. It first reads the whole target, and writes nothing when any byte of it is not zero: that is a volume that
+// may hold someone's data. Chunks of zeros are not written, so the disk stays sparse. Then the target is synced, read
+// back, and its SHA-256 checked. Whether it is fit to use is told by the error alone: on any, it is not.
 func Restore(ctx context.Context, dir string, target string, o Options) error {
 	m, err := readManifest(dir)
 	if err != nil {
 		return err
 	}
 	d := m.Disks[0]
-	out, err := os.OpenFile(target, os.O_WRONLY, 0)
+	out, err := os.OpenFile(target, os.O_RDWR, 0)
 	if err != nil {
 		return err
 	}
@@ -342,7 +360,15 @@ func Restore(ctx context.Context, dir string, target string, o Options) error {
 		return fmt.Errorf("%w: %d bytes, the backup's disk %d", ErrTargetSize, fi.Size(), d.SizeBytes)
 	}
 	zero := make([]byte, chunk)
-	if err := expand(ctx, dir, d, o, func(off int64, b []byte) error {
+	if err := readDisk(ctx, out, o, 0, func(off int64, b []byte) error {
+		if !bytes.Equal(b, zero[:len(b)]) {
+			return fmt.Errorf("%w: a byte near offset %d is not zero; nothing was written", ErrTargetHasData, off)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := expand(ctx, dir, d, o, d.SizeBytes, func(off int64, b []byte) error {
 		if bytes.Equal(b, zero[:len(b)]) {
 			return nil
 		}
@@ -351,30 +377,56 @@ func Restore(ctx context.Context, dir string, target string, o Options) error {
 	}); err != nil {
 		return err
 	}
-	return out.Sync()
-}
-
-// Verify checks the files of a backup in dir against its backup.json by their size and SHA-256, without expanding them.
-func Verify(dir string) error {
-	m, err := readManifest(dir)
-	if err != nil {
+	if err := out.Sync(); err != nil {
 		return err
 	}
-	d := m.Disks[0]
-	f, err := os.Open(filepath.Join(dir, d.File))
-	if err != nil {
+	if err := afterWrite(out); err != nil {
 		return err
 	}
-	defer f.Close()
 	h := sha256.New()
-	n, err := io.Copy(h, f)
-	if err != nil {
+	if err := readDisk(ctx, out, o, 2*d.SizeBytes, func(_ int64, b []byte) error {
+		h.Write(b)
+		return nil
+	}); err != nil {
 		return err
 	}
-	if n != d.FileBytes || hex.EncodeToString(h.Sum(nil)) != d.FileSHA256 {
-		return fmt.Errorf("%w: %s is %d bytes with another SHA-256 than written", ErrChecksum, d.File, n)
+	if hex.EncodeToString(h.Sum(nil)) != d.DiskSHA256 {
+		return fmt.Errorf("%w: the volume read back is not the backup's disk", ErrChecksum)
 	}
 	return nil
+}
+
+// readDisk reads all of f from its start at the read limit, giving each chunk to each, and reports its progress
+// from base on.
+func readDisk(ctx context.Context, f *os.File, o Options, base int64, each func(off int64, b []byte) error) error {
+	pace := &pacer{rate: o.ReadBytesPerSecond, start: time.Now()}
+	buf := make([]byte, chunk)
+	var off, reported int64
+	for {
+		n, err := f.ReadAt(buf, off)
+		if n > 0 {
+			if err := each(off, buf[:n]); err != nil {
+				return err
+			}
+			off += int64(n)
+			if o.Progress != nil && off-reported >= o.checkEvery() {
+				reported = off
+				fmt.Fprintf(o.Progress, "progress %d\n", base+off)
+			}
+			if err := pace.wait(ctx, n); err != nil {
+				return err
+			}
+		}
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
 }
 
 // Delete removes everything in a backup's folder, which is the mount point and so stays itself.
@@ -397,6 +449,26 @@ type CheckResult struct {
 	Present    []string `json:"present"`
 	FreeBytes  int64    `json:"freeBytes"`
 	TotalBytes int64    `json:"totalBytes"`
+}
+
+// WriteLines writes a check as the mover tells it: a "present" line for each backup, then "result" with their count.
+func (r CheckResult) WriteLines(w io.Writer) error {
+	for _, p := range r.Present {
+		if _, err := fmt.Fprintf(w, "present %s\n", p); err != nil {
+			return err
+		}
+	}
+	encoded, err := json.Marshal(struct {
+		StoreID    string `json:"storeId"`
+		Count      int    `json:"count"`
+		FreeBytes  int64  `json:"freeBytes"`
+		TotalBytes int64  `json:"totalBytes"`
+	}{r.StoreID, len(r.Present), r.FreeBytes, r.TotalBytes})
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(w, "result %s\n", encoded)
+	return err
 }
 
 // Check reads the store's mark, writing a new one when mark is set and there is none, and lists "<project>/<backup>"

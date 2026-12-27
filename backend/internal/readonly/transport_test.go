@@ -305,3 +305,22 @@ func TestOffLeavesTheClientAlone(t *testing.T) {
 	Failures("a", nil)
 	Summarize()
 }
+
+// A loop that does not reach the cluster while the mode is on still puts what it would do in the list, once each.
+func TestWouldIsListed(t *testing.T) {
+	var out strings.Builder
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+	Would("create", "a Job for %s", "x")
+	if out.Len() != 0 {
+		t.Fatalf("logged while off: %q", out.String())
+	}
+	Enable()
+	defer Disable()
+	Would("create", "a Job for %s", "x")
+	Would("create", "a Job for %s", "x")
+	Summarize()
+	if strings.Count(out.String(), "would create a Job for x") != 1 || !strings.Contains(out.String(), "would create 1,") {
+		t.Fatalf("%q", out.String())
+	}
+}

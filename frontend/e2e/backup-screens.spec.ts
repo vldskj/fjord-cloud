@@ -28,6 +28,8 @@ async function serve(page: Page, options: { store?: Store; backups?: boolean; ro
     { id: "p-free", projectId: "p", name: "logs", sizeBytes: 20 * GiB, status: "Available", createdAt: at },
     { id: "p-web", projectId: "p", name: "web", sizeBytes: 30 * GiB, status: "InUse", vmId: "p-vm", createdAt: at },
     { id: "p-restored", projectId: "p", name: "db-restore", sizeBytes: 50 * GiB, status: "Restoring", sourceBackupId: "b-ready", restoreState: "Queued", createdAt: at },
+    { id: "p-held", projectId: "p", name: "db-held", sizeBytes: 50 * GiB, status: "Held", sourceBackupId: "b-ready", restoreState: "Held",
+      statusMessage: "the volume already holds data, so nothing was written", createdAt: at },
   ];
   await page.addInitScript(() => window.localStorage.setItem("fjord-language", "ko"));
   await page.route("**/api/v1/**", async (route) => {
@@ -214,4 +216,32 @@ test("admins see the store and whether its work is stuck", async ({ page }) => {
   await expect(card).toContainText("부터 멈춤");
   await expect(card).toContainText("40 MiB/s");
   await expect(card.getByText("3개")).toBeVisible();
+});
+
+test("a volume that may hold other data is kept until its owner keeps it as it is or deletes it", async ({ page }) => {
+  const state = await serve(page);
+  await page.goto("/projects/p/volumes/p-held");
+  await expect(page.getByText("확인 필요").first()).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "백업과 다른 데이터가 있을 수 있습니다" })).toContainText("nothing was written");
+  await expect(page.getByRole("button", { name: "가상 머신에 붙이기" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "복원 취소" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "삭제", exact: true })).toBeEnabled();
+  await page.getByRole("button", { name: "그대로 쓰기" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "그대로 쓰기" }).click();
+  await expect.poll(() => state.calls).toEqual(["POST volumes/p-held/restore/accept"]);
+});
+
+test("a backup names the volumes made from it that keep it from being deleted", async ({ page }) => {
+  await serve(page);
+  await page.goto("/projects/p/backups/b-ready");
+  await expect(page.getByRole("button", { name: "삭제", exact: true })).toBeDisabled();
+  await expect(page.getByText(/db-restore, db-held/)).toBeVisible();
+});
+
+test("a failed backup cannot be deleted while the store is unknown", async ({ page }) => {
+  const state = await serve(page, { store: { known: false, storage: "unknown" } });
+  state.backups.push({ id: "b-failed", projectId: "p", name: "web-0501", kind: "volume", sourceId: "p-web", sourceName: "web",
+    sizeBytes: 30 * GiB, status: "Failed", statusMessage: "the mover failed", createdAt: at });
+  await page.goto("/projects/p/backups/b-failed");
+  await expect(page.getByRole("button", { name: "삭제", exact: true })).toBeDisabled();
 });

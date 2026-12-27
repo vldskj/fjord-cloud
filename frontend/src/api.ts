@@ -464,7 +464,8 @@ export type Volume = {
   revertingTo?: string; // the snapshot it is being reverted to
   revertError?: string; // why the last revert failed
   sourceBackupId?: string; // the backup it was made from
-  // Queued | Running | Cancelling while it is filled from its backup (status is then Restoring); Failed if that failed.
+  // Queued | Running | Cancelling while it is filled from its backup (status is then Restoring); Failed if that failed;
+  // Held when it may hold data it was not filled with (status is then Held), until its owner keeps it or deletes it.
   restoreState?: string;
   restoreError?: string;
   createdAt: string;
@@ -757,6 +758,8 @@ export const api = {
   backupEstimate: (projectId: string, volumeId: string) =>
     data<{ seconds: number }>("GET", `/projects/${projectId}/volumes/${volumeId}/backup-estimate`),
   cancelRestore: (projectId: string, volumeId: string) => request<void>("POST", `/projects/${projectId}/volumes/${volumeId}/restore/cancel`),
+  acceptRestore: (projectId: string, volumeId: string) =>
+    request<{ data: Volume }>("POST", `/projects/${projectId}/volumes/${volumeId}/restore/accept`).then((r) => r.data),
   revertVolume: (projectId: string, volumeId: string, snapshotId: string) =>
     request<Volume>("POST", `/projects/${projectId}/volumes/${volumeId}/revert`, { snapshotId }),
   cancelRevert: (projectId: string, volumeId: string) => request<void>("DELETE", `/projects/${projectId}/volumes/${volumeId}/revert`),

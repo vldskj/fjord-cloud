@@ -43,6 +43,7 @@ export function volumeTone(status: string): Tone {
     case "Failed":
       return "error";
     case "Missing":
+    case "Held":
       return "warning";
     default:
       return "neutral";

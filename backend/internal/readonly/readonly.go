@@ -81,6 +81,14 @@ func (m *mode) note(verb, format string, args ...any) {
 	log.Printf("read only: would %s", what)
 }
 
+// Would puts in the list what a loop would do, for one that does not reach the cluster while the mode is on. verb is
+// create, change, delete or call.
+func Would(verb, format string, args ...any) {
+	if m := active(); m != nil {
+		m.note(verb, format, args...)
+	}
+}
+
 // Round says how a round of a loop ended: err joins what it failed at, nil for nothing.
 func Round(loop string, err error) {
 	m := active()

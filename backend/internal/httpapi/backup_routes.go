@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -18,6 +19,9 @@ import (
 // volumeRestoring is the status of a volume still being filled from its backup.
 const volumeRestoring = "Restoring"
 
+// volumeHeld is the status of a volume that may hold data it was not made from: see domain.RestoreHeld.
+const volumeHeld = "Held"
+
 // BackupStore is what the backup routes keep in the database.
 type BackupStore interface {
 	ListBackups(ctx context.Context, projectID string) ([]domain.Backup, error)
@@ -27,6 +31,7 @@ type BackupStore interface {
 	CreateVolumeFromBackup(ctx context.Context, projectID string, name string, b domain.Backup) (domain.Volume, error)
 	ListVolumesFromBackup(ctx context.Context, projectID string, backupID string) ([]domain.Volume, error)
 	CancelRestore(ctx context.Context, projectID string, volumeID string) (domain.Volume, error)
+	AcceptRestore(ctx context.Context, projectID string, volumeID string) (domain.Volume, error)
 	FailQueuedRestore(ctx context.Context, volumeID string, why string) error
 	GetBackupStore(ctx context.Context) (domain.BackupStoreState, error)
 	ListAllBackups(ctx context.Context) ([]domain.Backup, error)
@@ -134,7 +139,7 @@ func writeBackupError(w http.ResponseWriter, err error) {
 	case errors.Is(err, storepkg.ErrBackupNotReady):
 		writeError(w, http.StatusConflict, "BACKUP_NOT_READY", "the backup is not ready yet")
 	case errors.Is(err, storepkg.ErrBackupInUse):
-		writeError(w, http.StatusConflict, "BACKUP_IN_USE", "volumes are still being made from this backup")
+		writeError(w, http.StatusConflict, "BACKUP_IN_USE", strings.TrimPrefix(err.Error(), storepkg.ErrBackupInUse.Error()+": "))
 	case errors.Is(err, storepkg.ErrVolumeAttached):
 		writeError(w, http.StatusConflict, "VOLUME_ATTACHED", "detach the volume before backing it up")
 	default:
@@ -155,6 +160,7 @@ func registerBackupRoutes(router chi.Router, backups *Backups, store Store, prov
 		router.Delete(base+"/{backupID}", off)
 		router.Post(base+"/{backupID}/volumes", off)
 		router.Post("/api/v1/projects/{projectID}/volumes/{volumeID}/restore/cancel", off)
+		router.Post("/api/v1/projects/{projectID}/volumes/{volumeID}/restore/accept", off)
 		router.Get("/api/v1/projects/{projectID}/volumes/{volumeID}/backup-estimate", off)
 		router.Get("/api/v1/admin/backup-store", off)
 		return
@@ -245,8 +251,8 @@ func registerBackupRoutes(router chi.Router, backups *Backups, store Store, prov
 			writeBackupError(w, err)
 			return
 		}
-		if b.Status == domain.BackupReady {
-			// Its files are deleted by name of IDs; with a store that cannot be read, or is another one, that could not be
+		if b.Status == domain.BackupReady || b.Status == domain.BackupFailed {
+			// Its files, or what a failed copy left, are deleted by name of IDs; with a store that cannot be read, or is another one, that could not be
 			// told to have happened.
 			if view, err := backups.view(r.Context(), false); err != nil || !view.Known {
 				writeError(w, http.StatusConflict, "BACKUP_STORE_UNKNOWN", "the backup store cannot be read now; delete the backup once it can")
@@ -311,6 +317,10 @@ func registerBackupRoutes(router chi.Router, backups *Backups, store Store, prov
 		}
 		defer unlockVolume()
 		v, err := backups.Store.CancelRestore(r.Context(), projectID, chi.URLParam(r, "volumeID"))
+		if errors.Is(err, storepkg.ErrRestoreNotRunning) {
+			writeError(w, http.StatusConflict, "RESTORE_NOT_RUNNING", "the volume is not being made from its backup now")
+			return
+		}
 		if err != nil {
 			writeVolumeError(w, 0, err)
 			return
@@ -330,6 +340,25 @@ func registerBackupRoutes(router chi.Router, backups *Backups, store Store, prov
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
+	})
+
+	// Accept keeps a held volume as it is, for its owner who has looked at what is on it.
+	router.Post("/api/v1/projects/{projectID}/volumes/{volumeID}/restore/accept", func(w http.ResponseWriter, r *http.Request) {
+		unlockVolume, ok := lockKey(w, r, locks, "volume/"+chi.URLParam(r, "volumeID"))
+		if !ok {
+			return
+		}
+		defer unlockVolume()
+		v, err := backups.Store.AcceptRestore(r.Context(), chi.URLParam(r, "projectID"), chi.URLParam(r, "volumeID"))
+		if errors.Is(err, storepkg.ErrVolumeRestoring) {
+			writeError(w, http.StatusConflict, "RESTORE_NOT_HELD", "only a volume held after its restore can be kept as it is")
+			return
+		}
+		if err != nil {
+			writeVolumeError(w, 0, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"data": applyVolumeStates([]domain.Volume{v}, nil)[0]})
 	})
 
 	// The estimate is about how long a backup of the volume, asked for now, would hold it.
