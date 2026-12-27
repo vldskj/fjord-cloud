@@ -237,8 +237,17 @@ func (s *DiskGrowSync) round(ctx context.Context) {
 	defer cancel()
 	failures := map[string]error{}
 	// Where disks cannot grow, nothing is asked for: a claim asking for less than now, as after the file system
-	// overhead changed, stays as it is.
-	if !volumeGrowthAvailable(ctx, s.growth) {
+	// overhead changed, stays as it is. The round still says how it ended, as read-only mode counts on every loop to;
+	// settings that could not be read are a failure, since the disks may then be ones to grow.
+	growable := false
+	if s.growth != nil {
+		var err error
+		if growable, err = s.growth.VolumeGrowthSupported(ctx); err != nil {
+			failures["growth settings"] = err
+		}
+	}
+	if !growable {
+		s.failures.log(failures)
 		return
 	}
 	volumes, err := s.store.ListAllVolumes(ctx)

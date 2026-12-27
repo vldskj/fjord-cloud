@@ -6,13 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
+	"github.com/vldskj/fjord-cloud/backend/internal/readonly"
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 )
 
@@ -288,5 +291,40 @@ func TestGrowingADiskLargerThanTheDatabaseSaysIsRefused(t *testing.T) {
 		VolumeGrowth: sizedDisks{"platform-web": 30 << 30}})
 	if code, body := root.grow(`{"sizeGiB":30}`); code != http.StatusConflict || errCode(body) != "ROOT_DISK_LARGER" || root.store.vms[0].RootDiskBytes != 20<<30 {
 		t.Fatalf("root: %d %v", code, body)
+	}
+}
+
+// unreadableGrowth cannot tell whether disks may grow.
+type unreadableGrowth struct{ fakeGrowth }
+
+func (unreadableGrowth) VolumeGrowthSupported(context.Context) (bool, error) {
+	return false, errors.New("storage class unreadable")
+}
+
+// While a restored database is looked at, the loop says after each round what it failed at: nothing where disks cannot
+// grow, but a cluster that fails or growth settings it could not read keep the list from being complete.
+func TestDiskGrowSyncReportsEachRoundWhileReadOnly(t *testing.T) {
+	store := &fakeCatalogStore{volumes: []domain.Volume{{ID: "a", SizeBytes: 1 << 30}}, vms: []domain.VirtualMachine{{ID: "web", RootDiskBytes: 30 << 30}}}
+	for _, c := range []struct {
+		name     string
+		growth   VolumeGrowthReader
+		prov     *recordingProvisioner
+		complete bool
+	}{
+		{"disks cannot grow", fakeGrowth(false), &recordingProvisioner{}, true},
+		{"disks grow", fakeGrowth(true), &recordingProvisioner{}, true},
+		{"the cluster fails", fakeGrowth(true), &recordingProvisioner{growErr: errors.New("cluster down")}, false},
+		{"the settings cannot be read", unreadableGrowth{}, &recordingProvisioner{}, false},
+	} {
+		readonly.Enable("disk grow sync")
+		var out bytes.Buffer
+		log.SetOutput(&out)
+		NewDiskGrowSync(store, c.prov, c.growth).round(context.Background())
+		readonly.Summarize()
+		log.SetOutput(os.Stderr)
+		readonly.Disable()
+		if strings.Contains(out.String(), "the list is complete") != c.complete || strings.Contains(out.String(), "has not looked yet") {
+			t.Errorf("%s:\n%s", c.name, &out)
+		}
 	}
 }

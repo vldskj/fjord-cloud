@@ -32,7 +32,7 @@ func main() {
 		log.Fatalf("config: %v", err)
 	}
 	if readOnly {
-		loops := []string{"image cache", "disks", "vm delete sync", "floating ip sync"}
+		loops := []string{"image cache", "disks", "vm delete sync", "floating ip sync", "disk grow sync"}
 		if cfg.NetworkProvisioningEnabled {
 			loops = append(loops, "security groups", "floating ips", "leftover floating ips", "container sync", "kubernetes sync",
 				"load balancer sync", "dns sync", "subnet guard sync", "security group sync")
