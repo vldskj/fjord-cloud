@@ -129,7 +129,7 @@ func refuseWhileSnapshotting(w http.ResponseWriter, r *http.Request, store Store
 	return true
 }
 
-// lockKey takes one of the locks, or answers the request and returns false when the client went away while
+// takeLock takes one of the locks, or answers the request and returns false when the client went away while
 // waiting. Locks are taken VM first, then volume, then snapshot.
 func takeLock(w http.ResponseWriter, r *http.Request, locks *vpcLocks, name lockName) (func(), bool) {
 	unlock, err := locks.lock(r.Context(), name)
