@@ -37,6 +37,8 @@ import { VMDetail } from "./pages/VMDetail";
 import { VMList } from "./pages/VMList";
 import { VPCDetail } from "./pages/VPCDetail";
 import { VPCList } from "./pages/VPCList";
+import { BackupDetail } from "./pages/BackupDetail";
+import { BackupList } from "./pages/BackupList";
 import { SnapshotDetail } from "./pages/SnapshotDetail";
 import { SnapshotList } from "./pages/SnapshotList";
 import { VolumeDetail } from "./pages/VolumeDetail";
@@ -83,6 +85,8 @@ export function App() {
           <Route path="volumes/:volumeId" element={<VolumeDetail />} />
           <Route path="snapshots" element={<SnapshotList />} />
           <Route path="snapshots/:snapshotId" element={<SnapshotDetail />} />
+          <Route path="backups" element={<BackupList />} />
+          <Route path="backups/:backupId" element={<BackupDetail />} />
           <Route path="*" element={<NotFound />} />
         </Route>
         <Route path="/admin" element={<Layout />}>
