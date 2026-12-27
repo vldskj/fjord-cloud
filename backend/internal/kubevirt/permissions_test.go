@@ -156,3 +156,35 @@ func TestAPIClusterRoleHasOnlyClusterWideKinds(t *testing.T) {
 		}
 	}
 }
+
+// Before a restore is finished the API runs read only and compares what it would change with what there is. It needs to
+// get that, or to list it. What it may only create is written down as something to create, with a note that it may be
+// there already.
+func TestAPIMaySeeWhatItChanges(t *testing.T) {
+	onlyCreated := map[string]bool{
+		"/secrets": true, // for a VM's first boot: it must not read passwords, and every one gets a new name
+		"upload.cdi.kubevirt.io/uploadtokenrequests": true, // an answer with a token, which nothing keeps
+	}
+	for namespace, rules := range apiRules(t) {
+		verbs := map[string][]string{}
+		for _, rule := range rules {
+			for _, group := range rule.APIGroups {
+				for _, resource := range rule.Resources {
+					verbs[group+"/"+resource] = append(verbs[group+"/"+resource], rule.Verbs...)
+				}
+			}
+		}
+		for kind, verbs := range verbs {
+			may := func(any ...string) bool {
+				return slices.ContainsFunc(any, func(verb string) bool { return slices.Contains(verbs, verb) })
+			}
+			// A subresource such as virtualmachines/stop is a call and nothing to compare.
+			if strings.Count(kind, "/") == 1 && may("patch", "update", "delete", "*") && !may("get", "list", "*") {
+				t.Errorf("namespace %q: the API may %v %s but neither get nor list it", namespace, verbs, kind)
+			}
+			if strings.Count(kind, "/") == 1 && may("create") && !may("get", "list", "*") && !onlyCreated[kind] {
+				t.Errorf("namespace %q: the API may create %s but neither get nor list it", namespace, kind)
+			}
+		}
+	}
+}
