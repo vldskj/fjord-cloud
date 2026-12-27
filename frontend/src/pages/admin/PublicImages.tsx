@@ -4,7 +4,7 @@ import { useState } from "react";
 import { api, imageUploadPath } from "../../api";
 import { startUpload, useUploads } from "../../uploads";
 import type { ApiError, CreateImageRequest, Image } from "../../api";
-import { BUSY_REFRESH_MS, keys } from "../../app/queries";
+import { BUSY_REFRESH_MS, keys, untilRead } from "../../app/queries";
 import { fill } from "../../format";
 import { useI18n } from "../../i18n";
 import { Alert, Button, Input, ListCard, useSelection } from "../../ui";
@@ -21,8 +21,8 @@ export function PublicImages() {
   const failureText = useDeleteFailureText();
   const images = useQuery({
     queryKey: keys.adminImages,
-    queryFn: api.admin.images,
-    refetchInterval: (query) => ((query.state.data ?? []).some((image: Image) => (image.status === "Importing" || image.status === "Uploading")) ? BUSY_REFRESH_MS : false),
+    queryFn: ({ signal }) => api.admin.images(signal),
+    refetchInterval: (query) => ((query.state.data ?? []).some((image: Image) => (image.status === "Importing" || image.status === "Uploading")) ? BUSY_REFRESH_MS : untilRead(query)),
   });
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: keys.adminImages });

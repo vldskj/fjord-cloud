@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { api, ApiError } from "../api";
-import type { ProjectAmounts, QuotaExcess } from "../api";
+import type { ProjectAmounts, ProjectUsage, QuotaExcess } from "../api";
 import { keys, LIST_REFRESH_MS, untilLost } from "../app/queries";
 import { quotaText, useI18n } from "../i18n";
 import type { Messages } from "../i18n";
@@ -11,8 +11,8 @@ import { Alert, Badge } from "../ui";
 export function useProjectUsage(projectId: string) {
   return useQuery({
     queryKey: keys.projectUsage(projectId),
-    queryFn: () =>
-      api.projectUsage(projectId).then(
+    queryFn: ({ signal }) =>
+      api.projectUsage(projectId, signal).then(
         (usage) => (usage.quota ? usage : null),
         (error: unknown) => {
           if (error instanceof ApiError && error.status === 404) {
@@ -21,7 +21,7 @@ export function useProjectUsage(projectId: string) {
           throw error;
         },
       ),
-    refetchInterval: untilLost(LIST_REFRESH_MS),
+    refetchInterval: untilLost<ProjectUsage | null>(LIST_REFRESH_MS),
     enabled: projectId !== "",
   });
 }

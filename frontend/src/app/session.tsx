@@ -3,7 +3,7 @@ import { MutationCache, QueryCache, QueryClient, useQuery, useQueryClient } from
 import { createContext, Fragment, useContext } from "react";
 import type { ReactNode } from "react";
 import { Navigate, Outlet, useLocation } from "react-router";
-import { api, ApiError } from "../api";
+import { api, ApiError, READ_TIMEOUT } from "../api";
 import type { Me } from "../api";
 import { useI18n } from "../i18n";
 import { Alert, Button, Empty, Spinner } from "../ui";
@@ -40,8 +40,9 @@ export function createQueryClient(): QueryClient {
     mutationCache: new MutationCache({ onError }),
     defaultOptions: {
       queries: {
-        // Asking again does not give anybody access, nor bring back what is gone.
-        retry: (failures, error) => failures < 1 && !isLost(error) && !(error instanceof ApiError && error.status === 401),
+        // Asking again does not give anybody access, nor bring back what is gone. Who waited for a read that was given
+        // up is told, and not made to wait as long again.
+        retry: (failures, error) => failures < 1 && !isLost(error) && !(error instanceof ApiError && (error.status === 401 || error.code === READ_TIMEOUT)),
         refetchOnWindowFocus: true,
       },
     },
@@ -54,8 +55,8 @@ export function useMe() {
   const client = useQueryClient();
   return useQuery({
     queryKey: keys.me,
-    queryFn: async () => {
-      const me = await api.me();
+    queryFn: async ({ signal }) => {
+      const me = await api.me(signal);
       const before = client.getQueryData<Me | null>(keys.me);
       if (before && before.id !== me?.id) {
         forgetData(client); // another tab logged in as somebody else

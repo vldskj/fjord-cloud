@@ -20,7 +20,7 @@ export function Users() {
   const { t, language, errorText } = useI18n();
   const me = useSession();
   const queryClient = useQueryClient();
-  const users = useQuery({ queryKey: keys.adminUsers, queryFn: api.admin.users });
+  const users = useQuery({ queryKey: keys.adminUsers, queryFn: ({ signal }) => api.admin.users(signal) });
   const [search, setSearch] = useState("");
   const [dialog, setDialog] = useState<Dialog>();
   const [deleteError, setDeleteError] = useState("");
@@ -293,7 +293,7 @@ function RoleField({ value, onChange, locked }: { value: Role; onChange: (role: 
 
 function CreateUser({ onClose, onCreated }: { onClose: () => void; onCreated: (user: User, password: string) => void }) {
   const { t, errorText } = useI18n();
-  const projects = useQuery({ queryKey: keys.adminProjects, queryFn: api.admin.projects });
+  const projects = useQuery({ queryKey: keys.adminProjects, queryFn: ({ signal }) => api.admin.projects(signal) });
   const [id, setId] = useState("");
   const [name, setName] = useState("");
   const [role, setRole] = useState<Role>("user");
