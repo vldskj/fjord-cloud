@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -25,6 +26,8 @@ type fakeAudit struct {
 	names   map[string]string // by project, parameter and ID
 	asked   []string
 	stuck   bool
+
+	startErr error
 }
 
 func (f *fakeAudit) AuditName(ctx context.Context, projectID, param, id string) (string, error) {
@@ -40,6 +43,9 @@ func (f *fakeAudit) AuditName(ctx context.Context, projectID, param, id string) 
 }
 
 func (f *fakeAudit) StartAudit(_ context.Context, e domain.AuditEntry) (int64, error) {
+	if f.startErr != nil {
+		return 0, f.startErr
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.entries = append(f.entries, e)
@@ -197,7 +203,11 @@ func TestAuditNamesTheTarget(t *testing.T) {
 		"an address":            {"member", "POST", "/projects/mine/floating-ips", "10.0.0.9", ""},
 		"made in another":       {"member", "POST", "/projects/mine/networks/n1/subnets", "net/front", "mine networkID n1"},
 		"in another":            {"member", "DELETE", "/projects/mine/networks/n1/subnets/s1", "net/back", "mine networkID n1,mine subnetID s1"},
-		"part of a VM":          {"member", "DELETE", "/projects/mine/vms/v1/cdroms/0", "web", "mine vmID v1,mine index 0"},
+		"in one not read":       {"member", "DELETE", "/projects/mine/networks/n9/subnets/s1", "n9/back", "mine networkID n9,mine subnetID s1"},
+		"one not read":          {"member", "DELETE", "/projects/mine/networks/n1/subnets/s9", "net/s9", "mine networkID n1,mine subnetID s9"},
+		"neither read":          {"member", "DELETE", "/projects/mine/networks/n9/subnets/s9", "", "mine networkID n9,mine subnetID s9"},
+		"made in one not read":  {"member", "POST", "/projects/mine/networks/n9/subnets", "n9/front", "mine networkID n9"},
+		"part of a VM":          {"member", "DELETE", "/projects/mine/vms/v1/cdroms/0", "web", "mine vmID v1"},
 		"changed":               {"member", "POST", "/projects/mine/vms/v1/stop", "web", "mine vmID v1"},
 		"let in":                {"member", "GET", "/projects/mine/vms/v1/vnc", "web", "mine vmID v1"},
 		"refused later":         {"member", "GET", "/projects/mine/vms/v1/vnc?elsewhere", "", "mine vmID v1"},
@@ -220,6 +230,13 @@ func TestAuditNamesTheTarget(t *testing.T) {
 			t.Errorf("%s: %q after asking %q, want %q and %q", name, got, asked, c.want, c.asked)
 		}
 	}
+
+	// Names are only for an entry there is: without one nobody waits for them.
+	audit.asked, audit.startErr = nil, errors.New("full")
+	if w := a.send("member", "DELETE", "/api/v1/projects/mine/networks/n1/subnets/s1", ""); w.Code != 204 || len(audit.asked) != 0 {
+		t.Errorf("without an entry: %d after asking %q", w.Code, audit.asked)
+	}
+	audit.startErr = nil
 
 	// A database that does not answer costs a moment, and only the name.
 	audit.stuck = true
