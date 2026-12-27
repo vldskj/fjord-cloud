@@ -154,6 +154,13 @@ start_api() {
   api_is_up || fail "the console stays off. When that is solved, go on with: $0 look"
 }
 
+# Rather too much than too little: a word after "password" may go as well.
+without_secrets() {
+  local name='(password|passwd|secret|token|bearer)' gap="[\\\"']*[=: ]+"
+  sed -E "s#://.*@#://***@#g; s#authorization.*#authorization ***#Ig
+    s#$name($gap$name)*$gap(\\\\?\"[^\"]*\"?|'[^']*'?|[^ ,;}]+)#\1 ***#Ig; s#\\\$2[aby]\\\$[^ ]+#***#g"
+}
+
 # Says why, when the API does not start. What it logs has no secrets, and what looks like one is taken out all the same.
 api_is_up() {
   local who
@@ -164,7 +171,7 @@ api_is_up() {
     s logs deploy/fjord-api -c backup --tail=3 2>/dev/null || true
     # One that just started again has said nothing yet.
     s logs deploy/fjord-api -c api --previous --tail=5 2>/dev/null || s logs deploy/fjord-api -c api --tail=5 || true
-  } | sed -E 's#://[^/@ ]*@#://***@#g; s#(password|passwd|secret|token)([=:] *)[^ ]+#\1\2***#Ig; s#\$2[aby]\$[^ ]+#***#g; s/^/  /' >&2
+  } | without_secrets | sed 's/^/  /' >&2
   who=$(others fjord) || return 1
   [ -z "$who" ] || printf 'Connected to the database:\n%s\n' "$who" >&2
   return 1
@@ -173,10 +180,20 @@ api_is_up() {
 # Both renames or none. PostgreSQL refuses them while anything is connected to either, and somebody may have come since
 # the API was stopped. They are waited for, about 3 minutes, and not cut off: PostgreSQL takes 5 seconds to refuse.
 swap() { # what is fjord now gets the name $1, and $2 becomes fjord; $3 is how to go on when that is not possible
-  local _ said who='' told=''
+  local _ said who='' told='' left
   for _ in $(seq 1 "${FJORD_WAIT_ROUNDS:-25}"); do
     if said=$(admin_sql -1 -c "ALTER DATABASE fjord RENAME TO \"$1\"" -c "ALTER DATABASE \"$2\" RENAME TO fjord" 2>&1); then return; fi
-    [[ "$said" == *"is being accessed by other users"* ]] || break
+    if [[ "$said" != *"is being accessed by other users"* ]]; then
+      # The connection may have been cut before or after the renames, or PostgreSQL may still be at them.
+      for _ in 1 2 3 4; do
+        sleep "${FJORD_POLL_SECONDS:-2}"
+        left=$(server_sql -c "SELECT count(*) FROM pg_database WHERE datname = '$2'") || left=
+        [ "$left" != 0 ] || return 0
+      done
+      [ "$left" = 1 ] || fail "it is not known which database is in place now, and the console stays off: $said
+Go on with: $0 look"
+      break
+    fi
     who=$(others fjord "$2") || exit 1
     if [ -n "$who" ] && [ "$who" != "$told" ]; then
       printf 'waiting for who is connected to the database:\n%s\n' "$who"
@@ -249,7 +266,8 @@ start() {
   # First where to go back to: undo works whether or not the names were changed.
   s annotate deploy/fjord-api "fjord-cloud.io/database-before-restore=fjord_before_$now" "fjord-cloud.io/restored-backup=$file" >/dev/null
   swap "fjord_before_$now" "fjord_restored_$now" "The database is the one from before. Give the console back with: $0 finish
-Then end that session and begin again with: $0 start $file"
+Then end that session and begin again with: $0 start $file
+What was loaded stays until you delete it: ${FJORD_KUBECTL:-kubectl} -n fjord-system exec deploy/fjord-postgres -- psql -U fjord -d postgres -c 'DROP DATABASE \"fjord_restored_$now\"'"
   echo "the database from before is fjord_before_$now now"
   start_api
   trap helper_down EXIT
@@ -368,12 +386,12 @@ finish() {
     ! swapped "$old" || ask_accounts "$old"
     read -rp "The API will do that now, and what it deletes is gone for good. Type finish to go on: " answer
     [ "$answer" = finish ] || fail "nothing was changed"
+    ! swapped "$old" || nobody_else fjord # somebody may have come since the look
     # The API that runs has a copy, so nothing uses these yet.
     [ "$accounts" = leave ] || carry accounts "$old" fjord || fail "the accounts could not be changed; the console stays off"
   elif [ -n "$old" ] && is_database "$old"; then
     fail "nobody has looked at what the restored database would change; see: $0 look"
   fi
-  nobody_else fjord
   s annotate deploy/fjord-api --overwrite fjord-cloud.io/restore-finishing=true >/dev/null
   stop_api
   ! swapped "$old" || carry_log "$old"

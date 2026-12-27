@@ -34,6 +34,7 @@ CREATE TABLE sessions (id text);
 CREATE TABLE users (id text PRIMARY KEY, password_hash text, must_change_password boolean, role text, disabled boolean, deleted_at timestamptz, created_at timestamptz);
 CREATE TABLE project_members (user_id text, project_id text);
 INSERT INTO projects VALUES ('old');
+INSERT INTO users VALUES ('boss', 'h', false, 'admin', false, NULL, '2026-12-01'), ('minji', 'h', false, 'user', false, NULL, '2026-12-01');
 SQL
   "$ENGINE" exec "$BOX" sh -c "mkdir -p /backup; pg_dump -U fjord fjord | gzip >/backup/$file"
   q -d fjord -c "INSERT INTO projects VALUES ('new')"
@@ -62,6 +63,7 @@ restore() { # <answers> <command>...
   local answers=$1
   shift
   : >"$FAKE/calls"
+  sed -i.old 's/"joined": true/"joined": false/; s/"cut": true/"cut": false/' "$FAKE/state.json" && rm "${FAKE:?}/state.json.old"
   code=0
   out=$(printf '%b' "$answers" | ./scripts/restore-db.sh "$@" 2>&1) || code=$?
 }
@@ -97,7 +99,7 @@ gone measure
 name="the API's own session is not somebody else, and a restore goes through"
 fresh
 begin; projects old; state '"web": 0'
-restore 'leave\nfinish\n' finish
+restore 'finish\n' finish
 ok; projects old; state '"web": 1'; state '"suspend": false'
 
 name="look stops before the API when somebody is connected"
@@ -116,7 +118,7 @@ gone measure
 
 name="finish stops before anything when somebody is connected"
 somebody fjord
-restore 'leave\nfinish\n' finish
+restore 'finish\n' finish
 refused; names_measure; did_not 'scale|finishing=true'
 
 name="undo stops when somebody is connected to either database"
@@ -141,10 +143,11 @@ name="start gives up when they stay, and finish gives the console back"
 fresh
 FAKE_JOIN="600 fjord" restore "$file\n" start "$file"
 refused; says 'latecomer'; says 'restore-db.sh finish'; projects "new old"
+says 'DROP DATABASE "?fjord_restored_'
+restore '' finish # they are still there
+ok; projects "new old"; state '"web": 1'
 [ -n "$(sessions latecomer)" ] || wrong "it ended the session"
 gone latecomer
-restore '' finish
-ok; projects "new old"; state '"web": 1'
 begin; projects old
 
 name="undo gives up when they stay, and can be done again"
@@ -153,6 +156,35 @@ refused; says 'latecomer'; says 'restore-db.sh undo'; projects old
 gone latecomer
 restore '' undo
 ok; projects "new old"
+
+name="who connects while finish asks stops it before the accounts change"
+fresh
+begin
+q -d "$(q -d postgres -c "SELECT datname FROM pg_database WHERE datname LIKE 'fjord_before%'")" -c "UPDATE users SET disabled = true WHERE id = 'minji'"
+FAKE_JOIN="600 fjord" FAKE_JOIN_AT=" show " restore 'carry\nfinish\n' finish
+refused; says 'latecomer'; did_not 'finishing=true'
+[ "$(q -d fjord -c "SELECT disabled FROM users WHERE id = 'minji'")" = f ] || wrong "it changed the accounts"
+gone latecomer
+restore 'carry\nfinish\n' finish
+ok; [ "$(q -d fjord -c "SELECT disabled FROM users WHERE id = 'minji'")" = t ] || wrong "it did not change the accounts"
+
+name="a connection cut right after the renames is not taken for a restore that did not happen"
+fresh
+FAKE_CUT=once restore "$file\n" start "$file"
+ok; projects old
+FAKE_CUT=lost restore '' undo
+refused; says 'restore-db.sh look'; silent 'still in place'; projects "new old"
+restore '' look
+ok
+
+name="a finish that has begun goes on whoever is connected"
+fresh
+begin
+$FJORD_KUBECTL -n fjord-system annotate deploy/fjord-api fjord-cloud.io/restore-finishing=true
+somebody fjord
+restore '' finish
+ok; state '"web": 1'
+gone measure
 
 name="finish goes on when somebody has the copy that is not needed any more"
 fresh
