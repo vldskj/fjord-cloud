@@ -119,7 +119,7 @@ export function LoadBalancerCreate() {
                         setNetwork(event.target.value);
                         setSubnet(undefined);
                         // Targets are VMs and containers of the VPC.
-                        setListeners((current) => current.map((item) => ({ ...item, vmIds: [], containerIds: [] })));
+                        setListeners((current) => current.map((item) => ({ ...item, vmIds: [], vmCreatedAt: {}, containerIds: [] })));
                       }}
                     >
                       {!network && <option value="">{t.createNotChosen}</option>}

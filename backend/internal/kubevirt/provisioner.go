@@ -43,6 +43,11 @@ type Applier interface {
 	PatchPods(ctx context.Context, namespace string, selector string, patch map[string]any) error
 	// ListSecurityGroups names the kube-ovn SecurityGroups Fjord Cloud manages, load balancers' included.
 	ListSecurityGroups(ctx context.Context) ([]string, error)
+	// SecurityGroupSpecs returns the specs of those groups by name.
+	SecurityGroupSpecs(ctx context.Context) (map[string]map[string]any, error)
+	// VMAnnotations returns, by VM ID, the annotations of everything that carries a VM's network settings: its
+	// definition first, then its instance and its unfinished pods when it has them.
+	VMAnnotations(ctx context.Context, namespace string) (map[string][]map[string]string, error)
 	// ListFloatingIPs names the floating IP attachments that have an EIP or a rule in the cluster.
 	ListFloatingIPs(ctx context.Context) ([]string, error)
 	SetVirtualMachineRunStrategy(ctx context.Context, namespace string, name string, runStrategy string) error

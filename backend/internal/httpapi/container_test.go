@@ -270,7 +270,7 @@ func (f *fakeContainerCluster) CreatePod(_ context.Context, c domain.Container, 
 		return err
 	}
 	f.vpcDNS = vpcDNS
-	f.pods[c.ID] = &domain.ContainerPod{Generation: c.Generation, Running: true}
+	f.pods[c.ID] = &domain.ContainerPod{Generation: c.Generation, Running: true, SecurityGroups: ovnNames(c.SecurityGroups)}
 	return nil
 }
 
@@ -293,7 +293,20 @@ func (f *fakeContainerCluster) SetSecurityGroups(_ context.Context, id string, _
 	for i, g := range groups {
 		names[i] = g.Name
 	}
-	return f.call("groups " + id + " " + strings.Join(names, ","))
+	if err := f.call("groups " + id + " " + strings.Join(names, ",")); err != nil {
+		return err
+	}
+	if f.pods[id] != nil {
+		f.pods[id].SecurityGroups = ovnNames(groups)
+	}
+	return nil
+}
+
+func ovnNames(groups []domain.SecurityGroupRef) (names []string) {
+	for _, g := range groups {
+		names = append(names, g.OVNName)
+	}
+	return names
 }
 
 func (f *fakeContainerCluster) Logs(_ context.Context, _ string, follow bool) (io.ReadCloser, error) {
@@ -347,7 +360,7 @@ func newContainerFixture(t *testing.T) containerFixture {
 		return cluster.call(call)
 	}
 	var loop *ContainerSync
-	f.router, f.sync, _, loop, _, _, _, _ = NewRouterWithSyncs(f.deps)
+	f.router, f.sync, _, loop, _, _, _, _, _ = NewRouterWithSyncs(f.deps)
 	loop.interval = time.Millisecond
 	t.Cleanup(func() {
 		cluster.mu.Lock()
@@ -501,7 +514,7 @@ func TestContainerStopAndStart(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 	f.wantPodCalls()
 	f.cluster.gone("ctr-api")
-	f.wantPodCalls("create api nginx:1.27 #2")
+	f.wantPodCalls("reserve 10.20.1.252", "create api nginx:1.27 #2")
 	f.settle()
 	f.wantStatus("Running", "")
 
@@ -517,7 +530,7 @@ func TestContainerStopAndStart(t *testing.T) {
 	f.settle()
 	f.wantPodCalls()
 	f.expect("POST", apiPath+"/start", "", 202, "")
-	f.wantPodCalls("create api nginx:1.28 #4")
+	f.wantPodCalls("reserve 10.20.1.252", "create api nginx:1.28 #4")
 }
 
 func TestContainerRestartAndImage(t *testing.T) {
@@ -527,7 +540,7 @@ func TestContainerRestartAndImage(t *testing.T) {
 	// A new image while the old pod is stopping: only the newest is started.
 	f.expect("PUT", apiPath+"/image", `{"image":" nginx:1.28 "}`, 202, "")
 	f.cluster.gone("ctr-api")
-	f.wantPodCalls("create api nginx:1.28 #3")
+	f.wantPodCalls("reserve 10.20.1.252", "create api nginx:1.28 #3")
 	f.settle()
 	f.expect("PUT", apiPath+"/image", `{"image":"a b"}`, 400, "INVALID_CONTAINER_REQUEST")
 	f.expect("PUT", apiPath+"/image", `{`, 400, "INVALID_JSON")
@@ -538,7 +551,7 @@ func TestContainerRestartAndImage(t *testing.T) {
 	f.expect("POST", apiPath+"/start", "", 202, "")
 	f.wantPodCalls("delete ctr-api")
 	f.cluster.gone("ctr-api")
-	f.wantPodCalls("create api nginx:1.28 #4")
+	f.wantPodCalls("reserve 10.20.1.252", "create api nginx:1.28 #4")
 }
 
 func TestDeleteContainer(t *testing.T) {
@@ -693,7 +706,7 @@ func TestContainerLoop(t *testing.T) {
 		round("delete ctr-api")
 		round() // still going
 		f.cluster.gone("ctr-api")
-		round("create api nginx:1.27 #1")
+		round("reserve 10.20.1.252", "create api nginx:1.27 #1")
 	}
 	// After ten quiet minutes it is short again.
 	now = now.Add(containerSteady)
@@ -702,21 +715,21 @@ func TestContainerLoop(t *testing.T) {
 	now = now.Add(10 * time.Second)
 	round("delete ctr-api")
 	f.cluster.gone("ctr-api")
-	round("create api nginx:1.27 #1")
+	round("reserve 10.20.1.252", "create api nginx:1.27 #1")
 	// A user does not wait.
 	f.cluster.set("ctr-api", evicted)
 	round()
 	f.expect("POST", apiPath+"/start", "", 202, "")
 	f.wantPodCalls("delete ctr-api")
 	f.cluster.gone("ctr-api")
-	f.wantPodCalls("create api nginx:1.27 #2")
+	f.wantPodCalls("reserve 10.20.1.252", "create api nginx:1.27 #2")
 	f.settle()
 	// A pod that is simply missing comes back as well.
 	f.cluster.gone("ctr-api")
 	round()
 	f.wantStatus("Creating", "")
 	now = now.Add(10 * time.Second)
-	round("create api nginx:1.27 #2")
+	round("reserve 10.20.1.252", "create api nginx:1.27 #2")
 }
 
 func TestContainerLoopNeverRunsTwice(t *testing.T) {
@@ -739,7 +752,7 @@ func TestContainerLoopNeverRunsTwice(t *testing.T) {
 	round()
 	f.wantStatus("Error", "LOST")
 	f.expect("POST", apiPath+"/start", "", 202, "")
-	f.wantPodCalls("create api nginx:1.27 #2")
+	f.wantPodCalls("reserve 10.20.1.252", "create api nginx:1.27 #2")
 }
 
 // A container asks the DNS server of its VPC only when there is one.
@@ -782,7 +795,7 @@ func TestContainerLoopKeepsFinishedJobs(t *testing.T) {
 	f.wantPodCalls()
 	f.wantStatus("Exited", "")
 	f.expect("POST", apiPath+"/start", "", 202, "")
-	f.wantPodCalls("create api nginx:1.27 #2")
+	f.wantPodCalls("reserve 10.20.1.252", "create api nginx:1.27 #2")
 	f.wantStatus("Running", "")
 }
 
@@ -813,7 +826,7 @@ func TestContainerLoopFinishesChanges(t *testing.T) {
 	}
 	f.cluster.gone("ctr-api")
 	f.loop.round(ctx)
-	f.wantPodCalls("create api nginx:1.28 #2")
+	f.wantPodCalls("reserve 10.20.1.252", "create api nginx:1.28 #2")
 }
 
 type fakeRegistries struct{ asked []string }
@@ -830,7 +843,7 @@ func TestContainerImagesComeFromOutside(t *testing.T) {
 	f := newContainerFixture(t)
 	registries := &fakeRegistries{}
 	f.deps.Registries = registries
-	f.router, _, _, _, _, _, _, _ = NewRouterWithSyncs(f.deps)
+	f.router, _, _, _, _, _, _, _, _ = NewRouterWithSyncs(f.deps)
 	f.expect("POST", "/containers", strings.Replace(apiBody, "nginx:1.27", "inside.example/a", 1), 400, "CONTAINER_IMAGE_BLOCKED")
 	f.expect("POST", "/containers", apiBody, 201, "")
 	f.expect("PUT", apiPath+"/image", `{"image":" inside.example/a"}`, 400, "CONTAINER_IMAGE_BLOCKED")
@@ -844,5 +857,31 @@ func TestContainerImagesComeFromOutside(t *testing.T) {
 	f.expect("POST", apiPath+"/start", "", 400, "CONTAINER_IMAGE_BLOCKED")
 	if len(registries.asked) != 5 || registries.asked[1] != "docker.io" {
 		t.Errorf("asked %v", registries.asked)
+	}
+}
+
+// A change whose undoing failed too leaves a container's pod with other groups than the database has.
+func TestContainerLoopCorrectsSecurityGroups(t *testing.T) {
+	f := newContainerFixture(t).withAPI()
+	f.settle()
+	f.takeCalls()
+	pod, _ := f.cluster.Pod(context.Background(), "ctr-api")
+	pod.SecurityGroups = []string{"fjord-sg-other"}
+	f.cluster.set("ctr-api", *pod)
+
+	f.cluster.failNext("groups", 1)
+	f.loop.round(context.Background())
+	f.wantPodCalls()
+	f.loop.round(context.Background())
+	f.loop.round(context.Background())
+	if calls := f.takeCalls(); len(calls) != 1 || !strings.HasPrefix(calls[0], "groups ctr-api ") {
+		t.Errorf("calls %q", calls)
+	}
+
+	pod.SecurityGroups, pod.Finished = []string{"fjord-sg-other"}, true
+	f.cluster.set("ctr-api", *pod)
+	f.loop.round(context.Background())
+	if calls := f.takeCalls(); len(calls) != 0 {
+		t.Errorf("a pod that has finished: %q", calls)
 	}
 }

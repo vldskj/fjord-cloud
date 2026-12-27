@@ -127,6 +127,9 @@ func (s *fakeCatalogStore) listeners(in []domain.LoadBalancerListenerInput) ([]d
 			if !slices.ContainsFunc(s.vms, func(vm domain.VirtualMachine) bool { return vm.ID == id && vm.SubnetID != "" }) {
 				return nil, storepkg.ErrLoadBalancerTarget
 			}
+			if at, ok := l.VMCreatedAt[id]; ok && !slices.ContainsFunc(s.vms, func(vm domain.VirtualMachine) bool { return vm.ID == id && vm.CreatedAt.Equal(at) }) {
+				return nil, storepkg.ErrRecreated
+			}
 			targets = append(targets, domain.LoadBalancerTarget{VMID: id, VMName: id, Status: "unknown"})
 		}
 		for _, id := range l.ContainerIDs {
@@ -270,6 +273,14 @@ type lbReader struct {
 	used                       map[string]string
 	states                     map[string]string
 	ipsErr, usedErr, statesErr error
+	subnetStatus               string // Ready when empty
+}
+
+func (r *lbReader) GetSubnetStatus(context.Context, domain.Subnet) (string, string, error) {
+	if r.subnetStatus == "" {
+		return "Ready", "", nil
+	}
+	return r.subnetStatus, "", nil
 }
 
 func (r *lbReader) VirtualMachineIPs(context.Context, string) (map[string]string, error) {
@@ -307,7 +318,7 @@ func newLBFixture(t *testing.T, change func(*Dependencies)) lbFixture {
 		deps = d
 	})
 	f.store.subnets[1].CIDR = "10.20.2.0/24"
-	router, sync, _, _, _, _, _, _ := NewRouterWithSyncs(*deps)
+	router, sync, _, _, _, _, _, _, _ := NewRouterWithSyncs(*deps)
 	f.router = router
 	return lbFixture{f, reader, sync, *deps}
 }
@@ -411,6 +422,7 @@ func TestLoadBalancerRoutes(t *testing.T) {
 		{"PUT", listeners, `{`, 400, "INVALID_JSON"},
 		{"PUT", listeners, `{"listeners":[]}`, 400, "INVALID_LOAD_BALANCER_REQUEST"},
 		{"PUT", listeners, `{"listeners":[{"port":80,"targetPort":80,"vmIds":["none"]}]}`, 400, "INVALID_LOAD_BALANCER_TARGET"},
+		{"PUT", listeners, `{"listeners":[{"port":80,"targetPort":80,"vmIds":["platform-vm"],"vmCreatedAt":{"platform-vm":"2020-01-01T00:00:00Z"}}]}`, 409, "RECREATED"},
 		{"PUT", "/load-balancers/none/listeners", `{"listeners":[{"port":80,"targetPort":80}]}`, 404, "LOAD_BALANCER_NOT_FOUND"},
 		{"GET", "/load-balancers/none", "", 404, "LOAD_BALANCER_NOT_FOUND"},
 		{"DELETE", "/load-balancers/none", "", 404, "LOAD_BALANCER_NOT_FOUND"},
@@ -794,7 +806,7 @@ func TestReconcileKeepsTheAddressOfARunningVM(t *testing.T) {
 func TestReconcileWaitsForAnUnknownAddress(t *testing.T) {
 	f := newLBFixture(t, nil).withWeb()
 	f.reader.ips["platform-vm"] = ""
-	_, f.sync, _, _, _, _, _, _ = NewRouterWithSyncs(f.deps) // the API restarts
+	_, f.sync, _, _, _, _, _, _, _ = NewRouterWithSyncs(f.deps) // the API restarts
 	for range 3 {
 		f.sync.round(context.Background())
 	}
@@ -837,7 +849,7 @@ func TestTargetAddressFromTheGuestIsChecked(t *testing.T) {
 			f.wantCalls("apply web 80:off=,vm=10.20.1.9")
 
 			f.reader.ips["platform-vm"] = address
-			_, f.sync, _, _, _, _, _, _ = NewRouterWithSyncs(f.deps) // the API restarts and knows no last address
+			_, f.sync, _, _, _, _, _, _, _ = NewRouterWithSyncs(f.deps) // the API restarts and knows no last address
 			for range 3 {
 				f.sync.round(ctx)
 			}

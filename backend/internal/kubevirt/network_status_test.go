@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -69,6 +70,24 @@ func TestNetworkAndSubnetStatus(t *testing.T) {
 		got, message, err := reader.GetSubnetStatus(ctx, domain.Subnet{OVNSubnetName: name})
 		if err != nil || got != want[0] || message != want[1] {
 			t.Errorf("subnet %s: %q %q %v, want %v", name, got, message, err, want)
+		}
+	}
+}
+
+// A subnet whose deletion has begun is not ready, whatever kube-ovn says.
+func TestSubnetBeingDeleted(t *testing.T) {
+	ready := map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}
+	marked, going := ovnObject("Subnet", "marked", ready), ovnObject("Subnet", "going", ready)
+	marked.SetAnnotations(map[string]string{subnetDeletingAnnotation: "true"})
+	now := metav1.Now()
+	going.SetDeletionTimestamp(&now)
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		ovnSubnets: "SubnetList", deployments: "DeploymentList", corePods: "PodList",
+	}, marked, going)
+	for _, name := range []string{"marked", "going"} {
+		got, _, err := NewStatusReader("fjord-vms", "", client).GetSubnetStatus(context.Background(), domain.Subnet{OVNSubnetName: name, Type: "public"})
+		if err != nil || got != domain.SubnetDeleting {
+			t.Errorf("%s: %q %v", name, got, err)
 		}
 	}
 }

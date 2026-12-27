@@ -260,6 +260,16 @@ func liveSubnetStatus(ctx context.Context, deps Dependencies, subnet domain.Subn
 	return subnet
 }
 
+// refuseUnusableSubnet refuses to put something new into a subnet that is partly or wholly gone from the cluster. The
+// caller holds the VPC's lock. When the cluster cannot be asked it leaves the failure to provisioning.
+func refuseUnusableSubnet(ctx context.Context, deps Dependencies, subnet domain.Subnet) *apiError {
+	switch liveSubnetStatus(ctx, deps, subnet).Status {
+	case domain.SubnetDeleting, domain.SubnetMissing:
+		return &apiError{http.StatusConflict, "SUBNET_NOT_USABLE", "the subnet is being deleted or is not in the cluster; pick another one"}
+	}
+	return nil
+}
+
 // publicSubnetsAvailable says whether a public subnet can get out: there is VPC networking and the external
 // network its NAT gateway attaches to exists. When the cluster cannot be asked, it says yes and leaves the
 // failure to provisioning.

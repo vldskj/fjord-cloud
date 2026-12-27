@@ -103,7 +103,7 @@ func TestNodeEgressDeletePublicSubnetUpdatesGateway(t *testing.T) {
 		t.Fatalf("gateway env = %v", env)
 	}
 	assertKinds(t, "deleted", applier.deletedResources, []string{"NetworkAttachmentDefinition", "Subnet"})
-	if got := routesOf(t, applier.patchedResources[0]); len(got) != 1 || got[0] != "10.0.2.0/24->10.0.2.254" {
+	if got := routesOf(t, applier.patchedResources[1]); len(got) != 1 || got[0] != "10.0.2.0/24->10.0.2.254" {
 		t.Fatalf("routes = %v", got)
 	}
 }
@@ -116,7 +116,7 @@ func TestNodeEgressDeleteLastPublicSubnetRemovesGateway(t *testing.T) {
 		t.Fatalf("DeleteSubnet: %v", err)
 	}
 	assertKinds(t, "deleted", applier.deletedResources, []string{"Deployment", "NetworkAttachmentDefinition", "Subnet"})
-	if got := routesOf(t, applier.patchedResources[0]); got != nil {
+	if got := routesOf(t, applier.patchedResources[1]); got != nil {
 		t.Fatalf("expected routes cleared, got %v", got)
 	}
 }

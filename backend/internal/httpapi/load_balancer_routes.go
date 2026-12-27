@@ -34,6 +34,8 @@ func loadBalancerError(action string, err error) *apiError {
 		return &apiError{http.StatusBadRequest, "INVALID_LOAD_BALANCER_REQUEST", err.Error()}
 	case errors.Is(err, storepkg.ErrLoadBalancerTarget):
 		return &apiError{http.StatusBadRequest, "INVALID_LOAD_BALANCER_TARGET", err.Error()}
+	case errors.Is(err, storepkg.ErrRecreated):
+		return &apiError{http.StatusConflict, "RECREATED", err.Error()}
 	case errors.Is(err, storepkg.ErrLoadBalancerNameTaken):
 		return &apiError{http.StatusConflict, "LOAD_BALANCER_NAME_TAKEN", err.Error()}
 	case errors.Is(err, storepkg.ErrLoadBalancerDeleting):
@@ -414,6 +416,9 @@ func (s loadBalancerRoutes) createLocked(r *http.Request, request createLoadBala
 	}
 	if err != nil {
 		return none, loadBalancerError("read subnet "+request.SubnetID, err)
+	}
+	if apiErr := refuseUnusableSubnet(ctx, s.deps, subnet); apiErr != nil {
+		return none, apiErr
 	}
 	privateIP, apiErr := s.pickAddress(ctx, subnet)
 	if apiErr != nil {

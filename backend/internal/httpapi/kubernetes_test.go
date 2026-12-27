@@ -201,7 +201,7 @@ func newKubernetesFixture(t *testing.T) kubernetesFixture {
 		d.Kubernetes = &Kubernetes{Store: k, ControlPlanes: k, Tenants: k, Workers: fakeWorkers{k}, Links: k, Versions: []string{"v1.37.0", "v1.36.0"}, MaxClusters: 2}
 	})
 	var loop *KubernetesSync
-	f.router, _, _, _, loop, _, _, _ = NewRouterWithSyncs(f.deps)
+	f.router, _, _, _, loop, _, _, _, _ = NewRouterWithSyncs(f.deps)
 	return kubernetesFixture{f, k, loop}
 }
 
@@ -231,6 +231,30 @@ func (f kubernetesFixture) up() kubernetesFixture {
 	f.loop.round(context.Background())
 	f.k.calls = nil
 	return f
+}
+
+func TestNothingNewInAHalfDeletedSubnet(t *testing.T) {
+	bodies := map[string]string{
+		"/load-balancers":      webBody,
+		"/containers":          apiBody,
+		"/kubernetes-clusters": clusterBody,
+		"/vms":                 `{"name":"new","imageId":"i","machineTypeId":"m","subnetId":"platform-app-a"}`,
+	}
+	for _, status := range []string{domain.SubnetDeleting, domain.SubnetMissing} {
+		for path, body := range bodies {
+			var f lbFixture
+			switch path {
+			case "/containers":
+				f = newContainerFixture(t).lbFixture
+			case "/kubernetes-clusters":
+				f = newKubernetesFixture(t).lbFixture
+			default:
+				f = newLBFixture(t, nil)
+			}
+			f.reader.subnetStatus = status
+			f.expect("POST", path, body, 409, "SUBNET_NOT_USABLE")
+		}
+	}
 }
 
 func TestKubernetesClusterLife(t *testing.T) {

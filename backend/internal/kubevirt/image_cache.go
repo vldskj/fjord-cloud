@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	"github.com/vldskj/fjord-cloud/backend/internal/readonly"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -167,7 +168,9 @@ func (c *ImageCache) Run(ctx context.Context, interval time.Duration) {
 	defer ticker.Stop()
 	for {
 		passCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		if err := c.ReconcileOnce(passCtx); err != nil && ctx.Err() == nil {
+		err := c.ReconcileOnce(passCtx)
+		readonly.Round("image cache", err)
+		if err != nil && ctx.Err() == nil {
 			log.Printf("image cache: %v", err)
 		}
 		cancel()

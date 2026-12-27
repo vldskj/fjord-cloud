@@ -275,9 +275,8 @@ func (s containerRoutes) createLocked(r *http.Request, request domain.ContainerI
 	if err != nil {
 		return none, containerError("read subnet "+request.SubnetID, err)
 	}
-	network, err := s.store.GetNetwork(ctx, projectID, subnet.NetworkID)
-	if err != nil {
-		return none, containerError("read network "+subnet.NetworkID, errors.New(err.Error()))
+	if apiErr := refuseUnusableSubnet(ctx, s.deps, subnet); apiErr != nil {
+		return none, apiErr
 	}
 	privateIP, err := pickSubnetAddress(ctx, s.deps, s.store, subnet)
 	if errors.Is(err, kubevirt.ErrNoSubnetAddress) {
@@ -294,15 +293,12 @@ func (s containerRoutes) createLocked(r *http.Request, request domain.ContainerI
 	if err != nil {
 		return none, containerError("create container", err)
 	}
-	err = s.provisioner.ReserveSubnetIP(ctx, network.OVNVPCName, subnet, c.PrivateIP)
-	if err == nil {
-		_, err = s.sync.advance(ctx, c)
-		if errors.Is(err, context.DeadlineExceeded) {
-			// Only slow: the address is reserved, and the sync loop makes the pod of a container recorded without one.
-			log.Printf("start new container %s: %v; the sync loop goes on", c.ID, err)
-			s.sync.follow(c)
-			return c, nil
-		}
+	_, err = s.sync.advance(ctx, c)
+	if errors.Is(err, context.DeadlineExceeded) {
+		// Only slow: the sync loop reserves the address and makes the pod of a container recorded without one.
+		log.Printf("start new container %s: %v; the sync loop goes on", c.ID, err)
+		s.sync.follow(c)
+		return c, nil
 	}
 	if err != nil {
 		log.Printf("start new container %s: %v", c.ID, err)

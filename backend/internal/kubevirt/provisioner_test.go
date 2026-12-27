@@ -21,15 +21,15 @@ type recordingApplier struct {
 	patchedResources []map[string]any
 	patchErr         error
 	patchErrs        map[string]error // by kind
+	deleteErrs       map[string]error // of Delete, by kind
 	reservedIPs      []string         // of ReserveSubnetIPs, as "subnet address"
 	patchedPods      []podPatch
 	ensured          []map[string]any
-	deleteErr        error            // fails DeleteAndWait
-	deleteErrs       map[string]error // fails Delete, by kind
-	subnetInUse      bool             // makes WaitSubnetUnused wait until its context ends
-	unusedWaitCtxErr error            // the state of WaitSubnetUnused's context when it was called
-	floatingIPs      []string         // what ListFloatingIPs returns
-	securityGroups   []string         // what ListSecurityGroups returns
+	deleteErr        error    // fails DeleteAndWait
+	subnetInUse      bool     // makes WaitSubnetUnused wait until its context ends
+	unusedWaitCtxErr error    // the state of WaitSubnetUnused's context when it was called
+	floatingIPs      []string // what ListFloatingIPs returns
+	securityGroups   []string // what ListSecurityGroups returns
 	runStrategies    []string
 	restarted        []string
 	stoppedNow       []string
@@ -217,6 +217,14 @@ func (a *recordingApplier) PatchPods(_ context.Context, _ string, selector strin
 
 func (a *recordingApplier) ListSecurityGroups(context.Context) ([]string, error) {
 	return a.securityGroups, nil
+}
+
+func (a *recordingApplier) SecurityGroupSpecs(context.Context) (map[string]map[string]any, error) {
+	return nil, nil
+}
+
+func (a *recordingApplier) VMAnnotations(context.Context, string) (map[string][]map[string]string, error) {
+	return nil, nil
 }
 
 func (a *recordingApplier) SetVirtualMachineRunStrategy(_ context.Context, _ string, _ string, runStrategy string) error {

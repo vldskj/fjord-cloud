@@ -49,7 +49,7 @@ export function VolumesTab({
   const queryClient = useQueryClient();
   const confirm = useConfirm();
   const eject = useMutation({
-    mutationFn: (index: 0 | 1) => api.ejectCdrom(projectId, vm.id, index),
+    mutationFn: ({ index, createdAt }: { index: 0 | 1; createdAt: string }) => api.ejectCdrom(projectId, vm.id, index, createdAt),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: keys.vm(projectId, vm.id) });
       void queryClient.invalidateQueries({ queryKey: keys.vms(projectId) });
@@ -63,7 +63,7 @@ export function VolumesTab({
       cancelLabel: t.cancel,
     });
     if (ok) {
-      eject.mutate(cd.index);
+      eject.mutate({ index: cd.index, createdAt: vm.createdAt });
     }
   }
   const volumes = useVolumes(projectId);

@@ -23,7 +23,7 @@ export function SnapshotsTab({ projectId, vm, status }: { projectId: string; vm:
   const blocked = rootSnapshotBlockReason(t, statusText, status);
   const revertBlocked = blocked ?? (own.some((s) => s.status === "Ready") ? undefined : t.revertNoSnapshot);
   const cancel = useMutation({
-    mutationFn: () => api.cancelVMRevert(projectId, vm.id),
+    mutationFn: () => api.cancelVMRevert(projectId, vm.id, vm.createdAt),
     onSettled: refresh,
   });
 

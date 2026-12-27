@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -360,6 +361,22 @@ func TestPostgresVirtualMachineSecurityGroups(t *testing.T) {
 	}
 	if got, _ := db.ListVirtualMachineSecurityGroups(ctx, "platform", vmID); ids(got) != "web," {
 		t.Errorf("a refused change was saved: %v", got)
+	}
+	all, err := db.ListAllVMSecurityGroups(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range all {
+		if v.VM.ID != vmID {
+			continue
+		}
+		if v.VM.ProjectID != "platform" || v.Subnet.ID != subnet.ID || v.Subnet.NetworkID != subnet.NetworkID || v.Subnet.NADName != subnet.NADName || v.Subnet.NADName == "" ||
+			len(v.Groups) != 1 || v.Groups[0].OVNName != web.OVNName {
+			t.Errorf("listed %+v", v)
+		}
+	}
+	if !slices.ContainsFunc(all, func(v domain.VMSecurityGroups) bool { return v.VM.ID == vmID }) {
+		t.Errorf("%s is not listed", vmID)
 	}
 	// Rolling back a VM from before security groups leaves it with none.
 	if got, err := db.SetVirtualMachineSecurityGroups(ctx, "platform", vmID, nil); err != nil || got == nil || len(got) != 0 {

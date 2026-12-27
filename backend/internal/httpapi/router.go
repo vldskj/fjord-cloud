@@ -106,6 +106,8 @@ type Store interface {
 	ListSecurityGroupVMs(ctx context.Context, projectID, groupID string) ([]domain.SecurityGroupVM, error)
 	ListVirtualMachineSecurityGroups(ctx context.Context, projectID, vmID string) ([]domain.SecurityGroupRef, error)
 	SetVirtualMachineSecurityGroups(ctx context.Context, projectID, vmID string, groupIDs []string) ([]domain.SecurityGroupRef, error)
+	ListAllSecurityGroups(ctx context.Context) ([]domain.SecurityGroupDetail, error)
+	ListAllVMSecurityGroups(ctx context.Context) ([]domain.VMSecurityGroups, error)
 	ListFloatingIPs(ctx context.Context, projectID string) ([]domain.FloatingIP, error)
 	GetFloatingIP(ctx context.Context, projectID, id string) (domain.FloatingIP, error)
 	GetFloatingIPOfTarget(ctx context.Context, projectID, targetType, targetID string) (domain.FloatingIP, error)
@@ -359,6 +361,8 @@ type NetworkProvisioner interface {
 	DeleteSecurityGroup(ctx context.Context, group domain.SecurityGroup) error
 	// SetVirtualMachineSecurityGroups replaces the groups of a VM, running or not, without restarting it.
 	SetVirtualMachineSecurityGroups(ctx context.Context, vm domain.VirtualMachine, subnet domain.Subnet, groups []domain.SecurityGroupRef) error
+	// SecurityGroupDrift says which of groups, and which VMs' groups, are not in the cluster as given.
+	SecurityGroupDrift(ctx context.Context, groups []domain.SecurityGroupDetail, vms []domain.VMSecurityGroups) (domain.SecurityGroupDrift, error)
 	// publicSubnets are the VPC's public subnets. DetachFloatingIP returns once the address leads nowhere.
 	AttachFloatingIP(ctx context.Context, ovnVPCName string, ip domain.FloatingIP, publicSubnets []domain.Subnet) error
 	DetachFloatingIP(ctx context.Context, ovnVPCName string, ip domain.FloatingIP, publicSubnets []domain.Subnet) error
@@ -397,6 +401,10 @@ func (noopNetworkProvisioner) ApplySecurityGroup(context.Context, domain.Securit
 func (noopNetworkProvisioner) DeleteSecurityGroup(context.Context, domain.SecurityGroup) error {
 	return nil
 }
+func (noopNetworkProvisioner) SecurityGroupDrift(context.Context, []domain.SecurityGroupDetail, []domain.VMSecurityGroups) (domain.SecurityGroupDrift, error) {
+	return domain.SecurityGroupDrift{}, nil
+}
+
 func (noopNetworkProvisioner) SetVirtualMachineSecurityGroups(context.Context, domain.VirtualMachine, domain.Subnet, []domain.SecurityGroupRef) error {
 	return nil
 }
@@ -546,14 +554,14 @@ func NewRouterWithProvisionerStatusReaderAndConsoleStreamer(version string, stor
 }
 
 func NewRouterWithDependencies(deps Dependencies) http.Handler {
-	router, _, _, _, _, _, _, _ := NewRouterWithSyncs(deps)
+	router, _, _, _, _, _, _, _, _ := NewRouterWithSyncs(deps)
 	return router
 }
 
-// NewRouterWithSyncs also returns the loops that keep load balancers, DNS servers, containers, Kubernetes clusters
-// and what subnets reach up to date. They
-// share the VPC locks of the router's handlers, so no two change a VPC at the same time.
-func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VPCDNSSync, *ContainerSync, *KubernetesSync, *VMDeleteSync, *SubnetGuardSync, *FloatingIPSync) {
+// NewRouterWithSyncs also returns the loops that keep load balancers, DNS servers, containers, Kubernetes clusters,
+// what subnets reach, floating IPs and security groups up to date. They share the VPC locks of the router's handlers,
+// so no two change a VPC at the same time.
+func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VPCDNSSync, *ContainerSync, *KubernetesSync, *VMDeleteSync, *SubnetGuardSync, *FloatingIPSync, *SecurityGroupSync) {
 	version := deps.Version
 	store := deps.Store
 	provisioner := deps.Provisioner
@@ -919,6 +927,10 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 				return
 			}
 			defer unlock()
+			if apiErr := refuseUnusableSubnet(r.Context(), deps, subnet); apiErr != nil {
+				apiErr.write(w)
+				return
+			}
 			if request.PrivateIP != "" {
 				if apiErr := reservePrivateIP(r.Context(), deps, store, networkProvisioner, subnet, request.PrivateIP); apiErr != nil {
 					apiErr.write(w)
@@ -1636,7 +1648,8 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		&VMDeleteSync{leftovers: leftoverLog{now: time.Now, printf: log.Printf}, store: store, provisioner: provisioner, reader: statusReader, network: networkProvisioner, vmLocks: vmLocks, locks: locks,
 			failures: failureLog{"vm delete sync", map[string]time.Time{}}},
 		&SubnetGuardSync{store: store, provisioner: networkProvisioner, locks: locks, failures: failureLog{"subnet guard sync", map[string]time.Time{}}},
-		&FloatingIPSync{list: deps.FloatingIPNetworks, ready: deps.NetworkStatusReader, network: networkProvisioner, locks: locks}
+		&FloatingIPSync{list: deps.FloatingIPNetworks, ready: deps.NetworkStatusReader, network: networkProvisioner, locks: locks},
+		&SecurityGroupSync{store: store, provisioner: networkProvisioner, locks: locks, failures: failureLog{"security group sync", map[string]time.Time{}}}
 }
 
 // mountableImage says whether a VM made from imageID, or installed from an ISO, runs cloud-init to mount its
