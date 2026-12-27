@@ -320,8 +320,8 @@ func (w *twoProjects) touched() string {
 		what  string
 		quiet bool
 	}{
-		{"virtual machines or disks", reflect.DeepEqual(*w.vms, recordingProvisioner{})},
-		{"networks", reflect.DeepEqual(*w.networks, recordingNetworkProvisioner{})},
+		{"virtual machines or disks", reflect.DeepEqual(w.vms, &recordingProvisioner{})},
+		{"networks", reflect.DeepEqual(w.networks, &recordingNetworkProvisioner{})},
 		{"containers", len(w.pods.calls) == 0},
 		{"kubernetes clusters", len(w.k8s.calls) == 0},
 		{"image caches", len(w.cache.deleted) == 0},
