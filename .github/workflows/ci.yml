@@ -88,8 +88,13 @@ jobs:
           if grep -e '--- SKIP' /tmp/ovn.log; then exit 1; fi
 
   frontend:
+    name: frontend (${{ matrix.browser }})
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit] # webkit is the engine of Safari, but not Safari itself
     defaults:
       run:
         working-directory: frontend
@@ -104,16 +109,22 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
       - run: npm run build
+      - run: ../scripts/tests/web-files.sh
       # The *-screens tests answer the API themselves. The others need a real cluster.
-      - run: npx playwright install --with-deps --only-shell chromium
+      - run: npx playwright install --with-deps --only-shell ${{ matrix.browser }}
       - name: Test the built screens
+        env:
+          FJORD_BROWSER: ${{ matrix.browser }}
         run: |
-          npx vite preview --port 5173 --strictPort > /tmp/preview.log 2>&1 &
+          ../scripts/tests/serve-web.sh fjord-web 5173
           curl -sS --retry 20 --retry-delay 1 --retry-all-errors -o /dev/null http://localhost:5173/
           npx playwright test --forbid-only --workers=3 --timeout=120000 --max-failures=5 'screens\.spec\.ts$' > /tmp/screens.log || { cat /tmp/screens.log; exit 1; }
           cat /tmp/screens.log
           # A skipped test would look like a pass.
           if grep -E '^ +[0-9]+ (skipped|did not run|flaky)' /tmp/screens.log; then exit 1; fi
+          # Nor may the Content-Security-Policy stop anything, but what its own test tries.
+          docker logs fjord-web 2>&1 | grep '^csp-report' | grep -v csp-test && exit 1
+          docker logs fjord-web 2>&1 | grep -q '^csp-report.*csp-test'
 
   images:
     needs: [backend, network-rules, frontend, restore]

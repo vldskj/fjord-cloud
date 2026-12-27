@@ -6,6 +6,7 @@ import { Link } from "react-router";
 import type { VirtualMachine, Volume } from "../api";
 import { projectPath } from "../app/Layout";
 import { keys, useVolumes } from "../app/queries";
+import { useTellElsewhere } from "../app/leaving";
 import { fill, formatBytes } from "../format";
 import { useI18n } from "../i18n";
 import { AttachVolumeDialog, DetachDialog, MAX_VOLUMES_PER_VM, MountGuide, VolumeStatus } from "./volumeParts";
@@ -38,8 +39,10 @@ export function VolumesTab({
   const { t, errorText } = useI18n();
   const queryClient = useQueryClient();
   const confirm = useConfirm();
+  const { orTell } = useTellElsewhere();
   const eject = useMutation({
-    mutationFn: ({ index, createdAt }: { index: 0 | 1; createdAt: string }) => api.ejectCdrom(projectId, vm.id, index, createdAt),
+    mutationFn: ({ index, createdAt }: { index: 0 | 1; createdAt: string }) =>
+      orTell({ noun: "CD-ROM", verb: t.volEject, name: vm.name }, api.ejectCdrom(projectId, vm.id, index, createdAt)),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: keys.vm(projectId, vm.id) });
       void queryClient.invalidateQueries({ queryKey: keys.vms(projectId) });

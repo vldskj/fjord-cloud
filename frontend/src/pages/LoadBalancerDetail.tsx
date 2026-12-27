@@ -1,10 +1,11 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { Plus, Trash2 } from "lucide-react";
 import { Fragment, useEffect, useState } from "react";
-import { Link, useLocation, useNavigate, useParams } from "react-router";
+import { Link, useLocation, useParams } from "react-router";
 import { api } from "../api";
 import type { LoadBalancer, LoadBalancerTarget } from "../api";
 import { projectPath, useProject } from "../app/Layout";
+import { useNavigateHere } from "../app/leaving";
 import { keys, useAllSubnets, useContainers, useFloatingIPsOn, useLoadBalancer, useNetworks, useVMs } from "../app/queries";
 import { fill, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
@@ -24,7 +25,7 @@ export function LoadBalancerDetail() {
 function LoadBalancerPage({ id }: { id: string }) {
   const { t, language, errorText } = useI18n();
   const { projectId, projectName } = useProject();
-  const navigate = useNavigate();
+  const navigate = useNavigateHere();
   const queryClient = useQueryClient();
   const floatingIpsOn = useFloatingIPsOn();
   const detail = useLoadBalancer(projectId, id);
@@ -187,7 +188,7 @@ function BlockedTargets({ projectId, lb }: { projectId: string; lb: LoadBalancer
 
 function Listeners({ projectId, lb }: { projectId: string; lb: LoadBalancer }) {
   const { t } = useI18n();
-  const navigate = useNavigate();
+  const navigate = useNavigateHere();
   const queryClient = useQueryClient();
   const failureText = useDeleteFailureText();
   const [deleting, setDeleting] = useState<{ picks: DeletePick[]; remove: () => Promise<unknown> }>();

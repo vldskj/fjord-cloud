@@ -16,6 +16,7 @@ const specialKeys: Array<{ label: string; value: string }> = [
   { label: "Ctrl+C", value: "\x03" },
   { label: "Ctrl+D", value: "\x04" },
   { label: "Ctrl+Z", value: "\x1a" },
+  { label: "^V", value: "\x16" }, // Ctrl+V pastes
   { label: "Esc", value: "\x1b" },
   { label: "Tab", value: "\t" },
 ];

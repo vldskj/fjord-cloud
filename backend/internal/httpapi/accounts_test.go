@@ -31,6 +31,9 @@ type fakeAccounts struct {
 	expires  map[string]time.Time
 	projects map[string]domain.Project
 	members  map[string][]string
+	keyPairs map[string][]domain.KeyPair
+	// keyPairErr is what the store answers about key pairs.
+	keyPairErr error
 	// onLogin and onChange run between reading the password and writing the session or the new password.
 	onLogin, onChange func()
 }
@@ -59,6 +62,29 @@ func newFakeAccounts(t *testing.T) *fakeAccounts {
 	return s
 }
 
+func (s *fakeAccounts) ListKeyPairs(_ context.Context, userID string) ([]domain.KeyPair, error) {
+	defer s.locked()()
+	return s.keyPairs[userID], s.keyPairErr
+}
+func (s *fakeAccounts) CreateKeyPair(_ context.Context, userID string, key domain.KeyPair) (domain.KeyPair, error) {
+	defer s.locked()()
+	if s.keyPairErr != nil {
+		return key, s.keyPairErr
+	}
+	key.ID = "key-of-" + userID
+	s.keyPairs = map[string][]domain.KeyPair{userID: {key}}
+	return key, nil
+}
+func (s *fakeAccounts) DeleteKeyPair(_ context.Context, userID, id string) (string, error) {
+	defer s.locked()()
+	for _, key := range s.keyPairs[userID] {
+		if key.ID == id {
+			delete(s.keyPairs, userID)
+			return key.Name, nil
+		}
+	}
+	return "", storepkg.ErrNotFound
+}
 func (s *fakeAccounts) locked() func() { s.mu.Lock(); return s.mu.Unlock }
 
 func (s *fakeAccounts) HasUsers(context.Context) (bool, error) {

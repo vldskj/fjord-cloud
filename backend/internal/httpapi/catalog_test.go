@@ -198,6 +198,9 @@ func (s *fakeCatalogStore) CreateVirtualMachine(_ context.Context, projectID str
 		return domain.VirtualMachineProvisioningPlan{}, s.quotaErr
 	}
 	s.createInputs = append(s.createInputs, input)
+	if input.CloudInit != nil && input.CloudInit.KeyPairID == "gone" {
+		return domain.VirtualMachineProvisioningPlan{}, storepkg.ErrKeyPairNotFound
+	}
 	if input.SubnetID == "missing" {
 		return domain.VirtualMachineProvisioningPlan{}, storepkg.ErrNotFound
 	}

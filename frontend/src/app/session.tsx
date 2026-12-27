@@ -6,6 +6,7 @@ import { Navigate, Outlet, useLocation } from "react-router";
 import { api, ApiError, READ_TIMEOUT } from "../api";
 import type { Me } from "../api";
 import { useI18n } from "../i18n";
+import { forgetNotices } from "../notices";
 import { Alert, Button, Empty, Spinner } from "../ui";
 import { isLost, keys } from "./queries";
 
@@ -70,6 +71,7 @@ export function useMe() {
 
 // forgetData drops everything loaded for the last user.
 export function forgetData(client: QueryClient) {
+  forgetNotices();
   client.removeQueries({ predicate: (query) => !isMe(query) });
 }
 

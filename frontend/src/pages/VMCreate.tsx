@@ -2,15 +2,19 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Plus, Rocket, X } from "lucide-react";
 import type { FormEvent, ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router";
+import { Link } from "react-router";
 import { api, ApiError } from "../api";
-import type { Image, MachineSize, MachineType } from "../api";
+import type { Image, KeyPair, MachineSize, MachineType } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { isHostOf, parseCidr } from "../cidr";
-import { keys, useAllSubnets, useCustomMachineType, useImages, useMachineTypes, useNetworks, useVPCNetworking, useSecurityGroups } from "../app/queries";
+import { useNavigateHere, useTellElsewhere } from "../app/leaving";
+import { keys, useAllSubnets, useCustomMachineType, useHealth, useImages, useKeyPairs, useKeyPairsOn, useMachineTypes, useNetworks, useVPCNetworking, useSecurityGroups } from "../app/queries";
+import { publicKeyProblem } from "../app/sshKey";
 import { bytesToGib, fill, formatBytes, gibToBytes } from "../format";
 import { statusTone, useI18n } from "../i18n";
-import { Alert, Badge, Button, Card, DescriptionList, Empty, Field, IconButton, Input, PageHeader, Select, Spinner, Switch, Tabs, Textarea } from "../ui";
+import { Alert, Badge, Button, Card, DescriptionList, Empty, Field, IconButton, Input, PageHeader, Segmented, Select, Spinner, Switch, Tabs, Textarea } from "../ui";
+import { SlowNote } from "./listParts";
+import { CreateKeyPairDialog } from "./keyPairParts";
 import { MAX_VOLUMES_PER_VM, volumeNameError, volumeSizeError } from "./volumeParts";
 import { SecurityGroupPicker } from "./securityGroupParts";
 import { limited, quotaExcess, QuotaNote, useProjectUsage } from "./quotaParts";
@@ -21,7 +25,8 @@ export function VMCreate() {
   const { t, statusText, errorText } = useI18n();
   const { projectId, projectName } = useProject();
   const networking = useVPCNetworking();
-  const navigate = useNavigate();
+  const navigate = useNavigateHere();
+  const { orTell } = useTellElsewhere();
   const queryClient = useQueryClient();
   const images = useImages(projectId);
   const machineTypes = useMachineTypes();
@@ -30,7 +35,10 @@ export function VMCreate() {
   const networks = useNetworks(projectId);
   const subnets = useAllSubnets(projectId, networks.data);
   const securityGroups = useSecurityGroups(projectId);
-  const loadError = [images, machineTypes, customQuery, networks, securityGroups].find((query) => query.isError)?.error ?? subnets.error;
+  const keyPairsOn = useKeyPairsOn();
+  const health = useHealth();
+  const keyPairs = useKeyPairs();
+  const loadError = [images, machineTypes, customQuery, networks, securityGroups, keyPairs].find((query) => query.isError)?.error ?? subnets.error;
 
   const [name, setName] = useState("");
   const [imageId, setImageId] = useState("");
@@ -55,6 +63,10 @@ export function VMCreate() {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [sshKey, setSshKey] = useState("");
+  // Undefined until the user chooses: a saved key when there is one.
+  const [sshPick, setSshPick] = useState<"saved" | "typed" | "none">();
+  const [keyPairId, setKeyPairId] = useState<string>();
+  const [creatingKey, setCreatingKey] = useState(false);
   const [newVolumes, setNewVolumes] = useState<Array<{ key: number; name: string; size: string }>>([]);
   const [mountVolumes, setMountVolumes] = useState(true);
 
@@ -141,29 +153,51 @@ export function VMCreate() {
     }
   }, [minDisk, maxDisk, customDiskEdited]);
 
+  const windows = image?.osType === "windows";
+  // Undefined until it is known whether there are saved keys: a VM must not end up without one because they did not load.
+  const sshUnpicked = keyPairs.data && (keyPairs.data.length ? "saved" : "none");
+  const sshMode = fromIso || windows ? "none" : health.isLoading ? undefined : !keyPairsOn ? "typed" : sshPick ?? sshUnpicked;
+  const keyPair = keyPairs.data?.find((pair) => pair.id === keyPairId);
+  const newestKeyPair = keyPairs.data?.[0]?.id;
+  useEffect(() => {
+    if (keyPairId === undefined && newestKeyPair) {
+      setKeyPairId(newestKeyPair);
+    }
+  }, [keyPairId, newestKeyPair]);
+  const sshProblem = sshMode === "typed" ? publicKeyProblem(sshKey) : undefined;
+
   const create = useMutation({
     mutationFn: () =>
-      api.createVM(projectId, {
-        name: name.trim(),
-        ...(fromIso && iso ? { boot: { iso: iso.id, driverIso: driverIso?.id, osType } } : { imageId }),
-        ...(useCustom ? { custom: customSize } : { machineTypeId }),
-        subnetId: subnet?.id,
-        privateIp: subnet ? privateIp.trim() || undefined : undefined,
-        securityGroupIds: subnet && groupIds ? pickedGroups.map((group) => group.id) : undefined,
-        cloudInit: fromIso
-          ? undefined
-          : {
-              username: username.trim() || undefined,
-              password: password || undefined,
-              sshPublicKey: sshKey.trim() || undefined,
-            },
-        volumes: newVolumes.length ? newVolumes.map((v) => ({ name: v.name.trim(), sizeGiB: Number(v.size) })) : undefined,
-        mountVolumes: newVolumes.length && volumesMountable && mountVolumes ? true : undefined,
-      }),
+      orTell(
+        { noun: t.nounVm, verb: t.create, name: name.trim() },
+        api.createVM(projectId, {
+          name: name.trim(),
+          ...(fromIso && iso ? { boot: { iso: iso.id, driverIso: driverIso?.id, osType } } : { imageId }),
+          ...(useCustom ? { custom: customSize } : { machineTypeId }),
+          subnetId: subnet?.id,
+          privateIp: subnet ? privateIp.trim() || undefined : undefined,
+          securityGroupIds: subnet && groupIds ? pickedGroups.map((group) => group.id) : undefined,
+          cloudInit: fromIso
+            ? undefined
+            : {
+                username: username.trim() || undefined,
+                password: password || undefined,
+                sshPublicKey: sshMode === "typed" ? sshKey.trim() || undefined : undefined,
+                keyPairId: sshMode === "saved" ? keyPair?.id : undefined,
+              },
+          volumes: newVolumes.length ? newVolumes.map((v) => ({ name: v.name.trim(), sizeGiB: Number(v.size) })) : undefined,
+          mountVolumes: newVolumes.length && volumesMountable && mountVolumes ? true : undefined,
+        }),
+      ),
     onSuccess: (vm) => {
       void queryClient.invalidateQueries({ queryKey: keys.vms(projectId) });
       void queryClient.invalidateQueries({ queryKey: keys.securityGroups(projectId) });
       navigate(projectPath(projectId, `vms/${vm.id}`));
+    },
+    onError: (error) => {
+      if (error instanceof ApiError && error.code === "KEY_PAIR_NOT_FOUND") {
+        void queryClient.invalidateQueries({ queryKey: keys.keyPairs });
+      }
     },
   });
 
@@ -181,13 +215,13 @@ export function VMCreate() {
     subnet !== undefined && privateIp.trim() !== "" && (privateIp.trim() === subnet.gateway || !isHostOf(privateIp.trim(), parseCidr(subnet.cidr)));
   const groupsMissing = network !== undefined && groupIds !== undefined && pickedGroups.length === 0;
   // The first boot formats and mounts them through cloud-init, which an ISO install and a Windows image do not run.
-  const volumesMountable = !fromIso && image?.osType !== "windows";
+  const volumesMountable = !fromIso && !windows;
   const volumeNames = newVolumes.map((v) => v.name.trim());
   const volumesValid = newVolumes.every(
     (v, i) => v.name.trim() !== "" && !volumeNameError(t, v.name) && !volumeSizeError(t, v.size) && volumeNames.indexOf(v.name.trim()) === i,
   );
   const volumeGiB = newVolumes.reduce((sum, v) => sum + (Number(v.size) || 0), 0);
-  const canCreate = name.trim() !== "" && Boolean(fromIso ? iso : image) && Boolean(size) && !subnetMissing && !privateIpInvalid && !groupsMissing && volumesValid;
+  const canCreate = name.trim() !== "" && Boolean(fromIso ? iso : image) && Boolean(size) && !subnetMissing && !privateIpInvalid && !groupsMissing && volumesValid && !sshProblem && sshMode !== undefined && (sshMode !== "saved" || Boolean(keyPair));
   const setVolume = (key: number, change: Partial<{ name: string; size: string }>) =>
     setNewVolumes(newVolumes.map((v) => (v.key === key ? { ...v, ...change } : v)));
 
@@ -209,6 +243,7 @@ export function VMCreate() {
   const usable = (item: Image) => (fromIso ? isoReady(item) : item.status === "Ready");
 
   return (
+    <>
     <form onSubmit={submit} className="stack">
       <PageHeader
         crumbs={[
@@ -562,24 +597,64 @@ export function VMCreate() {
                 )}
               </Field>
             </div>
-            <div style={{ marginTop: 14 }} ref={sshKeyField}>
-              <Field label={t.createSshKey} error={sshKeyRefused && errorText(create.error)}>
-                {(id) => (
-                  <Textarea
-                    id={id}
-                    value={sshKey}
-                    onChange={(event) => {
-                      setSshKey(event.target.value);
-                      if (sshKeyRefused) {
-                        create.reset();
-                      }
-                    }}
-                    placeholder="ssh-ed25519 AAAA..."
-                    rows={2}
-                  />
-                )}
-              </Field>
-            </div>
+            {keyPairsOn && (
+              <div className="field" style={{ marginTop: 14, alignItems: "flex-start" }}>
+                <span className="field-label">{t.createSshHow}</span>
+                <Segmented
+                  label={t.createSshHow}
+                  name="ssh-mode"
+                  value={sshMode}
+                  onChange={setSshPick}
+                  options={[
+                    { value: "saved", label: t.createSshSaved, disabled: windows },
+                    { value: "typed", label: t.createSshTyped, disabled: windows },
+                    { value: "none", label: t.none, disabled: windows },
+                  ]}
+                />
+                {windows && <span className="field-hint">{t.createSshWindows}</span>}
+                {sshMode === undefined && <span className={keyPairs.isError ? "field-error" : "field-hint"}>{keyPairs.isError ? t.createSshPick : t.loading}</span>}
+              </div>
+            )}
+            {sshMode === "saved" && (
+              <div style={{ marginTop: 14 }}>
+                <Field label={t.kindKeyPair}>
+                  {(id) => (
+                    <div className="row" style={{ flexWrap: "nowrap" }}>
+                      {/* A pick that disappears is not replaced by another. */}
+                      <Select id={id} value={keyPair?.id ?? ""} onChange={(event) => setKeyPairId(event.target.value)}>
+                        {!keyPair && <option value="">{t.createNotChosen}</option>}
+                        {(keyPairs.data ?? []).map((pair) => (
+                          <option key={pair.id} value={pair.id}>
+                            {`${pair.name} · ${pair.type} · ${pair.fingerprint.slice(0, 19)}…`}
+                          </option>
+                        ))}
+                      </Select>
+                      <Button onClick={() => setCreatingKey(true)}>{t.keyCreate}</Button>
+                    </div>
+                  )}
+                </Field>
+              </div>
+            )}
+            {sshMode === "typed" && (
+              <div style={{ marginTop: 14 }} ref={sshKeyField}>
+                <Field label={t.createSshKey} hint={t.createSshLines} error={sshProblem ? (sshProblem.private ? t.errorPRIVATE_KEY_SENT : fill(t.errorINVALID_SSH_KEY, { line: sshProblem.line })) : sshKeyRefused && errorText(create.error)}>
+                  {(id) => (
+                    <Textarea
+                      id={id}
+                      value={sshKey}
+                      onChange={(event) => {
+                        setSshKey(event.target.value);
+                        if (sshKeyRefused) {
+                          create.reset();
+                        }
+                      }}
+                      placeholder="ssh-ed25519 AAAA..."
+                      rows={2}
+                    />
+                  )}
+                </Field>
+              </div>
+            )}
           </Card>
           )}
         </div>
@@ -613,6 +688,14 @@ export function VMCreate() {
                       ? fill(t.createVolumesSummary, { n: newVolumes.length, size: formatBytes(volumeGiB * 1024 ** 3) })
                       : t.none,
                   },
+                  ...(fromIso || !keyPairsOn
+                    ? []
+                    : [
+                        {
+                          label: t.createSshHow,
+                          value: sshMode === "saved" ? keyPair?.name ?? t.createNotChosen : sshMode === "typed" ? (sshKey.trim() ? t.createSshTyped : "—") : sshMode ? t.none : t.createNotChosen,
+                        },
+                      ]),
                 ]}
               />
               {size && (
@@ -641,11 +724,12 @@ export function VMCreate() {
                 />
               )}
               {subnetMissing && vpcSubnets.length > 0 && <Alert tone="warning">{t.createSubnetRequired}</Alert>}
+              <SlowNote pending={create.isPending} />
               {create.isError && !sshKeyRefused && <Alert tone="error">{errorText(create.error)}</Alert>}
               <Button type="submit" variant="primary" icon={Rocket} disabled={!canCreate} loading={create.isPending}>
                 {create.isPending ? t.creating : t.createSubmit}
               </Button>
-              <Button variant="ghost" onClick={() => navigate(projectPath(projectId, "vms"))}>
+              <Button variant="ghost" disabled={create.isPending} onClick={() => navigate(projectPath(projectId, "vms"))}>
                 {t.cancel}
               </Button>
             </div>
@@ -653,6 +737,17 @@ export function VMCreate() {
         </div>
       </div>
     </form>
+    {/* Outside the form, as it has one of its own. */}
+    {creatingKey && (
+      <CreateKeyPairDialog
+        onMade={(pair) => {
+          queryClient.setQueryData<KeyPair[]>(keys.keyPairs, (list) => [pair, ...(list ?? []).filter((other) => other.id !== pair.id)]);
+          setKeyPairId(pair.id);
+        }}
+        onClose={() => setCreatingKey(false)}
+      />
+    )}
+    </>
   );
 }
 

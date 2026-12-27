@@ -1,10 +1,11 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Camera, History, ImagePlus, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useParams } from "react-router";
 import { api } from "../api";
 import type { Snapshot } from "../api";
 import { projectPath, useProject } from "../app/Layout";
+import { useNavigateHere, useTellElsewhere } from "../app/leaving";
 import { BUSY_REFRESH_MS, keys, LIST_REFRESH_MS, untilLost, useVMs, useVolumes } from "../app/queries";
 import { fill, formatBytes, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
@@ -29,7 +30,8 @@ export function SnapshotDetail() {
   const { t, language, statusText, errorText } = useI18n();
   const { projectId, projectName } = useProject();
   const snapshotId = useParams().snapshotId ?? "";
-  const navigate = useNavigate();
+  const navigate = useNavigateHere();
+  const { orTell } = useTellElsewhere();
   const confirm = useConfirm();
   const refresh = useSnapshotRefresh(projectId);
   const vms = useVMs(projectId);
@@ -43,7 +45,7 @@ export function SnapshotDetail() {
     refetchInterval: untilLost<Snapshot>((query) => (query.state.data?.status === "Creating" ? BUSY_REFRESH_MS : LIST_REFRESH_MS)),
   });
   const remove = useMutation({
-    mutationFn: () => api.deleteSnapshot(projectId, snapshotId),
+    mutationFn: () => orTell({ noun: t.nounSnapshot, verb: t.delete, name: detail.data?.name ?? snapshotId }, api.deleteSnapshot(projectId, snapshotId)),
     onSuccess: () => {
       refresh();
       navigate(projectPath(projectId, "snapshots"));

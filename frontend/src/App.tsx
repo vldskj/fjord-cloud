@@ -16,6 +16,7 @@ import { ContainerConsoleWindow } from "./pages/ContainerConsole";
 import { Containers } from "./pages/Containers";
 import { Dashboard } from "./pages/Dashboard";
 import { FloatingIPs } from "./pages/FloatingIPs";
+import { KeyPairs } from "./pages/KeyPairs";
 import { Images } from "./pages/Images";
 import { KubernetesClusters } from "./pages/KubernetesClusters";
 import { KubernetesCreate } from "./pages/KubernetesCreate";
@@ -66,6 +67,7 @@ export function App() {
           <Route path="kubernetes/new" element={<KubernetesCreate />} />
           <Route path="kubernetes/:clusterId" element={<KubernetesDetail />} />
           <Route path="images" element={<Images />} />
+          <Route path="key-pairs" element={<KeyPairs />} />
           <Route path="vpcs" element={<VPCList />} />
           <Route path="vpcs/new" element={<VPCCreate />} />
           <Route path="vpcs/:networkId" element={<VPCDetail />} />

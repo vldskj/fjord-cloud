@@ -6,9 +6,11 @@ import { api } from "../api";
 import type { KubernetesClusterInput } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { useAllSubnets, useKubernetesOn, useKubernetesVersions, useMachineTypes, useNetworks, useVPCNetworking } from "../app/queries";
+import { useTellElsewhere } from "../app/leaving";
 import { fill, formatBytes } from "../format";
 import { useI18n } from "../i18n";
 import { Alert, Button, Card, DescriptionList, Field, Input, PageHeader, Select } from "../ui";
+import { SlowNote } from "./listParts";
 import { fitsWorker, useRefreshClusters, workerCountOf, workerSizeText } from "./kubernetesParts";
 import { NetworkingOffNotice } from "./networkingOff";
 
@@ -19,6 +21,7 @@ export function KubernetesCreate() {
   const on = useKubernetesOn();
   const versions = useKubernetesVersions();
   const navigate = useNavigate();
+  const { orTell } = useTellElsewhere();
   const refresh = useRefreshClusters(projectId);
   const [name, setName] = useState("");
   const [count, setCount] = useState("1");
@@ -57,7 +60,10 @@ export function KubernetesCreate() {
   const workerCount = workerCountOf(count);
   const valid = networking && on && nameOk && version && subnet && type && workerCount !== undefined;
 
-  const create = useMutation({ mutationFn: (body: KubernetesClusterInput) => api.createKubernetesCluster(projectId, body), onSettled: refresh });
+  const create = useMutation({
+    mutationFn: (body: KubernetesClusterInput) => orTell({ noun: t.nounCluster, verb: t.create, name: body.name }, api.createKubernetesCluster(projectId, body)),
+    onSettled: refresh,
+  });
 
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -181,6 +187,7 @@ export function KubernetesCreate() {
                     { label: t.k8sTotalDisk, value: total(type?.rootDiskBytes, formatBytes) },
                   ]}
                 />
+                <SlowNote pending={create.isPending} />
                 {create.isError && <Alert tone="error">{errorText(create.error)}</Alert>}
                 <Button type="submit" variant="primary" disabled={!valid} loading={create.isPending}>
                   {t.k8sCreate}

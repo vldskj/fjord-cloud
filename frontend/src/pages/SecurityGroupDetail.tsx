@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router";
+import { Link, useParams, useSearchParams } from "react-router";
 import { api } from "../api";
 import type { RuleDirection, SecurityGroupDetail as Group, SecurityGroupVM } from "../api";
 import { projectPath, useProject } from "../app/Layout";
+import { useNavigateHere, useTellElsewhere } from "../app/leaving";
 import { BUSY_REFRESH_MS, keys, LIST_REFRESH_MS, untilLost, useContainersOn, useVPCNetworking } from "../app/queries";
 import { fill } from "../format";
 import { useI18n } from "../i18n";
@@ -21,7 +22,8 @@ export function SecurityGroupDetail() {
 function GroupPage({ groupId }: { groupId: string }) {
   const { t, errorText } = useI18n();
   const { projectId, projectName } = useProject();
-  const navigate = useNavigate();
+  const navigate = useNavigateHere();
+  const { orTell } = useTellElsewhere();
   const queryClient = useQueryClient();
   const confirm = useConfirm();
   const containersOn = useContainersOn();
@@ -32,7 +34,7 @@ function GroupPage({ groupId }: { groupId: string }) {
     refetchInterval: untilLost<Group>((query) => (query.state.data?.applying ? BUSY_REFRESH_MS : LIST_REFRESH_MS)),
   });
   const remove = useMutation({
-    mutationFn: () => api.deleteSecurityGroup(projectId, groupId),
+    mutationFn: () => orTell({ noun: t.nounSecurityGroup, verb: t.delete, name: detail.data?.name ?? groupId }, api.deleteSecurityGroup(projectId, groupId)),
     onSuccess: () => {
       navigate(projectPath(projectId, "security-groups"));
       void queryClient.invalidateQueries({ queryKey: keys.securityGroups(projectId), exact: true });
@@ -166,7 +168,7 @@ function Rules({ projectId, group, direction }: { projectId: string; group: Grou
   const networking = useVPCNetworking();
   const queryClient = useQueryClient();
   const failureText = useDeleteFailureText();
-  const navigate = useNavigate();
+  const navigate = useNavigateHere();
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
   const rules = group.rules.filter((rule) => rule.direction === direction);

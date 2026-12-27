@@ -118,6 +118,10 @@ test("an SSH key that cannot be read is an error of its field", async ({ page })
   const sent = await serve(page, { refuse: { code: "INVALID_SSH_KEY", message: "line 2 is not an SSH public key", line: 2 } });
   const key = page.getByLabel("SSH 공개 키 (선택)");
   await key.fill("# mine\nno-pty");
+  await expect(page.locator(".field-error", { hasText: "2번째 줄을 SSH 공개 키로 읽을 수 없습니다" })).toBeVisible();
+  await expect(create(page)).toBeDisabled();
+  // The API has the last word: it knows more about keys than the screen.
+  await key.fill("# mine\nssh-dss AAAAB3NzaC1kc3M= old");
   await create(page).click();
   const error = page.locator(".field-error", { hasText: "2번째 줄을 SSH 공개 키로 읽을 수 없습니다" });
   await expect(error).toBeInViewport();

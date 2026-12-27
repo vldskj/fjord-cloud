@@ -272,6 +272,13 @@ func auditTarget(w http.ResponseWriter, id string) {
 	}
 }
 
+// auditName says the name of what a request was about, for a handler that has checked whose it is.
+func auditName(w http.ResponseWriter, name string) {
+	if audited, ok := w.(*auditedWriter); ok {
+		audited.targetName = plainName(name)
+	}
+}
+
 // auditDetail says what a change was to. Like auditTarget it takes only what has been checked, and never a secret.
 func auditDetail(w http.ResponseWriter, detail ...string) {
 	if audited, ok := w.(*auditedWriter); ok {

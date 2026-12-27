@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleAlert, ImagePlus, Info, Play, Power, RotateCw, Server, Square, Terminal, Trash2, TriangleAlert } from "lucide-react";
 import { useState } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useParams } from "react-router";
 import { api } from "../api";
 import type { VirtualMachineDetail } from "../api";
 import { projectPath, useProject } from "../app/Layout";
+import { useNavigateHere, useTellElsewhere } from "../app/leaving";
 import { BUSY_REFRESH_MS, isVMBusy, keys, LIST_REFRESH_MS, machineTypeName, nameOr, noteVMAction, readVM, untilLost, useAllMachineTypes, useFloatingIPs, useFloatingIPsOn, useImages, useSecurityGroups, useSnapshotsOn, useVPCNetworking, vmActionSettling } from "../app/queries";
 import { fill, formatBytes, formatQuantity, formatDateTime, formatRelative } from "../format";
 import { statusTone, useI18n } from "../i18n";
@@ -31,7 +32,8 @@ export function VMDetail() {
   // The volumes tab was called disk before volumes existed.
   const tabParam = params.tab === "disk" ? "volumes" : params.tab ?? "";
   const tab: Tab = (tabValues as readonly string[]).includes(tabParam) ? (tabParam as Tab) : "overview";
-  const navigate = useNavigate();
+  const navigate = useNavigateHere();
+  const { orTell } = useTellElsewhere();
   const queryClient = useQueryClient();
   const confirm = useConfirm();
   const machineTypes = useAllMachineTypes();
@@ -55,7 +57,8 @@ export function VMDetail() {
   const action = useMutation({
     mutationFn: ({ kind, createdAt }: { kind: VMAction; createdAt: string }) => {
       const call = { start: api.startVM, stop: api.stopVM, forceStop: api.forceStopVM, restart: api.restartVM, delete: api.deleteVM }[kind];
-      return call(projectId, vmId, createdAt);
+      const verb = { start: t.vmStart, stop: t.vmStop, forceStop: t.vmForceStop, restart: t.vmRestart, delete: t.delete }[kind];
+      return orTell({ noun: t.nounVm, verb, name: detail.data?.virtualMachine.name ?? vmId }, call(projectId, vmId, createdAt));
     },
     onSuccess: (_, { kind }) => {
       if (kind === "delete") {
@@ -274,6 +277,9 @@ export function VMDetail() {
                   label: t.detailMachineType,
                   value: fill(t.detailMachineTypeValue, { name: machineTypeLabel, cpu: vm.cpu, mem: formatBytes(vm.memoryBytes) }),
                 },
+                ...(vm.keyPairName
+                  ? [{ label: t.createSshHow, value: <>{vm.keyPairName} <span className="mono muted">{vm.keyPairFingerprint}</span></> }]
+                  : []),
                 { label: t.created, value: `${formatDateTime(vm.createdAt, language)} (${formatRelative(vm.createdAt, language)})` },
               ]}
             />

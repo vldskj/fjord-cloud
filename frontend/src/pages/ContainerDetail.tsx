@@ -2,10 +2,11 @@ import { useMutation } from "@tanstack/react-query";
 import { Play, RotateCw, Square, Trash2 } from "lucide-react";
 import type { FormEvent } from "react";
 import { useEffect, useState } from "react";
-import { Link, useLocation, useNavigate, useParams } from "react-router";
+import { Link, useLocation, useParams } from "react-router";
 import { api } from "../api";
 import type { Container } from "../api";
 import { projectPath, useProject } from "../app/Layout";
+import { useNavigateHere, useTellElsewhere } from "../app/leaving";
 import { useContainer, useFloatingIPsOn, useSecurityGroups } from "../app/queries";
 import { joinCommand } from "../command";
 import { fill, formatBytes, formatDateTime } from "../format";
@@ -39,7 +40,7 @@ export function ContainerDetail() {
 function ContainerPage({ id }: { id: string }) {
   const { t, errorText } = useI18n();
   const { projectId, projectName } = useProject();
-  const navigate = useNavigate();
+  const navigate = useNavigateHere();
   const tabParam = useParams().tab ?? "";
   const tab: Tab = (tabValues as readonly string[]).includes(tabParam) ? (tabParam as Tab) : "overview";
   const detail = useContainer(projectId, id);
@@ -51,7 +52,11 @@ function ContainerPage({ id }: { id: string }) {
     restart: useDeleteFailureText(t.vmRestart),
     delete: useDeleteFailureText(),
   };
-  const start = useMutation({ mutationFn: () => api.startContainer(projectId, id), onSettled: refresh });
+  const { orTell } = useTellElsewhere();
+  const start = useMutation({
+    mutationFn: () => orTell({ noun: t.nounContainer, verb: t.vmStart, name: detail.data?.name ?? id }, api.startContainer(projectId, id)),
+    onSettled: refresh,
+  });
   // Left by the create page when the container was made but its floating IP was not attached.
   const location = useLocation();
   const attachError = (location.state as { attachError?: string } | null)?.attachError;

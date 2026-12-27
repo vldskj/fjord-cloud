@@ -235,7 +235,7 @@ export function Segmented<T extends string>({
 }: {
   // A disabled option shows why in its title.
   options: Array<{ value: T; label: string; disabled?: boolean; title?: string }>;
-  value: T;
+  value: T | undefined; // undefined while nothing is chosen
   onChange: (value: T) => void;
   label: string;
   name: string;

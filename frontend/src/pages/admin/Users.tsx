@@ -4,7 +4,8 @@ import type { FormEvent, ReactNode } from "react";
 import { useState } from "react";
 import { api } from "../../api";
 import type { Role, User } from "../../api";
-import { keys } from "../../app/queries";
+import { keys, untilRead } from "../../app/queries";
+import { useTellElsewhere } from "../../app/leaving";
 import { useSession } from "../../app/session";
 import { fill, formatDateTime } from "../../format";
 import { useI18n } from "../../i18n";
@@ -20,7 +21,7 @@ export function Users() {
   const { t, language, errorText } = useI18n();
   const me = useSession();
   const queryClient = useQueryClient();
-  const users = useQuery({ queryKey: keys.adminUsers, queryFn: ({ signal }) => api.admin.users(signal) });
+  const users = useQuery({ queryKey: keys.adminUsers, queryFn: ({ signal }) => api.admin.users(signal), refetchInterval: untilRead });
   const [search, setSearch] = useState("");
   const [dialog, setDialog] = useState<Dialog>();
   const [deleteError, setDeleteError] = useState("");
@@ -31,7 +32,11 @@ export function Users() {
     void queryClient.invalidateQueries({ queryKey: keys.adminProjects });
     void queryClient.invalidateQueries({ queryKey: keys.me }); // it may have been about the one who is looking
   };
-  const enable = useMutation({ mutationFn: (user: User) => api.admin.updateUser(user.id, { disabled: false }), onSettled: refresh });
+  const { orTell } = useTellElsewhere();
+  const enable = useMutation({
+    mutationFn: (user: User) => orTell({ noun: t.nounUser, verb: t.usrEnable, name: user.id }, api.admin.updateUser(user.id, { disabled: false })),
+    onSettled: refresh,
+  });
 
   const all = users.data ?? [];
   const activeAdmins = all.filter((user) => user.role === "admin" && !user.disabled).length;
@@ -293,7 +298,7 @@ function RoleField({ value, onChange, locked }: { value: Role; onChange: (role: 
 
 function CreateUser({ onClose, onCreated }: { onClose: () => void; onCreated: (user: User, password: string) => void }) {
   const { t, errorText } = useI18n();
-  const projects = useQuery({ queryKey: keys.adminProjects, queryFn: ({ signal }) => api.admin.projects(signal) });
+  const projects = useQuery({ queryKey: keys.adminProjects, queryFn: ({ signal }) => api.admin.projects(signal), refetchInterval: untilRead });
   const [id, setId] = useState("");
   const [name, setName] = useState("");
   const [role, setRole] = useState<Role>("user");

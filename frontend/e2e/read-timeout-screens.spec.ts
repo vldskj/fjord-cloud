@@ -4,6 +4,7 @@ import type { Page, Route } from "@playwright/test";
 // Reads the API does not answer. The clock is moved on instead of waited for.
 const createdAt = "2026-12-28T00:00:00Z";
 const failure = "서버가 제때 답하지 않았습니다. 잠시 뒤 다시 시도하세요";
+const slowly = "오래 걸리고 있습니다. 다른 화면으로 가도 계속됩니다";
 const vm = {
   id: "p-web", projectId: "p", name: "web", status: "Running", imageId: "i", machineTypeId: "small", cpu: 1, memoryBytes: 2 ** 30,
   rootDiskBytes: 2 ** 31, volumes: [], createdAt,
@@ -104,11 +105,16 @@ test("a change is not cut off, however long it takes", async ({ page }) => {
   const submit = page.locator('button[type="submit"]');
   await submit.click();
   await expect.poll(() => held !== undefined).toBe(true);
-  for (let i = 0; i < 10; i++) {
+  await page.clock.runFor(14_000);
+  await expect(page.getByText(slowly)).toHaveCount(0);
+  await page.clock.runFor(2_000);
+  await expect(page.getByText(slowly)).toBeVisible();
+  for (let i = 0; i < 9; i++) {
     await page.clock.runFor(30_000);
   }
   await expect(submit).toBeDisabled();
   await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "취소" })).toBeDisabled(); // it would not stop the change
   if (process.env.SHOTS) {
     await page.screenshot({ path: `${process.env.SHOTS}/slow-change.png` });
   }
@@ -116,6 +122,31 @@ test("a change is not cut off, however long it takes", async ({ page }) => {
   await held!.fulfill({ status: 201, json: { data: { id: "p-net", projectId: "p", name: "net", cidr: "10.0.0.0/16", status: "Ready", createdAt, subnets: [] } } });
   await expect(page).not.toHaveURL(/new$/);
 });
+
+for (const [what, path, url] of [
+  ["users", "/admin/users", "/admin/users"],
+  ["machine types", "/admin/machine-types", "/admin/machine-types"],
+  ["audit log", "/admin/audit-logs", "/admin/audit"],
+]) {
+  test(`the ${what} that did not load are asked for until they have, and then no more`, async ({ page }) => {
+    let [asked, answering] = [0, false];
+    await serve(page, (at) => at === path && (asked++, !answering), {
+      "/auth/me": { id: "root", displayName: "Root", role: "admin", mustChangePassword: false },
+      "/admin/audit-logs": { entries: [], more: false },
+      "/machine-types/custom": { enabled: false, maxCpu: 1, maxMemoryBytes: 2 ** 30, maxDiskBytes: 2 ** 30 },
+    });
+    await page.goto(url);
+    await expect.poll(() => asked).toBe(1);
+    await page.clock.runFor(31_000);
+    await expect(page.getByRole("alert").filter({ hasText: failure }).first()).toBeVisible();
+    answering = true;
+    await page.clock.runFor(16_000);
+    await expect(page.getByText(failure)).toHaveCount(0);
+    const loaded = asked;
+    await page.clock.runFor(60_000);
+    expect(asked).toBe(loaded);
+  });
+}
 
 // An answer that begins and does not end: what a route of Playwright cannot give.
 async function halfAnswer(page: Page, end: string, text: string) {

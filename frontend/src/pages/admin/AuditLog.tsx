@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { api } from "../../api";
 import type { AuditEntry } from "../../api";
 import { auditAction } from "../../auditActions";
-import { keys } from "../../app/queries";
+import { keys, untilRead } from "../../app/queries";
 import { fill, formatDateTime } from "../../format";
 import { quotaText, useI18n } from "../../i18n";
 import type { Messages } from "../../i18n";
@@ -26,7 +26,7 @@ export function AuditLog() {
     return () => window.clearTimeout(timer);
   }, [search]);
 
-  const projects = useQuery({ queryKey: keys.adminProjects, queryFn: ({ signal }) => api.admin.projects(signal) });
+  const projects = useQuery({ queryKey: keys.adminProjects, queryFn: ({ signal }) => api.admin.projects(signal), refetchInterval: untilRead });
   const log = useInfiniteQuery({
     queryKey: keys.adminAudit({ q, projectId, result, days }),
     queryFn: ({ pageParam, signal }) =>
@@ -34,6 +34,7 @@ export function AuditLog() {
     initialPageParam: 0,
     getNextPageParam: (page) => (page.more ? page.entries[page.entries.length - 1].id : undefined),
     placeholderData: keepPreviousData,
+    refetchInterval: untilRead,
   });
   const entries = log.data?.pages.flatMap((page) => page.entries) ?? [];
   const results = resultNames(t);

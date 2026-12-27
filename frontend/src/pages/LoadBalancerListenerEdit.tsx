@@ -6,8 +6,10 @@ import { api, ApiError } from "../api";
 import type { LoadBalancer, LoadBalancerListener, LoadBalancerListenerInput } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { keys, useLoadBalancer } from "../app/queries";
+import { useTellElsewhere } from "../app/leaving";
 import { useI18n } from "../i18n";
 import { Alert, Button, Empty, PageHeader, Spinner } from "../ui";
+import { SlowNote } from "./listParts";
 import { checkListener, emptyListener, ListenerEditor, listenerDraft, listenerInput, sameListener, useTargetChoices } from "./loadBalancerParts";
 
 // LoadBalancerListenerEdit is the page that adds a listener, or changes the one whose port is in the URL.
@@ -56,20 +58,22 @@ function ListenerForm({ lb, listener }: { lb: LoadBalancer; listener?: LoadBalan
   const title = listener ? t.lbListenerEdit : t.lbListenerAdd;
   const detailPath = projectPath(projectId, `load-balancers/${lb.id}`);
 
+  const { orTell } = useTellElsewhere();
+  const write = async (next: LoadBalancerListenerInput) => {
+    // The API replaces the whole list: start from the current one, not from what this page last saw.
+    const current = (await api.loadBalancer(projectId, lb.id)).listeners;
+    if (!listener) {
+      return api.replaceListeners(projectId, lb.id, [...current.map(listenerInput), next]);
+    }
+    const now = current.find((item) => item.port === listener.port);
+    // This form shows the listener as it was when the page opened: saving it would undo what changed since.
+    if (!now || !sameListener(now, listener)) {
+      throw new ApiError(now ? "LISTENER_CHANGED" : "LISTENER_GONE", 409, "the listener changed since the page opened");
+    }
+    return api.replaceListeners(projectId, lb.id, current.map((item) => (item === now ? next : listenerInput(item))));
+  };
   const save = useMutation({
-    mutationFn: async (next: LoadBalancerListenerInput) => {
-      // The API replaces the whole list: start from the current one, not from what this page last saw.
-      const current = (await api.loadBalancer(projectId, lb.id)).listeners;
-      if (!listener) {
-        return api.replaceListeners(projectId, lb.id, [...current.map(listenerInput), next]);
-      }
-      const now = current.find((item) => item.port === listener.port);
-      // This form shows the listener as it was when the page opened: saving it would undo what changed since.
-      if (!now || !sameListener(now, listener)) {
-        throw new ApiError(now ? "LISTENER_CHANGED" : "LISTENER_GONE", 409, "the listener changed since the page opened");
-      }
-      return api.replaceListeners(projectId, lb.id, current.map((item) => (item === now ? next : listenerInput(item))));
-    },
+    mutationFn: (next: LoadBalancerListenerInput) => orTell({ noun: t.nounListener, verb: listener ? t.save : t.lbAdd, name: `${lb.name} :${next.port}` }, write(next)),
     // The detail page and the next edit start from this, not from what was loaded before.
     onSuccess: (saved) => queryClient.setQueryData(keys.loadBalancer(projectId, lb.id), saved),
     onSettled: () => void queryClient.invalidateQueries({ queryKey: keys.loadBalancers(projectId) }),
@@ -112,6 +116,7 @@ function ListenerForm({ lb, listener }: { lb: LoadBalancer; listener?: LoadBalan
           onChange={(patch) => setDraft((current) => ({ ...current, ...patch }))}
           footer={
             <div className="stack">
+              <SlowNote pending={save.isPending} />
               {save.isError && <Alert tone="error">{errorText(save.error)}</Alert>}
               <div className="form-actions">
                 <Button variant="ghost" onClick={() => navigate(detailPath)}>

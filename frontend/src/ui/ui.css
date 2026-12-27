@@ -700,6 +700,26 @@ code,
   text-decoration: underline;
 }
 
+/* What failed after its page was left */
+.notices {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 40; /* under a dialog */
+  width: min(380px, calc(100vw - 48px));
+  max-height: calc(100vh - 96px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.notices .alert {
+  flex: none;
+  border-color: var(--c-error);
+  box-shadow: var(--shadow);
+}
+
 /* Modal */
 .modal-backdrop {
   position: fixed;

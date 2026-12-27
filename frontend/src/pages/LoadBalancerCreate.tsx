@@ -7,10 +7,11 @@ import { api } from "../api";
 import type { LoadBalancerListenerInput } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { keys, useFloatingIPs, useFloatingIPsOn, useNetworks, useVPCNetworking } from "../app/queries";
+import { useTellElsewhere } from "../app/leaving";
 import { fill } from "../format";
 import { useI18n } from "../i18n";
 import { Alert, Button, Card, DescriptionList, Field, IconButton, Input, PageHeader, Select } from "../ui";
-import { NotLoaded } from "./listParts";
+import { NotLoaded, SlowNote } from "./listParts";
 import { checkListeners, emptyListener, ListenerEditor, MAX_LISTENERS, useTargetChoices } from "./loadBalancerParts";
 import type { ListenerDraft } from "./loadBalancerParts";
 import { NetworkingOffNotice } from "./networkingOff";
@@ -23,6 +24,7 @@ export function LoadBalancerCreate() {
   const networking = useVPCNetworking();
   const floatingIpsOn = useFloatingIPsOn();
   const navigate = useNavigate();
+  const { tell, orTell } = useTellElsewhere();
   const queryClient = useQueryClient();
   const ips = useFloatingIPs(projectId);
   const [name, setName] = useState("");
@@ -55,7 +57,7 @@ export function LoadBalancerCreate() {
 
   const create = useMutation({
     mutationFn: async (body: { name: string; subnetId: string; listeners: LoadBalancerListenerInput[]; ip: string }) => {
-      const lb = await api.createLoadBalancer(projectId, { name: body.name, subnetId: body.subnetId, listeners: body.listeners });
+      const lb = await orTell({ noun: t.nounLoadBalancer, verb: t.create, name: body.name }, api.createLoadBalancer(projectId, { name: body.name, subnetId: body.subnetId, listeners: body.listeners }));
       if (!body.ip) {
         return { id: lb.id, attachError: "" };
       }
@@ -65,6 +67,7 @@ export function LoadBalancerCreate() {
         await api.attachFloatingIp(projectId, id, { type: "load_balancer", id: lb.id });
         return { id: lb.id, attachError: "" };
       } catch (error) {
+        tell({ noun: t.nounFloatingIp, verb: t.fipAttach, name: body.name }, error);
         return { id: lb.id, attachError: errorText(error) };
       }
     },
@@ -210,6 +213,7 @@ export function LoadBalancerCreate() {
                     { label: t.lbListeners, value: listeners.map((item) => item.port.trim() || "—").join(", ") },
                   ]}
                 />
+                <SlowNote pending={create.isPending} />
                 {create.isError && <Alert tone="error">{errorText(create.error)}</Alert>}
                 <Button type="submit" variant="primary" disabled={!valid} loading={create.isPending}>
                   {t.lbCreate}

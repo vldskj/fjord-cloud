@@ -6,6 +6,7 @@ import { api } from "../api";
 import type { VirtualMachine } from "../api";
 import { projectPath } from "../app/Layout";
 import { useSnapshots } from "../app/queries";
+import { useTellElsewhere } from "../app/leaving";
 import { formatBytes, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
 import { noReadySnapshot, RevertDialog, rootSnapshotBlockReason, SnapshotStatus, storedText, TakeSnapshotDialog, useSnapshotRefresh } from "./snapshotParts";
@@ -22,8 +23,9 @@ export function SnapshotsTab({ projectId, vm, status }: { projectId: string; vm:
   const reverting = Boolean(vm.revertingTo);
   const blocked = rootSnapshotBlockReason(t, statusText, status);
   const revertBlocked = blocked ?? noReadySnapshot(t, own);
+  const { orTell } = useTellElsewhere();
   const cancel = useMutation({
-    mutationFn: () => api.cancelVMRevert(projectId, vm.id, vm.createdAt),
+    mutationFn: () => orTell({ noun: t.nounVm, verb: t.revertCancel, name: vm.name }, api.cancelVMRevert(projectId, vm.id, vm.createdAt)),
     onSettled: refresh,
   });
 

@@ -33,6 +33,7 @@ const (
 )
 
 type AccountStore interface {
+	KeyPairStore
 	HasUsers(ctx context.Context) (bool, error)
 	CreateFirstAdmin(ctx context.Context, passwordHash string, mustChange bool) (bool, error)
 	GetLogin(ctx context.Context, id string) (domain.User, string, error)
@@ -132,6 +133,7 @@ func newAccounts(api http.Handler, store AccountStore, options AccountOptions) *
 	router.Get("/api/v1/auth/me", a.me)
 	router.Put("/api/v1/auth/password", a.changePassword)
 	router.Get("/api/v1/projects", a.projects)
+	a.registerKeyPairs(router)
 	a.registerAdmin(router)
 	a.own = router
 	return a
@@ -203,6 +205,10 @@ func (a *accounts) serveUser(w http.ResponseWriter, r *http.Request, account cur
 	user := account.user
 	if user.MustChangePassword {
 		writeError(w, http.StatusForbidden, "PASSWORD_CHANGE_REQUIRED", "change the temporary password first")
+		return
+	}
+	if under(p, keyPairsPath) { // each user has their own
+		a.own.ServeHTTP(w, r)
 		return
 	}
 	if rest, ok := strings.CutPrefix(p, "/api/v1/projects/"); ok {

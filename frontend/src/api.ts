@@ -13,10 +13,15 @@ export type HealthResponse = {
   snapshots?: boolean;
   // True when the cluster can run containers. Absent from older APIs, which means false.
   containers?: boolean;
+  // True when users can keep key pairs. Absent from older APIs, which means false.
+  keyPairs?: boolean;
   // True when the cluster can run Kubernetes clusters, of these versions, newest first. Absent from older APIs.
   kubernetes?: boolean;
   kubernetesVersions?: string[];
 };
+
+// KeyPair is the public half of an SSH key that a user keeps. Each user has their own, in every project the same.
+export type KeyPair = { id: string; name: string; type: string; fingerprint: string; publicKey: string; createdAt: string };
 
 export type Role = "admin" | "user";
 
@@ -193,6 +198,9 @@ export type VirtualMachine = {
   // driverIsoImageId the driver ISO in CD-ROM 1.
   installIsoAttached: boolean;
   driverIsoImageId?: string;
+  // The key pair it was created with, as it was then.
+  keyPairName?: string;
+  keyPairFingerprint?: string;
 };
 
 export type MachineSize = {
@@ -444,7 +452,9 @@ export type CreateVirtualMachineRequest = {
   cloudInit?: {
     username?: string;
     password?: string;
+    // At most one of the two.
     sshPublicKey?: string;
+    keyPairId?: string;
   };
   // New blank volumes, created and attached with the VM.
   volumes?: NewVolume[];
@@ -522,6 +532,7 @@ export class ApiError extends Error {
     readonly retryAfter = 0, // seconds until the same is let through, when the API says so
     readonly exceeded: QuotaExcess[] = [], // the limits a refused request would go over
     readonly line = 0, // of a field with several lines, counted from 1, when that one is refused
+    readonly existing = "", // the name of what there is already
   ) {
     super(message);
   }
@@ -548,18 +559,20 @@ async function send(method: string, path: string, body?: unknown, signal?: Abort
     let leftovers: string[] | undefined;
     let exceeded: QuotaExcess[] | undefined;
     let line: number | undefined;
+    let existing: string | undefined;
     let message = `${method} ${path}: ${response.status}`;
     try {
-      const payload = (await response.json()) as { error?: { code?: string; message?: string; leftovers?: string[]; exceeded?: QuotaExcess[]; line?: number } };
+      const payload = (await response.json()) as { error?: { code?: string; message?: string; leftovers?: string[]; exceeded?: QuotaExcess[]; line?: number; name?: string } };
       code = payload.error?.code ?? "";
       message = payload.error?.message ?? message;
       leftovers = payload.error?.leftovers;
       exceeded = payload.error?.exceeded;
       line = payload.error?.line;
+      existing = payload.error?.name;
     } catch {
       // Not a JSON error body (e.g. a proxy error page).
     }
-    throw new ApiError(code, response.status, message, leftovers, Number(response.headers.get("Retry-After")) || 0, exceeded, line);
+    throw new ApiError(code, response.status, message, leftovers, Number(response.headers.get("Retry-After")) || 0, exceeded, line, existing);
   }
   return response;
 }
@@ -638,6 +651,10 @@ export const api = {
   login: (login: { id: string; password: string; remember: boolean }) => data<Me>("POST", "/auth/login", login),
   logout: () => request<void>("POST", "/auth/logout"),
   changePassword: (current: string, next: string) => request<void>("PUT", "/auth/password", { current, new: next }),
+
+  keyPairs: (signal?: AbortSignal) => readData<KeyPair[]>("/key-pairs", signal),
+  createKeyPair: (name: string, publicKey: string) => data<KeyPair>("POST", "/key-pairs", { name, publicKey }),
+  deleteKeyPair: (id: string) => request<void>("DELETE", `/key-pairs/${id}`),
 
   preflight: (signal?: AbortSignal) => readData<PreflightResult>("/preflight", signal),
   projects: (signal?: AbortSignal) => readData<Project[]>("/projects", signal),

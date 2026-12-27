@@ -255,6 +255,9 @@ UPDATE users SET deleted_at = now(), password_hash = '' WHERE id = $1 AND disabl
 		if _, err := tx.Exec(ctx, `DELETE FROM sessions WHERE user_id = $1`, id); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, `DELETE FROM key_pairs WHERE user_id = $1`, id); err != nil {
+			return err
+		}
 		_, err = tx.Exec(ctx, `DELETE FROM project_members WHERE user_id = $1`, id)
 		return err
 	})

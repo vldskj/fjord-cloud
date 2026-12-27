@@ -20,6 +20,7 @@ import {
   SlidersHorizontal,
   Split,
   Users,
+  X,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
@@ -28,10 +29,11 @@ import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate, useParams } 
 import { api } from "../api";
 import { languageOptions, useI18n } from "../i18n";
 import type { Language } from "../i18n";
+import { closeNotice, useNotices } from "../notices";
 import { NotLoaded } from "../pages/listParts";
-import { ActionMenu, Alert, Badge, Empty, Select, Spinner, Switch } from "../ui";
+import { ActionMenu, Alert, Badge, Empty, IconButton, Select, Spinner, Switch } from "../ui";
 import { Logo } from "../ui/Logo";
-import { neverLoaded, useContainersOn, useHealth, useKubernetesClusters, useKubernetesOn, useProjects, useSnapshotsOn } from "./queries";
+import { neverLoaded, useContainersOn, useHealth, useKeyPairsOn, useKubernetesClusters, useKubernetesOn, useProjects, useSnapshotsOn } from "./queries";
 import { useSession, useSetMe, withNext } from "./session";
 
 const LAST_PROJECT_KEY = "fjord-project";
@@ -68,9 +70,26 @@ export function projectPath(projectId: string, path = "") {
   return `/projects/${projectId}${path ? `/${path}` : ""}`;
 }
 
+// Notices tells what failed after its page was left.
+function Notices() {
+  const { t } = useI18n();
+  const notices = useNotices();
+  return notices.length === 0 ? null : (
+    <div className="notices">
+      {notices.map((notice) => (
+        <Alert key={notice.id} tone="error" title={notice.title} action={<IconButton icon={X} label={t.close} onClick={() => closeNotice(notice.id)} />}>
+          <div>{notice.reason}</div>
+          <Link to={notice.to}>{t.showList}</Link>
+        </Alert>
+      ))}
+    </div>
+  );
+}
+
 export function Layout() {
   const { t, language, setLanguage, errorText } = useI18n();
   const snapshotsOn = useSnapshotsOn();
+  const keyPairsOn = useKeyPairsOn();
   const containersOn = useContainersOn();
   const kubernetesOn = useKubernetesOn();
   const params = useParams();
@@ -199,7 +218,13 @@ export function Layout() {
                 <NavItem to={projectPath(projectId, "images")} icon={ImageIcon}>
                   {t.navImages}
                 </NavItem>
-                <PlannedItem icon={KeyRound}>{t.navKeyPairs}</PlannedItem>
+                {keyPairsOn ? (
+                  <NavItem to={projectPath(projectId, "key-pairs")} icon={KeyRound}>
+                    {t.navKeyPairs}
+                  </NavItem>
+                ) : (
+                  <PlannedItem icon={KeyRound}>{t.navKeyPairs}</PlannedItem>
+                )}
                 {(kubernetesOn || (clusters && clusters.length > 0)) && (
                   <>
                     <span className="nav-section">{t.navKubernetes}</span>
@@ -278,6 +303,7 @@ export function Layout() {
             )}
           </main>
         </div>
+        <Notices />
       </div>
     </ShellContext.Provider>
   );

@@ -17,6 +17,12 @@ export function controlKey(event: KeyboardEvent): string {
   return symbols[event.code] ?? "";
 }
 
+// pastes says whether the browser pastes on this key: Ctrl+V, also with Shift, but on a Mac, where ⌘V does and Ctrl+V is
+// the control character.
+function pastes(event: KeyboardEvent): boolean {
+  return event.code === "KeyV" && event.ctrlKey && !event.metaKey && !event.altKey && !/^(Mac|iP)/.test(navigator.platform);
+}
+
 // stripAnsi removes terminal escape sequences and carriage returns so a log reads as plain text.
 export function stripAnsi(text: string): string {
   // eslint-disable-next-line no-control-regex
@@ -44,6 +50,9 @@ export function useTerminal(send: (value: string) => void, onResize?: (size: { c
     term.loadAddon(fit);
     term.open(hostRef.current);
     term.attachCustomKeyEventHandler((event) => {
+      if (pastes(event)) {
+        return false; // left to the browser: xterm gets the text from its paste event
+      }
       const control = event.type === "keydown" ? controlKey(event) : "";
       if (control) {
         event.preventDefault();
