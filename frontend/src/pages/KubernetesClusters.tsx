@@ -108,7 +108,7 @@ export function KubernetesClusters() {
               </thead>
               <tbody>
                 {visible.map((k) => {
-                  const why = clusterFailure(t, k)?.title ?? (k.storage === "FULL" ? t.k8sFull : k.workersWait === "IMAGE_FAILED" ? t.k8sImageFailed : waitsForRoom(k) ? t.k8sNoCapacityShort : "");
+                  const why = clusterFailure(t, k)?.title ?? (k.maintenance ? t.k8sMaintenance : k.storage === "FULL" ? t.k8sFull : k.workersWait === "IMAGE_FAILED" ? t.k8sImageFailed : waitsForRoom(k) ? t.k8sNoCapacityShort : "");
                   return (
                     <tr key={k.id} className={selection.isPicked(k) ? "is-selected" : undefined}>
                       <td className="col-check">

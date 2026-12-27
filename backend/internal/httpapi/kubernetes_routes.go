@@ -224,6 +224,7 @@ func (s kubernetesRoutes) write(w http.ResponseWriter, r *http.Request, status i
 		// The change is saved; its answer should not look like a failure.
 	}
 	s.setState(&k, state)
+	k.Maintenance = forReader(r, s.sync.heldBy(k.ID))
 	s.explainWorkers(ctx, &k)
 	s.setAccess(r, &k)
 	writeJSON(w, status, map[string]any{"data": k})
@@ -277,6 +278,7 @@ func (s kubernetesRoutes) list(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.setState(&clusters[i], state)
+		clusters[i].Maintenance = forReader(r, s.sync.heldBy(clusters[i].ID))
 	}
 	// Last, as the list is fine without it.
 	for i := range clusters {
@@ -486,10 +488,15 @@ func (s kubernetesRoutes) checkMaintenance(r *http.Request, id string) *apiError
 	if held == nil {
 		return nil
 	}
-	if user, ok := CurrentUser(r.Context()); !ok || !user.IsAdmin() {
+	return &apiError{http.StatusConflict, "KUBERNETES_MAINTENANCE", kubernetesMaintenance(*forReader(r, held))}
+}
+
+// forReader leaves the script out for everybody but admins.
+func forReader(r *http.Request, held *domain.KubernetesMaintenance) *domain.KubernetesMaintenance {
+	if user, ok := CurrentUser(r.Context()); held != nil && (!ok || !user.IsAdmin()) {
 		held.Script = ""
 	}
-	return &apiError{http.StatusConflict, "KUBERNETES_MAINTENANCE", kubernetesMaintenance(*held)}
+	return held
 }
 
 func (s kubernetesRoutes) setVersion(w http.ResponseWriter, r *http.Request) {
@@ -631,6 +638,10 @@ type KubernetesSync struct {
 	storage map[string]string
 	// storageAsked says when. Only the loop uses it.
 	storageAsked map[string]time.Time
+	// storageErr is what came of it. It counts until it is asked again. Only the loop uses it.
+	storageErr map[string]error
+	// held has the scripts that work on clusters.
+	held map[string]domain.KubernetesMaintenance
 	// stuck says until when a deleted cluster is left alone, as its pod did not go in time. Only the loop uses it.
 	stuck      map[string]time.Time
 	stuckPause time.Duration
@@ -644,7 +655,7 @@ const kubernetesStuckPause = 30 * time.Second
 func newKubernetesSync(store Store, k *Kubernetes, locks *vpcLocks) *KubernetesSync {
 	return &KubernetesSync{store: store, k: k, locks: locks, failures: failureLog{"kubernetes sync", map[string]time.Time{}},
 		woken: make(chan struct{}, 1), linked: map[string]string{}, refused: map[string]bool{},
-		storage: map[string]string{}, storageAsked: map[string]time.Time{},
+		storage: map[string]string{}, storageAsked: map[string]time.Time{}, storageErr: map[string]error{}, held: map[string]domain.KubernetesMaintenance{},
 		stuck: map[string]time.Time{}, stuckPause: kubernetesStuckPause, access: newKubernetesAccess(k, locks)}
 }
 
@@ -696,6 +707,7 @@ func (s *KubernetesSync) round(ctx context.Context) {
 func (s *KubernetesSync) step(ctx context.Context, listed domain.KubernetesCluster) error {
 	lateErr := s.removeLateWorkers(ctx, listed)
 	k, state, err := s.controlPlane(ctx, listed)
+	lateErr = errors.Join(lateErr, s.oldLock(listed.ID))
 	if err != nil || state == nil {
 		return errors.Join(lateErr, err)
 	}
@@ -723,19 +735,49 @@ const kubernetesStorageTimeout = 5 * time.Second
 // kubernetesMaintenanceTime is longer than a script takes. A lock older than that is logged, as it may have been left.
 const kubernetesMaintenanceTime = 2 * time.Hour
 
-func (s *KubernetesSync) keepStorage(ctx context.Context, id string) error {
-	if time.Since(s.storageAsked[id]) < kubernetesStorageInterval {
+func (s *KubernetesSync) oldLock(id string) error {
+	held := s.heldBy(id)
+	if held == nil || time.Since(held.Since) <= kubernetesMaintenanceTime {
 		return nil
 	}
+	return fmt.Errorf("locked by %s since %s", held.Script, held.Since.Format(time.RFC3339))
+}
+
+func (s *KubernetesSync) heldBy(id string) *domain.KubernetesMaintenance {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if held, ok := s.held[id]; ok {
+		return &held
+	}
+	return nil
+}
+
+func (s *KubernetesSync) setHeld(id string, held *domain.KubernetesMaintenance) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if held == nil {
+		delete(s.held, id)
+	} else {
+		s.held[id] = *held
+	}
+}
+
+func (s *KubernetesSync) keepStorage(ctx context.Context, id string) error {
+	if time.Since(s.storageAsked[id]) < kubernetesStorageInterval {
+		return s.storageErr[id]
+	}
 	s.storageAsked[id] = time.Now()
+	err := s.askStorage(ctx, id)
+	s.storageErr[id] = err
+	return err
+}
+
+func (s *KubernetesSync) askStorage(ctx context.Context, id string) error {
 	ctx, cancel := context.WithTimeout(ctx, kubernetesStorageTimeout)
 	defer cancel()
 	if held, err := s.k.ControlPlanes.Maintenance(ctx, id); err != nil {
 		return err
 	} else if held != nil {
-		if time.Since(held.Since) > kubernetesMaintenanceTime {
-			return fmt.Errorf("locked by %s since %s", held.Script, held.Since.Format(time.RFC3339))
-		}
 		return nil
 	}
 	storage, err := s.k.ControlPlanes.KeepStorage(ctx, id)
@@ -789,6 +831,9 @@ func (s *KubernetesSync) controlPlane(ctx context.Context, listed domain.Kuberne
 	// What was asked for just before a script took its lock waits until that is done.
 	held, lockErr := s.k.ControlPlanes.Maintenance(ctx, k.ID)
 	mayChange := held == nil && lockErr == nil
+	if lockErr == nil {
+		s.setHeld(k.ID, held)
+	}
 	if k.Deleting {
 		if !mayChange {
 			return none, nil, lockErr
@@ -921,6 +966,8 @@ func (s *KubernetesSync) remove(ctx context.Context, k domain.KubernetesCluster)
 		return err // the next round looks again
 	}
 	s.setStorage(k.ID, "")
+	delete(s.storageAsked, k.ID)
+	delete(s.storageErr, k.ID)
 	if err := s.k.Store.DeleteKubernetesCluster(ctx, k.ID); err != nil {
 		return fmt.Errorf("delete record: %w", err)
 	}
