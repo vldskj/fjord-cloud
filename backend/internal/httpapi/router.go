@@ -33,10 +33,10 @@ type Store interface {
 	UpdateCustomMachineTypeSettings(ctx context.Context, settings domain.CustomMachineTypeSettings) (domain.CustomMachineTypeSettings, error)
 	ListImages(ctx context.Context, projectID string) ([]domain.Image, error)
 	CreateImage(ctx context.Context, projectID string, input domain.CreateImageInput) (domain.Image, error)
-	DeleteImage(ctx context.Context, projectID string, imageID string, createdAt time.Time) error
+	DeleteImage(ctx context.Context, projectID string, imageID string, createdAt time.Time, deleteCache func()) error
 	ListPublicImages(ctx context.Context) ([]domain.Image, error)
 	CreatePublicImage(ctx context.Context, input domain.CreateImageInput) (domain.Image, error)
-	DeletePublicImage(ctx context.Context, imageID string, createdAt time.Time) error
+	DeletePublicImage(ctx context.Context, imageID string, createdAt time.Time, deleteCache func()) error
 	ListVirtualMachines(ctx context.Context, projectID string) ([]domain.VirtualMachine, error)
 	CreateVirtualMachine(ctx context.Context, projectID string, input domain.CreateVirtualMachineInput) (domain.VirtualMachineProvisioningPlan, error)
 	GetVirtualMachine(ctx context.Context, projectID string, vmID string) (domain.VirtualMachine, error)
@@ -81,8 +81,8 @@ type Store interface {
 	CreateSnapshotImage(ctx context.Context, projectID string, input domain.CreateSnapshotImageInput) (domain.Image, error)
 	ListImagesFillingFrom(ctx context.Context, projectID, snapshotID string) ([]domain.Image, error)
 	CreateUploadImage(ctx context.Context, projectID *string, input domain.CreateUploadImageInput) (domain.Image, error)
-	FinishImageUpload(ctx context.Context, imageID string) (bool, error)
-	FailImageUpload(ctx context.Context, imageID, message string) (bool, error)
+	FinishImageUpload(ctx context.Context, imageID string, createdAt time.Time) (bool, error)
+	FailImageUpload(ctx context.Context, imageID string, createdAt time.Time, message string) (bool, error)
 	SetImageProgress(ctx context.Context, imageID string, progress *int) error
 	ImageFirmwareOfVM(ctx context.Context, projectID, vmID string) (osType string, firmware string, err error)
 	CreateSnapshot(ctx context.Context, projectID string, name string, v domain.Volume) (domain.Snapshot, error)
@@ -195,7 +195,7 @@ type Provisioner interface {
 
 // ImageCache keeps registered images imported in the cluster so VMs clone them instead of downloading.
 type ImageCache interface {
-	// Delete removes an image's cache once the image is deleted.
+	// Delete removes the cache of an image that failed or is being deleted.
 	Delete(ctx context.Context, imageID string) error
 }
 
@@ -717,8 +717,9 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		if !ok {
 			return
 		}
-		err := store.DeleteImage(r.Context(), chi.URLParam(r, "projectID"), imageID, createdAt)
-		deleteImageCache(r.Context(), deps.ImageCache, imageID, err)
+		err := store.DeleteImage(r.Context(), chi.URLParam(r, "projectID"), imageID, createdAt, func() {
+			deleteImageCache(r.Context(), deps.ImageCache, imageID)
+		})
 		writeImageDeleteResult(w, imageID, err)
 	})
 
@@ -751,8 +752,9 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		if !ok {
 			return
 		}
-		err := store.DeletePublicImage(r.Context(), imageID, createdAt)
-		deleteImageCache(r.Context(), deps.ImageCache, imageID, err)
+		err := store.DeletePublicImage(r.Context(), imageID, createdAt, func() {
+			deleteImageCache(r.Context(), deps.ImageCache, imageID)
+		})
 		writeImageDeleteResult(w, imageID, err)
 	})
 

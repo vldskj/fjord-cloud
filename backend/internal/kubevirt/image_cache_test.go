@@ -389,7 +389,7 @@ func TestOrphanSweepLeavesCDITemporaryCloneVolumes(t *testing.T) {
 	}
 }
 
-func (s *fakeImageCacheStore) FailImageUpload(_ context.Context, id, message string) (bool, error) {
+func (s *fakeImageCacheStore) FailImageUpload(_ context.Context, id string, _ time.Time, message string) (bool, error) {
 	if s.failedUploads == nil {
 		s.failedUploads = map[string]string{}
 	}
@@ -491,7 +491,7 @@ func TestLostUploadImageCacheFails(t *testing.T) {
 // finishedUploadStore is a store where the upload finished after the reconciler listed the image.
 type finishedUploadStore struct{ *fakeImageCacheStore }
 
-func (finishedUploadStore) FailImageUpload(context.Context, string, string) (bool, error) {
+func (finishedUploadStore) FailImageUpload(context.Context, string, time.Time, string) (bool, error) {
 	return false, nil
 }
 

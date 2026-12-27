@@ -19,9 +19,9 @@ func TestDeleteImageSeenBefore(t *testing.T) {
 		remove func(id string, createdAt time.Time) error
 	}{
 		"project": {func() (domain.Image, error) { return db.CreateImage(ctx, "web", in) },
-			func(id string, at time.Time) error { return db.DeleteImage(ctx, "web", id, at) }},
+			func(id string, at time.Time) error { return db.DeleteImage(ctx, "web", id, at, nil) }},
 		"public": {func() (domain.Image, error) { return db.CreatePublicImage(ctx, in) },
-			func(id string, at time.Time) error { return db.DeletePublicImage(ctx, id, at) }},
+			func(id string, at time.Time) error { return db.DeletePublicImage(ctx, id, at, nil) }},
 	} {
 		create := func() domain.Image {
 			t.Helper()

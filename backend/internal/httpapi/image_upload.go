@@ -205,13 +205,13 @@ func receiveUpload(w http.ResponseWriter, r *http.Request, deps Dependencies, st
 	// Recording the outcome must not depend on the browser staying connected.
 	ctx := context.WithoutCancel(r.Context())
 	fail := func(message string) {
-		failed, err := store.FailImageUpload(ctx, imageID, message)
+		failed, err := store.FailImageUpload(ctx, imageID, image.CreatedAt, message)
 		if err != nil {
 			log.Printf("upload %s: record failure: %v", imageID, err)
 		}
 		if failed {
-			// Otherwise the upload is no longer Uploading: another stream finished it meanwhile.
-			deleteImageCache(ctx, deps.ImageCache, imageID, nil)
+			// Otherwise the upload is no longer Uploading, as another stream finished it meanwhile, or its image is gone.
+			deleteImageCache(ctx, deps.ImageCache, imageID)
 		}
 	}
 	if !ok {
@@ -255,7 +255,7 @@ func receiveUpload(w http.ResponseWriter, r *http.Request, deps Dependencies, st
 		writeError(w, http.StatusBadGateway, "IMAGE_UPLOAD_FAILED", "the upload broke off")
 		return
 	}
-	if _, err := store.FinishImageUpload(ctx, imageID); err != nil {
+	if _, err := store.FinishImageUpload(ctx, imageID, image.CreatedAt); err != nil {
 		log.Printf("upload %s: record finish: %v", imageID, err)
 	}
 	w.WriteHeader(http.StatusNoContent)

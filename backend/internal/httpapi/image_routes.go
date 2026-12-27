@@ -152,10 +152,10 @@ func writeImageDeleteResult(w http.ResponseWriter, imageID string, err error) {
 	}
 }
 
-// deleteImageCache removes a deleted image's cache. A failure is logged: the image record is already gone,
-// and the cache volume only takes space.
-func deleteImageCache(ctx context.Context, cache ImageCache, imageID string, deleteErr error) {
-	if deleteErr != nil || cache == nil {
+// deleteImageCache removes the cache of an image that failed or is being deleted. A failure is only logged: the
+// cache volume takes space until the reconciler sweeps it.
+func deleteImageCache(ctx context.Context, cache ImageCache, imageID string) {
+	if cache == nil {
 		return
 	}
 	// Not tied to the request: a client hanging up must not leave the cache behind. The reconciler also

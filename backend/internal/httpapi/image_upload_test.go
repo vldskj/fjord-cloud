@@ -57,11 +57,11 @@ func (s *fakeCatalogStore) setImageStatus(id, from, to, message string) bool {
 	return false
 }
 
-func (s *fakeCatalogStore) FinishImageUpload(_ context.Context, id string) (bool, error) {
+func (s *fakeCatalogStore) FinishImageUpload(_ context.Context, id string, _ time.Time) (bool, error) {
 	return s.setImageStatus(id, "Uploading", "Importing", ""), nil
 }
 
-func (s *fakeCatalogStore) FailImageUpload(_ context.Context, id, message string) (bool, error) {
+func (s *fakeCatalogStore) FailImageUpload(_ context.Context, id string, _ time.Time, message string) (bool, error) {
 	return s.setImageStatus(id, "Uploading", "Failed", message), nil
 }
 
@@ -381,7 +381,7 @@ func TestUploadTableReportsActiveStreams(t *testing.T) {
 // finishedMeanwhileStore is a store where the upload finished between reading the image and failing it.
 type finishedMeanwhileStore struct{ *fakeCatalogStore }
 
-func (finishedMeanwhileStore) FailImageUpload(context.Context, string, string) (bool, error) {
+func (finishedMeanwhileStore) FailImageUpload(context.Context, string, time.Time, string) (bool, error) {
 	return false, nil
 }
 

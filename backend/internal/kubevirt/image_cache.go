@@ -124,8 +124,8 @@ type ImageCacheStore interface {
 	ImageCacheVolumes(ctx context.Context) (map[string]bool, error)
 	// SetImageProgress records how far an image has been filled; nil clears it.
 	SetImageProgress(ctx context.Context, imageID string, progress *int) error
-	// FailImageUpload fails an image that is still Uploading; it reports false otherwise.
-	FailImageUpload(ctx context.Context, imageID, message string) (bool, error)
+	// FailImageUpload fails the image registered at createdAt if it is still Uploading; it reports false otherwise.
+	FailImageUpload(ctx context.Context, imageID string, createdAt time.Time, message string) (bool, error)
 }
 
 // ImageCache imports images into the cluster and tracks their caches.
@@ -203,7 +203,7 @@ func (c *ImageCache) ReconcileOnce(ctx context.Context) error {
 func (c *ImageCache) reconcileImage(ctx context.Context, image domain.Image) error {
 	uploading := image.Status == "Uploading"
 	if uploading && c.uploadAbandoned(image) {
-		failed, err := c.store.FailImageUpload(ctx, image.ID, imageUploadBroken)
+		failed, err := c.store.FailImageUpload(ctx, image.ID, image.CreatedAt, imageUploadBroken)
 		if err != nil || !failed {
 			return err // !failed: the upload finished after the images were listed, and its volume is the image's
 		}

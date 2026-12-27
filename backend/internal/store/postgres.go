@@ -675,13 +675,15 @@ RETURNING `+vmSelectColumns, vmID, projectID, name, imageID, nullableString(mach
 	return plan, nil
 }
 
-// imageForVM reads an image the project may make VMs from: its own, or a public one.
+// imageForVM reads an image the project may make VMs from: its own, or a public one. It waits for one being deleted to
+// go, and the image is not deleted before the VM is recorded.
 func imageForVM(ctx context.Context, tx pgx.Tx, projectID, imageID string) (domain.Image, error) {
 	var image domain.Image
 	if err := tx.QueryRow(ctx, `
 SELECT `+imageSelectColumns+`
 FROM images
-WHERE id = $1 AND (project_id = $2 OR scope = 'public')`, imageID, projectID).
+WHERE id = $1 AND (project_id = $2 OR scope = 'public')
+FOR KEY SHARE`, imageID, projectID).
 		Scan(imageColumns(&image)...); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.Image{}, ErrImageNotFound
