@@ -1,15 +1,16 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import type { UseQueryResult } from "@tanstack/react-query";
 import { Check, ChevronDown, ChevronUp, Copy } from "lucide-react";
 import { useState } from "react";
 import { api } from "../api";
 import type { VirtualMachine, Volume } from "../api";
-import { keys } from "../app/queries";
+import { keys, neverLoaded } from "../app/queries";
 import { fill, formatBytes } from "../format";
 import { useI18n } from "../i18n";
 import type { Messages } from "../i18n";
-import { Alert, Badge, Button, Field, Input, Modal, Segmented, Select } from "../ui";
+import { Alert, Badge, Button, Field, Input, Modal, Segmented, Select, Spinner } from "../ui";
 import type { Tone } from "../ui";
-import { useFirstSeen } from "./listParts";
+import { NotLoaded, useFirstSeen } from "./listParts";
 
 export const MAX_VOLUMES_PER_VM = 8;
 
@@ -100,19 +101,20 @@ function NewVolumeFields({
 // CreateVolumeDialog creates a volume and, when a VM is picked, attaches it.
 export function CreateVolumeDialog({
   projectId,
-  vms,
+  vms: vmQuery,
   volumes,
   onClose,
   onCreated,
 }: {
   projectId: string;
-  vms: VirtualMachine[];
+  vms: UseQueryResult<VirtualMachine[]>;
   volumes: Volume[];
   onClose: () => void;
   onCreated: (volume: Volume) => void;
 }) {
   const { t, statusText, errorText } = useI18n();
   const refresh = useVolumeRefresh(projectId);
+  const vms = vmQuery.data ?? [];
   const seenAt = useFirstSeen(vms);
   const [name, setName] = useState("");
   const [size, setSize] = useState("20");
@@ -156,6 +158,7 @@ export function CreateVolumeDialog({
             </Select>
           )}
         </Field>
+        <NotLoaded query={vmQuery}>{fill(t.listNotLoaded, { what: t.navVMs })}</NotLoaded>
         {create.isError && <Alert tone="error">{errorText(create.error)}</Alert>}
       </div>
     </Modal>
@@ -166,21 +169,28 @@ export function CreateVolumeDialog({
 export function AttachToVMDialog({
   projectId,
   volume,
-  vms,
+  vms: vmQuery,
   volumes,
   onClose,
 }: {
   projectId: string;
   volume: Volume;
-  vms: VirtualMachine[];
+  vms: UseQueryResult<VirtualMachine[]>;
   volumes: Volume[];
   onClose: () => void;
 }) {
   const { t, statusText, errorText } = useI18n();
   const refresh = useVolumeRefresh(projectId);
+  const vms = vmQuery.data ?? [];
   const seenAt = useFirstSeen(vms);
   const full = (vm: VirtualMachine) => volumes.filter((v) => v.vmId === vm.id).length >= MAX_VOLUMES_PER_VM;
-  const [vmId, setVmId] = useState(vms.find((vm) => !full(vm))?.id ?? "");
+  // Undefined until there is a first one to start with. A pick that disappears is not replaced by another.
+  const [picked, setVmId] = useState<string>();
+  const first = vms.find((vm) => !full(vm));
+  if (picked === undefined && first) {
+    setVmId(first.id);
+  }
+  const vmId = picked ?? "";
   const attach = useMutation({
     mutationFn: () => api.attachVolume(projectId, volume.id, vmId, seenAt(vmId)),
     onSuccess: () => {
@@ -205,7 +215,11 @@ export function AttachToVMDialog({
       }
     >
       <div className="stack">
-        {vms.length === 0 ? (
+        {neverLoaded(vmQuery) ? (
+          <NotLoaded query={vmQuery}>{fill(t.listNotLoaded, { what: t.navVMs })}</NotLoaded>
+        ) : !vmQuery.data ? (
+          <Spinner label={t.loading} />
+        ) : vms.length === 0 ? (
           <Alert tone="info">{t.volNoVms}</Alert>
         ) : (
           <Field label={t.nounVm} hint={t.volAttachHint}>

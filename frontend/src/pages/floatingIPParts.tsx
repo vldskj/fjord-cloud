@@ -6,7 +6,7 @@ import { keys, useAllSubnets, useContainers, useContainersOn, useFloatingIPs, us
 import { fill } from "../format";
 import { statusTone, useI18n } from "../i18n";
 import { Alert, Badge, Button, Field, Modal, Select, useConfirm } from "../ui";
-import { useFirstSeen } from "./listParts";
+import { NotLoaded, useFirstSeen } from "./listParts";
 
 export function FloatingIPStatus({ status }: { status: string }) {
   const { t, statusText } = useI18n();
@@ -145,7 +145,8 @@ export function AttachDialog({ projectId, ip, onClose }: { projectId: string; ip
               )}
             </Field>
             {/* Attaching to a VM works all the same. */}
-            {(loadBalancers.isError || containers.isError) && <Alert tone="error">{errorText(loadBalancers.error ?? containers.error)}</Alert>}
+            <NotLoaded query={containers}>{fill(t.listNotLoaded, { what: t.navContainers })}</NotLoaded>
+            <NotLoaded query={loadBalancers}>{fill(t.listNotLoaded, { what: t.navLoadBalancers })}</NotLoaded>
             {type !== "load_balancer" && targetId !== "" && <Alert tone="warning">{t.fipFirstWarning}</Alert>}
           </>
         )}
@@ -201,7 +202,7 @@ export function AttachToThisDialog({
           <Button onClick={onClose} disabled={attach.isPending}>
             {t.cancel}
           </Button>
-          <Button variant="primary" disabled={!ips.isSuccess} loading={attach.isPending} onClick={() => attach.mutate()}>
+          <Button variant="primary" disabled={!ips.data} loading={attach.isPending} onClick={() => attach.mutate()}>
             {t.fipAttach}
           </Button>
         </>
@@ -221,7 +222,7 @@ export function AttachToThisDialog({
           )}
         </Field>
         {target.type !== "load_balancer" && <Alert tone="warning">{t.fipFirstWarning}</Alert>}
-        {ips.isError && <Alert tone="error">{errorText(ips.error)}</Alert>}
+        <NotLoaded query={ips}>{fill(t.listNotLoaded, { what: t.navFloatingIps })}</NotLoaded>
         {attach.isError && <Alert tone="error">{errorText(attach.error)}</Alert>}
       </div>
     </Modal>
