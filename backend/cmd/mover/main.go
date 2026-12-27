@@ -1,0 +1,62 @@
+// fjord-mover copies one disk between a volume and the backup store, in a pod of its own that the API starts and
+// watches. It writes "progress <bytes>" lines while it works, and as its last line "result <json>" when it succeeds.
+// It exits 1 with the reason on its last line otherwise.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/vldskj/fjord-cloud/backend/internal/mover"
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		fail(fmt.Errorf("usage: fjord-mover backup|restore|delete|check|verify [flags]"))
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stop()
+	fs := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
+	src := fs.String("source", "/source/disk.img", "the disk to back up")
+	store := fs.String("store", "/store", "the backup's folder in the store, or for check the store itself")
+	target := fs.String("target", "/target/disk.img", "the blank disk to fill")
+	reserve := fs.Int64("reserve-percent", 20, "percent of the store to keep free")
+	readMiBps := fs.Int64("read-mibps", 40, "MiB read each second at most; 0 is no limit")
+	mark := fs.Bool("mark", false, "check: write a mark when the store has none")
+	_ = fs.Parse(os.Args[2:])
+	o := mover.Options{Space: mover.Statfs, ReservePercent: *reserve, ReadBytesPerSecond: *readMiBps << 20, Progress: os.Stdout}
+	var result any = struct{}{}
+	var err error
+	switch os.Args[1] {
+	case "backup":
+		result, err = mover.Backup(ctx, *src, *store, o)
+	case "restore":
+		err = mover.Restore(ctx, *store, *target, o)
+	case "delete":
+		err = mover.Delete(*store)
+	case "check":
+		result, err = mover.Check(*store, *mark, mover.Statfs)
+	case "verify":
+		err = mover.Verify(*store)
+	default:
+		err = fmt.Errorf("unknown command %q", os.Args[1])
+	}
+	if err != nil {
+		fail(err)
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		fail(err)
+	}
+	fmt.Printf("result %s\n", encoded)
+}
+
+func fail(err error) {
+	fmt.Printf("error %s\n", err)
+	os.Exit(1)
+}
