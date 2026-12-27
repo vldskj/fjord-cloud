@@ -402,7 +402,7 @@ func (s loadBalancerRoutes) createLocked(r *http.Request, request createLoadBala
 	if err != nil {
 		return none, loadBalancerError("read subnet "+request.SubnetID, err)
 	}
-	unlock, err := s.locks.lock(r.Context(), subnet.NetworkID)
+	unlock, err := s.locks.lock(r.Context(), vpcLock(subnet.NetworkID))
 	if err != nil {
 		return none, errNetworkBusy
 	}
@@ -507,7 +507,7 @@ func (s loadBalancerRoutes) lock(r *http.Request) (domain.LoadBalancer, func(), 
 	if err != nil {
 		return lb, nil, loadBalancerError("read load balancer", err)
 	}
-	unlock, err := s.locks.lock(r.Context(), lb.NetworkID)
+	unlock, err := s.locks.lock(r.Context(), vpcLock(lb.NetworkID))
 	if err != nil {
 		return lb, nil, errNetworkBusy
 	}

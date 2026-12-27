@@ -104,7 +104,7 @@ func hasUnready(n domain.FloatingIPNetwork, ready map[string]bool) bool {
 // finish attaches the VPC's addresses that do not work. It reads them again under the VPC's lock: a detach takes it
 // too, and between the two reads it may have taken one away, which must not be made again.
 func (s *FloatingIPSync) finish(ctx context.Context, networkID string, ready map[string]bool) error {
-	unlock, err := s.locks.lock(ctx, networkID)
+	unlock, err := s.locks.lock(ctx, vpcLock(networkID))
 	if err != nil {
 		return err
 	}

@@ -920,7 +920,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		}
 		projectID := chi.URLParam(r, "projectID")
 		// Until the VM is in the cluster nobody deletes it: that would remove nothing there, and then the VM comes.
-		unlockVM, ok := lockVM(w, r, vmLocks, storepkg.VirtualMachineID(projectID, request.Name))
+		unlockVM, ok := lockVM(w, r, vmLocks, projectID, storepkg.VirtualMachineID(projectID, request.Name))
 		if !ok {
 			return
 		}
@@ -939,7 +939,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 				writeError(w, http.StatusInternalServerError, "VM_CREATE_FAILED", "failed to create virtual machine")
 				return
 			}
-			unlock, err := locks.lock(r.Context(), subnet.NetworkID)
+			unlock, err := locks.lock(r.Context(), vpcLock(subnet.NetworkID))
 			if err != nil {
 				writeError(w, http.StatusServiceUnavailable, "NETWORK_BUSY", "the vpc is busy; try again")
 				return
@@ -1061,7 +1061,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		}
 		// Wait for volume attaches and detaches on this VM to finish first.
 		// Take the VM lock before the floating IP's VPC lock; no path takes them the other way round.
-		unlockVM, ok := lockVM(w, r, vmLocks, vmID)
+		unlockVM, ok := lockVM(w, r, vmLocks, projectID, vmID)
 		if !ok {
 			return
 		}
@@ -1134,7 +1134,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			return
 		}
 		// Under the VM's lock, so a snapshot of its volumes cannot begin between the check and the start.
-		unlockVM, ok := lockVM(w, r, vmLocks, vm.ID)
+		unlockVM, ok := lockVM(w, r, vmLocks, vm.ProjectID, vm.ID)
 		if !ok {
 			return
 		}
@@ -1392,7 +1392,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			return
 		}
 		// Hold the VPC lock from the moment it exists, so no subnet request gets in before its subnets.
-		unlock, err := locks.lock(r.Context(), network.ID)
+		unlock, err := locks.lock(r.Context(), vpcLock(network.ID))
 		if err != nil {
 			_, _ = store.DeleteNetwork(context.WithoutCancel(r.Context()), projectID, network.ID, nil)
 			writeError(w, http.StatusServiceUnavailable, "NETWORK_BUSY", "the vpc is busy; try again")
@@ -1458,7 +1458,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			writeNetworkLookupError(w, err)
 			return
 		}
-		unlock, err := locks.lock(r.Context(), network.ID)
+		unlock, err := locks.lock(r.Context(), vpcLock(network.ID))
 		if err != nil {
 			writeError(w, http.StatusServiceUnavailable, "NETWORK_BUSY", "the vpc is busy; try again")
 			return
@@ -1547,7 +1547,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			writeNetworkLookupError(w, err)
 			return
 		}
-		unlock, err := locks.lock(r.Context(), network.ID)
+		unlock, err := locks.lock(r.Context(), vpcLock(network.ID))
 		if err != nil {
 			writeError(w, http.StatusServiceUnavailable, "NETWORK_BUSY", "the vpc is busy; try again")
 			return
@@ -1577,7 +1577,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		}
 		// The store rejects deleting the NAT gateway anchor while other public subnets remain, so the
 		// gateway goes only with the VPC's last public subnet.
-		unlock, err := locks.lock(r.Context(), network.ID)
+		unlock, err := locks.lock(r.Context(), vpcLock(network.ID))
 		if err != nil {
 			writeError(w, http.StatusServiceUnavailable, "NETWORK_BUSY", "the vpc is busy; try again")
 			return

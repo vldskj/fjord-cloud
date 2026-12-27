@@ -54,7 +54,7 @@ func (s *SubnetGuardSync) round(ctx context.Context) {
 func (s *SubnetGuardSync) sync(ctx context.Context, networkID, ovnVPCName string) error {
 	waitCtx, cancelWait := context.WithTimeout(ctx, changeTimeout)
 	defer cancelWait()
-	unlock, err := s.locks.lock(waitCtx, networkID)
+	unlock, err := s.locks.lock(waitCtx, vpcLock(networkID))
 	if err != nil {
 		return fmt.Errorf("wait for the vpc: %w", err)
 	}

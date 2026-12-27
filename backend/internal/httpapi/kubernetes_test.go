@@ -390,7 +390,7 @@ func TestKubernetesStuckDelete(t *testing.T) {
 
 func TestKubernetesWaitForTheVPC(t *testing.T) {
 	f := newKubernetesFixture(t).up()
-	unlock, err := f.loop.locks.lock(context.Background(), "platform-app")
+	unlock, err := f.loop.locks.lock(context.Background(), vpcLock("platform-app"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -521,7 +521,7 @@ func TestKubernetesSavesInTime(t *testing.T) {
 		locked := func() bool {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 			defer cancel()
-			unlock, err := f.loop.locks.lock(ctx, "platform-app")
+			unlock, err := f.loop.locks.lock(ctx, vpcLock("platform-app"))
 			if err == nil {
 				unlock()
 			}
@@ -549,7 +549,7 @@ func TestKubernetesSavesInTime(t *testing.T) {
 func TestKubernetesRoomIsCheckedUnderTheLock(t *testing.T) {
 	for path, body := range map[string]string{"/worker-count": `{"workerCount":2}`, "/version": `{"version":"v1.37.0"}`} {
 		f := newKubernetesFixture(t).up()
-		unlock, err := f.loop.locks.lock(context.Background(), "platform-app")
+		unlock, err := f.loop.locks.lock(context.Background(), vpcLock("platform-app"))
 		if err != nil {
 			t.Fatal(err)
 		}

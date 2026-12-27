@@ -32,7 +32,7 @@ func TestFloatingIPSyncFinishesAttachesThatDoNotWork(t *testing.T) {
 	locks := &vpcLocks{}
 	s := &FloatingIPSync{list: list, ready: readyFloatingIPs{"fjord-fip-1": true}, network: np, locks: locks}
 
-	unlock, err := locks.lock(context.Background(), network.ID)
+	unlock, err := locks.lock(context.Background(), vpcLock(network.ID))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -329,7 +329,7 @@ func (s kubernetesRoutes) createLocked(r *http.Request, request domain.Kubernete
 	if apiErr != nil {
 		return none, apiErr
 	}
-	unlock, err := s.locks.lock(r.Context(), subnet.NetworkID)
+	unlock, err := s.locks.lock(r.Context(), vpcLock(subnet.NetworkID))
 	if err != nil {
 		return none, errNetworkBusy
 	}
@@ -412,7 +412,7 @@ func (s kubernetesRoutes) checkAddresses(ctx context.Context, subnet domain.Subn
 // lock only for that, and reads the workers under it: some may have got an address while it waited.
 func (s kubernetesRoutes) saveWithRoom(r *http.Request, k domain.KubernetesCluster, change func(k *domain.KubernetesCluster), save func(ctx context.Context) (domain.KubernetesCluster, error)) (domain.KubernetesCluster, *apiError) {
 	none := domain.KubernetesCluster{}
-	unlock, err := s.locks.lock(r.Context(), k.NetworkID)
+	unlock, err := s.locks.lock(r.Context(), vpcLock(k.NetworkID))
 	if err != nil {
 		return none, errNetworkBusy
 	}
@@ -664,7 +664,7 @@ func (s *KubernetesSync) controlPlane(ctx context.Context, listed domain.Kuberne
 	delete(s.stuck, listed.ID)
 	waitCtx, cancelWait := context.WithTimeout(ctx, changeTimeout)
 	defer cancelWait()
-	unlock, err := s.locks.lock(waitCtx, listed.NetworkID)
+	unlock, err := s.locks.lock(waitCtx, vpcLock(listed.NetworkID))
 	if err != nil {
 		return none, nil, fmt.Errorf("wait for the vpc: %w", err)
 	}
