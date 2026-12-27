@@ -101,7 +101,7 @@ jobs:
         run: |
           npx vite preview --port 5173 --strictPort > /tmp/preview.log 2>&1 &
           curl -sS --retry 20 --retry-delay 1 --retry-all-errors -o /dev/null http://localhost:5173/
-          npx playwright test --forbid-only --workers=3 --timeout=120000 --max-failures=5 -- '-screens\.spec\.ts$' > /tmp/screens.log || { cat /tmp/screens.log; exit 1; }
+          npx playwright test --forbid-only --workers=3 --timeout=120000 --max-failures=5 'screens\.spec\.ts$' > /tmp/screens.log || { cat /tmp/screens.log; exit 1; }
           cat /tmp/screens.log
           # A skipped test would look like a pass.
           if grep -E '^ +[0-9]+ (skipped|did not run|flaky)' /tmp/screens.log; then exit 1; fi
