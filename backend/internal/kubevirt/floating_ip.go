@@ -176,25 +176,26 @@ func (p *NetworkProvisioner) DetachFloatingIP(ctx context.Context, ovnVPCName st
 	if p == nil || p.applier == nil {
 		return errors.New("network applier is not configured")
 	}
+	var remaining []domain.FloatingIP
+	if p.nodeEgress != nil {
+		all, err := p.lookUpFloatingIPs(ctx, ovnVPCName)
+		if err != nil {
+			return err
+		}
+		remaining = slices.DeleteFunc(slices.Clone(all), func(other domain.FloatingIP) bool { return other.ID == f.ID })
+		// The route goes first: without the rule there is no way out through the gateway. A Vpc that is already gone
+		// has no routes left to clear.
+		if err := p.patchEgressRoutesFor(ctx, ovnVPCName, publicSubnets, remaining); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("remove route: %w", err)
+		}
+	}
 	if err := p.applier.DeleteAndWait(ctx, kubeOVNReference("IptablesFIPRule", f.Target.OVNName), 0); err != nil {
 		return fmt.Errorf("delete rule: %w", err)
 	}
 	if err := p.applier.DeleteAndWait(ctx, kubeOVNReference("IptablesEIP", f.Target.OVNName), eipSettleTime); err != nil {
 		return fmt.Errorf("delete eip: %w", err)
 	}
-	if p.nodeEgress == nil {
-		return nil
-	}
-	remaining, err := p.lookUpFloatingIPs(ctx, ovnVPCName)
-	if err != nil {
-		return err
-	}
-	remaining = slices.DeleteFunc(remaining, func(other domain.FloatingIP) bool { return other.ID == f.ID })
-	// A Vpc that is already gone has no routes left to clear.
-	if err := p.patchEgressRoutesFor(ctx, ovnVPCName, publicSubnets, remaining); err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("remove route: %w", err)
-	}
-	if len(remaining) > 0 {
+	if p.nodeEgress == nil || len(remaining) > 0 {
 		return nil
 	}
 	return p.applier.Delete(ctx, kubeOVNReference("VpcNatGateway", floatingIPGatewayName(ovnVPCName)))
@@ -334,8 +335,9 @@ func floatingIPStates(ctx context.Context, client dynamic.Interface) (map[string
 		ready, _, _ := unstructured.NestedBool(rule, "status", "ready")
 		eip, _, _ := unstructured.NestedString(rule, "spec", "eip")
 		ip, _, _ := unstructured.NestedString(rule, "spec", "internalIp")
+		on, _, _ := unstructured.NestedString(rule, "status", "natGwDp") // another gateway when its EIP was made again
 		matches, ownGateway := routed[gateways[eip]]
-		states[rules.Items[i].GetName()] = floatingIPState{ready: ready, routed: !ownGateway || matches[floatingIPMatch(ip)]}
+		states[rules.Items[i].GetName()] = floatingIPState{ready: ready && on == gateways[eip], routed: !ownGateway || matches[floatingIPMatch(ip)]}
 	}
 	return states, nil
 }
