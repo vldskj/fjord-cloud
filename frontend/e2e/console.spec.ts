@@ -58,7 +58,7 @@ test("navigation and admin mode", async ({ page }) => {
   // Kubernetes has a link of the same name.
   const cluster = nav.locator('a[href="/admin/cluster"]');
   await expect(cluster).toHaveCount(0);
-  await page.getByRole("switch", { name: "관리자 모드" }).check({ force: true });
+  await page.getByRole("switch", { name: "관리자 모드" }).click({ force: true });
   await cluster.click();
   await expect(page.getByRole("heading", { name: "구성 요소 점검" })).toBeVisible();
   await expect(page.getByRole("cell", { name: "kube-ovn-vpc" })).toBeVisible();
@@ -69,7 +69,7 @@ test("navigation and admin mode", async ({ page }) => {
   await expect(page.getByRole("dialog", { name: "공용 이미지 등록" })).toBeVisible();
   await page.getByRole("dialog").getByRole("button", { name: "취소" }).click();
   // Leaving admin mode on an admin page goes back to the project.
-  await page.getByRole("switch", { name: "관리자 모드" }).uncheck({ force: true });
+  await page.getByRole("switch", { name: "관리자 모드" }).click({ force: true });
   await expect(page).toHaveURL(/\/projects\//);
 
   // The language switch translates the console.
@@ -139,7 +139,7 @@ test("custom VM size", async ({ page, request }) => {
     await form.getByLabel("메모리 최대 (GiB)").fill("8");
     await form.getByLabel("루트 디스크 최대 (GiB)").fill("50");
     await page.getByRole("switch", { name: "허용" }).check({ force: true });
-    await expect(form.getByText("프로젝트 한도 기능이 생기기 전까지")).toBeVisible();
+    await expect(form.getByText("프로젝트 전체의 한도는 프로젝트 상세에서 정합니다")).toBeVisible();
     await form.getByRole("button", { name: "저장" }).click();
     await expect(form.getByRole("button", { name: "저장" })).toBeDisabled();
     await expect

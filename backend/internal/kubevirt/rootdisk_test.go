@@ -145,6 +145,10 @@ func TestRootDiskStates(t *testing.T) {
 		// f is on disk 2; disk 0 and a refused attempt's disk 3 were left behind.
 		rootDV("p-f-rootdisk", "Succeeded"), rootDV("p-f-rootdisk-r2", "Succeeded"), rootDV("p-f-rootdisk-r3", "Pending"),
 		rootDV("p-x-volume", "Succeeded"),
+		// h's database is older than its disks: a revert after the backup made disk 2. Only disk 0 is the DB's past.
+		rootDV("p-h-rootdisk", "Succeeded"), rootDV("p-h-rootdisk-r1", "Succeeded"), rootDV("p-h-rootdisk-r2", "Succeeded"),
+		// i's current disk is not there: which of the others is in use cannot be told, so none goes.
+		rootDV("p-i-rootdisk", "Succeeded"), rootDV("p-i-rootdisk-r1", "Succeeded"),
 	}
 	r := &StatusReader{client: dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, lists, objs...), namespace: "fjord-vms"}
 	vms := []domain.VirtualMachine{
@@ -154,6 +158,8 @@ func TestRootDiskStates(t *testing.T) {
 		{ID: "p-e", RevertingTo: "s", RevertDisk: 1},
 		{ID: "p-f", RootDiskGeneration: 2, RevertDisk: 3},
 		{ID: "p-g", RevertingTo: "s", RevertDisk: 1}, // nothing listed yet
+		{ID: "p-h", RootDiskGeneration: 1, RevertDisk: 1},
+		{ID: "p-i", RootDiskGeneration: 2, RevertDisk: 2},
 	}
 	states, err := r.RootDiskStates(context.Background(), vms)
 	if err != nil {
@@ -173,6 +179,8 @@ func TestRootDiskStates(t *testing.T) {
 	check("p-e", RootDiskState{Ready: true, Message: "waiting for snapshot"})
 	check("p-f", RootDiskState{Ready: true, StaleDisks: []int{0, 3}})
 	check("p-g", RootDiskState{})
+	check("p-h", RootDiskState{Ready: true, StaleDisks: []int{0}})
+	check("p-i", RootDiskState{})
 }
 
 // A reverted root disk keeps the access mode root disks are made with, so the VM can still live-migrate.

@@ -180,6 +180,41 @@ func TestLoadBalancerRefusesVMOfAnotherVPC(t *testing.T) {
 	}
 }
 
+func TestLoadBalancerRefusesRecreatedVM(t *testing.T) {
+	db := sgTestDB(t)
+	ctx := context.Background()
+	_, subnet := sgTestVPC(t, db, "lbagain", 55)
+	vm, other := subnet.ID+"-vm", subnet.ID+"-other"
+	lbTestVM(t, db, vm, "vm", subnet.ID)
+	lbTestVM(t, db, other, "other", subnet.ID)
+	var createdAt time.Time
+	if err := db.pool.QueryRow(ctx, `SELECT created_at FROM virtual_machines WHERE id = $1`, vm).Scan(&createdAt); err != nil {
+		t.Fatal(err)
+	}
+	meaning := func(at time.Time) []domain.LoadBalancerListenerInput {
+		seen := listener(80, 80, vm, other)
+		seen.VMCreatedAt = map[string]time.Time{vm: at, "not-a-target": at}
+		return []domain.LoadBalancerListenerInput{listener(443, 443, other), seen}
+	}
+	if _, err := db.CreateLoadBalancer(ctx, "platform", subnet.ID, "web", "10.55.1.10", meaning(createdAt.Add(-time.Microsecond))); !errors.Is(err, ErrRecreated) {
+		t.Errorf("create with an earlier vm: %v", err)
+	}
+	lb, err := db.CreateLoadBalancer(ctx, "platform", subnet.ID, "web", "10.55.1.10", meaning(createdAt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = db.pool.Exec(ctx, `DELETE FROM load_balancers WHERE id = $1`, lb.ID) })
+	if _, err := db.ReplaceLoadBalancerListeners(ctx, "platform", lb.ID, meaning(createdAt.Add(-time.Hour))[1:]); !errors.Is(err, ErrRecreated) {
+		t.Errorf("replace with an earlier vm: %v", err)
+	}
+	if got, _ := db.GetLoadBalancer(ctx, "platform", lb.ID); len(got.Listeners) != 2 {
+		t.Errorf("a refused replace changed %+v", got.Listeners)
+	}
+	if _, err := db.ReplaceLoadBalancerListeners(ctx, "platform", lb.ID, meaning(createdAt)[1:]); err != nil {
+		t.Errorf("replace with the vm there is: %v", err)
+	}
+}
+
 // The VM is in the load balancer's own VPC here, which does not happen, so that only its project can be the reason.
 func TestVMOfAnotherProjectIsNoTarget(t *testing.T) {
 	db := sgTestDB(t)

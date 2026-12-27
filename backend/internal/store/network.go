@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/netip"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -349,9 +348,8 @@ func clusterFirst[T any](ctx context.Context, clusterDelete func() error, remove
 			var none T
 			return none, err
 		}
-		// It is gone from the cluster, so the row must go, however long that took.
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		ctx, cancel = afterCluster(ctx)
 		defer cancel()
 	}
 	return remove(ctx, true)
@@ -565,6 +563,15 @@ SELECT s.ovn_subnet_name, ARRAY(SELECT o.cidr FROM subnets o WHERE o.network_id 
 FROM subnets s JOIN networks n ON n.id = s.network_id
 WHERE n.ovn_vpc_name = $1
 ORDER BY s.ovn_subnet_name`, ovnVPCName)
+}
+
+// ListVPCRanges lists every project's VPCs with their ranges; those from before VPCs had one, with their subnets'.
+func (p *Postgres) ListVPCRanges(ctx context.Context) ([]domain.VPCRanges, error) {
+	return queryAll(ctx, p.pool, pgx.RowToStructByPos[domain.VPCRanges], `
+SELECT n.id, CASE WHEN COALESCE(n.cidr, '') <> '' THEN ARRAY[n.cidr]
+  ELSE ARRAY(SELECT s.cidr FROM subnets s WHERE s.network_id = n.id ORDER BY s.cidr) END
+FROM networks n
+ORDER BY n.id`)
 }
 
 // ListVPCsWithSubnets returns the cluster names of every project's VPCs that have subnets, by ID.

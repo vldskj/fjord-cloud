@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/vldskj/fjord-cloud/backend/internal/readonly"
 	"reflect"
 	"slices"
 	"strings"
@@ -266,6 +267,50 @@ func (a *DynamicApplier) ListFloatingIPs(ctx context.Context) ([]string, error) 
 	return names, nil
 }
 
+func (a *DynamicApplier) Create(ctx context.Context, resource map[string]any) error {
+	if a == nil || a.client == nil {
+		return fmt.Errorf("dynamic client is not configured")
+	}
+	gvr, namespaced, err := resourceMapping(resource)
+	if err != nil {
+		return err
+	}
+	obj := &unstructured.Unstructured{Object: resource}
+	var resourceClient dynamic.ResourceInterface = a.client.Resource(gvr)
+	if namespaced {
+		resourceClient = a.client.Resource(gvr).Namespace(obj.GetNamespace())
+	}
+	created, err := resourceClient.Create(ctx, obj, v1.CreateOptions{})
+	if err == nil {
+		obj.SetResourceVersion(created.GetResourceVersion())
+		obj.SetUID(created.GetUID())
+		return nil
+	}
+	if !apierrors.IsAlreadyExists(err) {
+		return err
+	}
+	return fmt.Errorf("%s %s: %w", gvr.Resource, obj.GetName(), ErrMadeElsewhere)
+}
+
+func (a *DynamicApplier) List(ctx context.Context, apiVersion string, kind string, namespace string, selector string) ([]map[string]any, error) {
+	if a == nil || a.client == nil {
+		return nil, fmt.Errorf("dynamic client is not configured")
+	}
+	gvr, _, err := resourceMapping(map[string]any{"apiVersion": apiVersion, "kind": kind})
+	if err != nil {
+		return nil, err
+	}
+	list, err := a.client.Resource(gvr).Namespace(namespace).List(ctx, v1.ListOptions{LabelSelector: selector})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]map[string]any, len(list.Items))
+	for i := range list.Items {
+		out[i] = list.Items[i].Object
+	}
+	return out, nil
+}
+
 func (a *DynamicApplier) Delete(ctx context.Context, resource map[string]any) error {
 	if a == nil || a.client == nil {
 		return fmt.Errorf("dynamic client is not configured")
@@ -346,6 +391,12 @@ func (a *DynamicApplier) PatchVPCRoutes(ctx context.Context, patch map[string]an
 			if priority, ok := r["priority"].(int64); ok && !slices.Contains(policyRoutePriorities, priority) {
 				all = append(all, route)
 			}
+		}
+		if len(existing) == 0 && len(all) == 0 {
+			return nil
+		}
+		if same, err := covers(existing, all); err != nil || same {
+			return err
 		}
 		// The version makes this fail, and start over, when someone else wrote the Vpc in between. No routes
 		// gives a null, which removes the field.
@@ -432,6 +483,7 @@ func (a *DynamicApplier) editExcludedIPs(ctx context.Context, name string, edit 
 		if reserved = edit(reserved); len(reserved) == before {
 			return nil
 		}
+		slices.Sort(reserved) // as BuildSubnetResource and kube-ovn have them
 		if err := unstructured.SetNestedStringSlice(subnet.Object, reserved, "spec", "excludeIps"); err != nil {
 			return err
 		}
@@ -457,6 +509,11 @@ func (a *DynamicApplier) PatchPods(ctx context.Context, namespace string, select
 		if phase := statusField(&list.Items[i], "phase"); phase == "Succeeded" || phase == "Failed" {
 			continue
 		}
+		if same, err := covers(list.Items[i].Object, patch); err != nil {
+			return err
+		} else if same {
+			continue
+		}
 		if _, err := pods.Patch(ctx, list.Items[i].GetName(), types.MergePatchType, raw, v1.PatchOptions{}); err != nil && !apierrors.IsNotFound(err) {
 			return err
 		}
@@ -477,6 +534,100 @@ func (a *DynamicApplier) ListSecurityGroups(ctx context.Context) ([]string, erro
 		names = append(names, list.Items[i].GetName())
 	}
 	return names, nil
+}
+
+func (a *DynamicApplier) SecurityGroups(ctx context.Context) (map[string]SecurityGroupState, error) {
+	if a == nil || a.client == nil {
+		return nil, fmt.Errorf("dynamic client is not configured")
+	}
+	list, err := a.client.Resource(ovnSecurityGroups).List(ctx, v1.ListOptions{LabelSelector: strings.TrimSuffix(securityGroupSelector, ")") + ", " + networkGuardManager + ")"})
+	if err != nil {
+		return nil, err
+	}
+	groups := make(map[string]SecurityGroupState, len(list.Items))
+	for i := range list.Items {
+		spec, _, _ := unstructured.NestedMap(list.Items[i].Object, "spec")
+		status, _, _ := unstructured.NestedMap(list.Items[i].Object, "status")
+		groups[list.Items[i].GetName()] = SecurityGroupState{Labels: list.Items[i].GetLabels(), Spec: spec, Status: status}
+	}
+	return groups, nil
+}
+
+func (a *DynamicApplier) SecurityGroup(ctx context.Context, name string) (spec, status map[string]any, err error) {
+	if a == nil || a.client == nil {
+		return nil, nil, fmt.Errorf("dynamic client is not configured")
+	}
+	group, err := a.client.Resource(ovnSecurityGroups).Get(ctx, name, v1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if spec, _, _ = unstructured.NestedMap(group.Object, "spec"); spec == nil {
+		spec = map[string]any{}
+	}
+	status, _, _ = unstructured.NestedMap(group.Object, "status")
+	return spec, status, nil
+}
+
+func (a *DynamicApplier) PodAnnotations(ctx context.Context, namespace, label string) (map[string][]map[string]string, error) {
+	if a == nil || a.client == nil {
+		return nil, fmt.Errorf("dynamic client is not configured")
+	}
+	list, err := a.client.Resource(corePods).Namespace(namespace).List(ctx, v1.ListOptions{LabelSelector: label})
+	if err != nil {
+		return nil, err
+	}
+	all := map[string][]map[string]string{}
+	for i := range list.Items {
+		if phase := statusField(&list.Items[i], "phase"); phase != "Succeeded" && phase != "Failed" {
+			value := list.Items[i].GetLabels()[label]
+			all[value] = append(all[value], list.Items[i].GetAnnotations())
+		}
+	}
+	return all, nil
+}
+
+func (a *DynamicApplier) VMAnnotations(ctx context.Context, namespace string) (map[string][]map[string]string, error) {
+	if a == nil || a.client == nil {
+		return nil, fmt.Errorf("dynamic client is not configured")
+	}
+	vms, err := a.client.Resource(kubernetesWorkerVMs).Namespace(namespace).List(ctx, v1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	instances, err := a.client.Resource(vmInstances).Namespace(namespace).List(ctx, v1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	pods := map[string][]map[string]string{}
+	for _, label := range []string{vmIDLabel, workerIDLabel} {
+		of, err := a.PodAnnotations(ctx, namespace, label)
+		if err != nil {
+			return nil, err
+		}
+		for id, annotations := range of {
+			pods[id] = append(pods[id], annotations...)
+		}
+	}
+	all := make(map[string][]map[string]string, len(vms.Items))
+	for i := range vms.Items {
+		template, _, _ := unstructured.NestedStringMap(vms.Items[i].Object, "spec", "template", "metadata", "annotations")
+		all[vms.Items[i].GetName()] = []map[string]string{template}
+	}
+	add := func(id string, annotations ...map[string]string) {
+		if len(all[id]) > 0 { // else its definition is gone
+			all[id] = append(all[id], annotations...)
+		}
+	}
+	for i := range instances.Items {
+		add(instances.Items[i].GetName(), instances.Items[i].GetAnnotations())
+	}
+	for id, annotations := range pods {
+		add(id, annotations...)
+	}
+	return all, nil
 }
 
 func (a *DynamicApplier) SetVirtualMachineRunStrategy(ctx context.Context, namespace string, name string, runStrategy string) error {
@@ -552,6 +703,14 @@ func (a *DynamicApplier) StopVirtualMachineNow(ctx context.Context, namespace st
 }
 
 func buildRESTConfig(kubeconfigPath string) (*rest.Config, error) {
+	cfg, err := loadRESTConfig(kubeconfigPath)
+	if err != nil {
+		return nil, err
+	}
+	return readonly.Wrap(cfg, false), nil
+}
+
+func loadRESTConfig(kubeconfigPath string) (*rest.Config, error) {
 	if kubeconfigPath != "" {
 		return clientcmd.BuildConfigFromFlags("", kubeconfigPath)
 	}

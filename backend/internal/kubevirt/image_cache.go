@@ -9,7 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	"github.com/vldskj/fjord-cloud/backend/internal/readonly"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -121,10 +123,10 @@ type ImageCacheStore interface {
 	SetImageCacheState(ctx context.Context, imageID string, from string, state domain.ImageCacheState) (bool, error)
 	// ImageCacheVolumes returns the cache volume names of all existing images.
 	ImageCacheVolumes(ctx context.Context) (map[string]bool, error)
-	// SetImageProgress records how far an image has been filled; nil clears it.
-	SetImageProgress(ctx context.Context, imageID string, progress *int) error
-	// FailImageUpload fails an image that is still Uploading; it reports false otherwise.
-	FailImageUpload(ctx context.Context, imageID, message string) (bool, error)
+	// SetImageProgress records how far the image registered at createdAt has been filled; nil clears it.
+	SetImageProgress(ctx context.Context, imageID string, createdAt time.Time, progress *int) error
+	// FailImageUpload fails the image registered at createdAt if it is still Uploading; it reports false otherwise.
+	FailImageUpload(ctx context.Context, imageID string, createdAt time.Time, message string) (bool, error)
 }
 
 // ImageCache imports images into the cluster and tracks their caches.
@@ -167,7 +169,9 @@ func (c *ImageCache) Run(ctx context.Context, interval time.Duration) {
 	defer ticker.Stop()
 	for {
 		passCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		if err := c.ReconcileOnce(passCtx); err != nil && ctx.Err() == nil {
+		err := crash.Call("image cache", func() error { return c.ReconcileOnce(passCtx) })
+		readonly.Round("image cache", err)
+		if err != nil && ctx.Err() == nil {
 			log.Printf("image cache: %v", err)
 		}
 		cancel()
@@ -197,10 +201,11 @@ func (c *ImageCache) ReconcileOnce(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-func (c *ImageCache) reconcileImage(ctx context.Context, image domain.Image) error {
+func (c *ImageCache) reconcileImage(ctx context.Context, image domain.Image) (err error) {
+	defer crash.Into(&err, "image cache "+image.ID)
 	uploading := image.Status == "Uploading"
 	if uploading && c.uploadAbandoned(image) {
-		failed, err := c.store.FailImageUpload(ctx, image.ID, imageUploadBroken)
+		failed, err := c.store.FailImageUpload(ctx, image.ID, image.CreatedAt, imageUploadBroken)
 		if err != nil || !failed {
 			return err // !failed: the upload finished after the images were listed, and its volume is the image's
 		}
@@ -284,7 +289,7 @@ func (c *ImageCache) reconcileImage(ctx context.Context, image domain.Image) err
 			ready()
 		case statusField(dv, "phase") == "Failed":
 			fail("the image import failed")
-			_ = c.deleteVolume(ctx, state.CacheVolume)
+			c.dropFailedImport(ctx, state.CacheVolume)
 		case uploading:
 			// The uploader records progress from the bytes it sends; CDI reports none, and no import events,
 			// until the file is in.
@@ -304,9 +309,7 @@ func (c *ImageCache) reconcileImage(ctx context.Context, image domain.Image) err
 			if failure := importFailure(events); failure != "" {
 				fail(failure)
 				// CDI retries a failed import forever otherwise.
-				if err := c.deleteVolume(ctx, state.CacheVolume); err != nil {
-					log.Printf("image cache: delete failed import %s: %v", state.CacheVolume, err)
-				}
+				c.dropFailedImport(ctx, state.CacheVolume)
 			}
 		}
 	}
@@ -319,14 +322,28 @@ func (c *ImageCache) reconcileImage(ctx context.Context, image domain.Image) err
 			state.CacheStatus = domain.ImageCacheImporting // already importing this image
 		case err == nil:
 			// A DataVolume of the same name from an earlier image: remove it and import on the next pass.
-			if err := c.deleteVolume(ctx, state.CacheVolume); err != nil {
+			if err := c.deleteVolume(ctx, state.CacheVolume); errors.Is(err, errNotACache) {
+				fail(notACacheMessage(err))
+			} else if err != nil {
 				return err
 			}
 		case !apierrors.IsNotFound(err):
 			return err
-		case image.SourceKind == domain.ImageSourceSnapshot && !c.snapshotReady(ctx, image, fail):
-			// Waiting for the snapshot, or failed for want of it.
 		default:
+			if image.SourceKind == domain.ImageSourceSnapshot {
+				if ready, err := c.snapshotReady(ctx, image, fail); err != nil {
+					return err
+				} else if !ready {
+					break // waiting for the snapshot, or failed for want of it
+				}
+			}
+			if err := c.onlyCacheNamed(ctx, state.CacheVolume); errors.Is(err, errNotACache) {
+				// Its name will not come free by waiting: the image fails, saying why.
+				fail(notACacheMessage(err))
+				break
+			} else if err != nil {
+				return err
+			}
 			err := c.applier.Apply(ctx, BuildImageCacheDataVolume(c.namespace, c.storageClassName, c.accessMode, image))
 			switch {
 			case err == nil:
@@ -340,7 +357,7 @@ func (c *ImageCache) reconcileImage(ctx context.Context, image domain.Image) err
 	}
 
 	if !sameProgress(progress, image.Progress) {
-		if err := c.store.SetImageProgress(ctx, image.ID, progress); err != nil {
+		if err := c.store.SetImageProgress(ctx, image.ID, image.CreatedAt, progress); err != nil {
 			return err
 		}
 	}
@@ -358,22 +375,34 @@ func (c *ImageCache) reconcileImage(ctx context.Context, image domain.Image) err
 	return nil
 }
 
+// dropFailedImport deletes what a failed import left. sweepOrphans tries again what fails here, except to delete what is
+// not a cache.
+func (c *ImageCache) dropFailedImport(ctx context.Context, name string) {
+	err := c.deleteVolume(ctx, name)
+	if err == nil {
+		return
+	}
+	log.Printf("image cache: delete failed import %s: %v", name, err)
+	if errors.Is(err, errNotACache) {
+		readonly.Missed("delete failed import "+name, readonly.Impossible(err))
+	}
+}
+
 // snapshotReady reports whether an image's snapshot can be copied now. A snapshot that is gone or failed fails
 // the image through fail; a snapshot still being taken is waited for.
-func (c *ImageCache) snapshotReady(ctx context.Context, image domain.Image, fail func(string)) bool {
+func (c *ImageCache) snapshotReady(ctx context.Context, image domain.Image, fail func(string)) (bool, error) {
 	exists, ready, failed, err := c.snapshots.SnapshotState(ctx, image.ProjectID, image.SourceSnapshotID)
 	switch {
 	case err != nil:
-		log.Printf("image cache: snapshot %s of image %s: %v", image.SourceSnapshotID, image.ID, err)
-		return false
+		return false, fmt.Errorf("read snapshot %s: %w", image.SourceSnapshotID, err)
 	case !exists:
 		fail("원본 스냅샷이 사라졌습니다")
-		return false
+		return false, nil
 	case failed:
 		fail("원본 스냅샷을 만들지 못했습니다")
-		return false
+		return false, nil
 	}
-	return ready
+	return ready, nil
 }
 
 // dataVolumeProgress reads a DataVolume's "42.5%" progress as a whole percentage, nil when it has none.
@@ -435,12 +464,42 @@ func (c *ImageCache) Delete(ctx context.Context, imageID string) error {
 }
 
 // deleteVolume removes a cache's DataVolume and its volume. The volume is deleted explicitly because CDI
-// may already have removed a finished DataVolume, leaving the volume without an owner.
+// may already have removed a finished DataVolume, leaving the volume without an owner. Nothing is deleted unless
+// whatever has the name is labelled an image cache.
 func (c *ImageCache) deleteVolume(ctx context.Context, name string) error {
+	if err := c.onlyCacheNamed(ctx, name); err != nil {
+		return err
+	}
 	return errors.Join(
 		c.applier.Delete(ctx, c.ref("cdi.kubevirt.io/v1beta1", "DataVolume", name)),
 		c.applier.Delete(ctx, c.ref("v1", "PersistentVolumeClaim", name)),
 	)
+}
+
+// notACacheMessage is what an image whose cache's name is another disk's says.
+func notACacheMessage(err error) string {
+	return "the image cache could not be created: " + err.Error() + "; another disk has its name"
+}
+
+// errNotACache is in the error of onlyCacheNamed.
+var errNotACache = errors.New("is not an image cache; it is left as it is")
+
+// onlyCacheNamed fails when a DataVolume or claim of this name is there and is not an image cache: a cache's name
+// can be another disk's, as "image-<project>-<name>" is the root disk of a VM in a project called "image".
+func (c *ImageCache) onlyCacheNamed(ctx context.Context, name string) error {
+	for _, gvr := range []schema.GroupVersionResource{dataVolumeGVR, pvcGVR} {
+		obj, err := c.reader.get(ctx, gvr, name)
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if obj.GetLabels()[imageCacheRoleLabel] != imageCacheRole {
+			return fmt.Errorf("%s %s: %w", gvr.Resource, name, errNotACache)
+		}
+	}
+	return nil
 }
 
 func (c *ImageCache) ref(apiVersion, kind, name string) map[string]any {

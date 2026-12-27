@@ -42,6 +42,7 @@ export function FloatingIPs() {
       {allocate.isError && <Alert tone="error">{errorText(allocate.error)}</Alert>}
       {detach.isError && <Alert tone="error">{errorText(detach.error)}</Alert>}
       <StaleAlert query={ips} />
+      {ips.data?.some((ip) => ip.status === "Unknown") && <Alert tone="warning" title={t.loadStale} />}
       <ListCard
         title={t.navFloatingIps}
         count={ips.data ? all.length : undefined}

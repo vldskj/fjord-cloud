@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	"github.com/vldskj/fjord-cloud/backend/internal/readonly"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -112,7 +113,7 @@ func dialTenant(kubeconfig []byte) (dynamic.Interface, string, error) {
 	cfg.QPS, cfg.Burst = 50, 100
 	cfg.WarningHandler = rest.NoWarnings{} // the users write them, and they would go to our log
 	cfg.Wrap(func(next http.RoundTripper) http.RoundTripper { return tenantTransport{next} })
-	client, err := dynamic.NewForConfig(cfg)
+	client, err := dynamic.NewForConfig(readonly.Wrap(cfg, true))
 	if err != nil {
 		return nil, "", errors.New("the kubeconfig cannot be used")
 	}

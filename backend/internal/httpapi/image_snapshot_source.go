@@ -29,7 +29,7 @@ func (s imageSnapshotSource) SnapshotState(ctx context.Context, projectID, snaps
 	if err != nil {
 		return false, false, false, err
 	}
-	snapshot = withSnapshotState(ctx, s.store, s.reader, []domain.Snapshot{snapshot})[0]
+	snapshot = withSnapshotState(ctx, ctx, s.store, s.reader, []domain.Snapshot{snapshot})[0]
 	if snapshot.Status == kubevirt.SnapshotMissing {
 		// Gone from the cluster: it will never turn ready.
 		return false, false, false, nil

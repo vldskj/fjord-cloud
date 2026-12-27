@@ -39,15 +39,27 @@ func snapshotsAvailable(ctx context.Context, reader SnapshotStateReader) bool {
 	return ok
 }
 
+// readSnapshots is snapshotsAvailable for a look, which waits no longer than statusReadTimeout.
+func readSnapshots(ctx context.Context, reader SnapshotStateReader) (bool, error) {
+	if reader == nil {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, statusReadTimeout)
+	defer cancel()
+	return reader.SnapshotsSupported(ctx)
+}
+
 // withSnapshotState fills in status from the cluster and records the first time a snapshot is seen ready.
-// When the cluster cannot be read, a snapshot once seen ready is Ready and any other is Creating.
-func withSnapshotState(ctx context.Context, store Store, reader SnapshotStateReader, snapshots []domain.Snapshot) []domain.Snapshot {
-	states, err := reader.SnapshotStates(ctx, snapshots)
+// When the cluster cannot be read before read ends, a snapshot once seen ready is Ready and any other is statusUnknown,
+// and all are said to be unread.
+func withSnapshotState(ctx, read context.Context, store Store, reader SnapshotStateReader, snapshots []domain.Snapshot) []domain.Snapshot {
+	states, err := reader.SnapshotStates(read, snapshots)
 	if err != nil {
 		log.Printf("read snapshot states: %v", err)
 	}
 	for i := range snapshots {
 		s := &snapshots[i]
+		s.StateUnread = err != nil
 		st, ok := states[s.ID]
 		switch {
 		case ok:
@@ -59,6 +71,8 @@ func withSnapshotState(ctx context.Context, store Store, reader SnapshotStateRea
 			}
 		case s.ReadyAt != nil:
 			s.Status = kubevirt.SnapshotReady
+		case err != nil:
+			s.Status = statusUnknown
 		default:
 			s.Status = kubevirt.SnapshotCreating
 		}
@@ -129,10 +143,10 @@ func refuseWhileSnapshotting(w http.ResponseWriter, r *http.Request, store Store
 	return true
 }
 
-// lockKey takes one of the locks, or answers the request and returns false when the client went away while
+// takeLock takes one of the locks, or answers the request and returns false when the client went away while
 // waiting. Locks are taken VM first, then volume, then snapshot.
-func lockKey(w http.ResponseWriter, r *http.Request, locks *vpcLocks, key string) (func(), bool) {
-	unlock, err := locks.lock(r.Context(), key)
+func takeLock(w http.ResponseWriter, r *http.Request, locks *vpcLocks, name lockName) (func(), bool) {
+	unlock, err := locks.lock(r.Context(), name)
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "REQUEST_CANCELLED", "the request ended while waiting for another change to finish")
 		return nil, false
@@ -182,7 +196,7 @@ func createVolumeFromSnapshot(w http.ResponseWriter, r *http.Request, store Stor
 		writeError(w, http.StatusServiceUnavailable, "SNAPSHOTS_UNAVAILABLE", "this cluster does not support snapshots")
 		return domain.Volume{}, false
 	}
-	unlock, ok := lockKey(w, r, locks, "snapshot/"+in.SnapshotID)
+	unlock, ok := takeLock(w, r, locks, snapshotLock(projectID, in.SnapshotID))
 	if !ok {
 		return domain.Volume{}, false
 	}
@@ -206,7 +220,7 @@ func createVolumeFromSnapshot(w http.ResponseWriter, r *http.Request, store Stor
 		writeError(w, http.StatusConflict, "SNAPSHOT_NOT_READY", "the snapshot is not ready yet")
 		return domain.Volume{}, false
 	}
-	unlockNew, ok := lockKey(w, r, locks, newKey("volume", projectID, in.Name))
+	unlockNew, ok := takeLock(w, r, locks, newVolumeLock(projectID, in.Name))
 	if !ok {
 		return domain.Volume{}, false
 	}
@@ -246,7 +260,9 @@ func registerSnapshotRoutes(router chi.Router, store Store, provisioner Provisio
 			writeSnapshotError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"data": withSnapshotState(r.Context(), store, reader, snapshots)})
+		read, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
+		defer cancel()
+		writeJSON(w, http.StatusOK, map[string]any{"data": withSnapshotState(r.Context(), read, store, reader, snapshots)})
 	})
 
 	router.Get(base+"/{snapshotID}", func(w http.ResponseWriter, r *http.Request) {
@@ -258,7 +274,9 @@ func registerSnapshotRoutes(router chi.Router, store Store, provisioner Provisio
 			writeSnapshotError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"data": withSnapshotState(r.Context(), store, reader, []domain.Snapshot{s})[0]})
+		read, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
+		defer cancel()
+		writeJSON(w, http.StatusOK, map[string]any{"data": withSnapshotState(r.Context(), read, store, reader, []domain.Snapshot{s})[0]})
 	})
 
 	router.Post(base, func(w http.ResponseWriter, r *http.Request) {
@@ -294,13 +312,13 @@ func registerSnapshotRoutes(router chi.Router, store Store, provisioner Provisio
 		}
 		lockedVM := v.VMID
 		if lockedVM != "" {
-			unlockVM, ok := lockKey(w, r, locks, "vm/"+lockedVM)
+			unlockVM, ok := lockVM(w, r, locks, projectID, lockedVM)
 			if !ok {
 				return
 			}
 			defer unlockVM()
 		}
-		unlockVolume, ok := lockKey(w, r, locks, "volume/"+v.ID)
+		unlockVolume, ok := takeLock(w, r, locks, volumeLock(projectID, v.ID))
 		if !ok {
 			return
 		}
@@ -314,7 +332,11 @@ func registerSnapshotRoutes(router chi.Router, store Store, provisioner Provisio
 			writeError(w, http.StatusConflict, "VOLUME_BUSY", "the volume changed while the request waited; try again")
 			return
 		}
-		state := withVolumeState(r.Context(), volumes, []domain.Volume{v})[0].Status
+		read, ok := volumeStateToChange(r.Context(), w, volumes, v)
+		if !ok {
+			return
+		}
+		state := read.Status
 		switch {
 		case v.VMID == "" && state == kubevirt.VolumeAvailable:
 		case v.VMID != "" && state == kubevirt.VolumeInUse:
@@ -332,7 +354,7 @@ func registerSnapshotRoutes(router chi.Router, store Store, provisioner Provisio
 			writeError(w, http.StatusConflict, "VOLUME_IN_USE", "a snapshot can be taken only of an available volume or one attached to a stopped virtual machine; it is "+state)
 			return
 		}
-		unlockNew, ok := lockKey(w, r, locks, newKey("snapshot", projectID, request.Name))
+		unlockNew, ok := takeLock(w, r, locks, newSnapshotLock(projectID, request.Name))
 		if !ok {
 			return
 		}
@@ -348,7 +370,7 @@ func registerSnapshotRoutes(router chi.Router, store Store, provisioner Provisio
 			writeError(w, http.StatusBadGateway, "SNAPSHOT_PROVISION_FAILED", "failed to create the snapshot in the cluster")
 			return
 		}
-		writeJSON(w, http.StatusCreated, map[string]any{"data": withSnapshotState(r.Context(), store, reader, []domain.Snapshot{s})[0]})
+		writeJSON(w, http.StatusCreated, map[string]any{"data": withSnapshotState(r.Context(), r.Context(), store, reader, []domain.Snapshot{s})[0]})
 	})
 
 	router.Delete(base+"/{snapshotID}", func(w http.ResponseWriter, r *http.Request) {
@@ -356,7 +378,7 @@ func registerSnapshotRoutes(router chi.Router, store Store, provisioner Provisio
 			return
 		}
 		projectID, id := chi.URLParam(r, "projectID"), chi.URLParam(r, "snapshotID")
-		unlock, ok := lockKey(w, r, locks, "snapshot/"+id)
+		unlock, ok := takeLock(w, r, locks, snapshotLock(projectID, id))
 		if !ok {
 			return
 		}
@@ -412,15 +434,15 @@ func registerSnapshotRoutes(router chi.Router, store Store, provisioner Provisio
 			writeSnapshotError(w, err)
 			return
 		}
-		unlockNew, ok := lockKey(w, r, locks, newKey("snapshot", projectID, s.Name))
+		unlockNew, ok := takeLock(w, r, locks, newSnapshotLock(projectID, s.Name))
 		if !ok {
 			return
 		}
 		defer unlockNew()
-		err = store.DeleteSnapshot(r.Context(), projectID, id, func(s domain.Snapshot) error {
-			return provisioner.DeleteSnapshot(r.Context(), s)
-		})
-		if err != nil {
+		if err := deleteSnapshot(r.Context(), store, provisioner, projectID, id); err != nil {
+			if writeClusterBusy(w, err) {
+				return
+			}
 			if errors.Is(err, storepkg.ErrSnapshotNotFound) {
 				writeSnapshotError(w, err)
 				return

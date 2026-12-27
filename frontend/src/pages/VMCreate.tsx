@@ -1,21 +1,21 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Plus, Rocket, X } from "lucide-react";
 import type { FormEvent, ReactNode } from "react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import type { Image, MachineSize, MachineType } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { isHostOf, parseCidr } from "../cidr";
 import { keys, useAllSubnets, useCustomMachineType, useImages, useMachineTypes, useNetworks, useVPCNetworking, useSecurityGroups } from "../app/queries";
 import { bytesToGib, fill, formatBytes, gibToBytes } from "../format";
 import { statusTone, useI18n } from "../i18n";
-import { Alert, Badge, Button, Card, DescriptionList, Empty, Field, IconButton, Input, PageHeader, Select, Spinner, Tabs, Textarea } from "../ui";
+import { Alert, Badge, Button, Card, DescriptionList, Empty, Field, IconButton, Input, PageHeader, Select, Spinner, Switch, Tabs, Textarea } from "../ui";
 import { MAX_VOLUMES_PER_VM, volumeNameError, volumeSizeError } from "./volumeParts";
 import { SecurityGroupPicker } from "./securityGroupParts";
 import { limited, quotaExcess, QuotaNote, useProjectUsage } from "./quotaParts";
 
-const unusable = (status: string) => ["Failed", "Missing", "Unavailable"].includes(status);
+const unusable = (status: string) => ["Failed", "Missing", "Unavailable", "Deleting"].includes(status);
 
 export function VMCreate() {
   const { t, statusText, errorText } = useI18n();
@@ -56,6 +56,7 @@ export function VMCreate() {
   const [password, setPassword] = useState("");
   const [sshKey, setSshKey] = useState("");
   const [newVolumes, setNewVolumes] = useState<Array<{ key: number; name: string; size: string }>>([]);
+  const [mountVolumes, setMountVolumes] = useState(true);
 
   // An install ISO is not a disk; ISO installs come with their own choice.
   const allImages = (images.data ?? []).filter((item) => item.format !== "iso");
@@ -157,6 +158,7 @@ export function VMCreate() {
               sshPublicKey: sshKey.trim() || undefined,
             },
         volumes: newVolumes.length ? newVolumes.map((v) => ({ name: v.name.trim(), sizeGiB: Number(v.size) })) : undefined,
+        mountVolumes: newVolumes.length && volumesMountable && mountVolumes ? true : undefined,
       }),
     onSuccess: (vm) => {
       void queryClient.invalidateQueries({ queryKey: keys.vms(projectId) });
@@ -165,10 +167,21 @@ export function VMCreate() {
     },
   });
 
+  const sshKeyRefused = create.error instanceof ApiError && create.error.code === "INVALID_SSH_KEY";
+  const sshKeyField = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (sshKeyRefused) {
+      sshKeyField.current?.scrollIntoView({ block: "center" });
+      sshKeyField.current?.querySelector("textarea")?.focus({ preventScroll: true });
+    }
+  }, [sshKeyRefused]);
+
   const subnetMissing = networking && !subnet;
   const privateIpInvalid =
     subnet !== undefined && privateIp.trim() !== "" && (privateIp.trim() === subnet.gateway || !isHostOf(privateIp.trim(), parseCidr(subnet.cidr)));
   const groupsMissing = network !== undefined && groupIds !== undefined && pickedGroups.length === 0;
+  // The first boot formats and mounts them through cloud-init, which an ISO install and a Windows image do not run.
+  const volumesMountable = !fromIso && image?.osType !== "windows";
   const volumeNames = newVolumes.map((v) => v.name.trim());
   const volumesValid = newVolumes.every(
     (v, i) => v.name.trim() !== "" && !volumeNameError(t, v.name) && !volumeSizeError(t, v.size) && volumeNames.indexOf(v.name.trim()) === i,
@@ -515,6 +528,17 @@ export function VMCreate() {
                     />
                   </div>
                 ))}
+                <Switch
+                  checked={volumesMountable && mountVolumes}
+                  disabled={!volumesMountable}
+                  onChange={setMountVolumes}
+                  label={t.createVolumesMount}
+                />
+                {!volumesMountable && (
+                  <p className="muted" style={{ margin: 0 }}>
+                    {t.createVolumesMountNo}
+                  </p>
+                )}
               </div>
             )}
           </Card>
@@ -538,13 +562,18 @@ export function VMCreate() {
                 )}
               </Field>
             </div>
-            <div style={{ marginTop: 14 }}>
-              <Field label={t.createSshKey}>
+            <div style={{ marginTop: 14 }} ref={sshKeyField}>
+              <Field label={t.createSshKey} error={sshKeyRefused && errorText(create.error)}>
                 {(id) => (
                   <Textarea
                     id={id}
                     value={sshKey}
-                    onChange={(event) => setSshKey(event.target.value)}
+                    onChange={(event) => {
+                      setSshKey(event.target.value);
+                      if (sshKeyRefused) {
+                        create.reset();
+                      }
+                    }}
                     placeholder="ssh-ed25519 AAAA..."
                     rows={2}
                   />
@@ -612,7 +641,7 @@ export function VMCreate() {
                 />
               )}
               {subnetMissing && vpcSubnets.length > 0 && <Alert tone="warning">{t.createSubnetRequired}</Alert>}
-              {create.isError && <Alert tone="error">{errorText(create.error)}</Alert>}
+              {create.isError && !sshKeyRefused && <Alert tone="error">{errorText(create.error)}</Alert>}
               <Button type="submit" variant="primary" icon={Rocket} disabled={!canCreate} loading={create.isPending}>
                 {create.isPending ? t.creating : t.createSubmit}
               </Button>

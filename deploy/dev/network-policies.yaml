@@ -16,7 +16,7 @@ spec:
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: fjord-api
-        # The daily one.
+        # The scheduled ones, and putting one back.
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: fjord-postgres-backup

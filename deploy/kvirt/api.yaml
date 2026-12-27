@@ -20,7 +20,7 @@ spec:
       initContainers:
         - name: backup
           image: postgres:16-alpine
-          command: ["sh", "/scripts/backup.sh", "before-start"]
+          command: ["sh", "/scripts/backup.sh", "before-start", "30"]
           env:
             - name: PGHOST
               value: fjord-postgres
@@ -49,6 +49,8 @@ spec:
         - name: api
           imagePullPolicy: IfNotPresent
           env:
+            - name: FJORD_BACKUP_CRONJOB
+              value: fjord-system/fjord-postgres-backup
             - name: FJORD_KUBEVIRT_STORAGE_CLASS
               value: kvirt
             - name: FJORD_FLOATING_IP_RANGE
@@ -56,7 +58,7 @@ spec:
             - name: FJORD_EGRESS_MODE
               value: node
             - name: FJORD_RESERVED_CIDRS
-              value: 10.244.0.0/16,10.96.0.0/12,10.16.0.0/16,100.64.0.0/16,172.31.50.0/24
+              value: 10.244.0.0/16,10.96.0.0/12,10.16.0.0/16,100.64.0.0/16,172.31.50.0/24,192.168.140.0/24,172.31.0.0/24
             - name: FJORD_VM_DNS_SERVERS
               value: 172.31.0.2
             # The kvirt volumes are on one NFS server, so one big upload could fill the disk every VM writes to.

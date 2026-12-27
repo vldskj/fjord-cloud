@@ -24,6 +24,7 @@ type recordingProvisioner struct {
 	onCreate        func() // runs before a VM, volume or snapshot is made
 	deleteErr       error  // of volumes and snapshots
 	volumes         volumeCalls
+	unknownAsked    []string // "volume <id>" and "vm <id>", each time a delete asked for disks the database does not know
 	snaps           snapshotCalls
 	reverts         revertCalls
 	dnsCalls        []string
@@ -176,7 +177,7 @@ func TestCreateVirtualMachinePassesCloudInit(t *testing.T) {
 	store := &fakeCatalogStore{}
 	provisioner := &recordingProvisioner{}
 	router := NewRouterWithProvisioner("test", store, provisioner)
-	body := bytes.NewBufferString(`{"name":"web-10","imageId":"platform-cirros","machineTypeId":"small","subnetId":"test-subnet","cloudInit":{"username":"cloudia","password":"cloudia","sshPublicKey":"ssh-ed25519 AAAA test"}}`)
+	body := bytes.NewBufferString(`{"name":"web-10","imageId":"platform-cirros","machineTypeId":"small","subnetId":"test-subnet","cloudInit":{"username":"cloudia","password":"cloudia","sshPublicKey":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f test"}}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/platform/vms", body)
 	rec := httptest.NewRecorder()
 
@@ -193,6 +194,28 @@ func TestCreateVirtualMachinePassesCloudInit(t *testing.T) {
 	}
 	if len(provisioner.plans) != 1 || provisioner.plans[0].CloudInit == nil {
 		t.Fatalf("expected cloudInit to reach provisioner, got %#v", provisioner.plans)
+	}
+}
+
+func TestCreateVirtualMachineChecksSSHKeys(t *testing.T) {
+	const key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f"
+	create := func(typed string) (*httptest.ResponseRecorder, *fakeCatalogStore, *recordingProvisioner) {
+		store, provisioner := &fakeCatalogStore{}, &recordingProvisioner{}
+		body, _ := json.Marshal(map[string]any{"name": "web", "imageId": "platform-cirros", "machineTypeId": "small", "subnetId": "test-subnet", "cloudInit": map[string]string{"sshPublicKey": typed}})
+		rec := httptest.NewRecorder()
+		NewRouterWithProvisioner("test", store, provisioner).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/projects/platform/vms", bytes.NewReader(body)))
+		return rec, store, provisioner
+	}
+	rec, store, provisioner := create("# mine\nno-pty\n" + key)
+	if want := `{"error":{"code":"INVALID_SSH_KEY","line":2,"message":"line 2 is not an SSH public key"}}`; rec.Code != http.StatusBadRequest || strings.TrimSpace(rec.Body.String()) != want {
+		t.Errorf("answered %d %s", rec.Code, rec.Body.String())
+	}
+	if len(store.createInputs) != 0 || len(provisioner.plans) != 0 {
+		t.Errorf("made %v %v", store.createInputs, provisioner.plans)
+	}
+	rec, store, _ = create("# mine\n" + key[:40] + "\n" + key[40:] + " me")
+	if rec.Code != http.StatusCreated || len(store.createInputs) != 1 || store.createInputs[0].CloudInit.SSHPublicKey != key+" me" {
+		t.Errorf("answered %d, made %+v", rec.Code, store.createInputs)
 	}
 }
 
@@ -399,4 +422,14 @@ func (s *leavingStore) CreateVirtualMachine(ctx context.Context, projectID strin
 		return domain.VirtualMachineProvisioningPlan{}, ctx.Err()
 	}
 	return s.fakeCatalogStore.CreateVirtualMachine(ctx, projectID, input)
+}
+
+func (p *recordingProvisioner) VolumeDisksUnknown(_ context.Context, v domain.Volume) []string {
+	p.unknownAsked = append(p.unknownAsked, "volume "+v.ID)
+	return nil
+}
+
+func (p *recordingProvisioner) RootDisksUnknown(_ context.Context, vm domain.VirtualMachine) []string {
+	p.unknownAsked = append(p.unknownAsked, "vm "+vm.ID)
+	return nil
 }

@@ -59,14 +59,14 @@ func TestSubnetGuardsAreWrittenAfterASubnetIsGone(t *testing.T) {
 func TestSubnetGuardSync(t *testing.T) {
 	store := &fakeCatalogStore{subnets: []domain.Subnet{{ID: "a", NetworkID: "v1"}, {ID: "b", NetworkID: "v2"}}}
 	np := &recordingNetworkProvisioner{}
-	_, _, _, _, _, _, loop, _ := NewRouterWithSyncs(Dependencies{Version: "test", Store: store, NetworkProvisioner: np})
+	_, _, _, _, _, _, loop, _, _ := NewRouterWithSyncs(Dependencies{Version: "test", Store: store, NetworkProvisioner: np})
 	var synced []string
 	np.onSubnetGuards = func(vpc string) error {
 		synced = append(synced, vpc)
 		// No request may change the VPC between reading its subnets and writing them.
 		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
 		defer cancel()
-		if unlock, err := loop.locks.lock(ctx, vpc[len("ovn-"):]); err == nil {
+		if unlock, err := loop.locks.lock(ctx, vpcLock(vpc[len("ovn-"):])); err == nil {
 			unlock()
 			t.Errorf("%s is not locked", vpc)
 		}

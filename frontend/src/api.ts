@@ -108,6 +108,7 @@ export type AuditEntry = {
   projectName: string; // as it was then
   action: string; // method and route
   targetId: string;
+  targetName?: string; // as it was then; empty when not known
   status: number;
   errorCode: string;
   count: number;
@@ -219,6 +220,8 @@ export type RuntimeEvent = {
 export type VirtualMachineDetail = {
   virtualMachine: VirtualMachine;
   runtimeStatus: string;
+  // Why a Paused VM is paused: IOError (a disk error), User (paused in the cluster) or Other.
+  pauseReason?: "IOError" | "User" | "Other";
   failureReason: string;
   failureMessage: string;
   vmiPhase: string;
@@ -235,6 +238,7 @@ export type VirtualMachineDetail = {
   floatingIp?: { id: string; address: string };
   internalName?: string; // the VM's name inside its VPC
   events: RuntimeEvent[] | null; // null when the cluster reported none
+  stateUnread?: boolean; // the cluster did not answer in time: what only it knows is left out
 };
 
 export type SecurityGroupRef = { id: string; name: string };
@@ -291,13 +295,13 @@ export type SecurityGroupVM = {
   securityGroups: SecurityGroupRef[];
 };
 
-export type SecurityGroupDetail = SecurityGroup & { rules: SecurityGroupRule[]; vms: SecurityGroupVM[]; containers: SecurityGroupVM[] };
+export type SecurityGroupDetail = SecurityGroup & { rules: SecurityGroupRule[]; vms: SecurityGroupVM[]; containers: SecurityGroupVM[]; addressesUnread?: boolean };
 
 export type FloatingIP = {
   id: string;
   projectId: string;
   address: string;
-  status: string; // Available (not attached) | Provisioning | Ready
+  status: string; // Available (not attached) | Provisioning | Ready | Unknown
   createdAt: string;
   target: { type: string; id: string; name: string; networkId: string; networkName: string; privateIp: string } | null;
 };
@@ -325,7 +329,11 @@ export type LoadBalancerListener = {
   targets: LoadBalancerTarget[];
 };
 
-export type LoadBalancerListenerInput = Omit<LoadBalancerListener, "targets"> & { vmIds: string[]; containerIds: string[] };
+export type LoadBalancerListenerInput = Omit<LoadBalancerListener, "targets"> & {
+  vmIds: string[];
+  containerIds: string[];
+  vmCreatedAt?: Record<string, string>; // which VMs are meant, by ID
+};
 
 export type LoadBalancer = {
   id: string;
@@ -336,7 +344,8 @@ export type LoadBalancer = {
   subnetName: string;
   name: string;
   privateIp: string;
-  status: string; // Provisioning | Ready | Deleting
+  status: string; // Provisioning | Ready | Deleting | Unknown
+  addressesUnread?: boolean; // the private IPs of VMs among the targets could not be read
   listeners: LoadBalancerListener[];
   floatingIp: { id: string; address: string } | null;
   createdAt: string;
@@ -380,7 +389,8 @@ export type KubernetesCluster = KubernetesClusterInput & {
   workersWait: "" | "IMAGE" | "IMAGE_FAILED"; // why no worker is made
   workerCountChange: "any" | "fewer" | "none"; // how the count can change now
   workers: KubernetesWorker[]; // also those that come or go, so there may be more than workerCount
-  status: string; // Creating | Running | Upgrading | Error | Deleting
+  status: string; // Creating | Running | Upgrading | Error | Deleting | Unknown
+  stateUnread?: boolean; // the cluster did not answer in time: what only it knows is left out
   createdAt: string;
   access: KubernetesAccess | null; // null when it could not be read
 };
@@ -408,13 +418,14 @@ export type Container = Omit<ContainerInput, "securityGroupIds"> & {
   securityGroups: SecurityGroupRef[];
   floatingIp: { id: string; address: string } | null;
   createdAt: string;
-  status: string; // Creating | Running | Restarting | Exited | Stopping | Stopped | Error | Deleting
+  status: string; // Creating | Running | Restarting | Exited | Stopping | Stopped | Error | Deleting | Unknown
   reason: string; // why the status is Error, such as IMAGE_PULL_FAILED
   message: string; // the cluster's own wording
   exitCode: number | null; // of the last run that ended
   restartCount: number;
   startedAt: string | null;
   finishedAt: string | null;
+  stateUnread?: boolean; // the cluster did not answer in time: what only it knows is left out
 };
 
 export type ConsoleCapability = {
@@ -453,6 +464,8 @@ export type CreateVirtualMachineRequest = {
   };
   // New blank volumes, created and attached with the VM.
   volumes?: NewVolume[];
+  // The first boot formats the new volumes and mounts them under /mnt/<name>.
+  mountVolumes?: boolean;
 };
 
 export type Volume = {
@@ -468,6 +481,7 @@ export type Volume = {
   sourceSnapshotId?: string; // the snapshot it was made from
   revertingTo?: string; // the snapshot it is being reverted to
   revertError?: string; // why the last revert failed
+  stateUnread?: boolean; // the cluster did not answer in time: status is what the database alone implies
   createdAt: string;
 };
 
@@ -484,9 +498,10 @@ export type Snapshot = {
   vmName?: string;
   sizeBytes: number; // the volume's size, which a volume made from it gets
   storedBytes?: number; // compressed size it takes, once ready
-  // Creating | Ready | Failed | Missing
+  // Creating | Ready | Failed | Missing | Unknown
   status: string;
   statusMessage?: string;
+  stateUnread?: boolean; // the cluster did not answer in time: status is what the database alone implies
   createdAt: string;
 };
 
@@ -528,6 +543,7 @@ export class ApiError extends Error {
     readonly leftovers: string[] = [], // what the cluster still has of a project, when that is why it is not deleted
     readonly retryAfter = 0, // seconds until the same is let through, when the API says so
     readonly exceeded: QuotaExcess[] = [], // the limits a refused request would go over
+    readonly line = 0, // of a field with several lines, counted from 1, when that one is refused
     readonly maintenance?: Maintenance,
   ) {
     super(message);
@@ -551,21 +567,23 @@ async function send(method: string, path: string, body?: unknown, signal?: Abort
     let code = "";
     let leftovers: string[] | undefined;
     let exceeded: QuotaExcess[] | undefined;
+    let line: number | undefined;
     let maintenance: Maintenance | undefined;
     let message = `${method} ${path}: ${response.status}`;
     try {
       const payload = (await response.json()) as {
-        error?: { code?: string; message?: string; leftovers?: string[]; exceeded?: QuotaExcess[]; maintenance?: Maintenance };
+        error?: { code?: string; message?: string; leftovers?: string[]; exceeded?: QuotaExcess[]; line?: number; maintenance?: Maintenance };
       };
       code = payload.error?.code ?? "";
       message = payload.error?.message ?? message;
       leftovers = payload.error?.leftovers;
       exceeded = payload.error?.exceeded;
+      line = payload.error?.line;
       maintenance = payload.error?.maintenance;
     } catch {
       // Not a JSON error body (e.g. a proxy error page).
     }
-    throw new ApiError(code, response.status, message, leftovers, Number(response.headers.get("Retry-After")) || 0, exceeded, maintenance);
+    throw new ApiError(code, response.status, message, leftovers, Number(response.headers.get("Retry-After")) || 0, exceeded, line, maintenance);
   }
   return response;
 }
@@ -591,6 +609,8 @@ const containerPath = (projectId: string, id: string) => `/projects/${projectId}
 // only makes a delete mean the one that was seen. VMs, images, VPCs and subnets that are deleted and made again under the
 // same name have the same ID.
 const only = (createdAt: string) => `?createdAt=${encodeURIComponent(createdAt)}`;
+// onlyVM is the same for a VM that the body names.
+const onlyVM = (createdAt?: string) => (createdAt ? `?vmCreatedAt=${encodeURIComponent(createdAt)}` : "");
 
 export const api = {
   projectUsage: (projectId: string) => data<ProjectUsage>("GET", `/projects/${projectId}/usage`),
@@ -628,7 +648,8 @@ export const api = {
     request<void>("DELETE", `/projects/${projectId}/networks/${networkId}/subnets/${subnetId}${only(createdAt)}`),
 
   images: (projectId: string) => data<Image[]>("GET", `/projects/${projectId}/images`),
-  createImage: (projectId: string, image: CreateImageRequest) => data<Image>("POST", `/projects/${projectId}/images`, image),
+  createImage: (projectId: string, image: CreateImageRequest, vmCreatedAt?: string) =>
+    data<Image>("POST", `/projects/${projectId}/images${onlyVM(vmCreatedAt)}`, image),
   deleteImage: (projectId: string, imageId: string, createdAt: string) =>
     request<void>("DELETE", `/projects/${projectId}/images/${imageId}${only(createdAt)}`),
 
@@ -647,7 +668,8 @@ export const api = {
   restartVM: (projectId: string, vmId: string, createdAt: string) =>
     request<void>("POST", `${vmPath(projectId, vmId)}/restart${only(createdAt)}`),
   // Takes an ISO out of a stopped VM: CD-ROM 0 holds the install ISO, 1 the driver ISO.
-  ejectCdrom: (projectId: string, vmId: string, index: 0 | 1) => request<void>("DELETE", `${vmPath(projectId, vmId)}/cdroms/${index}`),
+  ejectCdrom: (projectId: string, vmId: string, index: 0 | 1, createdAt: string) =>
+    request<void>("DELETE", `${vmPath(projectId, vmId)}/cdroms/${index}${only(createdAt)}`),
   console: (projectId: string, vmId: string) => data<ConsoleCapability>("GET", `${vmPath(projectId, vmId)}/console`),
   bootLog: (projectId: string, vmId: string) => data<{ log: string }>("GET", `${vmPath(projectId, vmId)}/console/log`),
 
@@ -661,8 +683,8 @@ export const api = {
     data<SecurityGroupRule[]>("POST", `/projects/${projectId}/security-groups/${groupId}/rules`, { rules }),
   deleteSecurityGroupRule: (projectId: string, groupId: string, ruleId: string) =>
     request<void>("DELETE", `/projects/${projectId}/security-groups/${groupId}/rules/${ruleId}`),
-  setVMSecurityGroups: (projectId: string, vmId: string, securityGroupIds: string[]) =>
-    data<SecurityGroupRef[]>("PUT", `${vmPath(projectId, vmId)}/security-groups`, { securityGroupIds }),
+  setVMSecurityGroups: (projectId: string, vmId: string, securityGroupIds: string[], createdAt: string) =>
+    data<SecurityGroupRef[]>("PUT", `${vmPath(projectId, vmId)}/security-groups${only(createdAt)}`, { securityGroupIds }),
 
   kubernetesClusters: (projectId: string) => data<KubernetesCluster[]>("GET", `/projects/${projectId}/kubernetes-clusters`),
   kubernetesCluster: (projectId: string, id: string) => data<KubernetesCluster>("GET", kubernetesPath(projectId, id)),
@@ -699,22 +721,22 @@ export const api = {
   floatingIps: (projectId: string) => data<FloatingIP[]>("GET", `/projects/${projectId}/floating-ips`),
   allocateFloatingIp: (projectId: string) => data<FloatingIP>("POST", `/projects/${projectId}/floating-ips`),
   releaseFloatingIp: (projectId: string, id: string) => request<void>("DELETE", `/projects/${projectId}/floating-ips/${id}`),
-  attachFloatingIp: (projectId: string, id: string, target: { type: FloatingIPTargetType; id: string }) =>
-    data<FloatingIP>("PUT", `/projects/${projectId}/floating-ips/${id}/target`, target),
+  attachFloatingIp: (projectId: string, id: string, target: { type: FloatingIPTargetType; id: string }, vmCreatedAt?: string) =>
+    data<FloatingIP>("PUT", `/projects/${projectId}/floating-ips/${id}/target${onlyVM(vmCreatedAt)}`, target),
   detachFloatingIp: (projectId: string, id: string) => data<FloatingIP>("DELETE", `/projects/${projectId}/floating-ips/${id}/target`),
 
   volumes: (projectId: string) => data<Volume[]>("GET", `/projects/${projectId}/volumes`),
   volume: (projectId: string, volumeId: string) => data<Volume>("GET", `/projects/${projectId}/volumes/${volumeId}`),
   // vmId attaches the new volume right away.
-  createVolume: (projectId: string, volume: NewVolume & { vmId?: string }) =>
-    data<Volume>("POST", `/projects/${projectId}/volumes`, volume),
+  createVolume: (projectId: string, volume: NewVolume & { vmId?: string }, vmCreatedAt?: string) =>
+    data<Volume>("POST", `/projects/${projectId}/volumes${onlyVM(vmCreatedAt)}`, volume),
   deleteVolume: (projectId: string, volumeId: string) => request<void>("DELETE", `/projects/${projectId}/volumes/${volumeId}`),
-  attachVolume: (projectId: string, volumeId: string, vmId: string) =>
-    request<void>("POST", `/projects/${projectId}/volumes/${volumeId}/attach`, { vmId }),
+  attachVolume: (projectId: string, volumeId: string, vmId: string, vmCreatedAt?: string) =>
+    request<void>("POST", `/projects/${projectId}/volumes/${volumeId}/attach${onlyVM(vmCreatedAt)}`, { vmId }),
   detachVolume: (projectId: string, volumeId: string) => request<void>("POST", `/projects/${projectId}/volumes/${volumeId}/detach`),
   // A volume made from a snapshot has the snapshot's size.
-  createVolumeFromSnapshot: (projectId: string, input: { name: string; snapshotId: string; vmId?: string }) =>
-    data<Volume>("POST", `/projects/${projectId}/volumes`, input),
+  createVolumeFromSnapshot: (projectId: string, input: { name: string; snapshotId: string; vmId?: string }, vmCreatedAt?: string) =>
+    data<Volume>("POST", `/projects/${projectId}/volumes${onlyVM(vmCreatedAt)}`, input),
   snapshots: (projectId: string) => data<Snapshot[]>("GET", `/projects/${projectId}/snapshots`),
   snapshot: (projectId: string, snapshotId: string) => data<Snapshot>("GET", `/projects/${projectId}/snapshots/${snapshotId}`),
   createSnapshot: (projectId: string, input: { name: string; volumeId: string }) =>
@@ -723,11 +745,12 @@ export const api = {
   revertVolume: (projectId: string, volumeId: string, snapshotId: string) =>
     request<Volume>("POST", `/projects/${projectId}/volumes/${volumeId}/revert`, { snapshotId }),
   cancelRevert: (projectId: string, volumeId: string) => request<void>("DELETE", `/projects/${projectId}/volumes/${volumeId}/revert`),
-  createRootDiskSnapshot: (projectId: string, input: { name: string; vmId: string }) =>
-    data<Snapshot>("POST", `/projects/${projectId}/snapshots`, input),
-  revertVM: (projectId: string, vmId: string, snapshotId: string) =>
-    request<VirtualMachine>("POST", `${vmPath(projectId, vmId)}/revert`, { snapshotId }),
-  cancelVMRevert: (projectId: string, vmId: string) => request<void>("DELETE", `${vmPath(projectId, vmId)}/revert`),
+  createRootDiskSnapshot: (projectId: string, input: { name: string; vmId: string }, vmCreatedAt?: string) =>
+    data<Snapshot>("POST", `/projects/${projectId}/snapshots${onlyVM(vmCreatedAt)}`, input),
+  revertVM: (projectId: string, vmId: string, snapshotId: string, createdAt?: string) =>
+    request<VirtualMachine>("POST", `${vmPath(projectId, vmId)}/revert${createdAt ? only(createdAt) : ""}`, { snapshotId }),
+  cancelVMRevert: (projectId: string, vmId: string, createdAt: string) =>
+    request<void>("DELETE", `${vmPath(projectId, vmId)}/revert${only(createdAt)}`),
 
   admin: {
     machineTypes: () => data<MachineType[]>("GET", "/admin/machine-types"),

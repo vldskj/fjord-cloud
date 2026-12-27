@@ -1,11 +1,12 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { api } from "../api";
-import type { FloatingIP, FloatingIPTargetType } from "../api";
+import type { FloatingIP, FloatingIPTargetType, VirtualMachine } from "../api";
 import { keys, useAllSubnets, useContainers, useContainersOn, useFloatingIPs, useLoadBalancers, useNetworks, useVMs } from "../app/queries";
 import { fill } from "../format";
 import { statusTone, useI18n } from "../i18n";
 import { Alert, Badge, Button, Field, Modal, Select, useConfirm } from "../ui";
+import { NotLoaded, useFirstSeen } from "./listParts";
 
 export function FloatingIPStatus({ status }: { status: string }) {
   const { t, statusText } = useI18n();
@@ -17,13 +18,13 @@ export function FloatingIPStatus({ status }: { status: string }) {
   );
 }
 
-// AttachedAddress shows the floating IP of a load balancer or container, and that it does not work yet while it does not.
+// AttachedAddress shows the floating IP of a load balancer or container, and that it does not work yet, or that this is not known.
 export function AttachedAddress({ projectId, ip }: { projectId: string; ip: { id: string; address: string } }) {
   const status = useFloatingIPs(projectId).data?.find((item) => item.id === ip.id)?.status;
   return (
     <>
       <span className="mono">{ip.address}</span>
-      {status === "Provisioning" && <FloatingIPStatus status={status} />}
+      {(status === "Provisioning" || status === "Unknown") && <FloatingIPStatus status={status} />}
     </>
   );
 }
@@ -73,13 +74,14 @@ export function AttachDialog({ projectId, ip, onClose }: { projectId: string; ip
   const ips = useFloatingIPs(projectId);
   const refresh = useRefreshFloatingIPs(projectId);
   const [picked, setPicked] = useState<string>();
+  const seenAt = useFirstSeen(vms.data ?? []);
   const free = (item: { id: string; subnetId?: string }) =>
     subnets.byId.get(item.subnetId ?? "")?.type === "public" && !(ips.data ?? []).some((other) => other.target?.id === item.id);
   const place = (subnetId?: string) => {
     const subnet = subnets.byId.get(subnetId ?? "");
     return `${networks.data?.find((item) => item.id === subnet?.networkId)?.name} / ${subnet?.name}`;
   };
-  const vmTargets = (vms.data ?? []).filter((vm) => vm.status === "Running" && free(vm));
+  const vmTargets = (vms.data ?? []).filter((vm) => (vm.status === "Running" || vm.status === "Paused") && free(vm));
   const lbTargets = (loadBalancers.data ?? []).filter((lb) => lb.status !== "Deleting" && free(lb));
   const containerTargets = (containers.data ?? []).filter((c) => c.status !== "Deleting" && free(c));
   const targets = [...vmTargets, ...containerTargets, ...lbTargets];
@@ -91,7 +93,7 @@ export function AttachDialog({ projectId, ip, onClose }: { projectId: string; ip
       ? "container"
       : "vm";
   const attach = useMutation({
-    mutationFn: () => api.attachFloatingIp(projectId, ip.id, { type, id: targetId }),
+    mutationFn: () => api.attachFloatingIp(projectId, ip.id, { type, id: targetId }, seenAt(targetId)),
     onSuccess: onClose,
     onSettled: refresh,
   });
@@ -143,7 +145,8 @@ export function AttachDialog({ projectId, ip, onClose }: { projectId: string; ip
               )}
             </Field>
             {/* Attaching to a VM works all the same. */}
-            {(loadBalancers.isError || containers.isError) && <Alert tone="error">{errorText(loadBalancers.error ?? containers.error)}</Alert>}
+            <NotLoaded query={containers}>{fill(t.listNotLoaded, { what: t.navContainers })}</NotLoaded>
+            <NotLoaded query={loadBalancers}>{fill(t.listNotLoaded, { what: t.navLoadBalancers })}</NotLoaded>
             {type !== "load_balancer" && targetId !== "" && <Alert tone="warning">{t.fipFirstWarning}</Alert>}
           </>
         )}
@@ -157,16 +160,19 @@ export function AttachDialog({ projectId, ip, onClose }: { projectId: string; ip
 export function AttachToThisDialog({
   projectId,
   target,
+  vm,
   onClose,
 }: {
   projectId: string;
   target: { type: FloatingIPTargetType; id: string };
+  vm?: VirtualMachine; // when the target is one
   onClose: () => void;
 }) {
   const { t, errorText } = useI18n();
   const queryClient = useQueryClient();
   const ips = useFloatingIPs(projectId);
   const refresh = useRefreshFloatingIPs(projectId);
+  const seenAt = useFirstSeen([vm]);
   // Undefined until the user picks: a free address, or a new one when there is none.
   const [picked, setPicked] = useState<string>();
   const free = (ips.data ?? []).filter((ip) => !ip.target);
@@ -182,7 +188,7 @@ export function AttachToThisDialog({
         queryClient.setQueryData<FloatingIP[]>(keys.floatingIps(projectId), (list) => [...(list ?? []), allocated]);
         setPicked(id);
       }
-      return api.attachFloatingIp(projectId, id, target);
+      return api.attachFloatingIp(projectId, id, target, seenAt(vm?.id));
     },
     onSuccess: onClose,
     onSettled: refresh,
@@ -196,7 +202,7 @@ export function AttachToThisDialog({
           <Button onClick={onClose} disabled={attach.isPending}>
             {t.cancel}
           </Button>
-          <Button variant="primary" disabled={!ips.isSuccess} loading={attach.isPending} onClick={() => attach.mutate()}>
+          <Button variant="primary" disabled={!ips.data} loading={attach.isPending} onClick={() => attach.mutate()}>
             {t.fipAttach}
           </Button>
         </>
@@ -216,7 +222,7 @@ export function AttachToThisDialog({
           )}
         </Field>
         {target.type !== "load_balancer" && <Alert tone="warning">{t.fipFirstWarning}</Alert>}
-        {ips.isError && <Alert tone="error">{errorText(ips.error)}</Alert>}
+        <NotLoaded query={ips}>{fill(t.listNotLoaded, { what: t.navFloatingIps })}</NotLoaded>
         {attach.isError && <Alert tone="error">{errorText(attach.error)}</Alert>}
       </div>
     </Modal>

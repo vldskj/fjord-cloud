@@ -83,6 +83,12 @@ type Config struct {
 	ImageUploadMax string
 	// CDIUploadProxyURL is where uploaded image files go: CDI's upload proxy service.
 	CDIUploadProxyURL string
+	// ReadOnlyMode is "off", or "on" to only log what the API would change in the cluster. It is on while a restored
+	// database is looked at, see docs/database-restore.md.
+	ReadOnlyMode string
+	// BackupCronJob is the CronJob that backs up the database, as "namespace/name", whose last success the cluster page
+	// shows. Empty shows none.
+	BackupCronJob string
 }
 
 func Load() Config {
@@ -110,7 +116,7 @@ func Load() Config {
 		KubernetesMaxClusters:      env("FJORD_KUBERNETES_MAX_CLUSTERS", "5"),
 		KubernetesEtcdImage:        env("FJORD_KUBERNETES_ETCD_IMAGE", DefaultEtcdImage),
 		KubernetesWorkerImage:      env("FJORD_KUBERNETES_WORKER_IMAGE", "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img"),
-		VPCDNSImage:                env("FJORD_VPC_DNS_IMAGE", "registry.k8s.io/coredns/coredns:v1.12.1"),
+		VPCDNSImage:                env("FJORD_VPC_DNS_IMAGE", "registry.k8s.io/coredns/coredns:v1.15.0@sha256:0a9d8c8ddf34347eb59aad9a8784f0710de88d6d112726d11d271f9bc6daca26"),
 		VPCDNSAddress:              env("FJORD_VPC_DNS_ADDRESS", "198.18.0.53"),
 		EgressBlockedCIDRs:         env("FJORD_EGRESS_BLOCKED_CIDRS", "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10"),
 		FloatingIPRange:            env("FJORD_FLOATING_IP_RANGE", ""),
@@ -122,7 +128,21 @@ func Load() Config {
 		ImageUploadMax:         env("FJORD_IMAGE_UPLOAD_MAX_BYTES", "1099511627776"),
 		CDIUploadProxyURL:      env("FJORD_CDI_UPLOAD_PROXY_URL", "https://cdi-uploadproxy.cdi.svc"),
 		ReservedCIDRs:          env("FJORD_RESERVED_CIDRS", "10.244.0.0/16,10.96.0.0/12,10.16.0.0/16,100.64.0.0/16"),
+		ReadOnlyMode:           env("FJORD_READ_ONLY", "off"),
+		BackupCronJob:          env("FJORD_BACKUP_CRONJOB", ""),
 	}
+}
+
+// ReadOnly tells whether the API may change nothing. Anything but "on" and "off" is an error: somebody who writes
+// "true" must not find out by what is gone.
+func (c Config) ReadOnly() (bool, error) {
+	switch c.ReadOnlyMode {
+	case "on":
+		return true, nil
+	case "off":
+		return false, nil
+	}
+	return false, fmt.Errorf("FJORD_READ_ONLY: %q is neither on nor off", c.ReadOnlyMode)
 }
 
 // VPCDNS returns the image and address of the VPCs' DNS servers. The image is empty when they are turned off; the

@@ -13,10 +13,11 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	"github.com/vldskj/fjord-cloud/backend/internal/readonly"
 )
 
 // ErrNoSubnetAddress is returned when a subnet has no free address for a load balancer or container.
-var ErrNoSubnetAddress = errors.New("the subnet has no free address")
+var ErrNoSubnetAddress = readonly.Impossible(errors.New("the subnet has no free address"))
 
 // loadBalancerIDLabel is on a load balancer's objects and pod.
 const loadBalancerIDLabel = "fjord-cloud.io/load-balancer-id"
@@ -45,7 +46,7 @@ func (p *NetworkProvisioner) patchReservedIPs(ctx context.Context, ovnVPCName st
 	spec := BuildSubnetResource(p.namespace, ovnVPCName, subnet, reserved...)["spec"].(map[string]any)
 	patch := kubeOVNReference("Subnet", subnet.OVNSubnetName)
 	patch["spec"] = map[string]any{"excludeIps": spec["excludeIps"]}
-	return p.applier.Patch(ctx, patch)
+	return p.applier.PatchIfDifferent(ctx, patch)
 }
 
 // ReserveSubnetIP keeps kube-ovn from handing out an address, next to all that the database has reserved. The
@@ -170,7 +171,7 @@ func buildLoadBalancerConfigMap(namespace string, lb domain.LoadBalancer, config
 // connections.
 func buildLoadBalancerDeployment(namespace, image string, lb domain.LoadBalancer, subnet domain.Subnet) map[string]any {
 	prefix := nadProvider(namespace, subnet) + ".kubernetes.io/"
-	annotations := securityGroupAnnotations(namespace, subnet, []domain.SecurityGroupRef{{OVNName: lb.OVNName}})["annotations"].(map[string]any)
+	annotations := securityGroupAnnotations(namespace, subnet, []domain.SecurityGroupRef{{OVNName: lb.OVNName}}, false)["annotations"].(map[string]any)
 	annotations["v1.multus-cni.io/default-network"] = namespace + "/" + subnet.NADName
 	annotations[prefix+"ip_address"] = lb.PrivateIP
 	annotations[prefix+"mac_address"] = fixedMAC(lb.OVNName)
@@ -234,8 +235,15 @@ func (p *NetworkProvisioner) ApplyLoadBalancer(ctx context.Context, lb domain.Lo
 	if err := p.ReserveSubnetIP(ctx, ovnVPCName, subnet, lb.PrivateIP); err != nil {
 		return err
 	}
-	if err := p.ApplySecurityGroup(ctx, lb.SecurityGroup()); err != nil {
-		return fmt.Errorf("apply security group: %w", err)
+	// Every load balancer is written when the API starts. SecurityGroupSync moves their rules to another priority.
+	spec, _, err := p.applier.SecurityGroup(ctx, lb.OVNName)
+	if err != nil {
+		return fmt.Errorf("read security group: %w", err)
+	}
+	if !onlyPriorityDiffers(spec, BuildSecurityGroupResource(lb.SecurityGroup())) {
+		if err := p.ApplySecurityGroup(ctx, lb.SecurityGroup()); err != nil {
+			return fmt.Errorf("apply security group: %w", err)
+		}
 	}
 	config := BuildLoadBalancerConfig(lb)
 	if err := p.applier.Apply(ctx, buildLoadBalancerConfigMap(p.namespace, lb, config)); err != nil {
@@ -246,8 +254,11 @@ func (p *NetworkProvisioner) ApplyLoadBalancer(ctx context.Context, lb domain.Lo
 	}
 	// The kubelet updates a mounted ConfigMap about once a minute, but at once when the pod changes.
 	sum := sha256.Sum256([]byte(config))
+	// The network guard goes on the pod alone: in the deployment it would restart every load balancer once.
+	annotations := securityGroupAnnotations(p.namespace, subnet, []domain.SecurityGroupRef{{OVNName: lb.OVNName}}, p.networkGuardOn())["annotations"].(map[string]any)
+	annotations["fjord-cloud.io/config-hash"] = hex.EncodeToString(sum[:8])
 	if err := p.applier.PatchPods(ctx, p.namespace, loadBalancerIDLabel+"="+lb.ID, map[string]any{
-		"metadata": map[string]any{"annotations": map[string]any{"fjord-cloud.io/config-hash": hex.EncodeToString(sum[:8])}},
+		"metadata": map[string]any{"annotations": annotations},
 	}); err != nil {
 		return fmt.Errorf("announce config: %w", err)
 	}

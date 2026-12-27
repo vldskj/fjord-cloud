@@ -136,3 +136,26 @@ test("a VPC is not deleted before its security groups are known, and subnets sta
   await expect(page.getByRole("button", { name: "삭제", exact: true })).toBeEnabled();
   await expect(page.locator(".list-card-count")).toHaveText("(1)");
 });
+
+// A volume a VM still has, though recorded as detached, stays detaching however long one waits; the page says which
+// VM has it.
+test("a detaching volume says which virtual machine still has it", async ({ page }) => {
+  await page.addInitScript(() => window.localStorage.setItem("fjord-language", "ko"));
+  await page.route("**/api/v1/**", (route) => {
+    const ok = (data: unknown) => route.fulfill({ json: { data } });
+    switch (new URL(route.request().url()).pathname.replace("/api/v1", "")) {
+      case "/health":
+        return route.fulfill({ json: { status: "ok", vpcNetworking: true, snapshots: true } });
+      case "/auth/me":
+        return ok({ id: "admin", displayName: "Admin", role: "admin", mustChangePassword: false });
+      case "/projects":
+        return ok([{ id: "p", name: "P", description: "", createdAt }]);
+      case "/projects/p/volumes/x":
+        return ok({ ...own, status: "Detaching", statusMessage: "virtual machine p-db still has it", sizeBytes: 2 ** 30 });
+    }
+    return ok([]);
+  });
+  await page.goto("/projects/p/volumes/x");
+  await expect(page.getByRole("heading", { name: /thing-one/ })).toBeVisible();
+  await expect(page.getByText("아직 가상 머신 p-db에 연결되어 있습니다")).toBeVisible();
+});

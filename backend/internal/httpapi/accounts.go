@@ -17,6 +17,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/cors"
+	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 	"golang.org/x/crypto/bcrypt"
@@ -229,6 +230,7 @@ func (a *accounts) serveUser(w http.ResponseWriter, r *http.Request, account cur
 		a.own.ServeHTTP(w, r)
 		return
 	}
+	nameTarget(w)
 	a.api.ServeHTTP(w, r)
 }
 
@@ -265,6 +267,7 @@ func (a *accounts) whileAllowed(w http.ResponseWriter, r *http.Request, projectI
 			writeError(w, http.StatusNotFound, "PROJECT_NOT_FOUND", "project was not found")
 			return
 		}
+		nameTarget(w)
 		r.Body = &timedBody{r.Body, http.NewResponseController(w), a.options.BodyWait}
 		a.api.ServeHTTP(w, r)
 		return
@@ -272,6 +275,8 @@ func (a *accounts) whileAllowed(w http.ResponseWriter, r *http.Request, projectI
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	go func() {
+		defer crash.Log("recheck a session")
+		defer cancel() // whatever is not checked any more ends
 		ticker := time.NewTicker(a.options.Recheck)
 		defer ticker.Stop()
 		for {
@@ -294,6 +299,7 @@ func (a *accounts) whileAllowed(w http.ResponseWriter, r *http.Request, projectI
 			}
 		}
 	}()
+	nameTarget(w)
 	a.api.ServeHTTP(w, r.WithContext(ctx))
 }
 

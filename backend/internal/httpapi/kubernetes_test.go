@@ -32,6 +32,7 @@ type fakeKubernetes struct {
 	states       map[string]*domain.KubernetesControlPlaneState
 	missing      bool
 	askErr       error
+	stateErr     error // what reading a control plane fails with
 	calls        []string
 	fail         string // calls that begin so fail
 	// beforeUpgrade stands for what another request does just before an upgrade is saved.
@@ -154,6 +155,9 @@ func (f *fakeKubernetes) State(_ context.Context, id string) (*domain.Kubernetes
 	if f.onState != nil {
 		f.onState()
 	}
+	if f.stateErr != nil {
+		return nil, f.stateErr
+	}
 	return f.states[id], nil
 }
 func (f *fakeKubernetes) Delete(_ context.Context, id string) (bool, error) {
@@ -208,7 +212,7 @@ func newKubernetesFixture(t *testing.T) kubernetesFixture {
 		d.Kubernetes = &Kubernetes{Store: k, ControlPlanes: k, Tenants: k, Workers: fakeWorkers{k}, Links: k, Versions: []string{"v1.37.0", "v1.36.0"}, MaxClusters: 2}
 	})
 	var loop *KubernetesSync
-	f.router, _, _, _, loop, _, _, _ = NewRouterWithSyncs(f.deps)
+	f.router, _, _, _, loop, _, _, _, _ = NewRouterWithSyncs(f.deps)
 	return kubernetesFixture{f, k, loop}
 }
 
@@ -238,6 +242,30 @@ func (f kubernetesFixture) up() kubernetesFixture {
 	f.loop.round(context.Background())
 	f.k.calls = nil
 	return f
+}
+
+func TestNothingNewInAHalfDeletedSubnet(t *testing.T) {
+	bodies := map[string]string{
+		"/load-balancers":      webBody,
+		"/containers":          apiBody,
+		"/kubernetes-clusters": clusterBody,
+		"/vms":                 `{"name":"new","imageId":"i","machineTypeId":"m","subnetId":"platform-app-a"}`,
+	}
+	for _, status := range []string{domain.SubnetDeleting, domain.SubnetMissing} {
+		for path, body := range bodies {
+			var f lbFixture
+			switch path {
+			case "/containers":
+				f = newContainerFixture(t).lbFixture
+			case "/kubernetes-clusters":
+				f = newKubernetesFixture(t).lbFixture
+			default:
+				f = newLBFixture(t, nil)
+			}
+			f.reader.subnetStatus = status
+			f.expect("POST", path, body, 409, "SUBNET_NOT_USABLE")
+		}
+	}
 }
 
 func TestKubernetesClusterLife(t *testing.T) {
@@ -366,7 +394,10 @@ func TestKubernetesStuckDelete(t *testing.T) {
 	f.loop.round(ctx)
 	f.wantCalls("the second round leaves the vpc alone", "unlink fails")
 	f.k.unlinkErr = nil
-	f.loop.stuck["k8s-prod"] = time.Now()
+	if len(f.loop.failures.logged) != 1 {
+		t.Errorf("a cluster left alone no longer fails: %v", f.loop.failures.logged)
+	}
+	f.loop.stuck = map[string]stuckDelete{}
 	f.loop.round(ctx)
 	if len(f.k.clusters) != 0 {
 		t.Error("not tried again after the pause")
@@ -375,7 +406,7 @@ func TestKubernetesStuckDelete(t *testing.T) {
 
 func TestKubernetesWaitForTheVPC(t *testing.T) {
 	f := newKubernetesFixture(t).up()
-	unlock, err := f.loop.locks.lock(context.Background(), "platform-app")
+	unlock, err := f.loop.locks.lock(context.Background(), vpcLock("platform-app"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -506,7 +537,7 @@ func TestKubernetesSavesInTime(t *testing.T) {
 		locked := func() bool {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 			defer cancel()
-			unlock, err := f.loop.locks.lock(ctx, "platform-app")
+			unlock, err := f.loop.locks.lock(ctx, vpcLock("platform-app"))
 			if err == nil {
 				unlock()
 			}
@@ -534,7 +565,7 @@ func TestKubernetesSavesInTime(t *testing.T) {
 func TestKubernetesRoomIsCheckedUnderTheLock(t *testing.T) {
 	for path, body := range map[string]string{"/worker-count": `{"workerCount":2}`, "/version": `{"version":"v1.37.0"}`} {
 		f := newKubernetesFixture(t).up()
-		unlock, err := f.loop.locks.lock(context.Background(), "platform-app")
+		unlock, err := f.loop.locks.lock(context.Background(), vpcLock("platform-app"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -665,4 +696,30 @@ func TestKubernetesUnavailable(t *testing.T) {
 		t.Errorf("without a cluster: %s", got)
 	}
 	plain.expect("GET", "/kubernetes-clusters", "", 409, "KUBERNETES_UNAVAILABLE")
+}
+
+// While the control plane cannot be read a cluster is shown as unknown, not as being made, and what depends on its state
+// is refused. Deleting does not depend on it.
+func TestKubernetesStateUnreadable(t *testing.T) {
+	f := newKubernetesFixture(t).up()
+	f.k.stateErr = errors.New("no connection")
+	f.loop.setStorage("k8s-prod", domain.KubernetesStorageFull)
+	f.loop.setHeld("k8s-prod", &domain.KubernetesMaintenance{Script: "restore-cluster.sh"})
+	for _, path := range []string{"/kubernetes-clusters", clusterPath} { // what the loop knows is told all the same
+		for _, kept := range []string{`"storage":"` + domain.KubernetesStorageFull, `"maintenance":{`, `"access":{`} {
+			f.answers("GET", path, "", 200, kept)
+		}
+	}
+	f.loop.setHeld("k8s-prod", nil)
+	for _, path := range []string{"/kubernetes-clusters", clusterPath} {
+		f.answers("GET", path, "", 200, `"status":"Unknown"`)
+		f.answers("GET", path, "", 200, `"workerCountChange":"none"`)
+	}
+	f.expect("PUT", clusterPath+"/version", `{"version":"v1.37.0"}`, 502, "KUBERNETES_STATUS_UNAVAILABLE")
+	f.expect("PUT", clusterPath+"/worker-count", `{"workerCount":5}`, 502, "KUBERNETES_STATUS_UNAVAILABLE")
+	if k := f.k.clusters[0]; k.Version != "v1.36.0" || k.WorkerCount == 5 {
+		t.Errorf("changed all the same: %+v", k)
+	}
+	f.answers("DELETE", clusterPath, "", 202, `"status":"Deleting"`)
+	f.answers("GET", clusterPath, "", 200, `"status":"Deleting"`)
 }

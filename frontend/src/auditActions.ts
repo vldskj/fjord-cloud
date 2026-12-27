@@ -3,6 +3,8 @@ import type { Language } from "./i18n";
 // What the audit log calls a method and route, in Korean and English. A test of the API fails when one is missing
 // (TestScreenKnowsEveryAuditedRoute).
 const names: Record<string, [ko: string, en: string]> = {
+  // Written by scripts/lib/carry-over.sh.
+  "database restore": ["데이터베이스 복구", "Database restore"],
   "POST /auth/login": ["로그인", "Log in"],
   "POST /auth/logout": ["로그아웃", "Log out"],
   "PUT /auth/password": ["비밀번호 바꾸기", "Change password"],

@@ -5,7 +5,7 @@ import type { Page } from "@playwright/test";
 // force stop really ends a guest is tested by backend/e2e.
 const createdAt = "2026-12-26T05:20:00Z";
 
-async function serve(page: Page, status: string) {
+async function serve(page: Page, status: string, vmiPhase = "Running") {
   const state = { status, calls: [] as string[] };
   await page.addInitScript(() => window.localStorage.setItem("fjord-language", "ko"));
   await page.route("**/api/v1/**", async (route) => {
@@ -32,7 +32,7 @@ async function serve(page: Page, status: string) {
     if (path === "vms/p-win-01") {
       const vm = { id: "p-win-01", projectId: "p", name: "win-01", imageId: "p-win", machineTypeId: "small", subnetId: "", status: state.status,
         createdAt, cpu: 2, memoryBytes: 4 * 1024 ** 3, rootDiskBytes: 40 * 1024 ** 3, osType: "windows", firmware: "uefi" };
-      return reply({ virtualMachine: vm, runtimeStatus: state.status, failureReason: "", failureMessage: "", vmiPhase: "", vmiIp: "", nodeName: "",
+      return reply({ virtualMachine: vm, runtimeStatus: state.status, failureReason: "", failureMessage: "", vmiPhase, vmiIp: "", nodeName: "",
         dataVolumePhase: "", dataVolumeStatus: "", pvcPhase: "", pvcCapacity: "", consoleAvailable: false, events: [], volumes: [], securityGroups: [] });
     }
     return reply([]);
@@ -68,4 +68,12 @@ test("a running VM offers only the plain stop", async ({ page }) => {
   await page.goto("/projects/p/vms/p-win-01");
   await expect(page.getByRole("button", { name: "중지", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "강제 중지" })).toHaveCount(0);
+});
+
+test("a VM being deleted whose guest is gone already has no force stop", async ({ page }) => {
+  await serve(page, "Deleting", "");
+  await page.goto("/projects/p/vms/p-win-01");
+  await expect(page.getByText("삭제 중").first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "강제 중지" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "중지", exact: true })).toBeDisabled();
 });

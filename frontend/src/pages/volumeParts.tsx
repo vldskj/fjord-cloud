@@ -1,14 +1,16 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import type { UseQueryResult } from "@tanstack/react-query";
 import { Check, ChevronDown, ChevronUp, Copy } from "lucide-react";
 import { useState } from "react";
 import { api } from "../api";
 import type { VirtualMachine, Volume } from "../api";
-import { keys } from "../app/queries";
+import { keys, neverLoaded } from "../app/queries";
 import { fill, formatBytes } from "../format";
 import { useI18n } from "../i18n";
 import type { Messages } from "../i18n";
-import { Alert, Badge, Button, Field, Input, Modal, Segmented, Select } from "../ui";
+import { Alert, Badge, Button, Field, Input, Modal, Segmented, Select, Spinner } from "../ui";
 import type { Tone } from "../ui";
+import { NotLoaded, useFirstSeen } from "./listParts";
 
 export const MAX_VOLUMES_PER_VM = 8;
 
@@ -47,10 +49,16 @@ export function volumeTone(status: string): Tone {
   }
 }
 
-export function VolumeStatus({ volume }: { volume: Volume }) {
+// volumeMessage is why a volume has its status. The API names the VM that still has a detached one by its ID.
+export function volumeMessage(t: Messages, volume: Volume, vms?: VirtualMachine[]) {
+  const vmId = volume.status === "Detaching" && /^virtual machine (\S+) still /.exec(volume.statusMessage ?? "")?.[1];
+  return vmId ? fill(t.volStillOn, { vm: vms?.find((vm) => vm.id === vmId)?.name ?? vmId }) : volume.statusMessage;
+}
+
+export function VolumeStatus({ volume, vms }: { volume: Volume; vms?: VirtualMachine[] }) {
   const { t } = useI18n();
   return (
-    <Badge tone={volumeTone(volume.status)} dot title={volume.statusMessage}>
+    <Badge tone={volumeTone(volume.status)} dot title={volumeMessage(t, volume, vms)}>
       {volumeStatusText(t, volume.status)}
     </Badge>
   );
@@ -99,24 +107,26 @@ function NewVolumeFields({
 // CreateVolumeDialog creates a volume and, when a VM is picked, attaches it.
 export function CreateVolumeDialog({
   projectId,
-  vms,
+  vms: vmQuery,
   volumes,
   onClose,
   onCreated,
 }: {
   projectId: string;
-  vms: VirtualMachine[];
+  vms: UseQueryResult<VirtualMachine[]>;
   volumes: Volume[];
   onClose: () => void;
   onCreated: (volume: Volume) => void;
 }) {
   const { t, statusText, errorText } = useI18n();
   const refresh = useVolumeRefresh(projectId);
+  const vms = vmQuery.data ?? [];
+  const seenAt = useFirstSeen(vms);
   const [name, setName] = useState("");
   const [size, setSize] = useState("20");
   const [vmId, setVmId] = useState("");
   const create = useMutation({
-    mutationFn: () => api.createVolume(projectId, { name: name.trim(), sizeGiB: Number(size), vmId: vmId || undefined }),
+    mutationFn: () => api.createVolume(projectId, { name: name.trim(), sizeGiB: Number(size), vmId: vmId || undefined }, seenAt(vmId)),
     onSuccess: (volume) => {
       refresh();
       onCreated(volume);
@@ -154,6 +164,7 @@ export function CreateVolumeDialog({
             </Select>
           )}
         </Field>
+        <NotLoaded query={vmQuery}>{fill(t.listNotLoaded, { what: t.navVMs })}</NotLoaded>
         {create.isError && <Alert tone="error">{errorText(create.error)}</Alert>}
       </div>
     </Modal>
@@ -164,22 +175,30 @@ export function CreateVolumeDialog({
 export function AttachToVMDialog({
   projectId,
   volume,
-  vms,
+  vms: vmQuery,
   volumes,
   onClose,
 }: {
   projectId: string;
   volume: Volume;
-  vms: VirtualMachine[];
+  vms: UseQueryResult<VirtualMachine[]>;
   volumes: Volume[];
   onClose: () => void;
 }) {
   const { t, statusText, errorText } = useI18n();
   const refresh = useVolumeRefresh(projectId);
+  const vms = vmQuery.data ?? [];
+  const seenAt = useFirstSeen(vms);
   const full = (vm: VirtualMachine) => volumes.filter((v) => v.vmId === vm.id).length >= MAX_VOLUMES_PER_VM;
-  const [vmId, setVmId] = useState(vms.find((vm) => !full(vm))?.id ?? "");
+  // Undefined until there is a first one to start with. A pick that disappears is not replaced by another.
+  const [picked, setVmId] = useState<string>();
+  const first = vms.find((vm) => !full(vm));
+  if (picked === undefined && first) {
+    setVmId(first.id);
+  }
+  const vmId = picked ?? "";
   const attach = useMutation({
-    mutationFn: () => api.attachVolume(projectId, volume.id, vmId),
+    mutationFn: () => api.attachVolume(projectId, volume.id, vmId, seenAt(vmId)),
     onSuccess: () => {
       refresh();
       onClose();
@@ -202,7 +221,11 @@ export function AttachToVMDialog({
       }
     >
       <div className="stack">
-        {vms.length === 0 ? (
+        {neverLoaded(vmQuery) ? (
+          <NotLoaded query={vmQuery}>{fill(t.listNotLoaded, { what: t.navVMs })}</NotLoaded>
+        ) : !vmQuery.data ? (
+          <Spinner label={t.loading} />
+        ) : vms.length === 0 ? (
           <Alert tone="info">{t.volNoVms}</Alert>
         ) : (
           <Field label={t.nounVm} hint={t.volAttachHint}>
@@ -237,6 +260,7 @@ export function AttachVolumeDialog({
 }) {
   const { t, errorText } = useI18n();
   const refresh = useVolumeRefresh(projectId);
+  const seenAt = useFirstSeen([vm]);
   const free = volumes.filter((v) => !v.vmId && v.status === "Available");
   const [mode, setMode] = useState<"existing" | "new">(free.length > 0 ? "existing" : "new");
   const [volumeId, setVolumeId] = useState(free[0]?.id ?? "");
@@ -245,9 +269,9 @@ export function AttachVolumeDialog({
   const run = useMutation({
     mutationFn: async () => {
       if (mode === "existing") {
-        await api.attachVolume(projectId, volumeId, vm.id);
+        await api.attachVolume(projectId, volumeId, vm.id, seenAt(vm.id));
       } else {
-        await api.createVolume(projectId, { name: name.trim(), sizeGiB: Number(size), vmId: vm.id });
+        await api.createVolume(projectId, { name: name.trim(), sizeGiB: Number(size), vmId: vm.id }, seenAt(vm.id));
       }
     },
     onSuccess: () => {
@@ -424,6 +448,9 @@ export function MountGuide({ volumes }: { volumes: Volume[] }) {
                 {copied ? t.copied : t.copy}
               </Button>
             </div>
+            <p className="muted" style={{ margin: 0 }}>
+              {t.volGuideUnlock}
+            </p>
           </>
         )}
       </div>

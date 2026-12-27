@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"k8s.io/apimachinery/pkg/util/httpstream/wsstream"
 	utilnet "k8s.io/apimachinery/pkg/util/net"
@@ -226,14 +227,16 @@ func proxyWebSockets(client *websocket.Conn, upstream *websocket.Conn, clientClo
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
+		defer crash.Log("relay to a console")
 		defer wg.Done()
+		defer once.Do(closeBoth)
 		copyWebSocketMessages(client, upstream, true)
-		once.Do(closeBoth)
 	}()
 	go func() {
+		defer crash.Log("relay from a console")
 		defer wg.Done()
+		defer once.Do(closeBoth)
 		copyWebSocketMessages(upstream, client, false)
-		once.Do(closeBoth)
 	}()
 	wg.Wait()
 }

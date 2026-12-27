@@ -1,6 +1,9 @@
 package domain
 
-import "time"
+import (
+	"errors"
+	"time"
+)
 
 const (
 	// VolumeMinGiB and VolumeMaxGiB bound a volume's size.
@@ -22,6 +25,8 @@ type Volume struct {
 	// Status and StatusMessage come from the cluster; the store leaves them empty.
 	Status        string `json:"status,omitempty"`
 	StatusMessage string `json:"statusMessage,omitempty"`
+	// StateUnread says the cluster did not answer in time: Status is what the database alone implies.
+	StateUnread bool `json:"stateUnread,omitempty"`
 	// DevicePath is where an attached volume shows up inside the guest.
 	DevicePath string `json:"devicePath,omitempty"`
 	// SourceSnapshotID is the snapshot the volume was made from, if any.
@@ -44,3 +49,7 @@ type CreateVolumeInput struct {
 	// SnapshotID makes the volume from a snapshot; its size is then the snapshot's.
 	SnapshotID string `json:"snapshotId,omitempty"`
 }
+
+// ErrDiskInTheWay is in the error of making a revert's new disk when one of its name is in the cluster already,
+// made by something else, as after a database restored from a backup older than the disk.
+var ErrDiskInTheWay = errors.New("is in the cluster already, made by something else")

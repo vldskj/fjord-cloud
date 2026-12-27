@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -134,6 +135,7 @@ type volumeCalls struct {
 	attached, detached   []string // "vmID/volumeID"
 	order                []string // "attach" and "detach", in the order the cluster saw them
 	createErr, attachErr error
+	detachErr            error
 	// When set, AttachVolume reports on attachStarted and then waits for attachGate.
 	attachStarted, attachGate chan struct{}
 }
@@ -162,12 +164,18 @@ func (p *recordingProvisioner) AttachVolume(_ context.Context, vmID string, v do
 func (p *recordingProvisioner) DetachVolume(_ context.Context, vmID string, volumeID string) error {
 	p.volumes.detached = append(p.volumes.detached, vmID+"/"+volumeID)
 	p.volumes.order = append(p.volumes.order, "detach")
-	return nil
+	return p.volumes.detachErr
 }
 
 type fakeVolumeStates map[string]kubevirt.VolumeState
 
+// unreadableStates, as a key of fakeVolumeStates, makes the cluster's states unreadable.
+const unreadableStates = "!unreadable"
+
 func (f fakeVolumeStates) VolumeStates(_ context.Context, volumes []domain.Volume) (map[string]kubevirt.VolumeState, error) {
+	if _, ok := f[unreadableStates]; ok {
+		return nil, errors.New("cluster down")
+	}
 	out := map[string]kubevirt.VolumeState{}
 	for _, v := range volumes {
 		if st, ok := f[v.ID]; ok {
@@ -469,5 +477,176 @@ func TestDetachFromADeletingVMIsRefused(t *testing.T) {
 	}
 	if len(e.prov.volumes.detached) != 0 {
 		t.Fatalf("detached in the cluster: %v", e.prov.volumes.detached)
+	}
+}
+
+// mountVolumes asks the first boot to format and mount the new volumes; it needs cloud-init, which an ISO install
+// and a Windows image do not run, and new volumes to be of use.
+func TestCreateVMWithVolumesToMount(t *testing.T) {
+	e := newVolumeEnv()
+	e.store.images = append(e.store.images, domain.Image{ID: "platform-win", ProjectID: "platform", Name: "win", OSType: "windows", Status: "Ready"})
+	const vol = `"volumes":[{"name":"db-data","sizeGiB":5}]`
+	for body, want := range map[string]string{
+		`{"name":"w","imageId":"platform-win","machineTypeId":"small","subnetId":"test-subnet","mountVolumes":true,` + vol + `}`:      "VOLUME_MOUNT_UNSUPPORTED",
+		`{"name":"i","boot":{"iso":"platform-iso"},"machineTypeId":"small","subnetId":"test-subnet","mountVolumes":true,` + vol + `}`: "VOLUME_MOUNT_UNSUPPORTED",
+	} {
+		if code, got := e.do(t, http.MethodPost, "/vms", body); code != http.StatusBadRequest || got["error"].(map[string]any)["code"] != want {
+			t.Errorf("%s: %d %v", body, code, got)
+		}
+	}
+	if len(e.prov.volumes.created) != 0 {
+		t.Fatalf("volumes made for a refused request: %v", e.prov.volumes.created)
+	}
+	// Without cloudInit given, the first boot still gets user data to mount with.
+	code, got := e.do(t, http.MethodPost, "/vms", `{"name":"db-01","imageId":"platform-cirros","machineTypeId":"small","subnetId":"test-subnet","mountVolumes":true,`+vol+`}`)
+	if code != http.StatusCreated {
+		t.Fatalf("create: %d %v", code, got)
+	}
+	plan := e.prov.plans[len(e.prov.plans)-1]
+	if !plan.MountVolumes || plan.CloudInit == nil || len(plan.Volumes) != 1 {
+		t.Fatalf("plan: mount %v cloud-init %v volumes %d", plan.MountVolumes, plan.CloudInit, len(plan.Volumes))
+	}
+}
+
+// An attach the cluster answers with an error may still have changed the VM. The volume is taken out of the VM
+// again, and only once that worked is it recorded as not attached; otherwise it stays attached, so that no other
+// VM gets it as well.
+func TestFailedAttachIsUndoneInTheVMFirst(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		detachErr error
+		attached  string
+	}{
+		{"undone", nil, ""},
+		{"not undone", errors.New("cluster down"), "platform-web-01"},
+	} {
+		e := newVolumeEnv()
+		_, body := e.do(t, http.MethodPost, "/volumes", `{"name":"data-01","sizeGiB":1}`)
+		id := body["data"].(map[string]any)["id"].(string)
+		e.states[id] = kubevirt.VolumeState{Status: kubevirt.VolumeAvailable}
+		e.prov.volumes.attachErr, e.prov.volumes.detachErr = errors.New("answered late"), c.detachErr
+		if code, _ := e.do(t, http.MethodPost, "/volumes/"+id+"/attach", `{"vmId":"platform-web-01"}`); code != http.StatusBadGateway {
+			t.Errorf("%s: attach %d", c.name, code)
+		}
+		// And a new volume made to go on the VM at once.
+		if code, _ := e.do(t, http.MethodPost, "/volumes", `{"name":"data-02","sizeGiB":1,"vmId":"platform-web-01"}`); code != http.StatusBadGateway {
+			t.Errorf("%s: create attached %d", c.name, code)
+		}
+		if len(e.prov.volumes.detached) != 2 || e.store.volumes[0].VMID != c.attached || e.store.volumes[1].VMID != c.attached {
+			t.Errorf("%s: detached %v, recorded on %q and %q, want %q", c.name, e.prov.volumes.detached, e.store.volumes[0].VMID, e.store.volumes[1].VMID, c.attached)
+		}
+	}
+}
+
+// When the cluster cannot say what state a volume is in, a request to change it is refused rather than taken for
+// one on an available volume; reading the list goes on as before.
+func TestVolumeChangesWaitForTheClusterToAnswer(t *testing.T) {
+	e := newSnapEnv()
+	vol := e.volume(t, "data-01")
+	snap := e.snapshot(t, "s1", vol)
+	e.snaps.states[snap] = kubevirt.SnapshotState{Status: kubevirt.SnapshotReady}
+	e.states[unreadableStates] = kubevirt.VolumeState{}
+	for _, c := range []struct{ method, path, body string }{
+		{http.MethodPost, "/volumes/" + vol + "/attach", `{"vmId":"platform-web-01"}`},
+		{http.MethodPost, "/snapshots", `{"name":"s2","volumeId":"` + vol + `"}`},
+		{http.MethodPost, "/volumes/" + vol + "/revert", `{"snapshotId":"` + snap + `"}`},
+		{http.MethodDelete, "/volumes/" + vol, ""},
+	} {
+		if code, body := e.do(t, c.method, c.path, c.body); code != http.StatusServiceUnavailable || errCode(body) != "VOLUME_STATE_UNAVAILABLE" {
+			t.Errorf("%s %s: %d %v", c.method, c.path, code, body)
+		}
+	}
+	if len(e.prov.volumes.attached)+len(e.prov.volumes.deleted)+len(e.prov.reverts.created) != 0 || len(e.store.volumes) != 1 {
+		t.Errorf("changed: %+v %+v, %d volumes", e.prov.volumes, e.prov.reverts, len(e.store.volumes))
+	}
+	if code, _ := e.do(t, http.MethodGet, "/volumes", ""); code != http.StatusOK {
+		t.Errorf("list: %d", code)
+	}
+}
+
+// A volume recorded on a VM may be missing from the VM itself, as after a failed undo. Attaching it to that VM again
+// puts it in the VM again; the cluster leaves a volume it has as it is.
+func TestAttachingAgainPutsTheVolumeInTheVM(t *testing.T) {
+	e := newVolumeEnv()
+	_, body := e.do(t, http.MethodPost, "/volumes", `{"name":"data-01","sizeGiB":1}`)
+	id := body["data"].(map[string]any)["id"].(string)
+	e.store.volumes[0].VMID = "platform-web-01"
+	e.states[id] = kubevirt.VolumeState{Status: kubevirt.VolumeInUse}
+	if code, _ := e.do(t, http.MethodPost, "/volumes/"+id+"/attach", `{"vmId":"platform-web-01"}`); code != http.StatusNoContent {
+		t.Fatalf("attach again: %d", code)
+	}
+	if want := []string{"platform-web-01/" + id}; !reflect.DeepEqual(e.prov.volumes.attached, want) {
+		t.Fatalf("attached %v, want %v", e.prov.volumes.attached, want)
+	}
+	e.prov.volumes.attachErr = errors.New("cluster down")
+	if code, _ := e.do(t, http.MethodPost, "/volumes/"+id+"/attach", `{"vmId":"platform-web-01"}`); code != http.StatusBadGateway || e.store.volumes[0].VMID != "platform-web-01" {
+		t.Fatalf("attach again failing: %d, recorded on %q", code, e.store.volumes[0].VMID)
+	}
+}
+
+// A delete names the disks the database does not know once, when it starts, and leaves them.
+func TestDeletesNameTheDisksTheDatabaseDoesNotKnow(t *testing.T) {
+	e := newVolumeEnv()
+	_, body := e.do(t, http.MethodPost, "/volumes", `{"name":"data-01","sizeGiB":1}`)
+	id := body["data"].(map[string]any)["id"].(string)
+	e.states[id] = kubevirt.VolumeState{Status: kubevirt.VolumeAvailable}
+	if code, body := e.do(t, http.MethodDelete, "/volumes/"+id, ""); code != http.StatusNoContent {
+		t.Fatalf("delete volume: %d %v", code, body)
+	}
+	if code, body := e.do(t, http.MethodDelete, "/vms/platform-web-01", ""); code >= 300 {
+		t.Fatalf("delete vm: %d %v", code, body)
+	}
+	if want := []string{"volume " + id, "vm platform-web-01"}; !reflect.DeepEqual(e.prov.unknownAsked, want) {
+		t.Errorf("asked %v, want %v", e.prov.unknownAsked, want)
+	}
+}
+
+// After a restored backup a volume the database records as detached, on a disk that is gone, can still be in a VM,
+// running or stopped. Deleting it is refused, saying which VM, and nothing is deleted.
+func TestAVolumeAVMStillUsesIsNotDeleted(t *testing.T) {
+	e := newVolumeEnv()
+	_, body := e.do(t, http.MethodPost, "/volumes", `{"name":"data-01","sizeGiB":1}`)
+	id := body["data"].(map[string]any)["id"].(string)
+	e.states[id] = kubevirt.VolumeState{Status: kubevirt.VolumeDetaching, Message: "virtual machine platform-db still has it"}
+	code, body := e.do(t, http.MethodDelete, "/volumes/"+id, "")
+	if code != http.StatusConflict || errCode(body) != "VOLUME_BUSY" || !strings.Contains(body["error"].(map[string]any)["message"].(string), "platform-db") {
+		t.Errorf("delete: %d %v", code, body)
+	}
+	if len(e.prov.volumes.deleted) != 0 || len(e.store.volumes) != 1 {
+		t.Errorf("deleted %v", e.prov.volumes.deleted)
+	}
+}
+
+// stuckVolumeStates is a cluster that does not answer: it returns only once it is given up on.
+type stuckVolumeStates struct{}
+
+func (stuckVolumeStates) VolumeStates(ctx context.Context, _ []domain.Volume) (map[string]kubevirt.VolumeState, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// A cluster that does not answer costs the volume lists their states, not the lists: they answer within the time
+// a status read may take, with what the database says and that the state was not read.
+func TestVolumeListsAnswerWhenTheClusterDoesNot(t *testing.T) {
+	defer func(d time.Duration) { statusReadTimeout = d }(statusReadTimeout)
+	statusReadTimeout = 100 * time.Millisecond
+	e := newVolumeEnv()
+	e.router = NewRouterWithDependencies(Dependencies{Version: "test", Store: e.store, Provisioner: e.prov, VolumeStateReader: stuckVolumeStates{}})
+	e.store.volumes = []domain.Volume{{ID: "platform-data", ProjectID: "platform", Name: "data", SizeBytes: 1 << 30, VMID: "platform-web-01"},
+		{ID: "platform-free", ProjectID: "platform", Name: "free", SizeBytes: 1 << 30}}
+	for _, path := range []string{"/volumes", "/volumes/platform-data"} {
+		start := time.Now()
+		code, body := e.do(t, http.MethodGet, path, "")
+		if took := time.Since(start); took > 2*time.Second {
+			t.Fatalf("%s took %v", path, took)
+		}
+		data := body["data"]
+		if list, ok := data.([]any); ok {
+			data = list[0]
+		}
+		v, _ := data.(map[string]any)
+		if code != http.StatusOK || v["status"] != kubevirt.VolumeInUse || v["stateUnread"] != true {
+			t.Errorf("%s: %d %v", path, code, body)
+		}
 	}
 }

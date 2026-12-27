@@ -207,3 +207,21 @@ func TestDeleteVolumeRunsClusterDeleteUnderLock(t *testing.T) {
 		t.Fatalf("attached: err %v, cluster delete called %v", err, called)
 	}
 }
+
+// A panic while the cluster is asked lets the row and the connection go, and changes nothing.
+func TestAPanicInTheClusterLetsTheVolumeGo(t *testing.T) {
+	db, ctx, sfx := openVolumeTestDB(t)
+	v := createTestVolume(t, db, ctx, "platform", "panic-"+sfx)
+	func() {
+		defer func() { _ = recover() }()
+		_ = db.DeleteVolume(ctx, "platform", v.ID, func(domain.Volume) error { panic("broken") })
+	}()
+	if n := db.pool.Stat().AcquiredConns(); n != 0 {
+		t.Errorf("%d connections are still in use", n)
+	}
+	soon, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if err := db.DeleteVolume(soon, "platform", v.ID, func(domain.Volume) error { return nil }); err != nil {
+		t.Errorf("deleting it after that: %v", err)
+	}
+}

@@ -12,9 +12,11 @@ type AuditEntry struct {
 	ProjectName string `json:"projectName"`
 	Action      string `json:"action"` // method and route, such as DELETE /api/v1/projects/{projectID}/vms/{vmID}
 	TargetID    string `json:"targetId"`
-	Status      int    `json:"status"` // 0 while it runs, and for good when its end could not be written
-	ErrorCode   string `json:"errorCode"`
-	Count       int    `json:"count"`
+	// TargetName is the name the target had then, before a change of it. It is empty when it is not known, and for what was refused.
+	TargetName string `json:"targetName"`
+	Status     int    `json:"status"` // 0 while it runs, and for good when its end could not be written
+	ErrorCode  string `json:"errorCode"`
+	Count      int    `json:"count"`
 	// Detail is what a change was to, where the target alone does not say it, such as role:admin.
 	Detail string `json:"detail"`
 	// Result sums up Status and ErrorCode: ok, refused, failed, cancelled for a read its client left, or unknown without an end. The store fills it in.
@@ -27,6 +29,6 @@ type AuditFilter struct {
 	Since     time.Time
 	ProjectID string
 	Result    string
-	Search    string // in the user and the target
+	Search    string // in the user and the target, by ID or name
 	Limit     int
 }

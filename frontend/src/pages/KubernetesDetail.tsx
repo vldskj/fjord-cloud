@@ -7,7 +7,7 @@ import { api } from "../api";
 import type { KubernetesCluster } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { useSession } from "../app/session";
-import { machineTypeMap, useAllMachineTypes, useKubernetesCluster, useKubernetesVersions } from "../app/queries";
+import { machineTypeName, useAllMachineTypes, useKubernetesCluster, useKubernetesVersions } from "../app/queries";
 import { fill, formatBytes, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
 import { Alert, Button, Card, DescriptionList, Empty, Field, Input, Modal, PageHeader, Select, Spinner } from "../ui";
@@ -47,7 +47,7 @@ function ClusterPage({ id }: { id: string }) {
   const navigate = useNavigate();
   const detail = useKubernetesCluster(projectId, id);
   const versions = useKubernetesVersions();
-  const machineTypes = machineTypeMap(useAllMachineTypes().data);
+  const machineTypes = useAllMachineTypes();
   const refresh = useRefreshClusters(projectId);
   const failureText = useDeleteFailureText();
   const [dialog, setDialog] = useState<"upgrade" | "count" | "kubeconfig" | "renew" | "revoke" | "delete">();
@@ -69,7 +69,7 @@ function ClusterPage({ id }: { id: string }) {
   const problem = clusterFailure(t, k);
   const deleting = k.status === "Deleting";
   const upgrades = upgradesOf(k.version, versions);
-  const typeName = machineTypes.get(k.machineTypeId)?.name ?? k.machineTypeId;
+  const typeName = machineTypeName(k, machineTypes, t);
 
   return (
     <>
@@ -106,6 +106,7 @@ function ClusterPage({ id }: { id: string }) {
         }
       />
       <StaleAlert query={detail} />
+      {k.stateUnread && <Alert tone="warning" title={t.loadStale} />}
       {failure && <Alert tone="error">{failure}</Alert>}
       {problem && (
         <Alert tone="error" title={problem.title}>
@@ -183,7 +184,7 @@ function ClusterPage({ id }: { id: string }) {
         }
         actions={
           <>
-            {k.workerCountChange !== "any" && !deleting && (
+            {k.workerCountChange !== "any" && !deleting && k.status !== "Unknown" && (
               <span className="muted small">{k.workerCountChange === "fewer" ? t.k8sCountFewer : t.k8sCountLocked}</span>
             )}
             <Button size="sm" disabled={k.workerCountChange === "none" || deleting} onClick={() => setDialog("count")}>

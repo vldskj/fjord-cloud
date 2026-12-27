@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -24,7 +25,8 @@ var (
 	vmInstances       = schema.GroupVersionResource{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachineinstances"}
 )
 
-// VirtualMachineIPs returns the address kube-ovn gave each running VM of a project in its VPC, by VM ID. It is
+// VirtualMachineIPs returns the address kube-ovn gave each running VM of a project, or without one of all projects, in
+// its VPC, by VM ID. It is
 // empty for one whose address cannot be told. A VM that is off or still starting is left out.
 //
 // The address comes from the VM's pod, not from the instance's status, which the guest agent has a say in, and
@@ -33,11 +35,15 @@ func (r *StatusReader) VirtualMachineIPs(ctx context.Context, projectID string) 
 	if r == nil || r.client == nil {
 		return nil, nil
 	}
-	list, err := r.client.Resource(vmInstances).Namespace(r.namespace).List(ctx, metav1.ListOptions{LabelSelector: "fjord-cloud.io/project=" + projectID})
+	project := "fjord-cloud.io/project"
+	if projectID != "" {
+		project += "=" + projectID
+	}
+	list, err := r.client.Resource(vmInstances).Namespace(r.namespace).List(ctx, metav1.ListOptions{LabelSelector: project})
 	if err != nil {
 		return nil, err
 	}
-	pods, err := r.client.Resource(corePods).Namespace(r.namespace).List(ctx, metav1.ListOptions{LabelSelector: "kubevirt.io=virt-launcher,fjord-cloud.io/project=" + projectID})
+	pods, err := r.client.Resource(corePods).Namespace(r.namespace).List(ctx, metav1.ListOptions{LabelSelector: "kubevirt.io=virt-launcher," + project})
 	if err != nil {
 		return nil, err
 	}
@@ -150,10 +156,13 @@ func (r *StatusReader) GetSubnetStatus(ctx context.Context, subnet domain.Subnet
 	}
 	ovnSubnet, err := r.client.Resource(ovnSubnets).Get(ctx, subnet.OVNSubnetName, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		return "Missing", "", nil
+		return domain.SubnetMissing, "", nil
 	}
 	if err != nil {
 		return subnet.Status, "", err
+	}
+	if ovnSubnet.GetDeletionTimestamp() != nil || ovnSubnet.GetAnnotations()[subnetDeletingAnnotation] != "" {
+		return domain.SubnetDeleting, "", nil
 	}
 	status, message := subnetStatus(ovnSubnet)
 	if status == "Ready" && subnet.Type == "public" {
@@ -162,9 +171,47 @@ func (r *StatusReader) GetSubnetStatus(ctx context.Context, subnet domain.Subnet
 	return status, message, nil
 }
 
-// egressGatewayStatus is the state of a VPC's node egress gateway, which a public subnet needs to get out. A
-// VPC without one (the eip egress mode) is Ready here; its NAT gateway is kube-ovn's to report.
+// gatewayReads are the states of VPCs' gateways that one list has asked for, by VPC.
+type gatewayReads struct {
+	mu   sync.Mutex
+	read map[string]func() (string, string, error)
+}
+
+type gatewayReadsKey struct{}
+
+// ShareGatewayReads makes GetSubnetStatus read each VPC's gateway once for all that is asked for with this context.
+func ShareGatewayReads(ctx context.Context) context.Context {
+	return context.WithValue(ctx, gatewayReadsKey{}, &gatewayReads{read: map[string]func() (string, string, error){}})
+}
+
 func (r *StatusReader) egressGatewayStatus(ctx context.Context, networkID string) (string, string, error) {
+	shared, ok := ctx.Value(gatewayReadsKey{}).(*gatewayReads)
+	if !ok {
+		return r.readEgressGateway(ctx, networkID)
+	}
+	shared.mu.Lock()
+	read := shared.read[networkID]
+	if read == nil {
+		read = onceStatus(func() (string, string, error) { return r.readEgressGateway(ctx, networkID) })
+		shared.read[networkID] = read
+	}
+	shared.mu.Unlock()
+	return read()
+}
+
+func onceStatus(read func() (string, string, error)) func() (string, string, error) {
+	var once sync.Once
+	var status, message string
+	var err error
+	return func() (string, string, error) {
+		once.Do(func() { status, message, err = read() })
+		return status, message, err
+	}
+}
+
+// readEgressGateway reads the state of a VPC's node egress gateway, which a public subnet needs to get out. A
+// VPC without one (the eip egress mode) is Ready here; its NAT gateway is kube-ovn's to report.
+func (r *StatusReader) readEgressGateway(ctx context.Context, networkID string) (string, string, error) {
 	selector := metav1.ListOptions{LabelSelector: "app.kubernetes.io/component=egress-gateway,fjord-cloud.io/network-id=" + networkID}
 	list, err := r.client.Resource(deployments).Namespace(r.namespace).List(ctx, selector)
 	if err != nil {

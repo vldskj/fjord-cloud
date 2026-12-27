@@ -43,11 +43,13 @@ type LoadBalancer struct {
 	SubnetName  string                 `json:"subnetName"`
 	Name        string                 `json:"name"`
 	PrivateIP   string                 `json:"privateIp"`
-	Status      string                 `json:"status"` // Provisioning | Ready | Deleting
+	Status      string                 `json:"status"` // Provisioning | Ready | Deleting | Unknown
 	Listeners   []LoadBalancerListener `json:"listeners"`
 	// FloatingIP is nil when none is attached.
 	FloatingIP *FloatingIPRef `json:"floatingIp"`
 	CreatedAt  time.Time      `json:"createdAt"`
+	// AddressesUnread says that a VM's address among the targets may be missing because it could not be read.
+	AddressesUnread bool `json:"addressesUnread,omitempty"`
 	// OVNName names the load balancer's security group and pod in the cluster.
 	OVNName string `json:"-"`
 }
@@ -93,6 +95,9 @@ type LoadBalancerListenerInput struct {
 	AllowedCIDRs []string `json:"allowedCidrs"`
 	VMIDs        []string `json:"vmIds"`
 	ContainerIDs []string `json:"containerIds"`
+	// VMCreatedAt says for VMIDs which VM is meant, as another may have been made under the same ID. One that is not in
+	// it means whichever there is.
+	VMCreatedAt map[string]time.Time `json:"vmCreatedAt,omitempty"`
 }
 
 // NormalizeListeners validates listeners and fills their defaults: round robin, any source address, host bits

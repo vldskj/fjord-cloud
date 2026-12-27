@@ -2,6 +2,8 @@ package kubevirt
 
 import (
 	"context"
+	"reflect"
+	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -59,21 +61,18 @@ func TestVolumeStateTable(t *testing.T) {
 		{"attached, other VMI irrelevant", attached, dvObject("v1", "Succeeded"), []*unstructured.Unstructured{vmiObject("vm-b", map[string]string{"v1": "Ready"})}, "InUse"},
 	}
 	for _, tc := range cases {
-		got := volumeState(tc.v, tc.dv, tc.vmis)
+		got := volumeState(tc.v, tc.dv, tc.vmis, nil)
 		if got.Status != tc.want {
 			t.Errorf("%s: got %q, want %q", tc.name, got.Status, tc.want)
 		}
 	}
-	if got := volumeState(attached, dvObject("v1", "Succeeded"), []*unstructured.Unstructured{vmiObject("vm-a", map[string]string{"v1": "Failed"})}); got.Message != "msg-Failed" {
+	if got := volumeState(attached, dvObject("v1", "Succeeded"), []*unstructured.Unstructured{vmiObject("vm-a", map[string]string{"v1": "Failed"})}, nil); got.Message != "msg-Failed" {
 		t.Errorf("hotplug failure message %q", got.Message)
 	}
 }
 
 func TestVolumeStatesDetachingWhileOldVMIHoldsIt(t *testing.T) {
-	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
-		{Group: "cdi.kubevirt.io", Version: "v1beta1", Resource: "datavolumes"}:    "DataVolumeList",
-		{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachineinstances"}: "VirtualMachineInstanceList",
-	}, dvObject("v1", "Succeeded"), dvObject("v2", "Succeeded"), vmiObject("vm-gone", map[string]string{"v1": "Ready"}))
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), volumeLists, dvObject("v1", "Succeeded"), dvObject("v2", "Succeeded"), vmiObject("vm-gone", map[string]string{"v1": "Ready"}))
 	r := NewStatusReader("fjord-vms", "kvirt", client)
 	states, err := r.VolumeStates(context.Background(), []domain.Volume{{ID: "v1"}, {ID: "v2"}, {ID: "v3"}})
 	if err != nil {
@@ -81,5 +80,71 @@ func TestVolumeStatesDetachingWhileOldVMIHoldsIt(t *testing.T) {
 	}
 	if states["v1"].Status != "Detaching" || states["v2"].Status != "Available" || states["v3"].Status != "Missing" {
 		t.Fatalf("states %#v", states)
+	}
+}
+
+// A restored database can be older than a volume's disks. A disk numbered past what the database knows is newer than
+// it, and when the volume's current disk is not there, which disk is in use cannot be told: neither is taken for stale.
+func TestStaleDisksLeaveWhatTheDatabaseDoesNotKnow(t *testing.T) {
+	v := domain.Volume{ID: "p-v", DiskGeneration: 1, RevertDisk: 1}
+	names := func(generations ...int) []string {
+		var n []string
+		for _, g := range generations {
+			n = append(n, VolumeClaimName(v.ID, g))
+		}
+		return n
+	}
+	for _, c := range []struct {
+		on    []int
+		stale []int
+	}{
+		{[]int{0, 1}, []int{0}},
+		{[]int{0, 1, 2, 3}, []int{0}}, // 2 and 3 came after the backup
+		{[]int{0, 2}, nil},            // the current disk, 1, is not there
+	} {
+		if got := staleDisks(v, names(c.on...)); !reflect.DeepEqual(got, c.stale) {
+			t.Errorf("disks %v: stale %v, want %v", c.on, got, c.stale)
+		}
+	}
+}
+
+// volumeLists are the kinds VolumeStates lists.
+var volumeLists = map[schema.GroupVersionResource]string{
+	{Group: "cdi.kubevirt.io", Version: "v1beta1", Resource: "datavolumes"}:    "DataVolumeList",
+	{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachineinstances"}: "VirtualMachineInstanceList",
+	{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachines"}:         "VirtualMachineList",
+}
+
+// A database restored from a backup older than a revert has a volume on disk 0, which the revert deleted, and
+// detached, while a VM uses the disk the revert made. Its disk is not there, but a VM using it comes first: the
+// volume is not missing, and so cannot be deleted. The same goes for a VM that is stopped and has it in its spec.
+func TestAVolumeAVMUsesIsNotMissing(t *testing.T) {
+	newer := func(volumeID string) *unstructured.Unstructured {
+		dv := dvObject(volumeID, "Succeeded")
+		dv.SetName(VolumeClaimName(volumeID, 1))
+		return dv
+	}
+	stopped := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "kubevirt.io/v1", "kind": "VirtualMachine",
+		"metadata": map[string]any{"name": "platform-db", "namespace": "fjord-vms"},
+		"spec": map[string]any{"template": map[string]any{"spec": map[string]any{"volumes": []any{
+			map[string]any{"name": volumeDiskName("platform-v2"), "persistentVolumeClaim": map[string]any{"claimName": VolumeClaimName("platform-v2", 1)}},
+		}}}},
+	}}
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), volumeLists,
+		newer("platform-v1"), newer("platform-v2"), vmiObject("platform-web", map[string]string{"platform-v1": "Ready"}), stopped)
+	r := NewStatusReader("fjord-vms", "kvirt", client)
+	states, err := r.VolumeStates(context.Background(), []domain.Volume{{ID: "platform-v1"}, {ID: "platform-v2"}, {ID: "platform-v3"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := states["platform-v1"]; st.Status != VolumeDetaching || !strings.Contains(st.Message, "platform-web") {
+		t.Errorf("running vm: %+v", st)
+	}
+	if st := states["platform-v2"]; st.Status != VolumeDetaching || !strings.Contains(st.Message, "platform-db") {
+		t.Errorf("stopped vm: %+v", st)
+	}
+	if st := states["platform-v3"]; st.Status != VolumeMissing {
+		t.Errorf("nobody's: %+v", st)
 	}
 }

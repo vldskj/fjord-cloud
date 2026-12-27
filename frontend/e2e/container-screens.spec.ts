@@ -318,6 +318,6 @@ test("a cluster without containers does not offer them", async ({ page }) => {
   await expect(page.getByRole("button", { name: "컨테이너 만들기" })).toBeDisabled();
   await expect(page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "컨테이너" })).toHaveCount(0);
   await page.goto("/projects/p/subnets");
-  await expect(page.getByRole("cell", { name: "가상 머신", exact: true })).toBeVisible();
-  await expect(page.getByRole("cell", { name: "컨테이너", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("columnheader", { name: "가상 머신", exact: true })).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: "컨테이너", exact: true })).toHaveCount(0);
 });

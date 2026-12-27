@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -73,6 +74,24 @@ func TestNetworkAndSubnetStatus(t *testing.T) {
 	}
 }
 
+// A subnet whose deletion has begun is not ready, whatever kube-ovn says.
+func TestSubnetBeingDeleted(t *testing.T) {
+	ready := map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}
+	marked, going := ovnObject("Subnet", "marked", ready), ovnObject("Subnet", "going", ready)
+	marked.SetAnnotations(map[string]string{subnetDeletingAnnotation: "true"})
+	now := metav1.Now()
+	going.SetDeletionTimestamp(&now)
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		ovnSubnets: "SubnetList", deployments: "DeploymentList", corePods: "PodList",
+	}, marked, going)
+	for _, name := range []string{"marked", "going"} {
+		got, _, err := NewStatusReader("fjord-vms", "", client).GetSubnetStatus(context.Background(), domain.Subnet{OVNSubnetName: name, Type: "public"})
+		if err != nil || got != domain.SubnetDeleting {
+			t.Errorf("%s: %q %v", name, got, err)
+		}
+	}
+}
+
 func gatewayObjects(networkID string, deploymentStatus map[string]any, waitingReason string) []runtime.Object {
 	labels := map[string]any{"app.kubernetes.io/component": "egress-gateway", "fjord-cloud.io/network-id": networkID}
 	deployment := &unstructured.Unstructured{Object: map[string]any{
@@ -123,5 +142,29 @@ func TestPublicSubnetStatusFollowsEgressGateway(t *testing.T) {
 				t.Fatalf("got %q %q %v, want %q %q", got, message, err, tc.wantStatus, tc.wantMessage)
 			}
 		})
+	}
+}
+
+// A list of public subnets asks for their VPC's gateway once.
+func TestGatewayIsReadOnceForAList(t *testing.T) {
+	ready := map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}
+	objects := append(gatewayObjects("n1", map[string]any{}, "CrashLoopBackOff"), ovnObject("Subnet", "a", ready), ovnObject("Subnet", "b", ready))
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		ovnSubnets: "SubnetList", deployments: "DeploymentList", corePods: "PodList",
+	}, objects...)
+	reader, ctx := NewStatusReader("fjord-vms", "", client), ShareGatewayReads(context.Background())
+	for _, name := range []string{"a", "b"} {
+		if got, _, err := reader.GetSubnetStatus(ctx, domain.Subnet{OVNSubnetName: name, NetworkID: "n1", Type: "public"}); err != nil || got != "Failed" {
+			t.Errorf("%s: %q %v", name, got, err)
+		}
+	}
+	lists := 0
+	for _, action := range client.Actions() {
+		if action.GetVerb() == "list" {
+			lists++
+		}
+	}
+	if lists != 2 { // the deployment and its pods
+		t.Errorf("%d lists", lists)
 	}
 }

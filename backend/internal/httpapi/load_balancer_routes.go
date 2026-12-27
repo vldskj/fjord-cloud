@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
@@ -34,6 +35,8 @@ func loadBalancerError(action string, err error) *apiError {
 		return &apiError{http.StatusBadRequest, "INVALID_LOAD_BALANCER_REQUEST", err.Error()}
 	case errors.Is(err, storepkg.ErrLoadBalancerTarget):
 		return &apiError{http.StatusBadRequest, "INVALID_LOAD_BALANCER_TARGET", err.Error()}
+	case errors.Is(err, storepkg.ErrRecreated):
+		return &apiError{http.StatusConflict, "RECREATED", err.Error()}
 	case errors.Is(err, storepkg.ErrLoadBalancerNameTaken):
 		return &apiError{http.StatusConflict, "LOAD_BALANCER_NAME_TAKEN", err.Error()}
 	case errors.Is(err, storepkg.ErrLoadBalancerDeleting):
@@ -243,7 +246,7 @@ func (s loadBalancerRoutes) restoreListeners(ctx context.Context, before ...doma
 const loadBalancerReads = 8
 
 // addState fills in what the database does not know: the status, the targets' addresses and states, and
-// whether their security groups let the load balancer in. What cannot be read is left out.
+// whether their security groups let the load balancer in. A status that cannot be read is unknown, and the rest is left out.
 func (s loadBalancerRoutes) addState(ctx context.Context, projectID string, lbs []domain.LoadBalancer) {
 	if len(lbs) == 0 {
 		return
@@ -256,7 +259,7 @@ func (s loadBalancerRoutes) addState(ctx context.Context, projectID string, lbs 
 	vmIDs := targetIDs(lbs)
 	var groups map[string][]domain.SecurityGroupDetail
 	var groupErr error
-	var wg sync.WaitGroup
+	var wg crash.Group
 	wg.Go(func() { groups, groupErr = s.store.ListTargetSecurityGroups(ctx, projectID, vmIDs) })
 	wg.Go(func() { addresses, addressErr = s.vmAddresses(ctx, projectID) })
 	slots := make(chan struct{}, loadBalancerReads)
@@ -272,8 +275,12 @@ func (s loadBalancerRoutes) addState(ctx context.Context, projectID string, lbs 
 			if err != nil {
 				log.Printf("read state of load balancer %s: %v", lbs[i].ID, err)
 			}
-			if ready && lbs[i].Status != domain.LoadBalancerDeleting {
+			switch {
+			case lbs[i].Status == domain.LoadBalancerDeleting:
+			case ready:
 				lbs[i].Status = "Ready"
+			case err != nil:
+				lbs[i].Status = domain.StatusUnknown
 			}
 			states[i] = targets
 		})
@@ -288,6 +295,7 @@ func (s loadBalancerRoutes) addState(ctx context.Context, projectID string, lbs 
 		markBlocked(lbs, groups)
 	}
 	for i, lb := range lbs {
+		lbs[i].AddressesUnread = addressErr != nil
 		s.setTargetAddresses(lb, addresses)
 		for _, l := range lb.Listeners {
 			for j := range l.Targets {
@@ -400,7 +408,7 @@ func (s loadBalancerRoutes) createLocked(r *http.Request, request createLoadBala
 	if err != nil {
 		return none, loadBalancerError("read subnet "+request.SubnetID, err)
 	}
-	unlock, err := s.locks.lock(r.Context(), subnet.NetworkID)
+	unlock, err := s.locks.lock(r.Context(), vpcLock(subnet.NetworkID))
 	if err != nil {
 		return none, errNetworkBusy
 	}
@@ -414,6 +422,9 @@ func (s loadBalancerRoutes) createLocked(r *http.Request, request createLoadBala
 	}
 	if err != nil {
 		return none, loadBalancerError("read subnet "+request.SubnetID, err)
+	}
+	if apiErr := refuseUnusableSubnet(ctx, s.deps, subnet); apiErr != nil {
+		return none, apiErr
 	}
 	privateIP, apiErr := s.pickAddress(ctx, subnet)
 	if apiErr != nil {
@@ -502,14 +513,16 @@ func (s loadBalancerRoutes) lock(r *http.Request) (domain.LoadBalancer, func(), 
 	if err != nil {
 		return lb, nil, loadBalancerError("read load balancer", err)
 	}
-	unlock, err := s.locks.lock(r.Context(), lb.NetworkID)
+	unlock, err := s.locks.lock(r.Context(), vpcLock(lb.NetworkID))
 	if err != nil {
 		return lb, nil, errNetworkBusy
 	}
+	handedOver := false
+	defer unlockUnless(&handedOver, unlock)
 	if lb, err = s.store.GetLoadBalancer(r.Context(), projectID, id); err != nil {
-		unlock()
 		return lb, nil, loadBalancerError("read load balancer", err)
 	}
+	handedOver = true
 	return lb, unlock, nil
 }
 

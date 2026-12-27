@@ -78,6 +78,8 @@ func (s *fakeCatalogStore) DeleteVPCDNS(_ context.Context, networkID string) err
 }
 
 func (p *recordingNetworkProvisioner) ApplyVPCDNS(_ context.Context, d domain.VPCDNS, records []domain.DNSRecord) error {
+	p.dnsMu.Lock()
+	defer p.dnsMu.Unlock()
 	p.dnsCalls = append(p.dnsCalls, fmt.Sprint("apply ", d.Subnet.ID, " ", d.PrivateIP, " ", records))
 	return p.dnsErr
 }
@@ -101,7 +103,8 @@ type dnsStatusReader struct {
 	fakeNetworkStatusReader
 	ips     *map[string]string
 	err     *error
-	missing *string // a subnet only the store has
+	missing *string   // a subnet only the store has
+	reads   *[]string // the projects VirtualMachineIPs was asked for
 }
 
 func (r dnsStatusReader) GetSubnetStatus(_ context.Context, s domain.Subnet) (string, string, error) {
@@ -111,7 +114,8 @@ func (r dnsStatusReader) GetSubnetStatus(_ context.Context, s domain.Subnet) (st
 	return "Ready", "", nil
 }
 
-func (r dnsStatusReader) VirtualMachineIPs(context.Context, string) (map[string]string, error) {
+func (r dnsStatusReader) VirtualMachineIPs(_ context.Context, projectID string) (map[string]string, error) {
+	*r.reads = append(*r.reads, projectID)
 	return *r.ips, *r.err
 }
 
@@ -126,6 +130,7 @@ type dnsFixture struct {
 	ips     map[string]string
 	ipsErr  error
 	missing string
+	reads   []string
 	deps    Dependencies
 	router  http.Handler
 	sync    *VPCDNSSync
@@ -143,12 +148,12 @@ func newDNSFixture(subnets ...string) *dnsFixture {
 			Type: "private", CIDR: fmt.Sprintf("10.0.%d.0/24", i), Gateway: fmt.Sprintf("10.0.%d.1", i)})
 	}
 	f.deps = Dependencies{Store: f.store, NetworkProvisioner: f.np, Provisioner: f.vms, VPCDNS: true,
-		NetworkStatusReader: dnsStatusReader{ips: &f.ips, err: &f.ipsErr, missing: &f.missing}}
+		NetworkStatusReader: dnsStatusReader{ips: &f.ips, err: &f.ipsErr, missing: &f.missing, reads: &f.reads}}
 	f.restart()
 	return f
 }
 
-func (f *dnsFixture) restart() { f.router, _, f.sync, _, _, _, _, _ = NewRouterWithSyncs(f.deps) }
+func (f *dnsFixture) restart() { f.router, _, f.sync, _, _, _, _, _, _ = NewRouterWithSyncs(f.deps) }
 
 // calls returns the DNS calls since the last time.
 func (f *dnsFixture) calls() []string {

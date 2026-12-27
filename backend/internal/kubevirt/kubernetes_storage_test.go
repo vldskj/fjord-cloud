@@ -1,6 +1,7 @@
 package kubevirt
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
@@ -8,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -27,6 +29,7 @@ import (
 
 	"github.com/vldskj/fjord-cloud/backend/internal/config"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	"github.com/vldskj/fjord-cloud/backend/internal/readonly"
 )
 
 func storageIsUp(t *testing.T, c *ControlPlanes, id string) {
@@ -248,6 +251,56 @@ func TestKeepEtcd(t *testing.T) {
 func decode(value any) []byte {
 	decoded, _ := base64.StdEncoding.DecodeString(value.(string))
 	return decoded
+}
+
+// etcd is not asked through a client that stops changes, so it must not be asked for any.
+func TestKeepEtcdReadOnly(t *testing.T) {
+	var calls []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		calls = append(calls, filepath.Base(r.URL.Path)+string(body))
+		_ = json.NewEncoder(w).Encode(map[string]any{"dbSize": "100", "dbSizeInUse": "40", "dbSizeQuota": "100",
+			"alarms": []any{map[string]any{"memberID": "42", "alarm": "NOSPACE"}}})
+	}))
+	defer server.Close()
+	readonly.Enable()
+	defer readonly.Disable()
+	var out bytes.Buffer
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+	_, err := keepEtcd(context.Background(), server.Client(), server.URL)
+	if err != nil || !slices.Equal(calls, []string{"status{}", "alarm{}"}) {
+		t.Errorf("%v, calls %v", err, calls)
+	}
+	for _, want := range []string{"would call defragment of " + server.URL, "would call end of the alarm of " + server.URL} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("not said: %s\n%s", want, &out)
+		}
+	}
+}
+
+// An etcd that does not answer is told of, and does not keep the list from being complete.
+func TestBrokenStorageLeavesTheListComplete(t *testing.T) {
+	c := testControlPlanes()
+	if _, err := c.applyStorage(t.Context(), domain.KubernetesControlPlane{ID: "k8s-1", ProjectID: "platform"}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel() // before it is asked, so that nothing goes out
+	readonly.Enable("kubernetes sync")
+	defer readonly.Disable()
+	var out bytes.Buffer
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+	_, err := c.KeepStorage(ctx, "k8s-1")
+	if err == nil {
+		t.Fatal("no error")
+	}
+	readonly.Round("kubernetes sync", fmt.Errorf("storage: %w", err))
+	readonly.Summarize()
+	if got := out.String(); !strings.Contains(got, "the list is complete") || !strings.Contains(got, "etcd status") {
+		t.Errorf("%s", got)
+	}
 }
 
 // TestKeepEtcdForReal fills an etcd that runs with our own command line and certificates, and brings it back. It needs

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -31,11 +32,11 @@ func TestBuildSecurityGroupResource(t *testing.T) {
 	})
 	want := map[string]any{
 		"ingressRules": []any{
-			map[string]any{"ipVersion": "ipv4", "priority": int64(1), "policy": "allow", "protocol": "tcp", "remoteType": "address", "remoteAddress": "10.0.0.0/8", "portRangeMin": int64(80), "portRangeMax": int64(90)},
-			map[string]any{"ipVersion": "ipv4", "priority": int64(1), "policy": "allow", "protocol": "icmp", "remoteType": "securityGroup", "remoteSecurityGroup": "fjord-sg-2"},
+			map[string]any{"ipVersion": "ipv4", "priority": int64(2), "policy": "allow", "protocol": "tcp", "remoteType": "address", "remoteAddress": "10.0.0.0/8", "portRangeMin": int64(80), "portRangeMax": int64(90)},
+			map[string]any{"ipVersion": "ipv4", "priority": int64(2), "policy": "allow", "protocol": "icmp", "remoteType": "securityGroup", "remoteSecurityGroup": "fjord-sg-2"},
 		},
 		"egressRules": []any{
-			map[string]any{"ipVersion": "ipv4", "priority": int64(1), "policy": "allow", "protocol": "all", "remoteType": "address", "remoteAddress": "0.0.0.0/0"},
+			map[string]any{"ipVersion": "ipv4", "priority": int64(2), "policy": "allow", "protocol": "all", "remoteType": "address", "remoteAddress": "0.0.0.0/0"},
 		},
 	}
 	if !reflect.DeepEqual(got["spec"], want) {
@@ -120,7 +121,8 @@ func TestSetVirtualMachineSecurityGroups(t *testing.T) {
 	}
 }
 
-func TestSyncSecurityGroupsAppliesAllAndRemovesUnknown(t *testing.T) {
+// One that is there but differs is left to the loop, which goes from one to the next.
+func TestSyncSecurityGroupsAppliesMissingAndRemovesUnknown(t *testing.T) {
 	applier := &recordingApplier{securityGroups: []string{"fjord-sg-1", "fjord-sg-gone"}}
 	err := NewNetworkProvisioner("fjord-vms", "", applier).SyncSecurityGroups(context.Background(), func(context.Context) ([]domain.SecurityGroupDetail, error) {
 		return []domain.SecurityGroupDetail{
@@ -137,7 +139,7 @@ func TestSyncSecurityGroupsAppliesAllAndRemovesUnknown(t *testing.T) {
 		}
 		return out
 	}
-	if got := names(applier.resources); !reflect.DeepEqual(got, []string{"fjord-sg-1", "fjord-sg-2"}) {
+	if got := names(applier.resources); !reflect.DeepEqual(got, []string{"fjord-sg-2"}) {
 		t.Errorf("applied %v", got)
 	}
 	if got := names(applier.deletedResources); !reflect.DeepEqual(got, []string{"fjord-sg-gone"}) {
@@ -245,6 +247,10 @@ func TestVirtualMachineIPs(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(got, map[string]string{"data-a": "10.0.1.5", "data-bare": "", "data-podless": "", "data-podnet": ""}) {
 		t.Errorf("%v %v", got, err)
 	}
+	got, err = NewStatusReader("fjord-vms", "", client).VirtualMachineIPs(context.Background(), "")
+	if err != nil || len(got) != 5 || got["data-a"] != "10.0.1.5" || got["other-a"] != "10.0.1.5" {
+		t.Errorf("of all projects: %v %v", got, err)
+	}
 }
 
 func TestSecurityGroupsInUse(t *testing.T) {
@@ -255,6 +261,97 @@ func TestSecurityGroupsInUse(t *testing.T) {
 		got, err := NewStatusReader("fjord-vms", "", client).SecurityGroupsInUse(context.Background(), "data", []domain.SecurityGroup{{OVNName: "fjord-sg-other"}, {OVNName: name}})
 		if err != nil || got != want {
 			t.Errorf("%s: %v %v", name, got, err)
+		}
+	}
+}
+
+func TestSecurityGroupDrift(t *testing.T) {
+	object := func(apiVersion, kind, name string, content map[string]any) *unstructured.Unstructured {
+		o := map[string]any{"apiVersion": apiVersion, "kind": kind, "metadata": map[string]any{"name": name, "namespace": "fjord-vms"}}
+		for key, value := range content {
+			if more, ok := value.(map[string]any); ok && key == "metadata" {
+				for k, v := range more {
+					o["metadata"].(map[string]any)[k] = v
+				}
+				continue
+			}
+			o[key] = value
+		}
+		return &unstructured.Unstructured{Object: o}
+	}
+	on := func(groups string) map[string]any {
+		return map[string]any{"annotations": map[string]any{sgAnnotation: groups, portSecurityAnnotation: "true"}}
+	}
+	vm := func(name string, metadata map[string]any) *unstructured.Unstructured {
+		return object("kubevirt.io/v1", "VirtualMachine", name, map[string]any{"spec": map[string]any{"template": map[string]any{"metadata": metadata}}})
+	}
+	instance := func(name string, metadata map[string]any) *unstructured.Unstructured {
+		return object("kubevirt.io/v1", "VirtualMachineInstance", name, map[string]any{"metadata": metadata})
+	}
+	pod := func(vm, phase string, metadata map[string]any) *unstructured.Unstructured {
+		metadata["labels"] = map[string]any{vmIDLabel: vm}
+		return object("v1", "Pod", "virt-launcher-"+vm+"-"+strings.ToLower(phase), map[string]any{"metadata": metadata, "status": map[string]any{"phase": phase}})
+	}
+	detail := func(name string, rules ...domain.SecurityGroupRule) domain.SecurityGroupDetail {
+		return domain.SecurityGroupDetail{SecurityGroup: domain.SecurityGroup{ID: name, OVNName: name}, Rules: rules}
+	}
+	group := func(g domain.SecurityGroupDetail) *unstructured.Unstructured {
+		o := &unstructured.Unstructured{Object: BuildSecurityGroupResource(g)}
+		o.SetNamespace("")
+		return o
+	}
+	out := domain.SecurityGroupRule{Direction: "outbound", Protocol: "all", RemoteCIDR: ptr("0.0.0.0/0")}
+	ssh := domain.SecurityGroupRule{Direction: "inbound", Protocol: "tcp", PortMin: ptr(22), PortMax: ptr(22), RemoteCIDR: ptr("10.0.0.0/8")}
+	ping := domain.SecurityGroupRule{Direction: "inbound", Protocol: "icmp", RemoteCIDR: ptr("10.0.0.0/8")}
+
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		ovnSecurityGroups: "SecurityGroupList", kubernetesWorkerVMs: "VirtualMachineList", vmInstances: "VirtualMachineInstanceList", corePods: "PodList",
+	},
+		vm("same", on("b,a")), instance("same", on("a,b")), pod("same", "Running", on("a,b")), pod("same", "Succeeded", on("old")),
+		vm("off", on("a,b")),
+		vm("definition", on("a")), instance("definition", on("a,b")), pod("definition", "Running", on("a,b")),
+		vm("instance", on("a,b")), instance("instance", on("a")), pod("instance", "Running", on("a,b")),
+		vm("pod", on("a,b")), instance("pod", on("a,b")), pod("pod", "Running", on("a,b,c")),
+		vm("bare", map[string]any{}),
+		vm("spoofs", map[string]any{"annotations": map[string]any{sgAnnotation: "a,b"}}),
+		vm("before-groups", map[string]any{}),
+	)
+	lb := func(name string, ports ...int) domain.SecurityGroupDetail {
+		l := domain.LoadBalancer{ID: name, OVNName: name}
+		for _, port := range ports {
+			l.Listeners = append(l.Listeners, domain.LoadBalancerListener{Port: port, AllowedCIDRs: []string{"0.0.0.0/0"}})
+		}
+		return l.SecurityGroup()
+	}
+	for _, g := range []domain.SecurityGroupDetail{lb("lb-kept", 443, 80), lb("lb-changed", 80), detail("kept", ping, out, ssh), detail("more", ssh, ping, out), detail("less", out), detail("no-out", ssh)} {
+		if _, err := client.Resource(ovnSecurityGroups).Create(context.Background(), group(g), metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	client.ClearActions()
+
+	var vms []domain.VMSecurityGroups
+	for _, name := range []string{"same", "off", "definition", "instance", "pod", "bare", "spoofs", "not-there"} {
+		vms = append(vms, domain.VMSecurityGroups{VM: domain.VirtualMachine{ID: name}, Subnet: domain.Subnet{NADName: "fjord-net-data-web-a"}, Groups: []domain.SecurityGroupRef{{OVNName: "a"}, {OVNName: "b"}}})
+	}
+	vms = append(vms, domain.VMSecurityGroups{VM: domain.VirtualMachine{ID: "before-groups"}, Subnet: domain.Subnet{NADName: "fjord-net-data-web-a"}})
+	groups := []domain.SecurityGroupDetail{detail("kept", ssh, ping, out), detail("more", ssh, out), detail("less", ssh, out), detail("no-out", ssh, out), detail("missing", out), lb("lb-kept", 80, 443), lb("lb-changed", 81), lb("lb-missing", 80)}
+
+	got, err := NewNetworkProvisioner("fjord-vms", "", &DynamicApplier{client: client}).SecurityGroupDrift(context.Background(), groups, vms)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := domain.SecurityGroupDrift{
+		Groups:  map[string]bool{"more": true, "less": true, "no-out": true, "missing": true, "lb-changed": true, "lb-missing": true},
+		VMs:     map[string]bool{"definition": true, "instance": true, "pod": true, "bare": true, "spoofs": true},
+		Pending: []string{"kept", "lb-kept"}, // no kube-ovn here
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("drift\n got %v\nwant %v", got, want)
+	}
+	for _, action := range client.Actions() {
+		if action.GetVerb() != "list" {
+			t.Errorf("%s %s", action.GetVerb(), action.GetResource().Resource)
 		}
 	}
 }

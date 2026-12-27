@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -79,6 +80,7 @@ const (
 
 func writeAccountError(w http.ResponseWriter, what string, err error, missing string) {
 	switch {
+	case writeClusterBusy(w, err):
 	case errors.Is(err, storepkg.ErrNotFound) && missing == "project":
 		writeError(w, http.StatusNotFound, "PROJECT_NOT_FOUND", "project was not found")
 	case errors.Is(err, storepkg.ErrNotFound):
@@ -334,7 +336,9 @@ func (a *accounts) deleteProject(w http.ResponseWriter, r *http.Request) {
 		if a.options.ProjectLeftovers == nil {
 			return nil
 		}
-		if leftovers, unknown = a.options.ProjectLeftovers(r.Context(), projectID); unknown != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), changeTimeout)
+		defer cancel()
+		if leftovers, unknown = a.options.ProjectLeftovers(ctx, projectID); unknown != nil {
 			return unknown
 		}
 		if len(leftovers) > 0 {

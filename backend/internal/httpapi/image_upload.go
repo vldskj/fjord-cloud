@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/imageprobe"
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
@@ -21,10 +22,10 @@ import (
 
 // ImageUploader sends an uploaded image's file into its cache DataVolume.
 type ImageUploader interface {
-	// WaitUploadReady waits until the DataVolume takes a file.
-	WaitUploadReady(ctx context.Context, dataVolume string) error
-	// Send streams size bytes of body into the DataVolume.
-	Send(ctx context.Context, dataVolume string, body io.Reader, size int64) error
+	// WaitUploadReady waits until the DataVolume made for the image takes a file.
+	WaitUploadReady(ctx context.Context, image domain.Image) error
+	// Send streams size bytes of body into the DataVolume made for the image, and into no other.
+	Send(ctx context.Context, image domain.Image, body io.Reader, size int64) error
 }
 
 const (
@@ -36,10 +37,17 @@ const (
 
 // expectedUpload is what a registration told about the file that follows: its first bytes and its size.
 type expectedUpload struct {
-	header []byte
-	size   int64
-	seq    uint64 // which registration, when an image is registered again under the same ID
-	at     time.Time
+	createdAt time.Time // of the image; one registered later under the same ID has another
+	header    []byte
+	size      int64
+	seq       uint64 // which registration, when an image is registered again under the same ID
+	at        time.Time
+}
+
+// activeUpload is a stream that runs: of which registration, and how to stop it.
+type activeUpload struct {
+	seq  uint64
+	stop func()
 }
 
 // UploadTable remembers the uploads this process registered and which of them are being streamed. The API
@@ -47,42 +55,48 @@ type expectedUpload struct {
 type UploadTable struct {
 	mu       sync.Mutex
 	expected map[string]expectedUpload
-	active   map[string]bool
+	active   map[string]activeUpload
 	seq      uint64
 	now      func() time.Time
 }
 
 func NewUploadTable() *UploadTable {
-	return &UploadTable{expected: map[string]expectedUpload{}, active: map[string]bool{}, now: time.Now}
+	return &UploadTable{expected: map[string]expectedUpload{}, active: map[string]activeUpload{}, now: time.Now}
 }
 
-// Expect records a registered upload's file.
-func (t *UploadTable) Expect(imageID string, header []byte, size int64) {
+// Expect records a registered upload's file. A stream of an earlier registration under the same ID is stopped: its image
+// is gone.
+func (t *UploadTable) Expect(imageID string, createdAt time.Time, header []byte, size int64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := t.now()
 	// A file that has not come by the end of the start window never will: the image cache has failed it, or the
 	// image was deleted.
 	for id, want := range t.expected {
-		if !t.active[id] && now.Sub(want.at) > kubevirt.UploadStartWindow {
+		if _, active := t.active[id]; !active && now.Sub(want.at) > kubevirt.UploadStartWindow {
 			delete(t.expected, id)
 		}
 	}
+	if earlier, ok := t.active[imageID]; ok {
+		earlier.stop()
+		delete(t.active, imageID)
+	}
 	t.seq++
-	t.expected[imageID] = expectedUpload{header: header, size: size, seq: t.seq, at: now}
+	t.expected[imageID] = expectedUpload{createdAt: createdAt, header: header, size: size, seq: t.seq, at: now}
 }
 
-// Begin starts streaming an upload. ok is false when this process did not register it, busy when it is
-// already being streamed.
-func (t *UploadTable) Begin(imageID string) (want expectedUpload, ok bool, busy bool) {
+// Begin starts streaming the upload of the image registered at createdAt. ok is false when this process did not register
+// it, or its ID is another image's by now; busy when it is already being streamed. stop is called when the ID is registered again meanwhile.
+func (t *UploadTable) Begin(imageID string, createdAt time.Time, stop func()) (want expectedUpload, ok bool, busy bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.active[imageID] {
+	if _, active := t.active[imageID]; active {
 		return expectedUpload{}, false, true
 	}
 	want, ok = t.expected[imageID]
+	ok = ok && want.createdAt.Equal(createdAt)
 	if ok {
-		t.active[imageID] = true
+		t.active[imageID] = activeUpload{want.seq, stop}
 	}
 	return want, ok, false
 }
@@ -92,7 +106,9 @@ func (t *UploadTable) Begin(imageID string) (want expectedUpload, ok bool, busy 
 func (t *UploadTable) End(imageID string, want expectedUpload) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	delete(t.active, imageID)
+	if t.active[imageID].seq == want.seq {
+		delete(t.active, imageID)
+	}
 	if t.expected[imageID].seq == want.seq {
 		delete(t.expected, imageID)
 	}
@@ -102,7 +118,8 @@ func (t *UploadTable) End(imageID string, want expectedUpload) {
 func (t *UploadTable) Active(imageID string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.active[imageID]
+	_, active := t.active[imageID]
+	return active
 }
 
 // registerUpload stores an image whose file the browser sends next. projectID nil registers a public image.
@@ -167,7 +184,7 @@ func registerUpload(w http.ResponseWriter, r *http.Request, deps Dependencies, s
 		writeError(w, http.StatusInternalServerError, "IMAGE_CREATE_FAILED", "failed to create image")
 		return
 	}
-	deps.ImageUploads.Expect(image.ID, header, request.FileBytes)
+	deps.ImageUploads.Expect(image.ID, image.CreatedAt, header, request.FileBytes)
 	writeJSON(w, http.StatusCreated, map[string]any{"data": image})
 }
 
@@ -197,7 +214,9 @@ func receiveUpload(w http.ResponseWriter, r *http.Request, deps Dependencies, st
 		writeError(w, http.StatusConflict, "IMAGE_NOT_UPLOADING", "this image takes no upload; delete it and register it again")
 		return
 	}
-	want, ok, busy := deps.ImageUploads.Begin(imageID)
+	stream, stop := context.WithCancel(r.Context())
+	defer stop()
+	want, ok, busy := deps.ImageUploads.Begin(imageID, image.CreatedAt, stop)
 	if busy {
 		writeError(w, http.StatusConflict, "IMAGE_UPLOAD_BUSY", "this image is already being uploaded")
 		return
@@ -205,13 +224,13 @@ func receiveUpload(w http.ResponseWriter, r *http.Request, deps Dependencies, st
 	// Recording the outcome must not depend on the browser staying connected.
 	ctx := context.WithoutCancel(r.Context())
 	fail := func(message string) {
-		failed, err := store.FailImageUpload(ctx, imageID, message)
+		failed, err := store.FailImageUpload(ctx, imageID, image.CreatedAt, message)
 		if err != nil {
 			log.Printf("upload %s: record failure: %v", imageID, err)
 		}
 		if failed {
-			// Otherwise the upload is no longer Uploading: another stream finished it meanwhile.
-			deleteImageCache(ctx, deps.ImageCache, imageID, nil)
+			// Otherwise the upload is no longer Uploading, as another stream finished it meanwhile, or its image is gone.
+			deleteImageCache(ctx, deps.ImageCache, imageID)
 		}
 	}
 	if !ok {
@@ -238,31 +257,31 @@ func receiveUpload(w http.ResponseWriter, r *http.Request, deps Dependencies, st
 		writeError(w, http.StatusBadRequest, "IMAGE_UPLOAD_MISMATCH", "the file is not the one registered")
 		return
 	}
-	if err := deps.ImageUploader.WaitUploadReady(r.Context(), image.CacheVolume); err != nil {
+	if err := deps.ImageUploader.WaitUploadReady(stream, *image); err != nil {
 		log.Printf("upload %s: %v", imageID, err)
 		fail(uploadBroken)
 		writeError(w, http.StatusServiceUnavailable, "IMAGE_UPLOAD_FAILED", "the cluster did not get ready for the file")
 		return
 	}
 	counter := &progressReader{reader: io.MultiReader(bytes.NewReader(head), r.Body), size: want.size, report: func(percent int) {
-		if err := store.SetImageProgress(ctx, imageID, &percent); err != nil {
+		if err := store.SetImageProgress(ctx, imageID, image.CreatedAt, &percent); err != nil {
 			log.Printf("upload %s: progress: %v", imageID, err)
 		}
 	}}
-	if err := deps.ImageUploader.Send(r.Context(), image.CacheVolume, counter, want.size); err != nil || counter.sent != want.size {
+	if err := deps.ImageUploader.Send(stream, *image, counter, want.size); err != nil || counter.sent != want.size {
 		log.Printf("upload %s: sent %d of %d bytes: %v", imageID, counter.sent, want.size, err)
 		fail(uploadBroken)
 		writeError(w, http.StatusBadGateway, "IMAGE_UPLOAD_FAILED", "the upload broke off")
 		return
 	}
-	if _, err := store.FinishImageUpload(ctx, imageID); err != nil {
+	if _, err := store.FinishImageUpload(ctx, imageID, image.CreatedAt); err != nil {
 		log.Printf("upload %s: record finish: %v", imageID, err)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // progressReader counts what passes through it and reports the share sent, at most every progressEvery.
-// It stays below 100 until the cluster has the whole file.
+// It stays below 100 until the cluster has the whole file. The HTTP transport reads it in a goroutine of its own.
 type progressReader struct {
 	reader   io.Reader
 	size     int64
@@ -271,8 +290,9 @@ type progressReader struct {
 	report   func(percent int)
 }
 
-func (p *progressReader) Read(b []byte) (int, error) {
-	n, err := p.reader.Read(b)
+func (p *progressReader) Read(b []byte) (n int, err error) {
+	defer crash.Into(&err, "read an upload")
+	n, err = p.reader.Read(b)
 	p.sent += int64(n)
 	if n > 0 && time.Since(p.reported) >= progressEvery {
 		p.reported = time.Now()

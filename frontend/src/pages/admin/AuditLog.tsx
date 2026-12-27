@@ -125,7 +125,9 @@ export function AuditLog() {
                         {entry.detail && <span className="cell-sub">{changeOf(entry.detail, t)}</span>}
                       </div>
                     </td>
-                    <td style={{ overflowWrap: "anywhere" }}>{entry.targetId || "—"}</td>
+                    <td style={{ overflowWrap: "anywhere" }}>
+                      <Target entry={entry} />
+                    </td>
                     <td>{entry.projectName || entry.projectId || "—"}</td>
                     <td>
                       <div className="cell-main">
@@ -162,7 +164,7 @@ export function AuditLog() {
               { label: t.audTime, value: formatDateTime(shown.at, language, true) },
               { label: t.kindUser, value: userOf(shown, t) },
               { label: t.project, value: shown.projectName && shown.projectName !== shown.projectId ? `${shown.projectName} (${shown.projectId})` : shown.projectId },
-              { label: t.audTarget, value: shown.targetId },
+              { label: t.audTarget, value: <Target entry={shown} /> },
               ...(shown.detail ? [{ label: t.audChange, value: changeOf(shown.detail, t) }] : []),
               { label: t.audRequest, value: <span className="mono">{shown.action}</span> },
               { label: t.audResult, value: shown.status ? `${results[shown.result]} (${shown.status})` : results[shown.result] },
@@ -173,6 +175,19 @@ export function AuditLog() {
         </Modal>
       )}
     </>
+  );
+}
+
+// Target is the name of what was changed with its ID under it, or only the ID.
+function Target({ entry }: { entry: AuditEntry }) {
+  if (!entry.targetName || entry.targetName === entry.targetId) {
+    return <>{entry.targetId || "—"}</>;
+  }
+  return (
+    <div className="cell-main">
+      <span>{entry.targetName}</span>
+      <span className="cell-sub mono">{entry.targetId}</span>
+    </div>
   );
 }
 

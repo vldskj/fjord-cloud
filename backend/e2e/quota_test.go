@@ -284,6 +284,7 @@ func TestProjectQuotas(t *testing.T) {
 	var installed struct{ Data sizedVM }
 	e.mustCall(t, http.MethodPost, p.base+"/vms", map[string]any{"name": "iso", "machineTypeId": "small", "subnetId": subnet,
 		"boot": map[string]string{"iso": iso, "osType": "linux"}}, http.StatusCreated, &installed)
+	t.Cleanup(func() { p.removeVM(installed.Data.ID) }) // before the ISO, which it keeps
 	if now := p.usage()["diskBytes"]; now != was+installed.Data.RootDiskBytes+gib {
 		t.Errorf("disk usage went from %d to %d with a VM of %d and an ISO of 1 GiB", was, now, installed.Data.RootDiskBytes)
 	}

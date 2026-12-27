@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	"github.com/vldskj/fjord-cloud/backend/internal/readonly"
 )
 
 // Every user cluster has an etcd of its own, so that one that fills it up stops only itself. etcd's limit is for the
@@ -418,7 +419,12 @@ func (c *ControlPlanes) KeepStorage(ctx context.Context, id string) (string, err
 		return "", err
 	}
 	defer client.CloseIdleConnections()
-	return keepEtcd(ctx, client, "https://"+c.etcdHost(id)+":"+strconv.Itoa(etcdPort))
+	storage, err := keepEtcd(ctx, client, "https://"+c.etcdHost(id)+":"+strconv.Itoa(etcdPort))
+	if err != nil && readonly.On() {
+		// All that could be missed is making room, and one broken cluster must not keep the database from being restored.
+		err = readonly.Impossible(err)
+	}
+	return storage, err
 }
 
 func etcdClient(secret *unstructured.Unstructured) (*http.Client, error) {
@@ -454,7 +460,7 @@ type etcdStatus struct {
 }
 
 func keepEtcd(ctx context.Context, client *http.Client, url string) (string, error) {
-	call := func(what, body string, out any) error {
+	call := func(what, body string, out any) error { // it does not go through a client of readonly.Wrap
 		request, err := http.NewRequestWithContext(ctx, http.MethodPost, url+"/v3/maintenance/"+what, bytes.NewReader([]byte(body)))
 		if err != nil {
 			return err
@@ -501,15 +507,19 @@ func keepEtcd(ctx context.Context, client *http.Client, url string) (string, err
 	// Room for some writes, or it would be full again at once.
 	roomy := func(size int64) bool { return size < status.Quota/10*9 }
 	if (full && roomy(status.InUse) && !roomy(status.Size)) || status.Size-status.InUse > status.Quota/4 {
-		if err := call("defragment", "{}", nil); err != nil {
+		if readonly.On() {
+			readonly.Would("call", "defragment of %s", url)
+			status.Size = status.InUse
+		} else if err := call("defragment", "{}", nil); err != nil {
 			return "", err
-		}
-		if err := call("status", "{}", &status); err != nil {
+		} else if err := call("status", "{}", &status); err != nil {
 			return "", err
 		}
 	}
 	if full && roomy(status.Size) {
-		if err := call("alarm", `{"action":"DEACTIVATE","memberID":"`+status.Header.MemberID+`","alarm":"NOSPACE"}`, nil); err != nil {
+		if readonly.On() {
+			readonly.Would("call", "end of the alarm of %s", url)
+		} else if err := call("alarm", `{"action":"DEACTIVATE","memberID":"`+status.Header.MemberID+`","alarm":"NOSPACE"}`, nil); err != nil {
 			return "", err
 		}
 		full = false

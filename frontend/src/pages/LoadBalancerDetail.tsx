@@ -86,6 +86,7 @@ function LoadBalancerPage({ id }: { id: string }) {
         }
       />
       <StaleAlert query={detail} />
+      {(lb.status === "Unknown" || lb.addressesUnread) && <Alert tone="warning" title={t.loadStale} />}
       {deleteError && <Alert tone="error">{deleteError}</Alert>}
       {attachError && !ip && (
         <Alert tone="warning" title={t.lbFipFailed}>
@@ -313,7 +314,7 @@ const targetName = (target: LoadBalancerTarget) => target.vmName || target.conta
 
 function targetReason(t: Messages, target: LoadBalancerTarget, status: string | undefined) {
   // A container that is starting or stopping has no server yet, or not any more.
-  if (target.containerId && status !== undefined && status !== "Running") {
+  if (target.containerId && status !== undefined && status !== "Running" && status !== "Unknown") {
     return t.lbContainerOff;
   }
   // Not told from an empty address: a VM that runs has none either while it cannot be read.
@@ -373,7 +374,7 @@ function Targets({ projectId, lb }: { projectId: string; lb: LoadBalancer }) {
                     <Link to={projectPath(projectId, target.vmId ? `vms/${target.vmId}` : `containers/${target.containerId}`)}>{targetName(target)}</Link>
                   </td>
                   <td>{target.vmId ? t.kindVM : t.kindContainer}</td>
-                  <td className="mono">{target.privateIp || "—"}</td>
+                  <td className={target.privateIp ? "mono" : undefined}>{target.privateIp || (target.vmId && lb.addressesUnread ? t.statusUnknown : "—")}</td>
                   <td className="mono">{route(listener)}</td>
                   <td>
                     <Badge tone={targetTone[target.status] ?? "neutral"} dot>

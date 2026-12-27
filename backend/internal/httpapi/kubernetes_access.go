@@ -14,8 +14,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
+	"github.com/vldskj/fjord-cloud/backend/internal/readonly"
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 )
 
@@ -36,6 +38,8 @@ type kubernetesAccess struct {
 	failures failureLog
 	failed   map[string]error
 	running  map[string]bool
+	// looked has the clusters that were looked at at least once.
+	looked map[string]bool
 	// again has the clusters that are to be looked at once more, as something changed during a look.
 	again  map[string]bool
 	states map[string]lookedAt
@@ -58,7 +62,7 @@ type lookedAt struct {
 
 func newKubernetesAccess(k *Kubernetes, locks *vpcLocks) *kubernetesAccess {
 	return &kubernetesAccess{k: k, locks: locks, woken: make(chan struct{}, 1), failures: failureLog{"kubernetes access", map[string]time.Time{}},
-		failed: map[string]error{}, running: map[string]bool{}, again: map[string]bool{}, states: map[string]lookedAt{}, now: time.Now}
+		failed: map[string]error{}, running: map[string]bool{}, looked: map[string]bool{}, again: map[string]bool{}, states: map[string]lookedAt{}, now: time.Now}
 }
 
 // AccessChanged is to be called when somebody may have lost a project.
@@ -75,7 +79,9 @@ func (a *kubernetesAccess) run(ctx context.Context, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
-		a.round(ctx)
+		if err := crash.Call(a.failures.loop, func() error { a.round(ctx); return nil }); err != nil {
+			a.note("round", err)
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -91,8 +97,8 @@ func (a *kubernetesAccess) round(ctx context.Context) *sync.WaitGroup {
 	listCtx, cancel := context.WithTimeout(ctx, changeTimeout)
 	defer cancel()
 	clusters, err := a.k.Store.ListAllKubernetesClusters(listCtx)
-	a.note("read clusters", err)
 	if err != nil {
+		a.note("read clusters", err)
 		return &looks
 	}
 	a.mu.Lock()
@@ -101,6 +107,9 @@ func (a *kubernetesAccess) round(ctx context.Context) *sync.WaitGroup {
 		return slices.ContainsFunc(clusters, func(k domain.KubernetesCluster) bool { return k.ID == id && !k.Deleting })
 	}
 	maps.DeleteFunc(a.states, func(id string, _ lookedAt) bool { return !there(id) })
+	maps.DeleteFunc(a.looked, func(id string, _ bool) bool { return !there(id) })
+	delete(a.failed, "read clusters")
+	delete(a.failed, "round")
 	maps.DeleteFunc(a.failed, func(what string, _ error) bool {
 		id, ok := strings.CutPrefix(what, "cluster ")
 		return ok && !there(id)
@@ -132,6 +141,7 @@ func (a *kubernetesAccess) round(ctx context.Context) *sync.WaitGroup {
 			}
 		}()
 	}
+	a.report()
 	return &looks
 }
 
@@ -142,15 +152,34 @@ func (a *kubernetesAccess) note(what string, err error) {
 	if err != nil {
 		a.failed[what] = err
 	}
-	a.failures.log(a.failed)
+	if id, ok := strings.CutPrefix(what, "cluster "); ok {
+		a.looked[id] = true
+	}
+	a.report()
+}
+
+var errNotLooked = errors.New("not looked at yet")
+
+// report is to be called with mu held. The looks end one by one, so it names those that never did: without them a list
+// of what would be done counts as complete.
+func (a *kubernetesAccess) report() {
+	all := maps.Clone(a.failed)
+	for id := range a.running {
+		if !a.looked[id] {
+			all["cluster "+id] = errNotLooked
+		}
+	}
+	readonly.Failures(a.failures.loop, all)
+	a.failures.note(a.failed)
 }
 
 func (a *kubernetesAccess) lock(ctx context.Context, clusterID string) (func(), error) {
-	return a.locks.lock(ctx, "kubernetes-access/"+clusterID)
+	return a.locks.lock(ctx, kubernetesAccessLock(clusterID))
 }
 
 // look brings the accounts in one cluster in line with who may use its project now.
-func (a *kubernetesAccess) look(ctx context.Context, id string) error {
+func (a *kubernetesAccess) look(ctx context.Context, id string) (err error) {
+	defer crash.Into(&err, "access to kubernetes cluster "+id)
 	ctx, cancel := context.WithTimeout(ctx, kubernetesAccessTimeout)
 	defer cancel()
 	unlock, err := a.lock(ctx, id)

@@ -3,7 +3,12 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log"
 	"net/http"
+	"os"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
@@ -76,9 +81,15 @@ type revertCalls struct {
 	created, deleted []string // volumeID@generation of the disk
 	disksDeleted     []string // volumeID@generation, by DeleteVolumeDisk
 	createErr        error
+	hang             func(context.Context, string) error // what a deletion in the cluster waits for, by its disk
 }
 
-func (p *recordingProvisioner) DeleteVolumeDisk(_ context.Context, v domain.Volume, generation int) error {
+func (p *recordingProvisioner) DeleteVolumeDisk(ctx context.Context, v domain.Volume, generation int) error {
+	if p.reverts.hang != nil {
+		if err := p.reverts.hang(ctx, diskRef(v, generation)); err != nil {
+			return err
+		}
+	}
 	p.reverts.disksDeleted = append(p.reverts.disksDeleted, diskRef(v, generation))
 	return nil
 }
@@ -92,7 +103,12 @@ func (p *recordingProvisioner) CreateRevertDisk(_ context.Context, v domain.Volu
 	return p.reverts.createErr
 }
 
-func (p *recordingProvisioner) DeleteRevertDisk(_ context.Context, v domain.Volume) error {
+func (p *recordingProvisioner) DeleteRevertDisk(ctx context.Context, v domain.Volume) error {
+	if p.reverts.hang != nil {
+		if err := p.reverts.hang(ctx, diskRef(v, v.RevertDisk)); err != nil {
+			return err
+		}
+	}
 	p.reverts.deleted = append(p.reverts.deleted, diskRef(v, v.RevertDisk))
 	return nil
 }
@@ -173,7 +189,9 @@ func TestRevertWaitsForSnapshotsOfTheVolume(t *testing.T) {
 func TestStaleDisksAreRemovedOnRead(t *testing.T) {
 	e := newSnapEnv()
 	vol := e.volume(t, "data-01")
+	// The refused attempt made disk 3, which the database records as the newest disk a revert made.
 	e.store.volumes[e.store.findVolume("platform", vol)].DiskGeneration = 1
+	e.store.volumes[e.store.findVolume("platform", vol)].RevertDisk = 3
 	e.states[vol] = kubevirt.VolumeState{Status: kubevirt.VolumeAvailable, StaleDisks: []int{0, 3}}
 	e.do(t, http.MethodGet, "/volumes", "")
 	if len(e.prov.reverts.disksDeleted) != 2 || e.prov.reverts.disksDeleted[0] != vol+"@0" || e.prov.reverts.disksDeleted[1] != vol+"@3" {
@@ -305,5 +323,62 @@ func TestRevertHoldsVolumeAndSnapshot(t *testing.T) {
 	vs := withVolumeState(context.Background(), nil, []domain.Volume{{ID: vol, RevertingTo: snap}})
 	if vs[0].Status != kubevirt.VolumeReverting {
 		t.Fatalf("fallback status %q", vs[0].Status)
+	}
+}
+
+// Under the lock, before a disk read as stale goes, the database is asked again: a disk numbered past what it knows
+// stays, as after a restored backup.
+func TestStaleDisksPastWhatTheDatabaseKnowsStay(t *testing.T) {
+	store := &fakeCatalogStore{
+		volumes: []domain.Volume{{ID: "platform-v", ProjectID: "platform", DiskGeneration: 1, RevertDisk: 1}},
+		vms:     []domain.VirtualMachine{{ID: "platform-web", ProjectID: "platform", RootDiskGeneration: 1, RevertDisk: 1}},
+	}
+	p := &recordingProvisioner{}
+	removeStaleDisks(context.Background(), store, p, &vpcLocks{}, "platform", "platform-v", []int{0, 2})
+	removeStaleRootDisks(context.Background(), store, p, &vpcLocks{}, "platform", store.vms[0], []int{0, 3})
+	if want := []string{diskRef(store.volumes[0], 0)}; !reflect.DeepEqual(p.reverts.disksDeleted, want) {
+		t.Errorf("volume disks deleted %v, want %v", p.reverts.disksDeleted, want)
+	}
+	if want := []string{rootRef(store.vms[0], 0)}; !reflect.DeepEqual(p.roots.deleted, want) {
+		t.Errorf("root disks deleted %v, want %v", p.roots.deleted, want)
+	}
+}
+
+// A revert's new disk found in the cluster already is left and the revert refused, saying to ask an administrator.
+func TestRevertWithADiskInTheWaySaysAskAnAdministrator(t *testing.T) {
+	e := newSnapEnv()
+	vol, snap := e.readySnapshot(t, "data-01")
+	e.prov.reverts.createErr = fmt.Errorf("x: %w", kubevirt.ErrMadeElsewhere)
+	if code, body := e.revert(t, vol, snap); code != http.StatusConflict || errCode(body) != "REVERT_DISK_IN_THE_WAY" ||
+		!strings.Contains(body["error"].(map[string]any)["message"].(string), "administrator") {
+		t.Errorf("volume: %d %v", code, body)
+	}
+	e.stoppedVM()
+	root := e.rootSnapshot(t, "root-1")
+	e.ready(root)
+	e.prov.roots.createErr = fmt.Errorf("x: %w", kubevirt.ErrMadeElsewhere)
+	if code, body := e.vmRevert(t, root); code != http.StatusConflict || errCode(body) != "REVERT_DISK_IN_THE_WAY" {
+		t.Errorf("vm: %d %v", code, body)
+	}
+}
+
+// The volume's page, the list and others read at the same moment, and all see that the new disk is ready or failed.
+func TestRevertIsFinishedOnceByReadsAtTheSameTime(t *testing.T) {
+	for _, state := range []string{kubevirt.RevertSucceeded, kubevirt.RevertFailed} {
+		e := newSnapEnv()
+		vol, snap := e.readySnapshot(t, "data-01")
+		e.revert(t, vol, snap)
+		read, _ := e.store.GetVolume(context.Background(), "platform", vol)
+		var out logBuffer
+		log.SetOutput(&out)
+		for range 2 {
+			if changed, err := settleRevert(context.Background(), e.store, e.prov, &vpcLocks{}, "platform", read, kubevirt.VolumeState{Revert: state}); !changed || err != nil {
+				t.Errorf("%s: a read answers with the volume as it was", state)
+			}
+		}
+		log.SetOutput(os.Stderr)
+		if n := len(e.prov.reverts.disksDeleted) + len(e.prov.reverts.deleted); n != 1 || out.String() != "" {
+			t.Errorf("%s: %d disks removed, and logged %q", state, n, &out)
+		}
 	}
 }

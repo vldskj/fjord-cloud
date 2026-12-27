@@ -6,6 +6,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
@@ -30,7 +31,48 @@ func TestVirtualMachineGoneWaitsForTheVMAndItsInstance(t *testing.T) {
 		{"none", nil, true},
 	} {
 		reader := &StatusReader{namespace: "fjord-vms", client: dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), c.objects...)}
-		gone, err := reader.VirtualMachineGone(context.Background(), vm)
+		left, err := reader.VirtualMachineLeft(context.Background(), vm)
+		gone := len(left) == 0
+		if err != nil || gone != c.gone {
+			t.Errorf("%s: gone %v, %v; want %v", c.name, gone, err, c.gone)
+		}
+	}
+}
+
+// A deleted VM's disks count against its project until they are gone, so the VM is not gone before them: every root
+// disk it has had, and its CD-ROMs, as DataVolumes or claims.
+func TestVirtualMachineGoneWaitsForItsDisks(t *testing.T) {
+	disk := func(kind, name string) *unstructured.Unstructured {
+		apiVersion := "v1"
+		if kind == "DataVolume" {
+			apiVersion = "cdi.kubevirt.io/v1beta1"
+		}
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": apiVersion, "kind": kind, "metadata": map[string]any{"name": name, "namespace": "fjord-vms"},
+		}}
+	}
+	vm := domain.VirtualMachine{ID: "platform-web", RootDiskGeneration: 1, RevertDisk: 2, InstallISOAttached: true}
+	for _, c := range []struct {
+		name    string
+		objects []runtime.Object
+		gone    bool
+	}{
+		{"root disk claim", []runtime.Object{disk("PersistentVolumeClaim", "platform-web-rootdisk")}, false},
+		{"root disk data volume", []runtime.Object{disk("DataVolume", "platform-web-rootdisk-r1")}, false},
+		{"a reverted disk", []runtime.Object{disk("PersistentVolumeClaim", "platform-web-rootdisk-r2")}, false},
+		{"cd-rom", []runtime.Object{disk("PersistentVolumeClaim", CDROMName("platform-web", 0))}, false},
+		{"another vm's disk", []runtime.Object{disk("PersistentVolumeClaim", "platform-web2-rootdisk")}, true},
+		{"none", nil, true},
+	} {
+		scheme := runtime.NewScheme()
+		reader := &StatusReader{namespace: "fjord-vms", client: dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, map[schema.GroupVersionResource]string{
+			{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachines"}:         "VirtualMachineList",
+			{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachineinstances"}: "VirtualMachineInstanceList",
+			{Group: "cdi.kubevirt.io", Version: "v1beta1", Resource: "datavolumes"}:    "DataVolumeList",
+			{Group: "", Version: "v1", Resource: "persistentvolumeclaims"}:             "PersistentVolumeClaimList",
+		}, c.objects...)}
+		left, err := reader.VirtualMachineLeft(context.Background(), vm)
+		gone := len(left) == 0
 		if err != nil || gone != c.gone {
 			t.Errorf("%s: gone %v, %v; want %v", c.name, gone, err, c.gone)
 		}

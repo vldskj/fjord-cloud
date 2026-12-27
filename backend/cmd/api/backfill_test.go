@@ -48,3 +48,20 @@ func TestBackfillFailsImagesThatAreNotTaken(t *testing.T) {
 		t.Errorf("states %+v", db.states)
 	}
 }
+
+type brokenProber struct{}
+
+func (brokenProber) VirtualSize(_ context.Context, url string) (int64, error) {
+	if url == "broken" {
+		panic("broken image")
+	}
+	return 5, nil
+}
+
+func TestOneImageThatPanicsDoesNotHoldTheOthersUp(t *testing.T) {
+	db := &fakeSizes{sizes: map[string]int64{}, images: []domain.Image{{ID: "one", SourceURL: "broken"}, {ID: "two", SourceURL: "fine"}}}
+	backfillImageSizes(db, brokenProber{})
+	if db.sizes["two"] != 5 {
+		t.Errorf("sizes %v", db.sizes)
+	}
+}

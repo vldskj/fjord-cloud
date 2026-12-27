@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,26 +21,82 @@ type recordingApplier struct {
 	patchedResources []map[string]any
 	patchErr         error
 	patchErrs        map[string]error // by kind
+	deleteErrs       map[string]error // of Delete, by kind
 	reservedIPs      []string         // of ReserveSubnetIPs, as "subnet address"
 	patchedPods      []podPatch
 	ensured          []map[string]any
-	deleteErr        error            // fails DeleteAndWait
-	deleteErrs       map[string]error // fails Delete, by kind
-	subnetInUse      bool             // makes WaitSubnetUnused wait until its context ends
-	unusedWaitCtxErr error            // the state of WaitSubnetUnused's context when it was called
-	floatingIPs      []string         // what ListFloatingIPs returns
-	securityGroups   []string         // what ListSecurityGroups returns
+	deleteErr        error    // fails DeleteAndWait
+	subnetInUse      bool     // makes WaitSubnetUnused wait until its context ends
+	unusedWaitCtxErr error    // the state of WaitSubnetUnused's context when it was called
+	floatingIPs      []string // what ListFloatingIPs returns
+	securityGroups   []string // what ListSecurityGroups returns
 	runStrategies    []string
 	restarted        []string
 	stoppedNow       []string
-	subnetACLs       map[string][]any // of SetSubnetACLs, by subnet
-	subnetACLErr     error            // fails SetSubnetACLs
-	subnetProblem    string           // what SetSubnetACLs says kube-ovn has against the subnet
-	stopNowErr       error            // fails StopVirtualMachineNow
-	runStrategyErr   error            // fails SetVirtualMachineRunStrategy
-	calls            []string         // every Apply, Patch, PatchPods, Delete and DeleteAndWait, in order
+	groupSpecs       map[string]map[string]any // what SecurityGroups returns, with the two below
+	groupLabels      map[string]map[string]string
+	groupStatus      map[string]map[string]any      // what SecurityGroup returns with them
+	podAnnotations   map[string][]map[string]string // what PodAnnotations returns
+	vmAnnotations    map[string][]map[string]string // what VMAnnotations returns
+	subnetACLs       map[string][]any               // of SetSubnetACLs, by subnet
+	subnetACLErr     error                          // fails SetSubnetACLs
+	subnetProblem    string                         // what SetSubnetACLs says kube-ovn has against the subnet
+	stopNowErr       error                          // fails StopVirtualMachineNow
+	runStrategyErr   error                          // fails SetVirtualMachineRunStrategy
+	calls            []string                       // every Apply, Patch, PatchPods, Delete and DeleteAndWait, in order
 	// vm is the VirtualMachine MutateVirtualMachine edits; nil means the VM does not exist.
 	vm map[string]any
+	// existing are the objects List finds, and Create finds in its way.
+	existing []map[string]any
+	listErr  error // fails List
+}
+
+// Create makes resource, failing as the cluster would when one of its name is in existing.
+func (a *recordingApplier) Create(_ context.Context, resource map[string]any) error {
+	if err := forbidden("create", resource); err != nil {
+		return err
+	}
+	a.called("create", resource)
+	name := resource["metadata"].(map[string]any)["name"]
+	for _, obj := range a.existing {
+		if obj["kind"] == resource["kind"] && obj["metadata"].(map[string]any)["name"] == name {
+			return fmt.Errorf("%s %s: %w", resource["kind"], name, domain.ErrDiskInTheWay)
+		}
+	}
+	a.resources = append(a.resources, resource)
+	a.existing = append(a.existing, resource)
+	return nil
+}
+
+// List finds the existing objects of a kind whose labels match selector, given as key=value pairs.
+func (a *recordingApplier) List(_ context.Context, apiVersion, kind, _ string, selector string) ([]map[string]any, error) {
+	if err := forbidden("list", map[string]any{"apiVersion": apiVersion, "kind": kind}); err != nil {
+		return nil, err
+	}
+	if a.listErr != nil {
+		return nil, a.listErr
+	}
+	var out []map[string]any
+	for _, obj := range a.existing {
+		if obj["apiVersion"] != apiVersion || obj["kind"] != kind {
+			continue
+		}
+		labels, _ := obj["metadata"].(map[string]any)["labels"].(map[string]any)
+		match := true
+		for _, pair := range strings.Split(selector, ",") {
+			if pair == "" {
+				continue
+			}
+			key, value, _ := strings.Cut(pair, "=")
+			if labels[key] != value {
+				match = false
+			}
+		}
+		if match {
+			out = append(out, obj)
+		}
+	}
+	return out, nil
 }
 
 func (a *recordingApplier) MutateVirtualMachine(_ context.Context, _ string, _ string, mutate func(map[string]any) bool) error {
@@ -50,11 +107,22 @@ func (a *recordingApplier) MutateVirtualMachine(_ context.Context, _ string, _ s
 	return nil
 }
 
+func (a *recordingApplier) SecurityGroup(_ context.Context, name string) (spec, status map[string]any, err error) {
+	return a.groupSpecs[name], a.groupStatus[name], nil
+}
+
+func (a *recordingApplier) PodAnnotations(context.Context, string, string) (map[string][]map[string]string, error) {
+	return a.podAnnotations, nil
+}
+
 func (a *recordingApplier) called(verb string, resource map[string]any) {
 	a.calls = append(a.calls, verb+" "+names([]map[string]any{resource})[0])
 }
 
 func (a *recordingApplier) Apply(_ context.Context, resource map[string]any) error {
+	if err := forbidden("create", resource); err != nil {
+		return err
+	}
 	a.called("apply", resource)
 	a.resources = append(a.resources, resource)
 	if resource["kind"] == "VirtualMachine" {
@@ -64,11 +132,17 @@ func (a *recordingApplier) Apply(_ context.Context, resource map[string]any) err
 }
 
 func (a *recordingApplier) Ensure(_ context.Context, resource map[string]any) error {
+	if err := forbidden("create", resource); err != nil {
+		return err
+	}
 	a.ensured = append(a.ensured, resource)
 	return nil
 }
 
 func (a *recordingApplier) DeleteAndWait(_ context.Context, resource map[string]any, _ time.Duration) error {
+	if err := forbidden("delete", resource); err != nil {
+		return err
+	}
 	if a.deleteErr != nil {
 		return a.deleteErr
 	}
@@ -100,6 +174,9 @@ func (a *recordingApplier) ListFloatingIPs(context.Context) ([]string, error) {
 }
 
 func (a *recordingApplier) Delete(_ context.Context, resource map[string]any) error {
+	if err := forbidden("delete", resource); err != nil {
+		return err
+	}
 	a.called("delete", resource)
 	if err := a.deleteErrs[resource["kind"].(string)]; err != nil {
 		return err
@@ -109,12 +186,23 @@ func (a *recordingApplier) Delete(_ context.Context, resource map[string]any) er
 }
 
 func (a *recordingApplier) Patch(_ context.Context, resource map[string]any) error {
+	if err := forbidden("patch", resource); err != nil {
+		return err
+	}
 	a.called("patch", resource)
 	a.patchedResources = append(a.patchedResources, resource)
 	if err := a.patchErrs[resource["kind"].(string)]; err != nil {
 		return err
 	}
 	return a.patchErr
+}
+
+func (a *recordingApplier) ApplyIfDifferent(ctx context.Context, resource map[string]any) error {
+	return a.Apply(ctx, resource)
+}
+
+func (a *recordingApplier) PatchIfDifferent(ctx context.Context, resource map[string]any) error {
+	return a.Patch(ctx, resource)
 }
 
 func (a *recordingApplier) PatchVPCRoutes(ctx context.Context, patch map[string]any) error {
@@ -150,6 +238,18 @@ func (a *recordingApplier) PatchPods(_ context.Context, _ string, selector strin
 
 func (a *recordingApplier) ListSecurityGroups(context.Context) ([]string, error) {
 	return a.securityGroups, nil
+}
+
+func (a *recordingApplier) SecurityGroups(context.Context) (map[string]SecurityGroupState, error) {
+	groups := map[string]SecurityGroupState{}
+	for name, spec := range a.groupSpecs {
+		groups[name] = SecurityGroupState{Labels: a.groupLabels[name], Spec: spec, Status: a.groupStatus[name]}
+	}
+	return groups, nil
+}
+
+func (a *recordingApplier) VMAnnotations(context.Context, string) (map[string][]map[string]string, error) {
+	return a.vmAnnotations, nil
 }
 
 func (a *recordingApplier) SetVirtualMachineRunStrategy(_ context.Context, _ string, _ string, runStrategy string) error {
@@ -397,4 +497,23 @@ func TestDeleteVirtualMachineTellsDisksLeftFromAVMKept(t *testing.T) {
 			t.Errorf("%s fails: %v, disks left %v", kind, err, errors.Is(err, domain.ErrVMDisksLeft))
 		}
 	}
+}
+
+// forbidden refuses what the API's rules, as apiNeeds gives them, do not let it do, as the cluster would: a call the
+// code makes is then in apiNeeds, which TestAPIMayDoWhatItDoes holds to the manifests. Kinds this package does not
+// map are let through.
+func forbidden(verb string, resource map[string]any) error {
+	gvr, _, err := resourceMapping(resource)
+	if err != nil {
+		return nil
+	}
+	key := gvr.Group + "/" + gvr.Resource + ": "
+	for _, needs := range apiNeeds {
+		for _, need := range needs {
+			if verbs, ok := strings.CutPrefix(need, key); ok && slices.Contains(strings.Fields(verbs), verb) {
+				return nil
+			}
+		}
+	}
+	return apierrors.NewForbidden(gvr.GroupResource(), "", fmt.Errorf("%s is not in apiNeeds", verb))
 }

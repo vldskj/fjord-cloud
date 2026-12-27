@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 )
 
 type fakeAudit struct {
@@ -21,9 +23,29 @@ type fakeAudit struct {
 	entries []domain.AuditEntry
 	filter  domain.AuditFilter
 	listed  []domain.AuditEntry
+	names   map[string]string // by project, parameter and ID
+	asked   []string
+	stuck   bool
+
+	startErr error
+}
+
+func (f *fakeAudit) AuditName(ctx context.Context, projectID, param, id string) (string, error) {
+	if f.stuck {
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	key := projectID + " " + param + " " + id
+	f.asked = append(f.asked, key)
+	return f.names[key], nil
 }
 
 func (f *fakeAudit) StartAudit(_ context.Context, e domain.AuditEntry) (int64, error) {
+	if f.startErr != nil {
+		return 0, f.startErr
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.entries = append(f.entries, e)
@@ -37,7 +59,7 @@ func (f *fakeAudit) FinishAudit(ctx context.Context, id int64, end domain.AuditE
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	e := &f.entries[id-1]
-	e.TargetID, e.Status, e.ErrorCode, e.Detail = end.TargetID, end.Status, end.ErrorCode, end.Detail
+	e.TargetID, e.TargetName, e.Status, e.ErrorCode, e.Detail = end.TargetID, end.TargetName, end.Status, end.ErrorCode, end.Detail
 	return nil
 }
 
@@ -133,6 +155,109 @@ func TestAuditEntries(t *testing.T) {
 			t.Errorf("%s: %+v, want %+v", name, got, c.want)
 		}
 	}
+}
+
+func TestAuditNamesTheTarget(t *testing.T) {
+	const project = "/api/v1/projects/{projectID}"
+	audit := &fakeAudit{}
+	inner := chi.NewRouter()
+	made := func(status int, data string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(`{"data":` + data + `}`))
+		}
+	}
+	inner.Post(project+"/vms", made(201, `{"id":"v2","name":" new\u0000\n\u202eweb "}`))
+	inner.Post(project+"/images", made(202, `{"id":"i2","name":"`+strings.Repeat("가", 150)+`"}`))
+	inner.Post(project+"/floating-ips", made(201, `{"id":"f2","address":"10.0.0.9"}`))
+	inner.Post(project+"/networks/{networkID}/subnets", made(201, `{"id":"s2","name":"front"}`))
+	inner.Post(project+"/vms/{vmID}/stop", made(202, `{"id":"v1","name":"not this"}`))
+	inner.Delete(project+"/networks/{networkID}/subnets/{subnetID}", made(204, ``))
+	inner.Delete(project+"/vms/{vmID}/cdroms/{index}", made(204, ``))
+	inner.Delete(project+"/vms/{vmID}", func(w http.ResponseWriter, _ *http.Request) {
+		audit.mu.Lock()
+		audit.names = nil // gone with it
+		audit.mu.Unlock()
+		w.WriteHeader(204)
+	})
+	inner.Get(project+"/vms/{vmID}/vnc", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("elsewhere") {
+			writeError(w, 403, "ORIGIN_NOT_ALLOWED", "no")
+		}
+	})
+	inner.Get(project+"/vms/{vmID}", made(200, `{}`))
+	inner.Patch("/api/v1/admin/machine-types/{machineTypeID}", func(w http.ResponseWriter, _ *http.Request) {
+		audit.mu.Lock()
+		audit.names[" machineTypeID m1"] = "after"
+		audit.mu.Unlock()
+		w.WriteHeader(200)
+	})
+	a := newAccountTest(t, inner, AccountOptions{Audit: audit})
+	for name, c := range map[string]struct {
+		user, method, path string
+		want, asked        string
+	}{
+		"deleted":               {"member", "DELETE", "/projects/mine/vms/v1", "web", "mine vmID v1"},
+		"made":                  {"member", "POST", "/projects/mine/vms", "newweb", ""},
+		"a long name":           {"member", "POST", "/projects/mine/images", strings.Repeat("가", 99) + "…", ""},
+		"an address":            {"member", "POST", "/projects/mine/floating-ips", "10.0.0.9", ""},
+		"made in another":       {"member", "POST", "/projects/mine/networks/n1/subnets", "net/front", "mine networkID n1"},
+		"in another":            {"member", "DELETE", "/projects/mine/networks/n1/subnets/s1", "net/back", "mine networkID n1,mine subnetID s1"},
+		"in one not read":       {"member", "DELETE", "/projects/mine/networks/n9/subnets/s1", "n9/back", "mine networkID n9,mine subnetID s1"},
+		"one not read":          {"member", "DELETE", "/projects/mine/networks/n1/subnets/s9", "net/s9", "mine networkID n1,mine subnetID s9"},
+		"neither read":          {"member", "DELETE", "/projects/mine/networks/n9/subnets/s9", "", "mine networkID n9,mine subnetID s9"},
+		"made in one not read":  {"member", "POST", "/projects/mine/networks/n9/subnets", "n9/front", "mine networkID n9"},
+		"part of a VM":          {"member", "DELETE", "/projects/mine/vms/v1/cdroms/0", "web", "mine vmID v1"},
+		"changed":               {"member", "POST", "/projects/mine/vms/v1/stop", "web", "mine vmID v1"},
+		"let in":                {"member", "GET", "/projects/mine/vms/v1/vnc", "web", "mine vmID v1"},
+		"refused later":         {"member", "GET", "/projects/mine/vms/v1/vnc?elsewhere", "", "mine vmID v1"},
+		"renamed":               {"root", "PATCH", "/admin/machine-types/m1", "before", " machineTypeID m1"},
+		"unknown":               {"member", "DELETE", "/projects/mine/vms/v9", "", "mine vmID v9"},
+		"not a member":          {"outsider", "DELETE", "/projects/mine/vms/v1", "", ""},
+		"not let in":            {"outsider", "GET", "/projects/mine/vms/v1/vnc", "", ""},
+		"not an admin":          {"member", "PATCH", "/admin/machine-types/m1", "", ""},
+		"only read":             {"member", "GET", "/projects/mine/vms/v1", "", ""},
+		"only read, not theirs": {"outsider", "GET", "/projects/mine/vms/v1", "", ""},
+	} {
+		audit.asked = nil
+		audit.names = map[string]string{"mine vmID v1": "web", "mine networkID n1": "net", "mine subnetID s1": "back", " machineTypeID m1": "before"}
+		a.send(c.user, c.method, "/api/v1"+c.path, "")
+		got := ""
+		for _, e := range audit.take() {
+			got += e.TargetName
+		}
+		if asked := strings.Join(audit.asked, ","); got != c.want || asked != c.asked {
+			t.Errorf("%s: %q after asking %q, want %q and %q", name, got, asked, c.want, c.asked)
+		}
+	}
+
+	// Names are only for an entry there is: without one nobody waits for them.
+	audit.asked, audit.startErr = nil, errors.New("full")
+	if w := a.send("member", "DELETE", "/api/v1/projects/mine/networks/n1/subnets/s1", ""); w.Code != 204 || len(audit.asked) != 0 {
+		t.Errorf("without an entry: %d after asking %q", w.Code, audit.asked)
+	}
+	audit.startErr = nil
+
+	// A database that does not answer costs a moment, and only the name.
+	audit.stuck = true
+	began := time.Now()
+	w := a.send("member", "DELETE", "/api/v1/projects/mine/networks/n1/subnets/s1", "")
+	if got := audit.take(); w.Code != 204 || len(got) != 1 || got[0].TargetName != "" || got[0].TargetID != "n1/s1" || time.Since(began) > 3*auditNameTimeout {
+		t.Errorf("stuck: %d after %s, %+v", w.Code, time.Since(began), got)
+	}
+}
+
+// Whatever a route is about has a name in the log, or none on purpose.
+func TestAuditKnowsEveryParameter(t *testing.T) {
+	_ = chi.Walk(NewRouter("test", &fakeCatalogStore{}).(chi.Routes), func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		for _, param := range pathParam.FindAllString(route, -1) {
+			param = strings.Trim(param, "{}")
+			if _, ok := storepkg.AuditNames[param]; !ok && !slices.Contains([]string{"projectID", "index", "ruleID"}, param) {
+				t.Errorf("%s %s: no name for %s", method, route, param)
+			}
+		}
+		return nil
+	})
 }
 
 func TestLoginsAreAudited(t *testing.T) {

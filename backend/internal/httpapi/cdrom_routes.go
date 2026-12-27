@@ -21,7 +21,7 @@ func registerCDROMRoutes(router chi.Router, store Store, provisioner Provisioner
 			return
 		}
 		projectID, vmID := chi.URLParam(r, "projectID"), chi.URLParam(r, "vmID")
-		unlock, ok := lockVM(w, r, vmLocks, vmID)
+		unlock, ok := lockVM(w, r, vmLocks, projectID, vmID)
 		if !ok {
 			return
 		}
@@ -29,6 +29,9 @@ func registerCDROMRoutes(router chi.Router, store Store, provisioner Provisioner
 		vm, err := store.GetVirtualMachine(r.Context(), projectID, vmID)
 		if err != nil {
 			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
+			return
+		}
+		if refuseOtherVM(w, r, "createdAt", vm) {
 			return
 		}
 		if !refuseWhileVMDeleting(w, vm) {

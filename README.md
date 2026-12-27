@@ -112,8 +112,10 @@ FJORD_VM_DNS_SERVERS=10.0.0.2
 # CoreDNS image of the DNS server each VPC gets, so its VMs find each other as <name>.vpc.internal. It passes other
 # names on to FJORD_VM_DNS_SERVERS, or to the nodes' servers when that is empty. "none" removes the servers; VMs
 # then ask FJORD_VM_DNS_SERVERS themselves from their next start on.
+# A field added to one of these Deployments by hand, such as paused or a nodeSelector, stays: only what the API sets
+# itself is put back.
 # Containers take over a changed server or address when they are restarted from the console or the API.
-FJORD_VPC_DNS_IMAGE=registry.k8s.io/coredns/coredns:v1.12.1
+FJORD_VPC_DNS_IMAGE=registry.k8s.io/coredns/coredns:v1.15.0@sha256:0a9d8c8ddf34347eb59aad9a8784f0710de88d6d112726d11d271f9bc6daca26
 # The address VMs ask, in every VPC. Not a private one, and nothing VMs need may use it.
 FJORD_VPC_DNS_ADDRESS=198.18.0.53
 # Access mode of VM root disks. ReadWriteMany (needs a storage class that supports it, such as NFS) lets
@@ -211,6 +213,11 @@ Undo a deploy with `git revert` on `main`. If that takes a feature with database
 publish it: delete what users made with the feature first, then push a commit whose message has a line
 `Removes-Table: <table>` for each. `deploy/rollback-checks` covers features without tables of their own.
 
+A version from before the subnets' own rules (`spec.acls` of kube-ovn's Subnet) leaves them as they are. After going
+back to one, a subnet added to a VPC can be missing from the rules of the VPC's older subnets, and connections from
+those to it are refused. Deploy a newer version again, which corrects the rules within a minute, or empty `spec.acls`
+of the older subnets, which also takes away what the rules block.
+
 Flux reverts what is changed by hand. To try a branch on this cluster, merge `main` into it, push, wait for CI, and:
 
 ```bash
@@ -232,8 +239,10 @@ kubectl apply -k deploy/kvirt
 ```
 
 A starting API changes the database schema, and an older image may not run on the new one. The API therefore
-starts only after a backup is written to the volume `fjord-postgres-backup`; there is a daily one too. Only
-the daily one has what is in the audit log. Postgres
+starts only after a backup is written to the volume `fjord-postgres-backup`; there is one every six hours too, and
+only those have what is in the audit log. The cluster page of the console shows when the last one of those succeeded.
+[docs/database-restore.md](docs/database-restore.md) tells how to put a backup back: never load one into the
+running API's database, as the API would delete what was made since. Postgres
 and the namespaces are not part of `deploy/kvirt`. The API reads the database password from the Secret
 `fjord-postgres`, which is only in the cluster.
 

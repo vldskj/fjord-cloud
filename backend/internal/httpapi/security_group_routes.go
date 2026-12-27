@@ -77,7 +77,7 @@ func changeContext(r *http.Request) (context.Context, context.CancelFunc) {
 
 // lock takes a VPC's lock, or answers 503 and returns nil.
 func (s securityGroupRoutes) lock(w http.ResponseWriter, r *http.Request, networkID string) func() {
-	unlock, err := s.locks.lock(r.Context(), networkID)
+	unlock, err := s.locks.lock(r.Context(), vpcLock(networkID))
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "NETWORK_BUSY", "the vpc is busy; try again")
 		return nil
@@ -151,12 +151,14 @@ func (s securityGroupRoutes) get(w http.ResponseWriter, r *http.Request) {
 		securityGroupError("list security group containers", err).write(w)
 		return
 	}
+	unread := false
 	if len(vms) > 0 && s.deps.NetworkStatusReader != nil {
 		ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
 		defer cancel()
 		ips, err := s.deps.NetworkStatusReader.VirtualMachineIPs(ctx, projectID)
 		if err != nil { // the rest of the group is still useful
 			log.Printf("read VM addresses of %s: %v", projectID, err)
+			unread = true
 		}
 		for i := range vms {
 			vms[i].PrivateIP = ips[vms[i].ID]
@@ -166,7 +168,9 @@ func (s securityGroupRoutes) get(w http.ResponseWriter, r *http.Request) {
 		domain.SecurityGroupDetail
 		VMs        []domain.SecurityGroupVM `json:"vms"`
 		Containers []domain.SecurityGroupVM `json:"containers"`
-	}{group, vms, containers}})
+		// AddressesUnread says that the addresses of VMs could not be read. One that is off has none either.
+		AddressesUnread bool `json:"addressesUnread,omitempty"`
+	}{group, vms, containers, unread}})
 }
 
 func (s securityGroupRoutes) create(w http.ResponseWriter, r *http.Request) {
@@ -187,13 +191,25 @@ func (s securityGroupRoutes) create(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_SECURITY_GROUP_REQUEST", "name and networkId are required")
 		return
 	}
+	// Before the lock and under it: the VPC may have been deleted meanwhile.
+	unread := func() bool {
+		_, err := s.store.GetNetwork(r.Context(), projectID, request.NetworkID)
+		if errors.Is(err, storepkg.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "NETWORK_NOT_FOUND", "network was not found")
+		} else if err != nil {
+			securityGroupError("read the vpc of a new security group", err).write(w)
+		}
+		return err != nil
+	}
+	if unread() {
+		return
+	}
 	unlock := s.lock(w, r, request.NetworkID)
 	if unlock == nil {
 		return
 	}
 	defer unlock()
-	if _, err := s.store.GetNetwork(r.Context(), projectID, request.NetworkID); errors.Is(err, storepkg.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "NETWORK_NOT_FOUND", "network was not found")
+	if unread() {
 		return
 	}
 	ctx, cancel := changeContext(r)
@@ -335,22 +351,8 @@ func (s securityGroupRoutes) setVirtualMachineGroups(w http.ResponseWriter, r *h
 		writeError(w, http.StatusBadRequest, "SECURITY_GROUP_REQUIRED", "a virtual machine needs at least one security group")
 		return
 	}
-	vm, err := s.store.GetVirtualMachine(r.Context(), projectID, vmID)
-	if err != nil {
-		writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
-		return
-	}
-	if !refuseWhileVMDeleting(w, vm) {
-		return
-	}
-	if vm.SubnetID == "" {
-		writeError(w, http.StatusBadRequest, "INVALID_SECURITY_GROUP", "security groups apply only to virtual machines on a vpc subnet")
-		return
-	}
-	subnet, err := s.store.GetSubnet(r.Context(), projectID, vm.SubnetID)
-	if err != nil {
-		log.Printf("read subnet %s of VM %s: %v", vm.SubnetID, vmID, err)
-		writeError(w, http.StatusInternalServerError, "SUBNET_LOOKUP_FAILED", "failed to look up subnet")
+	_, subnet, ok := s.vmForGroups(r.Context(), w, r, projectID, vmID)
+	if !ok {
 		return
 	}
 	unlock := s.lock(w, r, subnet.NetworkID)
@@ -360,6 +362,16 @@ func (s securityGroupRoutes) setVirtualMachineGroups(w http.ResponseWriter, r *h
 	defer unlock()
 	ctx, cancel := changeContext(r)
 	defer cancel()
+	// Read again under the lock: the VM may have been made again meanwhile, elsewhere too.
+	lockedNetwork := subnet.NetworkID
+	vm, subnet, ok := s.vmForGroups(ctx, w, r, projectID, vmID)
+	if !ok {
+		return
+	}
+	if subnet.NetworkID != lockedNetwork {
+		writeError(w, http.StatusServiceUnavailable, "NETWORK_BUSY", "the virtual machine was just replaced; try again")
+		return
+	}
 	before, err := s.store.ListVirtualMachineSecurityGroups(ctx, projectID, vmID)
 	if err != nil {
 		securityGroupError("list VM security groups", err).write(w)
@@ -391,6 +403,29 @@ func (s securityGroupRoutes) setVirtualMachineGroups(w http.ResponseWriter, r *h
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": groups})
+}
+
+// vmForGroups reads the VM whose groups a request changes, and its subnet. When it reports false, it has answered.
+func (s securityGroupRoutes) vmForGroups(ctx context.Context, w http.ResponseWriter, r *http.Request, projectID, vmID string) (domain.VirtualMachine, domain.Subnet, bool) {
+	vm, err := s.store.GetVirtualMachine(ctx, projectID, vmID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
+		return vm, domain.Subnet{}, false
+	}
+	if refuseOtherVM(w, r, "createdAt", vm) || !refuseWhileVMDeleting(w, vm) {
+		return vm, domain.Subnet{}, false
+	}
+	if vm.SubnetID == "" {
+		writeError(w, http.StatusBadRequest, "INVALID_SECURITY_GROUP", "security groups apply only to virtual machines on a vpc subnet")
+		return vm, domain.Subnet{}, false
+	}
+	subnet, err := s.store.GetSubnet(ctx, projectID, vm.SubnetID)
+	if err != nil {
+		log.Printf("read subnet %s of VM %s: %v", vm.SubnetID, vmID, err)
+		writeError(w, http.StatusInternalServerError, "SUBNET_LOOKUP_FAILED", "failed to look up subnet")
+		return vm, subnet, false
+	}
+	return vm, subnet, true
 }
 
 // applyNetworkSecurityGroups writes a new VPC's groups, its default one, to the cluster.

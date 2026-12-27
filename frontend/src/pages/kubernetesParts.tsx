@@ -20,6 +20,7 @@ export function clusterStatusText(t: Messages, status: string) {
     Upgrading: t.k8sStatusUpgrading,
     Error: t.k8sStatusError,
     Deleting: t.k8sStatusDeleting,
+    Unknown: t.statusUnknown,
   };
   return texts[status] ?? status;
 }
@@ -35,8 +36,9 @@ export function ClusterStatus({ status }: { status: string }) {
   );
 }
 
-// isApiDown says that the cluster does not answer, so that how its workers were is not how they are.
-export const isApiDown = (k: KubernetesCluster) => k.status === "Error" && k.runningVersion !== "" && k.runningVersion === k.version;
+// isApiDown says that the cluster does not answer, or that it is not known, so that how its workers were is not how they are.
+export const isApiDown = (k: KubernetesCluster) =>
+  k.status === "Unknown" || (k.status === "Error" && k.runningVersion !== "" && k.runningVersion === k.version);
 
 const workerTones: Record<string, Tone> = { Creating: "info", Ready: "success", NotReady: "warning", Deleting: "info" };
 

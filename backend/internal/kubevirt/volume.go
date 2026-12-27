@@ -215,7 +215,7 @@ func (p *Provisioner) CreateRevertDisk(ctx context.Context, v domain.Volume) err
 	if p == nil || p.applier == nil {
 		return errors.New("kubevirt applier is not configured")
 	}
-	return p.applier.Apply(ctx, BuildRevertDataVolume(p.namespace, p.storageClassName, p.diskAccessMode, v))
+	return p.createNewDisk(ctx, BuildRevertDataVolume(p.namespace, p.storageClassName, p.diskAccessMode, v))
 }
 
 // DeleteRevertDisk removes the disk a revert made, when it failed or was cancelled.

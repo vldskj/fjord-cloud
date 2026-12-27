@@ -31,10 +31,10 @@ func TestAudit(t *testing.T) {
 	if e := read(); len(e) != 1 || e[0].ID != id || e[0].Status != 0 || e[0].Count != 1 || time.Since(e[0].At) > time.Minute {
 		t.Fatalf("started: %+v", e)
 	}
-	if err := db.FinishAudit(ctx, id, domain.AuditEntry{TargetID: "web", Status: 409, ErrorCode: "BUSY", Detail: "role:admin"}); err != nil {
+	if err := db.FinishAudit(ctx, id, domain.AuditEntry{TargetID: "web", TargetName: "Web", Status: 409, ErrorCode: "BUSY", Detail: "role:admin"}); err != nil {
 		t.Fatal(err)
 	}
-	if e := read()[0]; e.UserID != "minji" || e.ProjectID != "no-more" || e.Action != "POST /vms" || e.TargetID != "web" || e.Status != 409 || e.ErrorCode != "BUSY" || e.Detail != "role:admin" || e.Result != "failed" {
+	if e := read()[0]; e.UserID != "minji" || e.ProjectID != "no-more" || e.Action != "POST /vms" || e.TargetID != "web" || e.TargetName != "Web" || e.Status != 409 || e.ErrorCode != "BUSY" || e.Detail != "role:admin" || e.Result != "failed" {
 		t.Errorf("finished: %+v", e)
 	}
 	clean()
@@ -88,6 +88,34 @@ func TestAudit(t *testing.T) {
 	}
 }
 
+func TestAuditName(t *testing.T) {
+	db, ctx := accountDB(t), context.Background()
+	if _, err := db.pool.Exec(ctx, `
+INSERT INTO networks (id, project_id, name, cidr, ovn_vpc_name, status) VALUES ('n', 'platform', 'net', '10.0.0.0/16', 'v', 'Ready');
+INSERT INTO floating_ips (id, project_id, address) VALUES ('f', 'platform', '10.9.0.1');
+INSERT INTO machine_types (id, name, cpu, memory_bytes, root_disk_bytes) VALUES ('m', 'Named', 1, 1, 1);`); err != nil {
+		t.Fatal(err)
+	}
+	for param := range AuditNames { // every one can be asked
+		if name, err := db.AuditName(ctx, "platform", param, "none"); name != "" || err != nil {
+			t.Errorf("%s: %q %v", param, name, err)
+		}
+	}
+	for _, c := range []struct{ project, param, id, want string }{
+		{"platform", "networkID", "n", "net"},
+		{"data", "networkID", "n", ""}, // of another project
+		{"platform", "floatingIPID", "f", "10.9.0.1"},
+		{"data", "floatingIPID", "f", ""},
+		{"", "machineTypeID", "m", "Named"},
+		{"platform", "vmID", "n", ""},
+		{"platform", "index", "0", ""},
+	} {
+		if name, err := db.AuditName(ctx, c.project, c.param, c.id); name != c.want || err != nil {
+			t.Errorf("%+v: %q %v", c, name, err)
+		}
+	}
+}
+
 func TestAuditFilter(t *testing.T) {
 	db, ctx := accountDB(t), context.Background()
 	clean := func() { _, _ = db.pool.Exec(ctx, `DELETE FROM audit_logs`) }
@@ -108,6 +136,9 @@ func TestAuditFilter(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if _, err := db.pool.Exec(ctx, `UPDATE audit_logs SET target_name = 'Shop' WHERE target_id = 'data-web'`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.pool.Exec(ctx, `UPDATE audit_logs SET at = now() - interval '2 days' WHERE target_id = 'data-old'`); err != nil {
 		t.Fatal(err)
 	}
@@ -125,6 +156,7 @@ func TestAuditFilter(t *testing.T) {
 		"failed":            {domain.AuditFilter{Result: "failed"}, "root/ jun/vm%"},
 		"user":              {domain.AuditFilter{Search: "MINJ"}, "minji/data-web minji/data-old"},
 		"target":            {domain.AuditFilter{Search: "web"}, "jun/data-WEB_2 minji/data-web"},
+		"name":              {domain.AuditFilter{Search: "shop"}, "minji/data-web"},
 		"no pattern":        {domain.AuditFilter{Search: "%"}, "jun/vm%"},
 		"no pattern either": {domain.AuditFilter{Search: "b_2"}, "jun/data-WEB_2"},
 	} {

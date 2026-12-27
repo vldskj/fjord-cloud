@@ -298,7 +298,7 @@ func TestReservingSubnetIPsKeepsTheOthers(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _, _ := unstructured.NestedStringSlice(subnet.Object, "spec", "excludeIps")
-	if want := []string{"10.0.0.1", "10.0.0.254", "10.0.0.200", "10.0.0.253"}; !reflect.DeepEqual(got, want) {
+	if want := []string{"10.0.0.1", "10.0.0.200", "10.0.0.253", "10.0.0.254"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("reserved %v, want %v", got, want)
 	}
 	updates := 0

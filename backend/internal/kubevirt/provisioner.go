@@ -14,6 +14,9 @@ import (
 type Applier interface {
 	// Apply creates resource or updates the one with its name. It sets the object's UID in resource.
 	Apply(ctx context.Context, resource map[string]any) error
+	// ApplyIfDifferent is Apply that only reads when the cluster has the object as this wrote it, whatever the
+	// cluster has added. It does not set the UID.
+	ApplyIfDifferent(ctx context.Context, resource map[string]any) error
 	Delete(ctx context.Context, resource map[string]any) error
 	// Ensure creates resource unless one with its name exists, which it leaves as it is. One that is being
 	// deleted is an error.
@@ -24,6 +27,8 @@ type Applier interface {
 	DeleteAndWait(ctx context.Context, resource map[string]any, settle time.Duration) error
 	// Patch merge-patches resource onto the existing object with the same name.
 	Patch(ctx context.Context, resource map[string]any) error
+	// PatchIfDifferent is Patch that only reads when the object has what is in resource.
+	PatchIfDifferent(ctx context.Context, resource map[string]any) error
 	// PatchVPCRoutes merge-patches a Vpc's policy routes, keeping the ones there whose priority this version
 	// does not use: a newer one that was rolled back may have put them there.
 	PatchVPCRoutes(ctx context.Context, patch map[string]any) error
@@ -42,6 +47,15 @@ type Applier interface {
 	PatchPods(ctx context.Context, namespace string, selector string, patch map[string]any) error
 	// ListSecurityGroups names the kube-ovn SecurityGroups Fjord Cloud manages, load balancers' included.
 	ListSecurityGroups(ctx context.Context) ([]string, error)
+	// SecurityGroups returns those groups and the network guard's by name.
+	SecurityGroups(ctx context.Context) (map[string]SecurityGroupState, error)
+	// SecurityGroup returns one group's spec and status, or no spec when it is not there.
+	SecurityGroup(ctx context.Context, name string) (spec, status map[string]any, err error)
+	// PodAnnotations returns the annotations of the unfinished pods that have a label, by its value.
+	PodAnnotations(ctx context.Context, namespace, label string) (map[string][]map[string]string, error)
+	// VMAnnotations returns, by the ID of the VM or Kubernetes worker, the annotations of everything that carries its
+	// network settings: its definition first, then its instance and its unfinished pods when it has them.
+	VMAnnotations(ctx context.Context, namespace string) (map[string][]map[string]string, error)
 	// ListFloatingIPs names the floating IP attachments that have an EIP or a rule in the cluster.
 	ListFloatingIPs(ctx context.Context) ([]string, error)
 	SetVirtualMachineRunStrategy(ctx context.Context, namespace string, name string, runStrategy string) error
@@ -54,6 +68,10 @@ type Applier interface {
 	// a change, retrying from a fresh read when another writer got there first. It returns
 	// ErrVirtualMachineNotFound when the VM does not exist.
 	MutateVirtualMachine(ctx context.Context, namespace string, name string, mutate func(vm map[string]any) bool) error
+	// Create makes resource. When one of its name is there it fails with ErrMadeElsewhere.
+	Create(ctx context.Context, resource map[string]any) error
+	// List returns the objects of a kind in namespace whose labels match selector.
+	List(ctx context.Context, apiVersion string, kind string, namespace string, selector string) ([]map[string]any, error)
 }
 
 type Provisioner struct {
@@ -64,7 +82,11 @@ type Provisioner struct {
 	vpcDNSAddress    string
 	diskAccessMode   string
 	snapshotClass    string
+	networkGuard     bool
 }
+
+// UseNetworkGuard has new VMs on a subnet start with the network guard's groups.
+func (p *Provisioner) UseNetworkGuard() { p.networkGuard = true }
 
 // SetDiskAccessMode sets the access mode of VM root disks. ReadWriteMany lets KubeVirt live-migrate a VM
 // when its storage class supports it; empty keeps ReadWriteOnce.
@@ -90,6 +112,7 @@ func (p *Provisioner) CreateVirtualMachine(ctx context.Context, plan domain.Virt
 	if p == nil || p.applier == nil {
 		return errors.New("kubevirt applier is not configured")
 	}
+	plan.NetworkGuard = p.networkGuard
 	return p.create(ctx, BuildResources(p.namespace, p.storageClassName, plan), plan.Subnet != nil, plan.VPCDNS)
 }
 
@@ -129,22 +152,31 @@ func (p *Provisioner) DeleteVirtualMachine(ctx context.Context, vm domain.Virtua
 	if err := p.applier.Delete(ctx, resources.VirtualMachine); err != nil {
 		return err
 	}
-	// Every root disk the VM has had, so none outlives it: older ones whose removal failed, and any a revert made.
 	var errs []error
-	for generation := 0; generation <= max(vm.RootDiskGeneration, vm.RevertDisk); generation++ {
-		errs = append(errs, p.DeleteRootDisk(ctx, vm, generation))
-	}
-	// The CD-ROMs still recorded: an eject records itself only after its disk is deleted.
-	if vm.InstallISOAttached {
-		errs = append(errs, p.deleteDisk(ctx, CDROMName(vm.ID, 0)))
-	}
-	if vm.DriverISOImageID != "" {
-		errs = append(errs, p.deleteDisk(ctx, CDROMName(vm.ID, 1)))
+	for _, name := range vmDiskNames(vm) {
+		errs = append(errs, p.deleteDisk(ctx, name))
 	}
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("%w: %w", domain.ErrVMDisksLeft, err)
 	}
 	return nil
+}
+
+// vmDiskNames are the disks that go with a VM. Every root disk it has had, so none outlives it: older ones whose
+// removal failed, and any a revert made. And the CD-ROMs still recorded: an eject records itself only after its disk
+// is deleted.
+func vmDiskNames(vm domain.VirtualMachine) []string {
+	var names []string
+	for generation := 0; generation <= max(vm.RootDiskGeneration, vm.RevertDisk); generation++ {
+		names = append(names, RootDiskName(vm.ID, generation))
+	}
+	if vm.InstallISOAttached {
+		names = append(names, CDROMName(vm.ID, 0))
+	}
+	if vm.DriverISOImageID != "" {
+		names = append(names, CDROMName(vm.ID, 1))
+	}
+	return names
 }
 
 // EjectCDROM takes a CD-ROM out of a stopped VM and deletes the copy of the ISO in it. Doing it again changes

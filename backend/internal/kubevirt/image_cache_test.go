@@ -82,7 +82,7 @@ type fakeImageCacheStore struct {
 	failedUploads map[string]string
 }
 
-func (s *fakeImageCacheStore) SetImageProgress(_ context.Context, id string, progress *int) error {
+func (s *fakeImageCacheStore) SetImageProgress(_ context.Context, id string, _ time.Time, progress *int) error {
 	if s.progress == nil {
 		s.progress = map[string]*int{}
 	}
@@ -117,7 +117,7 @@ func (s *fakeImageCacheStore) SetImageCacheState(_ context.Context, id string, _
 func (s *fakeImageCacheStore) ImageCacheVolumes(context.Context) (map[string]bool, error) {
 	owned := map[string]bool{}
 	for _, img := range s.images {
-		if !s.deleted[img.ID] {
+		if !s.deleted[img.ID] && s.states[img.ID].CacheStatus != domain.ImageCacheFailed { // as the database says
 			owned[domain.ImageCacheVolumeName(img.ID)] = true
 		}
 	}
@@ -389,7 +389,7 @@ func TestOrphanSweepLeavesCDITemporaryCloneVolumes(t *testing.T) {
 	}
 }
 
-func (s *fakeImageCacheStore) FailImageUpload(_ context.Context, id, message string) (bool, error) {
+func (s *fakeImageCacheStore) FailImageUpload(_ context.Context, id string, _ time.Time, message string) (bool, error) {
 	if s.failedUploads == nil {
 		s.failedUploads = map[string]string{}
 	}
@@ -491,7 +491,7 @@ func TestLostUploadImageCacheFails(t *testing.T) {
 // finishedUploadStore is a store where the upload finished after the reconciler listed the image.
 type finishedUploadStore struct{ *fakeImageCacheStore }
 
-func (finishedUploadStore) FailImageUpload(context.Context, string, string) (bool, error) {
+func (finishedUploadStore) FailImageUpload(context.Context, string, time.Time, string) (bool, error) {
 	return false, nil
 }
 
@@ -550,5 +550,50 @@ func TestImageCacheNotStartedWithoutRoom(t *testing.T) {
 	}
 	if got := fmt.Sprintf("%+v", *applier); got != fmt.Sprintf("%+v", recordingApplier{}) {
 		t.Errorf("made a volume: %s", got)
+	}
+}
+
+// A cache's name may be another disk's: image "web-rootdisk" caches in "image-web-rootdisk", which is the root disk of
+// VM "web" in a project called "image". Only what is labelled an image cache is deleted or replaced as one.
+func TestImageCacheLeavesWhatIsNotACache(t *testing.T) {
+	disk := func(apiVersion, kind string, name ...string) *unstructured.Unstructured {
+		n := "image-web-rootdisk"
+		if len(name) > 0 {
+			n = name[0]
+		}
+		return &unstructured.Unstructured{Object: map[string]any{"apiVersion": apiVersion, "kind": kind,
+			"metadata": map[string]any{"name": n, "namespace": "fjord-vms", "labels": map[string]any{"app.kubernetes.io/managed-by": "fjord"}}}}
+	}
+	size := int64(117440512)
+	for _, c := range []struct {
+		name    string
+		imageID string
+		objects []runtime.Object
+	}{
+		{"data volume and claim", "web-rootdisk", []runtime.Object{disk("cdi.kubevirt.io/v1beta1", "DataVolume"), disk("v1", "PersistentVolumeClaim")}},
+		{"claim only", "web-rootdisk", []runtime.Object{disk("v1", "PersistentVolumeClaim")}},
+		// VM "web" of project "image" has CD-ROM "image-web-cdrom-0"; image "web-cdrom-0" caches under that name.
+		{"cd-rom", "web-cdrom-0", []runtime.Object{disk("cdi.kubevirt.io/v1beta1", "DataVolume", CDROMName("image-web", 0)), disk("v1", "PersistentVolumeClaim", CDROMName("image-web", 0))}},
+	} {
+		client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+			map[schema.GroupVersionResource]string{
+				{Version: "v1", Resource: "events"}:                                     "EventList",
+				{Group: "cdi.kubevirt.io", Version: "v1beta1", Resource: "datavolumes"}: "DataVolumeList",
+				{Version: "v1", Resource: "persistentvolumeclaims"}:                     "PersistentVolumeClaimList",
+			}, c.objects...)
+		store := &fakeImageCacheStore{images: []domain.Image{{ID: c.imageID, Status: "Importing", CacheStatus: domain.ImageCachePending,
+			CacheVolume: domain.ImageCacheVolumeName(c.imageID), SourceURL: "https://example.com/web", VirtualSizeBytes: &size}}}
+		applier := &recordingApplier{}
+		cache := NewImageCache("fjord-vms", "kv", "ReadWriteMany", applier, NewStatusReader("fjord-vms", "kv", client), store, fakeSnapshotSource{})
+		// The image cannot get its cache, so it fails and says why rather than waiting.
+		reconcileErr := cache.ReconcileOnce(context.Background())
+		st := store.states[c.imageID]
+		if reconcileErr != nil || st.CacheStatus != domain.ImageCacheFailed || st.Status != "Failed" || !strings.Contains(st.StatusMessage, "is not an image cache") {
+			t.Errorf("%s: reconcile %v, state %+v", c.name, reconcileErr, st)
+		}
+		deleteErr := cache.Delete(context.Background(), c.imageID)
+		if deleteErr == nil || len(applier.deletedResources) != 0 || len(applier.resources) != 0 {
+			t.Errorf("%s: delete %v; deleted %v, applied %d", c.name, deleteErr, applier.deletedResources, len(applier.resources))
+		}
 	}
 }

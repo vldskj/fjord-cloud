@@ -106,6 +106,7 @@ func (s *fakeCatalogStore) ListVMsRevertingTo(_ context.Context, projectID strin
 type rootCalls struct {
 	created, deleted, used []string // vmID@generation
 	createErr, useErr      error
+	hang                   func(context.Context, string) error // what a call to the cluster waits for, by its name
 }
 
 func rootRef(vm domain.VirtualMachine, generation int) string {
@@ -117,12 +118,22 @@ func (p *recordingProvisioner) CreateRootRevertDisk(_ context.Context, vm domain
 	return p.roots.createErr
 }
 
-func (p *recordingProvisioner) DeleteRootDisk(_ context.Context, vm domain.VirtualMachine, generation int) error {
+func (p *recordingProvisioner) DeleteRootDisk(ctx context.Context, vm domain.VirtualMachine, generation int) error {
+	if p.roots.hang != nil {
+		if err := p.roots.hang(ctx, "delete "+rootRef(vm, generation)); err != nil {
+			return err
+		}
+	}
 	p.roots.deleted = append(p.roots.deleted, rootRef(vm, generation))
 	return nil
 }
 
-func (p *recordingProvisioner) UseRootDisk(_ context.Context, vm domain.VirtualMachine, generation int) error {
+func (p *recordingProvisioner) UseRootDisk(ctx context.Context, vm domain.VirtualMachine, generation int) error {
+	if p.roots.hang != nil {
+		if err := p.roots.hang(ctx, "use "+rootRef(vm, generation)); err != nil {
+			return err
+		}
+	}
 	p.roots.used = append(p.roots.used, rootRef(vm, generation))
 	return p.roots.useErr
 }
@@ -132,6 +143,9 @@ func (f *fakeSnapshotReader) VirtualMachineExists(_ context.Context, vmID string
 }
 
 func (f *fakeSnapshotReader) RootDiskStates(_ context.Context, vms []domain.VirtualMachine) (map[string]kubevirt.RootDiskState, error) {
+	if f.rootsErr != nil {
+		return nil, f.rootsErr
+	}
 	out := map[string]kubevirt.RootDiskState{}
 	for _, vm := range vms {
 		st, ok := f.roots[vm.ID]

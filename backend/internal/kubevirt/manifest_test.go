@@ -2,9 +2,12 @@ package kubevirt
 
 import (
 	"encoding/json"
+	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/GehirnInc/crypt/sha512_crypt"
 	"sigs.k8s.io/yaml"
@@ -306,5 +309,108 @@ func TestCloudInitAllowsPasswordLoginOnlyWithAPassword(t *testing.T) {
 	password := buildCloudInitUserData(domain.CloudInitConfig{Username: "dev", Password: "pw"})
 	if !strings.Contains(password, "ssh_pwauth: true\n") || !strings.Contains(password, "lock_passwd: false") {
 		t.Errorf("with a password:\n%s", password)
+	}
+}
+
+// Asked to, the first boot sets up each new volume, found by its serial, in a window from the time it was asked.
+func TestFirstBootSetsUpVolumesWhenAsked(t *testing.T) {
+	plan := domain.VirtualMachineProvisioningPlan{
+		VirtualMachine: domain.VirtualMachine{ID: "platform-db", ProjectID: "platform"},
+		CloudInit:      &domain.CloudInitConfig{Username: "dev"},
+		Volumes:        []domain.Volume{{ID: "platform-data", Name: "data"}, {ID: "platform-old", Name: "old", SourceSnapshotID: "s"}},
+	}
+	if data := firstBootData(t, BuildResources("fjord-vms", "s", plan)); strings.Contains(data, "fjord volume") {
+		t.Fatal("volumes set up without being asked")
+	}
+	plan.MountVolumes = true
+	data := firstBootData(t, BuildResources("fjord-vms", "s", plan))
+	var parsed struct {
+		Runcmd [][]string `yaml:"runcmd"`
+	}
+	if err := yaml.Unmarshal([]byte(data), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	var setups [][]string
+	for _, c := range parsed.Runcmd {
+		if len(c) == 9 && c[2] == volumeSetupScript {
+			setups = append(setups, c[4:])
+		}
+	}
+	if len(setups) != 2 || setups[0][0] != VolumeDevicePath("platform-data") || setups[0][1] != "/mnt/data" || setups[0][2] != "1" ||
+		setups[1][0] != VolumeDevicePath("platform-old") || setups[1][2] != "0" {
+		t.Fatalf("setups %v", setups)
+	}
+	from, _ := strconv.ParseInt(setups[0][3], 10, 64)
+	until, _ := strconv.ParseInt(setups[0][4], 10, 64)
+	if now := time.Now().Unix(); from > now-int64(volumeClockSlack.Seconds())+5 || until < now+int64(volumeFormatWindow.Seconds())-5 || until > now+int64(volumeFormatWindow.Seconds())+5 {
+		t.Fatalf("window %d..%d around %d", from, until, now)
+	}
+	// The user's own command stays.
+	if !strings.Contains(data, "usermod") {
+		t.Fatal("the shell command for the user went")
+	}
+}
+
+// With no user, password or key the image's own accounts are left as they are: the image's cloud.cfg would make its
+// default user and lock its password (users: [default], lock_passwd: True on Ubuntu), which a VM made from another
+// VM's image needs, and may turn password login off (ssh_pwauth: false on Rocky 9). users: [] and ssh_pwauth: null
+// override both, leaving them as the image has them.
+func TestFirstBootWithNoAccountLeavesTheImagesAccounts(t *testing.T) {
+	data := buildCloudInitUserData(domain.CloudInitConfig{}, []string{`["true"]`})
+	var parsed map[string]any
+	if err := yaml.Unmarshal([]byte(data), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if users, ok := parsed["users"].([]any); !ok || len(users) != 0 {
+		t.Errorf("users %#v, want []", parsed["users"])
+	}
+	if v, ok := parsed["ssh_pwauth"]; !ok || v != nil {
+		t.Errorf("ssh_pwauth %#v (set %v), want null:\n%s", v, ok, data)
+	}
+	if _, ok := parsed["chpasswd"]; ok {
+		t.Errorf("chpasswd is set:\n%s", data)
+	}
+	if runcmd, _ := parsed["runcmd"].([]any); len(runcmd) != 1 {
+		t.Errorf("runcmd %v, want the volume command alone", parsed["runcmd"])
+	}
+	// Any one of them, and the VM's account is made as before.
+	for _, c := range []domain.CloudInitConfig{{Username: "dev"}, {Password: "pw"}, {SSHPublicKey: "ssh-ed25519 AAAA k"}} {
+		if d := buildCloudInitUserData(c); !strings.Contains(d, "  - default\n") || !strings.Contains(d, "ssh_pwauth:") {
+			t.Errorf("%+v:\n%s", c, d)
+		}
+	}
+}
+
+// What is typed as the SSH key ends up in the user's keys as it is, and nowhere else in the user data.
+func TestCloudInitTakesSSHKeysAsTheyAre(t *testing.T) {
+	for name, c := range map[string]struct {
+		typed string
+		want  []any
+	}{
+		"plain":                  {"ssh-ed25519 AAAAone me@home", []any{"ssh-ed25519 AAAAone me@home"}},
+		"comment with a colon":   {"ssh-ed25519 AAAAone work: laptop", []any{"ssh-ed25519 AAAAone work: laptop"}},
+		"comment with a hash":    {`ssh-ed25519 AAAAone me #2 "x" 'y' \n {a} [b] <c> & 한글`, []any{`ssh-ed25519 AAAAone me #2 "x" 'y' \n {a} [b] <c> & 한글`}},
+		"options":                {`from="10.0.0.0/8",no-pty ssh-rsa AAAAone me`, []any{`from="10.0.0.0/8",no-pty ssh-rsa AAAAone me`}},
+		"a key per line":         {"ssh-ed25519 AAAAone me@home\necdsa-sha2-nistp256 AAAAtwo me@work\nsk-ssh-ed25519@openssh.com AAAAthree", []any{"ssh-ed25519 AAAAone me@home", "ecdsa-sha2-nistp256 AAAAtwo me@work", "sk-ssh-ed25519@openssh.com AAAAthree"}},
+		"YAML's other line ends": {"ssh-ed25519 AAAAone a\u0085runcmd: [x]\u2028b\u2029c", []any{"ssh-ed25519 AAAAone a\u0085runcmd: [x]\u2028b\u2029c"}},
+		"control characters":     {"ssh-ed25519 AAAAone a\x7f\x1b\tb", []any{"ssh-ed25519 AAAAone a\x7f\x1b\tb"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			data := buildCloudInitUserData(domain.CloudInitConfig{Username: "dev", SSHPublicKey: c.typed})
+			if strings.ContainsFunc(data, func(r rune) bool { return r > '~' || r < ' ' && r != '\n' }) {
+				t.Errorf("what cloud-init may refuse is not escaped: %q", data)
+			}
+			var parsed map[string]any
+			if err := yaml.Unmarshal([]byte(data), &parsed); err != nil {
+				t.Fatalf("not YAML: %v\n%s", err, data)
+			}
+			user := parsed["users"].([]any)[1].(map[string]any)
+			if got := user["ssh_authorized_keys"]; !reflect.DeepEqual(got, c.want) {
+				t.Errorf("keys = %#v, want %#v", got, c.want)
+			}
+			if commands := parsed["runcmd"].([]any); len(commands) != 1 {
+				t.Errorf("runcmd = %#v", commands)
+			}
+		})
 	}
 }

@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/GehirnInc/crypt/sha512_crypt"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
@@ -102,8 +104,9 @@ func BuildResources(namespace string, storageClassName string, plan domain.Virtu
 	if plan.Subnet != nil {
 		applyMultusNetwork(vm, namespace, *plan.Subnet)
 		annotations := map[string]any{}
-		if len(plan.SecurityGroups) > 0 {
-			maps.Copy(annotations, securityGroupAnnotations(namespace, *plan.Subnet, plan.SecurityGroups)["annotations"].(map[string]any))
+		if len(plan.SecurityGroups) > 0 || plan.NetworkGuard {
+			maps.Copy(annotations, securityGroupAnnotations(namespace, *plan.Subnet, plan.SecurityGroups, plan.NetworkGuard)["annotations"].(map[string]any))
+			maps.DeleteFunc(annotations, func(_ string, value any) bool { return value == nil })
 		}
 		if plan.PrivateIP != "" {
 			maps.Copy(annotations, chosenIPAnnotations(namespace, *plan.Subnet, plan.PrivateIP))
@@ -124,7 +127,7 @@ func BuildResources(namespace string, storageClassName string, plan domain.Virtu
 				"labels":    labels(plan),
 			},
 			"immutable":  true,
-			"stringData": map[string]any{"userdata": buildCloudInitUserData(*plan.CloudInit)},
+			"stringData": map[string]any{"userdata": buildCloudInitUserData(*plan.CloudInit, firstBootVolumeCommands(plan))},
 		}
 		applyCloudInit(vm, firstBoot)
 	}
@@ -251,15 +254,33 @@ func applyCloudInit(vm map[string]any, firstBoot map[string]any) {
 	})
 }
 
-func buildCloudInitUserData(cloudInit domain.CloudInitConfig) string {
+// firstBootVolumeCommands are the runcmd entries that set up the plan's volumes, when asked to.
+func firstBootVolumeCommands(plan domain.VirtualMachineProvisioningPlan) []string {
+	if !plan.MountVolumes {
+		return nil
+	}
+	return volumeSetupCommands(plan.Volumes, time.Now())
+}
+
+// buildCloudInitUserData builds the user data; commands are more runcmd entries, each a YAML flow list.
+func buildCloudInitUserData(cloudInit domain.CloudInitConfig, commands ...[]string) string {
 	username := sanitizeCloudInitLine(cloudInit.Username)
 	if username == "" {
 		username = "cirros"
 	}
 	password := sanitizeCloudInitLine(cloudInit.Password)
-	sshPublicKey := sanitizeCloudInitLine(cloudInit.SSHPublicKey)
+	sshKeys := strings.FieldsFunc(cloudInit.SSHPublicKey, func(r rune) bool { return r == '\n' || r == '\r' })
 	var b strings.Builder
 	b.WriteString("#cloud-config\n")
+	var runcmd []string
+	if username == "cirros" && cloudInit.Username == "" && password == "" && len(sshKeys) == 0 {
+		// No account asked for: the image's own stay as they are. Its cloud.cfg would make its default user and lock
+		// that one's password (Ubuntu: users: [default], lock_passwd: True), which a VM made from another VM's image
+		// still logs in with, and may turn sshd's password login off (Rocky 9: ssh_pwauth: false); null leaves it as
+		// the image has it. cloud-init 26.2's schema calls null invalid and reports it, but goes by it.
+		b.WriteString("users: []\nssh_pwauth: null\n")
+		return withRuncmd(&b, nil, commands)
+	}
 	b.WriteString("users:\n")
 	b.WriteString("  - default\n")
 	if username != "cirros" {
@@ -269,9 +290,13 @@ func buildCloudInitUserData(cloudInit domain.CloudInitConfig) string {
 		if password != "" {
 			b.WriteString("    lock_passwd: false\n")
 		}
-		if sshPublicKey != "" {
+		if len(sshKeys) > 0 {
 			b.WriteString("    ssh_authorized_keys:\n")
-			fmt.Fprintf(&b, "      - %s\n", sshPublicKey)
+			for _, key := range sshKeys {
+				// Go's escapes are YAML's too. PyYAML, which cloud-init reads this with, refuses all of it over a
+				// control character, and takes U+0085 for the end of a line.
+				fmt.Fprintf(&b, "      - %s\n", strconv.QuoteToASCII(key))
+			}
 		}
 	}
 	fmt.Fprintf(&b, "ssh_pwauth: %t\n", password != "")
@@ -291,8 +316,21 @@ func buildCloudInitUserData(cloudInit domain.CloudInitConfig) string {
 			q, _ := json.Marshal(arg)
 			quoted[i] = string(q)
 		}
+		runcmd = append(runcmd, "["+strings.Join(quoted, ", ")+"]")
+	}
+	return withRuncmd(&b, runcmd, commands)
+}
+
+// withRuncmd ends user data with its runcmd, runcmd and then commands, each a YAML flow list.
+func withRuncmd(b *strings.Builder, runcmd []string, commands [][]string) string {
+	for _, more := range commands {
+		runcmd = append(runcmd, more...)
+	}
+	if len(runcmd) > 0 {
 		b.WriteString("runcmd:\n")
-		fmt.Fprintf(&b, "  - [%s]\n", strings.Join(quoted, ", "))
+		for _, c := range runcmd {
+			fmt.Fprintf(b, "  - %s\n", c)
+		}
 	}
 	return b.String()
 }

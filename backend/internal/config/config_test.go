@@ -1,6 +1,11 @@
 package config
 
 import (
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -159,7 +164,7 @@ func TestLoadReadsSnapshotClass(t *testing.T) {
 }
 
 func TestVPCDNS(t *testing.T) {
-	if image, address, err := Load().VPCDNS(); err != nil || image != "registry.k8s.io/coredns/coredns:v1.12.1" || address != "198.18.0.53" {
+	if image, address, err := Load().VPCDNS(); err != nil || image != "registry.k8s.io/coredns/coredns:v1.15.0@sha256:0a9d8c8ddf34347eb59aad9a8784f0710de88d6d112726d11d271f9bc6daca26" || address != "198.18.0.53" {
 		t.Errorf("default: %q %q %v", image, address, err)
 	}
 	t.Setenv("FJORD_VPC_DNS_IMAGE", "none")
@@ -220,5 +225,59 @@ func TestKubernetes(t *testing.T) {
 	t.Setenv("FJORD_KUBERNETES_MAX_CLUSTERS", "many")
 	if _, _, err := Load().Kubernetes(); err == nil {
 		t.Error("took a limit that is no number")
+	}
+}
+
+func TestReadOnlyIsOffUnlessOn(t *testing.T) {
+	for value, want := range map[string]bool{"": false, "off": false, "on": true} {
+		t.Setenv("FJORD_READ_ONLY", value)
+		if on, err := Load().ReadOnly(); err != nil || on != want {
+			t.Errorf("%q: %v, %v", value, on, err)
+		}
+	}
+	t.Setenv("FJORD_READ_ONLY", "true")
+	if _, err := Load().ReadOnly(); err == nil {
+		t.Error("a value that is neither on nor off is taken")
+	}
+}
+
+func TestOutsideImagesAreScanned(t *testing.T) {
+	raw, err := os.ReadFile("../../../.github/outside-images.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"FJORD_EGRESS_GATEWAY_IMAGE", "FJORD_LOAD_BALANCER_IMAGE", "FJORD_VPC_DNS_IMAGE", "FJORD_KUBERNETES_ETCD_IMAGE"} {
+		t.Setenv(name, "")
+	}
+	cfg := Load()
+	images := []string{cfg.EgressGatewayImage, cfg.LoadBalancerImage, cfg.VPCDNSImage, cfg.KubernetesEtcdImage}
+	inManifest := regexp.MustCompile(`(?m)^[ -]*image: *"?([^\s"]+)`)
+	err = filepath.WalkDir("../../../deploy", func(path string, _ fs.DirEntry, err error) error {
+		if err != nil || filepath.Ext(path) != ".yaml" {
+			return err
+		}
+		manifest, err := os.ReadFile(path)
+		for _, found := range inManifest.FindAllStringSubmatch(string(manifest), -1) {
+			image := found[1]
+			if strings.HasPrefix(image, "localhost/") { // our own
+				continue
+			}
+			if !strings.Contains(image, "/") {
+				image = "docker.io/library/" + image
+			}
+			images = append(images, image)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(images) < 4 {
+		t.Error("found no image in deploy")
+	}
+	for _, image := range images {
+		if !slices.Contains(strings.Split(string(raw), "\n"), image) {
+			t.Errorf("%s is not in .github/outside-images.txt", image)
+		}
 	}
 }

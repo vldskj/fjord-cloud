@@ -183,7 +183,7 @@ func TestDeletedDefaultsStayDeleted(t *testing.T) {
 	if left, err := db.DeleteProject(ctx, "data", inNoCluster); !errors.Is(err, ErrProjectInUse) || left.Images != 1 {
 		t.Fatalf("with its image: %+v %v", left, err)
 	}
-	if err := db.DeleteImage(ctx, "data", "data-ubuntu-22", time.Time{}); err != nil {
+	if err := db.DeleteImage(ctx, "data", "data-ubuntu-22", time.Time{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.DeleteProject(ctx, "data", inNoCluster); err != nil {

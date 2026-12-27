@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { fill } from "../format";
+import { neverLoaded } from "../app/queries";
 import { useI18n } from "../i18n";
 import { Alert, Button, Modal } from "../ui";
 
@@ -12,6 +13,41 @@ export function StaleAlert({ query }: { query: { isError: boolean; data?: unknow
       {errorText(query.error)}
     </Alert>
   ) : null;
+}
+
+// NotLoaded says what did not load, where the rest of the screen works without it.
+export function NotLoaded({
+  query,
+  children,
+}: {
+  query: { data?: unknown; errorUpdateCount: number; isFetching: boolean; refetch: () => unknown };
+  children: ReactNode;
+}) {
+  const { t } = useI18n();
+  return neverLoaded(query) ? (
+    <Alert
+      tone="error"
+      action={
+        <Button size="sm" loading={query.isFetching} onClick={() => void query.refetch()}>
+          {t.tryAgain}
+        </Button>
+      }
+    >
+      {children}
+    </Alert>
+  ) : null;
+}
+
+// useFirstSeen tells when something was made, as it was when a dialog first showed it. The list behind the dialog goes on
+// being refreshed, and may by then have another under the same ID.
+export function useFirstSeen(things: ReadonlyArray<{ id: string; createdAt: string } | undefined>) {
+  const seen = useRef(new Map<string, string>());
+  for (const thing of things) {
+    if (thing && !seen.current.has(thing.id)) {
+      seen.current.set(thing.id, thing.createdAt);
+    }
+  }
+  return (id?: string) => (id ? seen.current.get(id) : undefined);
 }
 
 export type DeletePick = {

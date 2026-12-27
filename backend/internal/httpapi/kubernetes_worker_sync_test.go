@@ -4,6 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -11,7 +15,12 @@ import (
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
+	"github.com/vldskj/fjord-cloud/backend/internal/readonly"
 	"github.com/vldskj/fjord-cloud/backend/internal/store"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
 )
 
 func (f *fakeKubernetes) worker(id string) *domain.KubernetesWorker {
@@ -241,7 +250,7 @@ func TestKubernetesPodNetworkIsMadeOnce(t *testing.T) {
 	f.wantWorkerCalls("workers come without it", "network", "token w1", "vm w1 v1.36.0")
 	f.k.networkErr = nil
 	f.wantWorkerCalls("tried again", "network")
-	_, _, _, _, f.loop, _, _, _ = NewRouterWithSyncs(f.deps)
+	_, _, _, _, f.loop, _, _, _, _ = NewRouterWithSyncs(f.deps)
 	f.wantWorkerCalls("not again after a restart: the users may have removed it", []string{}...)
 }
 
@@ -256,6 +265,35 @@ func TestKubernetesUnfinishedWorkerIsMadeAnew(t *testing.T) {
 	f.wantWorkerCalls("its disk is still there", "unvm w1")
 	f.k.diskStays = false
 	f.wantWorkerCalls("and comes", "token w1", "vm w1 v1.36.0")
+}
+
+// What the loop reports of a user's cluster that does not work must not keep a restored database from being used, and
+// what it reports of ours must.
+func TestKubernetesBrokenClusterDoesNotHoldUpARestore(t *testing.T) {
+	broken := map[string]int{"it refuses": 403, "it knows no login": 401, "it fails": 500, "it has no nodes": 404}
+	for name, status := range broken {
+		for _, tenant := range []bool{true, false} {
+			f := newKubernetesFixture(t).up().withWorker()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+			t.Cleanup(server.Close)
+			readonly.Enable("kubernetes sync")
+			t.Cleanup(readonly.Disable)
+			client, err := dynamic.NewForConfig(readonly.Wrap(&rest.Config{Host: server.URL}, tenant))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, f.k.nodesErr = client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "nodes"}).Get(context.Background(), "w1", metav1.GetOptions{})
+			var out logBuffer
+			log.SetOutput(&out)
+			f.loop.round(context.Background())
+			readonly.Summarize()
+			log.SetOutput(os.Stderr)
+			readonly.Disable()
+			if f.k.nodesErr == nil || strings.Contains(out.String(), "the list is complete") != tenant || strings.Contains(out.String(), "cannot be done: kubernetes sync") != tenant {
+				t.Errorf("%s, a user's %v: %v\n%s", name, tenant, f.k.nodesErr, &out)
+			}
+		}
+	}
 }
 
 func TestTenantErrorIsOneShortLine(t *testing.T) {

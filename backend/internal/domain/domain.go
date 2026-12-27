@@ -5,6 +5,9 @@ import (
 	"time"
 )
 
+// StatusUnknown is the status of what the cluster did not tell of.
+const StatusUnknown = "Unknown"
+
 type Project struct {
 	ID          string    `json:"id"`
 	Name        string    `json:"name"`
@@ -130,6 +133,12 @@ type Network struct {
 	CreatedAt     time.Time `json:"createdAt"`
 }
 
+// States of a subnet in the cluster in which nothing new can go into it.
+const (
+	SubnetDeleting = "Deleting" // also when deleting it failed halfway; deleting it again finishes that
+	SubnetMissing  = "Missing"
+)
+
 type Subnet struct {
 	ID            string `json:"id"`
 	NetworkID     string `json:"networkId"`
@@ -244,8 +253,9 @@ type CustomMachineTypeSettings struct {
 }
 
 type CloudInitConfig struct {
-	Username     string `json:"username"`
-	Password     string `json:"password"`
+	Username string `json:"username"`
+	Password string `json:"password"`
+	// SSHPublicKey may hold several, one per line. See ParseSSHPublicKeys.
 	SSHPublicKey string `json:"sshPublicKey"`
 }
 
@@ -258,9 +268,13 @@ type VirtualMachineProvisioningPlan struct {
 	// VPCDNS is set when the VPC has a DNS server for the VM to ask.
 	VPCDNS         bool
 	SecurityGroups []SecurityGroupRef
-	CloudInit      *CloudInitConfig
+	// NetworkGuard is set when every port also gets the groups that close the cluster's ranges.
+	NetworkGuard bool
+	CloudInit    *CloudInitConfig
 	// Volumes are attached from the start.
 	Volumes []Volume
+	// MountVolumes has the first boot format the blank ones among Volumes and mount them, through cloud-init.
+	MountVolumes bool
 	// InstallISO and DriverISO are set for an ISO install: the root disk is blank and they go in CD-ROMs.
 	InstallISO *Image
 	DriverISO  *Image
@@ -288,6 +302,11 @@ type VirtualMachineDetail struct {
 	// SecurityGroups is empty for a VM on the pod network and for one created before security groups existed.
 	SecurityGroups []SecurityGroupRef `json:"securityGroups"`
 	FloatingIP     *FloatingIPRef     `json:"floatingIp,omitempty"`
+	// PauseReason says why a Paused VM is paused: IOError when KubeVirt paused it on a disk error, User when someone
+	// paused it in the cluster, Other otherwise. Empty unless the VM is Paused.
+	PauseReason string `json:"pauseReason,omitempty"`
+	// StateUnread says that the cluster did not answer in time, so what only it knows is left out.
+	StateUnread bool `json:"stateUnread,omitempty"`
 }
 
 type RuntimeEvent struct {
@@ -305,6 +324,12 @@ type PreflightCheck struct {
 type PreflightResult struct {
 	Status string           `json:"status"`
 	Checks []PreflightCheck `json:"checks"`
+}
+
+// VPCRanges is a VPC and the ranges its addresses are in.
+type VPCRanges struct {
+	ID    string
+	CIDRs []string
 }
 
 // SubnetInside is a subnet and the ranges of all subnets of its VPC.

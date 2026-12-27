@@ -5,9 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
+	"sync"
 	"time"
 
+	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	"github.com/vldskj/fjord-cloud/backend/internal/readonly"
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 )
 
@@ -28,8 +32,10 @@ const syncAddressRounds = 3
 type LoadBalancerSync struct {
 	routes   loadBalancerRoutes
 	failures failureLog
+	retries  syncRetries
 	// waited counts the rounds a load balancer has been left as it is, by ID.
-	waited map[string]int
+	waited   map[string]int
+	waitedMu sync.Mutex
 }
 
 // Run syncs once and then at every interval until ctx ends.
@@ -37,7 +43,7 @@ func (s *LoadBalancerSync) Run(ctx context.Context, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
-		s.round(ctx)
+		s.failures.round(func() { s.round(ctx) })
 		select {
 		case <-ctx.Done():
 			return
@@ -47,69 +53,66 @@ func (s *LoadBalancerSync) Run(ctx context.Context, every time.Duration) {
 }
 
 // round writes the load balancers that differ from what was last written. One that fails does not stop the
-// others, and is tried again in the next round.
+// others, and is tried again in a later round.
 func (s *LoadBalancerSync) round(ctx context.Context) {
-	failures := map[string]error{}
-	if lbs, err := s.list(ctx); err != nil {
-		failures["list load balancers"] = err
-	} else {
-		type lookup struct {
-			addresses map[string]string
-			err       error
-		}
-		projects := map[string]lookup{}
-		for _, lb := range lbs {
-			if lb.Status == domain.LoadBalancerDeleting {
-				if err := s.update(ctx, lb); err != nil {
-					failures["delete load balancer "+lb.ID] = err
-				}
-				continue
-			}
-			project, ok := projects[lb.ProjectID]
-			if !ok {
-				project.addresses, project.err = s.addresses(ctx, lb.ProjectID)
-				projects[lb.ProjectID] = project
-			}
-			if project.err != nil {
-				failures["read VM addresses of "+lb.ProjectID] = project.err
-				continue
-			}
-			s.routes.setTargetAddresses(lb, project.addresses)
-			if s.routes.lastApplied(lb.ID).form == appliedForm(lb) {
-				continue
-			}
-			err := s.update(ctx, lb)
-			if errors.Is(err, errTargetAddressUnknown) {
-				s.waited[lb.ID]++
-				continue
-			}
-			delete(s.waited, lb.ID)
-			if err != nil {
-				failures["apply load balancer "+lb.ID] = err
-			}
+	round := s.retries.begin(time.Now())
+	s.look(ctx, round)
+	s.failures.log(round.end()) // not after a panic, which leaves unsaid what still fails
+}
+
+// look brings every load balancer up to date and notes in round what fails.
+func (s *LoadBalancerSync) look(ctx context.Context, round *syncRound) {
+	lbs, err := withTimeout(ctx, s.routes.store.ListAllLoadBalancers)
+	if err != nil {
+		round.fail("list load balancers", err)
+		return
+	}
+	var addresses map[string]string
+	var unknown error
+	if slices.ContainsFunc(lbs, func(lb domain.LoadBalancer) bool { return lb.Status != domain.LoadBalancerDeleting }) {
+		addresses, unknown = withTimeout(ctx, func(ctx context.Context) (map[string]string, error) { return s.routes.vmAddresses(ctx, "") })
+		if unknown != nil {
+			round.fail("read VM addresses", unknown)
 		}
 	}
-	s.failures.log(failures)
-}
-
-func (s *LoadBalancerSync) list(ctx context.Context) ([]domain.LoadBalancer, error) {
-	ctx, cancel := context.WithTimeout(ctx, changeTimeout)
-	defer cancel()
-	return s.routes.store.ListAllLoadBalancers(ctx)
-}
-
-func (s *LoadBalancerSync) addresses(ctx context.Context, projectID string) (map[string]string, error) {
-	ctx, cancel := context.WithTimeout(ctx, changeTimeout)
-	defer cancel()
-	return s.routes.vmAddresses(ctx, projectID)
+	inGroups(lbs, func(lb domain.LoadBalancer) string { return lb.NetworkID }, func(lb domain.LoadBalancer) {
+		round.guard("look at load balancer "+lb.ID, func() {
+			if lb.Status == domain.LoadBalancerDeleting {
+				_ = round.try("delete load balancer "+lb.ID, func() error { return s.update(ctx, lb) })
+				return
+			}
+			if unknown != nil {
+				return
+			}
+			s.routes.setTargetAddresses(lb, addresses)
+			if s.routes.lastApplied(lb.ID).form == appliedForm(lb) {
+				return
+			}
+			_ = round.try("apply load balancer "+lb.ID, func() error {
+				err := s.update(ctx, lb)
+				s.waitedMu.Lock()
+				defer s.waitedMu.Unlock()
+				if errors.Is(err, errTargetAddressUnknown) {
+					s.waited[lb.ID]++
+					if readonly.On() {
+						return err // or the list would be complete without it
+					}
+					return nil
+				}
+				delete(s.waited, lb.ID)
+				return err
+			})
+		})
+	})
 }
 
 // update writes or deletes a load balancer under the lock of its VPC, reading it again first: a request may have
 // changed or deleted it since the round began.
-func (s *LoadBalancerSync) update(ctx context.Context, listed domain.LoadBalancer) error {
+func (s *LoadBalancerSync) update(ctx context.Context, listed domain.LoadBalancer) (err error) {
+	defer crash.Into(&err, "load balancer "+listed.ID)
 	waitCtx, cancelWait := context.WithTimeout(ctx, changeTimeout)
 	defer cancelWait()
-	unlock, err := s.routes.locks.lock(waitCtx, listed.NetworkID)
+	unlock, err := s.routes.locks.lock(waitCtx, vpcLock(listed.NetworkID))
 	if err != nil {
 		return fmt.Errorf("wait for the vpc: %w", err)
 	}
@@ -128,7 +131,10 @@ func (s *LoadBalancerSync) update(ctx context.Context, listed domain.LoadBalance
 		defer cancel()
 		return s.routes.remove(ctx, lb)
 	}
-	return s.routes.apply(ctx, lb, s.waited[lb.ID] < syncAddressRounds)
+	s.waitedMu.Lock()
+	waited := s.waited[lb.ID]
+	s.waitedMu.Unlock()
+	return s.routes.apply(ctx, lb, waited < syncAddressRounds)
 }
 
 // failureLog logs a sync loop's failures when they begin, at every syncLogInterval while they go on, and when they
@@ -141,6 +147,12 @@ type failureLog struct {
 
 // log takes the failures of one round, by what they are about.
 func (l failureLog) log(failures map[string]error) {
+	readonly.Failures(l.loop, failures)
+	l.note(failures)
+}
+
+// note is log for failures that are not those of everything the loop has to look at.
+func (l failureLog) note(failures map[string]error) {
 	for what := range l.logged {
 		if failures[what] == nil {
 			log.Printf("%s: %s: no longer fails", l.loop, what)
@@ -148,9 +160,22 @@ func (l failureLog) log(failures map[string]error) {
 		}
 	}
 	for what, err := range failures {
-		if last, ok := l.logged[what]; !ok || time.Since(last) >= syncLogInterval {
-			log.Printf("%s: %s: %v", l.loop, what, err)
-			l.logged[what] = time.Now()
-		}
+		l.tell(what, err)
+	}
+}
+
+func (l failureLog) tell(what string, err error) {
+	if last, ok := l.logged[what]; !ok || time.Since(last) >= syncLogInterval {
+		log.Printf("%s: %s: %v", l.loop, what, err)
+		l.logged[what] = time.Now()
+	}
+}
+
+// round runs one round of the loop. One that panics has failed, whatever it had done by then, and the next comes at its
+// time. The failures it did not get to say anything of are neither over nor new.
+func (l failureLog) round(run func()) {
+	if err := crash.Call(l.loop, func() error { run(); return nil }); err != nil {
+		readonly.Round(l.loop, err)
+		l.tell("round", err)
 	}
 }

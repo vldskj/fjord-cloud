@@ -16,6 +16,7 @@ import (
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
+	"github.com/vldskj/fjord-cloud/backend/internal/readonly"
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 )
 
@@ -30,6 +31,7 @@ type fakeAccess struct {
 	hangs       chan struct{}    // k8s-prod answers once this is closed
 	adminOpen   bool             // when it is looked at, each time
 	afterIssued func()
+	breaks      string // looking at this cluster panics
 }
 
 func (f *fakeAccess) access(do func()) {
@@ -125,6 +127,9 @@ func (f *fakeKubernetes) IssueKubeconfig(_ context.Context, id, user, keep strin
 
 func (f *fakeKubernetes) KeepAccess(_ context.Context, id string, known map[string]string) (domain.KubernetesAccessState, error) {
 	state := domain.KubernetesAccessState{Failures: map[string]domain.KubernetesAccessFailure{}, OthersUnknown: true, AccountsUnknown: true}
+	if f.breaks == id {
+		panic("broken cluster")
+	}
 	if f.hangs != nil && id == "k8s-prod" {
 		<-f.hangs
 	}
@@ -424,5 +429,100 @@ func TestOnlyAdminsAreToldTheScript(t *testing.T) {
 		if code != 409 || strings.Contains(w.Body.String(), "upgrade-etcd.sh") != told {
 			t.Errorf("%s: %d %s", user, code, w.Body)
 		}
+	}
+}
+
+// The list of what a restored database would do is complete only once every cluster was looked at.
+func TestAccessLoopIsDoneAfterEveryCluster(t *testing.T) {
+	f := newKubernetesFixture(t).up()
+	f.k.clusters = append(f.k.clusters, domain.KubernetesCluster{ID: "k8s-other", ProjectID: "platform", Name: "other"})
+	f.k.hangs = make(chan struct{})
+	readonly.Enable("kubernetes access")
+	t.Cleanup(readonly.Disable)
+	var out bytes.Buffer
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+	summary := func() string {
+		f.loop.access.mu.Lock() // the looks log under it
+		defer f.loop.access.mu.Unlock()
+		out.Reset()
+		readonly.Summarize()
+		return out.String()
+	}
+	look := f.loop.access.round(context.Background())
+	otherDone := func() bool {
+		f.loop.access.mu.Lock()
+		defer f.loop.access.mu.Unlock()
+		return !f.loop.access.running["k8s-other"]
+	}
+	for deadline := time.Now().Add(5 * time.Second); !otherDone() && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	if got := summary(); !strings.Contains(got, "NOT complete: kubernetes access: cluster k8s-prod: not looked at yet") || strings.Contains(got, "k8s-other") {
+		t.Errorf("with one still to look at: %q", got)
+	}
+	close(f.k.hangs)
+	look.Wait()
+	if got := summary(); !strings.Contains(got, "the list is complete") {
+		t.Errorf("after both: %q", got)
+	}
+}
+
+// A panic at one cluster is that cluster's failure: the others are looked at, and it is again in the next round.
+func TestPanicAtOneClustersAccess(t *testing.T) {
+	f := newKubernetesFixture(t).up()
+	f.k.clusters = append(f.k.clusters, domain.KubernetesCluster{ID: "k8s-other", ProjectID: "platform", Name: "other"})
+	f.k.access(func() {
+		for _, id := range []string{"k8s-prod", "k8s-other"} {
+			f.k.rows[id+"/minji"], f.k.accounts[id+"/minji"] = domain.KubernetesAccess{UserID: "minji", AccountUID: "a"}, "a"
+		}
+	})
+	logged := collectLog(t)
+	f.k.breaks = "k8s-prod"
+	f.look()
+	if f.k.account("k8s-other/minji") != "" || f.k.account("k8s-prod/minji") == "" {
+		t.Errorf("accounts %v", f.k.accounts)
+	}
+	if !strings.Contains(logged.String(), `cluster k8s-prod: "panic: broken cluster"`) {
+		t.Errorf("logged %s", logged)
+	}
+	f.k.breaks = ""
+	f.look()
+	if f.k.account("k8s-prod/minji") != "" || !strings.Contains(logged.String(), "cluster k8s-prod: no longer fails") {
+		t.Errorf("accounts %v, logged %s", f.k.accounts, logged)
+	}
+}
+
+type brokenClusterList struct {
+	*fakeKubernetes
+	left int
+}
+
+func (s *brokenClusterList) ListAllKubernetesClusters(ctx context.Context) ([]domain.KubernetesCluster, error) {
+	if s.left > 0 {
+		s.left--
+		panic("broken list")
+	}
+	return s.fakeKubernetes.ListAllKubernetesClusters(ctx)
+}
+
+func TestPanicInARoundOfAccess(t *testing.T) {
+	f := newKubernetesFixture(t).up()
+	f.loop.access.k.Store = &brokenClusterList{f.k, 1}
+	logged := collectLog(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		f.loop.access.run(ctx, time.Millisecond)
+	}()
+	for deadline := time.Now().Add(5 * time.Second); !strings.Contains(logged.String(), "round: no longer fails") && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	<-ended
+	f.loop.access.round(ctx).Wait()
+	if got := logged.String(); !strings.Contains(got, "kubernetes access: round: panic: broken list") || !strings.Contains(got, "round: no longer fails") {
+		t.Errorf("logged %s", got)
 	}
 }

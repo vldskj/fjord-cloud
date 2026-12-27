@@ -194,6 +194,8 @@ type KubernetesCluster struct {
 	// Message is the cluster's own wording in status Error.
 	Message   string    `json:"message"`
 	CreatedAt time.Time `json:"createdAt"`
+	// StateUnread says that the control plane's state could not be read: what only it knows is left out.
+	StateUnread bool `json:"stateUnread,omitempty"`
 
 	// HasNetwork says that the pod network was made once. After that it is the users'.
 	HasNetwork bool `json:"-"`
@@ -250,6 +252,15 @@ func (c *KubernetesCluster) SetState(state *KubernetesControlPlaneState) {
 	default:
 		c.Status = KubernetesRunning
 	}
+}
+
+// SetUnread stands in for SetState when the control plane's state could not be read. No control plane would mean that it
+// is being made. The number of workers does not change until it is known whether an upgrade is on its way.
+func (c *KubernetesCluster) SetUnread() {
+	if c.SetState(nil); c.Status != KubernetesDeleting {
+		c.Status = StatusUnknown
+	}
+	c.WorkerCountChange, c.StateUnread = KubernetesCountNone, true
 }
 
 // CheckKubernetesWorkerSize says what is wrong with a machine type for workers.

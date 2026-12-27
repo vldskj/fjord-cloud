@@ -7,8 +7,10 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"sync"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/imageprobe"
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
@@ -67,17 +69,21 @@ func containerError(action string, err error) *apiError {
 // containersAvailable says whether the cluster can run containers. When it cannot be asked, it says yes and
 // leaves the failure to creating one.
 func containersAvailable(ctx context.Context, deps Dependencies) bool {
-	if deps.VPCNetworkingUnavailable || deps.Containers == nil {
-		return false
-	}
-	ctx, cancel := context.WithTimeout(ctx, statusReadTimeout)
-	defer cancel()
-	ok, err := deps.Containers.Available(ctx)
+	ok, err := readContainers(ctx, deps)
 	if err != nil {
 		log.Printf("look up container support: %v", err)
 		return true
 	}
 	return ok
+}
+
+func readContainers(ctx context.Context, deps Dependencies) (bool, error) {
+	if deps.VPCNetworkingUnavailable || deps.Containers == nil {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, statusReadTimeout)
+	defer cancel()
+	return deps.Containers.Available(ctx)
 }
 
 // containerRoutes serves containers. Creating, deleting and changing security groups hold the lock of the VPC. The
@@ -151,13 +157,10 @@ func (s containerRoutes) write(w http.ResponseWriter, r *http.Request, status in
 	pod, err := s.deps.Containers.Pod(ctx, c.ID)
 	if err != nil {
 		log.Printf("read pod of container %s: %v", c.ID, err)
-		if r.Method == http.MethodGet {
-			errContainerUnavailable.write(w)
-			return
-		}
-		// The change is saved; its answer should not look like a failure.
+		c.SetUnread()
+	} else {
+		c.SetState(pod)
 	}
-	c.SetState(pod)
 	writeJSON(w, status, map[string]any{"data": c})
 }
 
@@ -174,11 +177,13 @@ func (s containerRoutes) list(w http.ResponseWriter, r *http.Request) {
 		pods, err := s.deps.Containers.Pods(ctx, projectID)
 		if err != nil {
 			log.Printf("read pods of containers in %s: %v", projectID, err)
-			errContainerUnavailable.write(w)
-			return
 		}
 		for i := range containers {
-			containers[i].SetState(pods[containers[i].ID])
+			if err != nil {
+				containers[i].SetUnread()
+			} else {
+				containers[i].SetState(pods[containers[i].ID])
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": containers})
@@ -260,7 +265,7 @@ func (s containerRoutes) createLocked(r *http.Request, request domain.ContainerI
 	if err != nil {
 		return none, containerError("read subnet "+request.SubnetID, err)
 	}
-	unlock, err := s.locks.lock(r.Context(), subnet.NetworkID)
+	unlock, err := s.locks.lock(r.Context(), vpcLock(subnet.NetworkID))
 	if err != nil {
 		return none, errNetworkBusy
 	}
@@ -275,9 +280,8 @@ func (s containerRoutes) createLocked(r *http.Request, request domain.ContainerI
 	if err != nil {
 		return none, containerError("read subnet "+request.SubnetID, err)
 	}
-	network, err := s.store.GetNetwork(ctx, projectID, subnet.NetworkID)
-	if err != nil {
-		return none, containerError("read network "+subnet.NetworkID, errors.New(err.Error()))
+	if apiErr := refuseUnusableSubnet(ctx, s.deps, subnet); apiErr != nil {
+		return none, apiErr
 	}
 	privateIP, err := pickSubnetAddress(ctx, s.deps, s.store, subnet)
 	if errors.Is(err, kubevirt.ErrNoSubnetAddress) {
@@ -294,15 +298,12 @@ func (s containerRoutes) createLocked(r *http.Request, request domain.ContainerI
 	if err != nil {
 		return none, containerError("create container", err)
 	}
-	err = s.provisioner.ReserveSubnetIP(ctx, network.OVNVPCName, subnet, c.PrivateIP)
-	if err == nil {
-		_, err = s.sync.advance(ctx, c)
-		if errors.Is(err, context.DeadlineExceeded) {
-			// Only slow: the address is reserved, and the sync loop makes the pod of a container recorded without one.
-			log.Printf("start new container %s: %v; the sync loop goes on", c.ID, err)
-			s.sync.follow(c)
-			return c, nil
-		}
+	_, err = s.sync.advance(ctx, c)
+	if errors.Is(err, context.DeadlineExceeded) {
+		// Only slow: the sync loop reserves the address and makes the pod of a container recorded without one.
+		log.Printf("start new container %s: %v; the sync loop goes on", c.ID, err)
+		s.sync.follow(c)
+		return c, nil
 	}
 	if err != nil {
 		log.Printf("start new container %s: %v", c.ID, err)
@@ -344,7 +345,9 @@ func (s containerRoutes) start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !c.Stopped && !c.Deleting {
-		pod, err := s.deps.Containers.Pod(r.Context(), c.ID)
+		ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
+		defer cancel()
+		pod, err := s.deps.Containers.Pod(ctx, c.ID)
 		if err != nil {
 			log.Printf("read pod of container %s: %v", c.ID, err)
 			errContainerUnavailable.write(w)
@@ -370,14 +373,16 @@ func (s containerRoutes) lock(r *http.Request) (domain.Container, func(), *apiEr
 	if apiErr != nil {
 		return c, nil, apiErr
 	}
-	unlock, err := s.locks.lock(r.Context(), c.NetworkID)
+	unlock, err := s.locks.lock(r.Context(), vpcLock(c.NetworkID))
 	if err != nil {
 		return c, nil, errNetworkBusy
 	}
+	handedOver := false
+	defer unlockUnless(&handedOver, unlock)
 	if c, apiErr = s.read(r); apiErr != nil {
-		unlock()
 		return c, nil, apiErr
 	}
+	handedOver = true
 	return c, unlock, nil
 }
 
@@ -477,7 +482,9 @@ func (s containerRoutes) logs(w http.ResponseWriter, r *http.Request) {
 		errContainerNotRunning.write(w)
 		return
 	}
-	stream, err := s.deps.Containers.Logs(r.Context(), c.ID, r.URL.Query().Get("follow") == "1")
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	stream, err := s.openLogs(ctx, c.ID, r.URL.Query().Get("follow") == "1")
 	if errors.Is(err, kubevirt.ErrContainerNotRunning) {
 		errContainerNotRunning.write(w)
 		return
@@ -510,13 +517,78 @@ func (s containerRoutes) logs(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// openLogs gives the cluster statusReadTimeout to begin its answer, however long the logs then go on; ctx ends them.
+func (s containerRoutes) openLogs(ctx context.Context, id string, follow bool) (io.ReadCloser, error) {
+	start, cancel := context.WithTimeout(ctx, statusReadTimeout)
+	defer cancel()
+	if follow {
+		// The kubelet begins to answer with the first line, which a container may take hours to write. So that this is
+		// not taken for a cluster that does not answer, the cluster is asked for something else first.
+		if _, err := s.deps.Containers.Pod(start, id); err != nil {
+			return nil, err
+		}
+	}
+	type answer struct {
+		stream io.ReadCloser
+		err    error
+	}
+	opened := make(chan answer, 1)
+	go func() {
+		var a answer
+		defer func() { opened <- a }() // also after a panic: somebody waits for it
+		defer crash.Into(&a.err, "open the logs of container "+id)
+		a.stream, a.err = s.deps.Containers.Logs(ctx, id, follow)
+	}()
+	select {
+	case a := <-opened:
+		return a.stream, a.err
+	case <-start.Done():
+	}
+	later := &lateLogs{opened: func() (io.ReadCloser, error) { a := <-opened; return a.stream, a.err }}
+	if follow {
+		return later, nil
+	}
+	go func() {
+		defer crash.Log("close the logs of container " + id)
+		_ = later.Close() // the caller ends ctx
+	}()
+	return nil, start.Err()
+}
+
+// lateLogs are logs that nothing was written to yet. They are read by one goroutine, and end with the context that they
+// were asked for with.
+type lateLogs struct {
+	opened func() (io.ReadCloser, error)
+	once   sync.Once
+	stream io.ReadCloser
+	err    error
+}
+
+func (l *lateLogs) open() { l.once.Do(func() { l.stream, l.err = l.opened() }) }
+
+func (l *lateLogs) Read(p []byte) (int, error) {
+	if l.open(); l.err != nil {
+		return 0, l.err
+	}
+	return l.stream.Read(p)
+}
+
+func (l *lateLogs) Close() error {
+	if l.open(); l.stream == nil {
+		return nil
+	}
+	return l.stream.Close()
+}
+
 func (s containerRoutes) console(w http.ResponseWriter, r *http.Request) {
 	c, apiErr := s.read(r)
 	if apiErr != nil {
 		apiErr.write(w)
 		return
 	}
-	pod, err := s.deps.Containers.Pod(r.Context(), c.ID)
+	ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
+	defer cancel()
+	pod, err := s.deps.Containers.Pod(ctx, c.ID)
 	if err != nil {
 		log.Printf("read pod of container %s: %v", c.ID, err)
 		errContainerUnavailable.write(w)
