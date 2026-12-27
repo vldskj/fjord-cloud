@@ -213,6 +213,10 @@ func newTwoProjects(t *testing.T, database string, before *twoProjects) *twoProj
 // running reads every VM as running, so that its console can be used.
 type running struct{ fakeStatusReader }
 
+func (running) VirtualMachineConsoleOpen(context.Context, domain.VirtualMachine) (bool, error) {
+	return true, nil
+}
+
 func (running) GetVirtualMachineStatus(context.Context, domain.VirtualMachine) (string, error) {
 	return "Running", nil
 }
