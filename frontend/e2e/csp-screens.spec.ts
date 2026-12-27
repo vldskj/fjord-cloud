@@ -105,6 +105,12 @@ test("the serial console shows, and takes what is typed and pasted", async ({ pa
   await page.evaluate(() => navigator.clipboard.writeText("pasted"));
   await page.keyboard.press("ControlOrMeta+V");
   await expect.poll(() => got).toContain("lspasted");
+  if (process.platform !== "darwin") {
+    await page.keyboard.press("Control+Shift+V");
+    await expect.poll(() => got).toContain("lspastedpasted");
+  }
+  await page.keyboard.press("Control+C");
+  await expect.poll(() => got).toMatch(/pasted\u0003$/);
   expect(await stopped(page)).toEqual([]);
 });
 
