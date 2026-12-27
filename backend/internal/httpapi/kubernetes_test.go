@@ -50,6 +50,7 @@ type fakeKubernetes struct {
 	nodesErr, networkErr, createErr error
 	unfinished                      map[string]bool
 	diskStays                       bool
+	onDrain                         func() error
 	keepPlane                       bool // a deleted control plane stays, terminating
 }
 

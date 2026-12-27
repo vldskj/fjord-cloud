@@ -92,6 +92,9 @@ func (f *fakeKubernetes) DeleteJoinTokens(_ context.Context, _, worker string) e
 	return errors.Join(f.tenantErr, f.call("untoken "+worker))
 }
 func (f *fakeKubernetes) Drain(_ context.Context, _, node string) (int, error) {
+	if f.onDrain != nil {
+		return 0, f.onDrain()
+	}
 	return f.podsLeft, errors.Join(f.tenantErr, f.call("drain "+node))
 }
 func (f *fakeKubernetes) DeleteNode(_ context.Context, _, node string) error {
@@ -335,4 +338,50 @@ func TestKubernetesClusterGoesAfterItsWorkers(t *testing.T) {
 	f.k.vms["w1"] = "v1.36.0"
 	ip := f.k.clusters[0].PrivateIP
 	f.wantWorkerCalls("all", "unvm w1", "forget w1", "unlink "+ip, "delete k8s-prod", "forget k8s-prod")
+}
+
+// Workers that a cluster keeps from being looked at are told of on the list, which is complete all the same.
+func TestWorkersThatAreNotLookedAtAreOnTheList(t *testing.T) {
+	for want, change := range map[string]func(f kubernetesFixture){
+		"the storage is full":            func(f kubernetesFixture) { f.k.storage = domain.KubernetesStorageFull },
+		"the control plane is not ready": func(f kubernetesFixture) { f.k.states["k8s-prod"].Ready = false },
+		"":                               func(f kubernetesFixture) { *f.k.states["k8s-prod"] = domain.KubernetesControlPlaneState{} }, // still being made
+	} {
+		for _, listing := range []bool{true, false} {
+			f := newKubernetesFixture(t).up().withWorker()
+			change(f)
+			clear(f.loop.storageAsked)
+			if listing {
+				readonly.Enable("kubernetes sync")
+				t.Cleanup(readonly.Disable)
+			}
+			var out logBuffer
+			log.SetOutput(&out)
+			f.loop.round(t.Context())
+			readonly.Summarize()
+			log.SetOutput(os.Stderr)
+			readonly.Disable()
+			got := out.String()
+			if strings.Contains(got, "the list is complete") != listing || strings.Contains(got, "workers were not looked at: "+want) != (listing && want != "") {
+				t.Errorf("%q, listing %v: %s", want, listing, got)
+			}
+		}
+	}
+}
+
+// A user's cluster that uses up all the time is what failed, and not what comes after it.
+func TestASlowClusterIsTheOnlyFailure(t *testing.T) {
+	f := newKubernetesFixture(t).up().withWorker()
+	ctx, cancel := context.WithCancel(t.Context())
+	k := f.k.clusters[0]
+	k.Workers = append(k.Workers, k.Workers[0])
+	for i := range k.Workers {
+		k.Workers[i].Joined, k.Workers[i].DeletingAt = true, time.Now()
+	}
+	f.k.nodes[k.Workers[0].ID] = true
+	drains := 0
+	f.k.onDrain = func() error { drains++; cancel(); return errors.New("slow") }
+	if err := f.loop.workers(ctx, k, k.Version); err == nil || err.Error() != `"slow"` || drains != 1 {
+		t.Errorf("%d drains, %v", drains, err)
+	}
 }

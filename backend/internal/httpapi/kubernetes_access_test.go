@@ -526,3 +526,20 @@ func TestPanicInARoundOfAccess(t *testing.T) {
 		t.Errorf("logged %s", got)
 	}
 }
+
+// A cluster that was deleted after the backup was made has no kubeconfig, and the restored database still has its members.
+func TestAccessToAClusterThatWentLeavesTheListComplete(t *testing.T) {
+	f := newKubernetesFixture(t).up()
+	f.k.access(func() { f.k.rows["k8s-prod/minji"] = domain.KubernetesAccess{UserID: "minji", AccountUID: "a"} })
+	f.k.accessErr = map[string]error{"k8s-prod": kubevirt.ErrNoKubeconfig}
+	readonly.Enable("kubernetes access")
+	t.Cleanup(readonly.Disable)
+	var out logBuffer
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+	f.look()
+	readonly.Summarize()
+	if got := out.String(); !strings.Contains(got, "the list is complete") || !strings.Contains(got, "no kubeconfig") {
+		t.Errorf("%s", got)
+	}
+}

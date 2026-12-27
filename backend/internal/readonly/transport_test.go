@@ -305,7 +305,10 @@ func TestAUsersBrokenClusterIsNotUnseen(t *testing.T) {
 			_, get := nodes.Get(context.Background(), "n", metav1.GetOptions{})
 			_, list := nodes.List(context.Background(), metav1.ListOptions{})
 			remove := nodes.Delete(context.Background(), "n", metav1.DeleteOptions{})
-			for _, err := range []error{get, list, remove} {
+			late, cancel := context.WithCancel(context.Background())
+			cancel()
+			_, unsent := nodes.Get(late, "n", metav1.GetOptions{})
+			for _, err := range []error{get, list, remove, unsent} {
 				if err == nil || isImpossible(err) != tenant {
 					t.Errorf("%s, a user's %v: %v", url, tenant, err)
 				}

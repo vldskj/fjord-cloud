@@ -106,6 +106,9 @@ func (s *KubernetesSync) workers(ctx context.Context, k domain.KubernetesCluster
 		return errors.Join(append(errs, tenantError(err))...)
 	}
 	for i := range k.Workers {
+		if ctx.Err() != nil && len(errs) > 0 {
+			break // what used up the time is told, and the rest would only fail for that
+		}
 		w := &k.Workers[i]
 		ready, joined := nodes[w.ID]
 		if joined && !w.Joined {
@@ -129,7 +132,7 @@ func (s *KubernetesSync) workers(ctx context.Context, k domain.KubernetesCluster
 		}
 	}
 	// A kubelet must not be newer than its API server, so new workers wait for the upgrade of the control plane.
-	if running == k.Version {
+	if running == k.Version && (ctx.Err() == nil || len(errs) == 0) {
 		if err := s.changeWorkers(ctx, k); err != nil {
 			errs = append(errs, err)
 		}

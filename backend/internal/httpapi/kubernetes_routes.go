@@ -733,13 +733,28 @@ func (s *KubernetesSync) step(ctx context.Context, listed domain.KubernetesClust
 		if state.Version == "" {
 			storageErr = nil // it was only just made
 		}
-		return errors.Join(lateErr, storageErr)
+		if state.Version != "" {
+			err = workersUnseen(k, "the control plane is not ready")
+		}
+		return errors.Join(lateErr, storageErr, err)
 	}
 	// A cluster that is full takes no word from its nodes either, so they all look broken, and no new one can join.
 	if s.storageOf(k.ID) != domain.KubernetesStorageFull {
 		err = s.workers(ctx, k, state.Version)
+	} else {
+		err = workersUnseen(k, "the storage is full")
 	}
 	return errors.Join(lateErr, storageErr, err)
+}
+
+// workersUnseen puts on the list of what would be done that it lacks what a cluster's workers would need. They are
+// looked at once the cluster works again, which its users may never let it, so that does not keep the list from being
+// complete.
+func workersUnseen(k domain.KubernetesCluster, why string) error {
+	if !readonly.On() || k.WorkerCount == 0 && len(k.Workers) == 0 {
+		return nil
+	}
+	return readonly.Impossible(errors.New("workers were not looked at: " + why))
 }
 
 // kubernetesStorageInterval is how often a cluster's storage is looked at.

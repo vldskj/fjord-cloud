@@ -202,6 +202,9 @@ func (a *kubernetesAccess) look(ctx context.Context, id string) (err error) {
 	if errors.Is(err, kubevirt.ErrNoKubeconfig) && len(rows) == 0 {
 		return nil // it is still being made
 	}
+	if errors.Is(err, kubevirt.ErrNoKubeconfig) && readonly.On() {
+		err = readonly.Impossible(err) // it went after the backup was made, and its accounts with it
+	}
 	if state.Failures == nil {
 		state.Failures = map[string]domain.KubernetesAccessFailure{}
 	}
