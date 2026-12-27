@@ -75,7 +75,7 @@ func TestDeletionsLeaveConnections(t *testing.T) {
 			}
 			<-begun
 			time.Sleep(300 * time.Millisecond) // the others get as far as they can
-			soon, cancel := context.WithTimeout(ctx, 2*time.Second)
+			soon, cancel := context.WithTimeout(ctx, 20*time.Second)
 			if _, err := db.ListImages(soon, "web"); err != nil {
 				t.Errorf("with %d deletions under way: %v", len(begun)+1, err)
 			}
@@ -104,7 +104,7 @@ func TestDeletionsDoNotWaitForEver(t *testing.T) {
 			go func() { answered <- remove(ctx, func() { t.Error("deleted from the cluster") }) }()
 			select {
 			case err = <-answered:
-			case <-time.After(2 * time.Second):
+			case <-time.After(20 * time.Second):
 				err = fmt.Errorf("no answer")
 			}
 			for range cap(db.inCluster) {

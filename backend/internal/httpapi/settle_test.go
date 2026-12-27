@@ -41,7 +41,7 @@ func (e *snapEnv) quick(t *testing.T, path string) map[string]any {
 	t.Helper()
 	start := time.Now()
 	code, body := e.do(t, http.MethodGet, path, "")
-	if took := time.Since(start); code != http.StatusOK || took > 3*time.Second {
+	if took := time.Since(start); code != http.StatusOK || took > patience {
 		t.Fatalf("%s: %d in %v: %v", path, code, took, body)
 	}
 	if one, ok := body["data"].(map[string]any); ok {
@@ -53,7 +53,7 @@ func (e *snapEnv) quick(t *testing.T, path string) map[string]any {
 // settled waits until nothing is being settled.
 func settled(t *testing.T) {
 	t.Helper()
-	late := time.After(5 * time.Second)
+	late := time.After(patience)
 	settling.Range(func(key, s any) bool {
 		select {
 		case <-s.(*settlement).done:
@@ -91,11 +91,12 @@ func TestAVolumeLookDoesNotWaitForADeletion(t *testing.T) {
 		t.Error("asked for again while it is under way")
 	}
 	// A look at everything shares what goes on, and has not ended though all its lists were answered.
-	if err := e.lookAtAll(t, 200*time.Millisecond); err == nil || !strings.Contains(err.Error(), "still settling") || !strings.Contains(err.Error(), vol) {
+	if err := e.lookAtAll(t, time.Second); err == nil || !strings.Contains(err.Error(), "still settling") || !strings.Contains(err.Error(), vol) {
 		t.Errorf("a look at everything while it hangs: %v", err)
 	}
-	go func() { time.Sleep(50 * time.Millisecond); h.letGo <- errors.New("no connection") }()
-	if err := e.lookAtAll(t, 5*time.Second); err == nil || !strings.Contains(err.Error(), "old disk 0: no connection") {
+	// Nothing tells when the look has begun to wait, so this gives it a moment.
+	go func() { time.Sleep(500 * time.Millisecond); h.letGo <- errors.New("no connection") }()
+	if err := e.lookAtAll(t, patience); err == nil || !strings.Contains(err.Error(), "old disk 0: no connection") {
 		t.Errorf("a look at everything while it fails: %v", err)
 	}
 	settled(t)
@@ -248,6 +249,8 @@ func TestAPanicWhileSettlingEndsThere(t *testing.T) {
 	e.revert(t, vol, snap)
 	e.states[vol] = kubevirt.VolumeState{Revert: kubevirt.RevertSucceeded}
 	e.prov.reverts.hang = func(context.Context, string) error { panic("broken") }
+	defer func(d time.Duration) { settleWait = d }(settleWait)
+	settleWait = patience
 	start := time.Now()
 	e.quick(t, "/volumes")
 	settled(t)

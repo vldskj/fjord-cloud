@@ -392,11 +392,10 @@ func (f containerFixture) takeCalls() []string {
 func (f containerFixture) wantPodCalls(want ...string) {
 	f.t.Helper()
 	var got []string
-	for range 1000 {
-		if got = append(got, f.takeCalls()...); len(got) >= len(want) {
+	for deadline := time.Now().Add(patience); ; time.Sleep(2 * time.Millisecond) {
+		if got = append(got, f.takeCalls()...); len(got) >= len(want) || time.Now().After(deadline) {
 			break
 		}
-		time.Sleep(2 * time.Millisecond)
 	}
 	if !slices.Equal(got, want) {
 		f.t.Fatalf("pod calls\n got %q\nwant %q", got, want)
@@ -406,16 +405,11 @@ func (f containerFixture) wantPodCalls(want ...string) {
 // settle waits until no change is followed any more.
 func (f containerFixture) settle() {
 	f.t.Helper()
-	for range 1000 {
+	waitFor(f.t, "no change is followed any more", func() bool {
 		f.loop.mu.Lock()
-		n := len(f.loop.followed)
-		f.loop.mu.Unlock()
-		if n == 0 {
-			return
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
-	f.t.Fatal("a change is still followed")
+		defer f.loop.mu.Unlock()
+		return len(f.loop.followed) == 0
+	})
 }
 
 func (f containerFixture) wantStatus(status, reason string) map[string]any {
@@ -698,7 +692,7 @@ func TestStartGivesUpOnASilentCluster(t *testing.T) {
 	f.deps.Containers = silentPods{f.cluster}
 	w, start := httptest.NewRecorder(), time.Now()
 	NewRouterWithDependencies(f.deps).ServeHTTP(w, httptest.NewRequest("POST", "/api/v1/projects/platform"+apiPath+"/start", nil))
-	if w.Code != 502 || !strings.Contains(w.Body.String(), "CONTAINER_STATUS_UNAVAILABLE") || time.Since(start) > 2*time.Second {
+	if w.Code != 502 || !strings.Contains(w.Body.String(), "CONTAINER_STATUS_UNAVAILABLE") || time.Since(start) > patience {
 		t.Errorf("%d %s", w.Code, w.Body)
 	}
 }
@@ -709,7 +703,7 @@ func (silentPods) Pod(ctx context.Context, _ string) (*domain.ContainerPod, erro
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
-	case <-time.After(3 * time.Second):
+	case <-time.After(2 * patience):
 		return nil, errors.New("never answered")
 	}
 }

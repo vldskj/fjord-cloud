@@ -198,11 +198,15 @@ func TestAListingIsNotKept(t *testing.T) {
 	}
 	time.Sleep(sharedListAge + 200*time.Millisecond)
 	read("Stopped")
-	time.Sleep(sharedListAge + 200*time.Millisecond)
-	reader.shared.mu.Lock()
-	defer reader.shared.mu.Unlock()
-	if len(reader.shared.lists) != 0 {
-		t.Errorf("%d listings are kept", len(reader.shared.lists))
+	kept := func() int {
+		reader.shared.mu.Lock()
+		defer reader.shared.mu.Unlock()
+		return len(reader.shared.lists)
+	}
+	for deadline := time.Now().Add(20 * time.Second); kept() != 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d listings are kept", kept())
+		}
 	}
 }
 

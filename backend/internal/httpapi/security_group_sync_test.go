@@ -67,15 +67,7 @@ func TestSecurityGroupSync(t *testing.T) {
 		_, _, _, _, _, _, _, _, loop := NewRouterWithSyncs(Dependencies{Version: "test", Store: store, NetworkProvisioner: np})
 		return store, np, loop
 	}
-	locked := func(loop *SecurityGroupSync) bool {
-		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond) // a busy machine takes a moment for a free one, too
-		defer cancel()
-		unlock, err := loop.locks.lock(ctx, vpcLock("vpc"))
-		if err == nil {
-			unlock()
-		}
-		return err != nil
-	}
+	locked := func(loop *SecurityGroupSync) bool { return loop.locks.holds(vpcLock("vpc")) }
 
 	t.Run("writes only what differs, once", func(t *testing.T) {
 		_, np, loop := newLoop()

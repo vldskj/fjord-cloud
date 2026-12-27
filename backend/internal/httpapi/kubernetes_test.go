@@ -522,15 +522,8 @@ func TestKubernetesRoomIsCountedAfterTheWait(t *testing.T) {
 func TestKubernetesSavesInTime(t *testing.T) {
 	for path, body := range map[string]string{"/worker-count": `{"workerCount":2}`, "/version": `{"version":"v1.37.0"}`} {
 		f := newKubernetesFixture(t).up()
-		locked := func() bool {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-			defer cancel()
-			unlock, err := f.loop.locks.lock(ctx, vpcLock("platform-app"))
-			if err == nil {
-				unlock()
-			}
-			return err != nil
-		}
+		locked := func() bool { return f.loop.locks.holds(vpcLock("platform-app")) }
+
 		f.k.saveFor = 0
 		f.k.beforeUpgrade = func(*domain.KubernetesCluster) {
 			if !locked() {

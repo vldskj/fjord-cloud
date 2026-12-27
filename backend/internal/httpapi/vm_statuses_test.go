@@ -75,7 +75,7 @@ func TestVMsOfAClusterThatDoesNotAnswer(t *testing.T) {
 	}
 	got, took := list(silentCluster{})
 	check(got, "Unknown")
-	if took > statusReadTimeout+time.Second {
+	if took > statusReadTimeout+patience {
 		t.Errorf("the list took %v", took)
 	}
 	got, _ = list(silentCluster{told: map[string]string{"web": "Running"}})

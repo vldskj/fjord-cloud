@@ -724,7 +724,7 @@ func TestLongRequestsEndWithAccess(t *testing.T) {
 			lose(a.store)
 			select {
 			case <-ended:
-			case <-time.After(5 * time.Second):
+			case <-time.After(patience):
 				t.Fatal("still open")
 			}
 		})

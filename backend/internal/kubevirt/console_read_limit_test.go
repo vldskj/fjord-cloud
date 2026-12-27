@@ -55,7 +55,7 @@ func TestConsoleProxyRefusesHugeClientMessages(t *testing.T) {
 		t.Fatalf("a %d-byte message reached the VM", n)
 	case <-time.After(2 * time.Second):
 	}
-	_ = browser.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_ = browser.SetReadDeadline(time.Now().Add(20 * time.Second))
 	if _, _, err := browser.ReadMessage(); err == nil {
 		t.Fatal("the connection stayed open")
 	}

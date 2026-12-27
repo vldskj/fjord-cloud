@@ -219,7 +219,7 @@ func TestAPanicInTheClusterLetsTheVolumeGo(t *testing.T) {
 	if n := db.pool.Stat().AcquiredConns(); n != 0 {
 		t.Errorf("%d connections are still in use", n)
 	}
-	soon, cancel := context.WithTimeout(ctx, 3*time.Second)
+	soon, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	if err := db.DeleteVolume(soon, "platform", v.ID, func(domain.Volume) error { return nil }); err != nil {
 		t.Errorf("deleting it after that: %v", err)

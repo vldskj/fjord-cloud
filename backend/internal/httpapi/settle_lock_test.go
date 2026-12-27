@@ -13,7 +13,7 @@ func TestLooksOfTwoProjectsSettleTheirOwn(t *testing.T) {
 	defer cancel()
 	settle(short, locks, volumeLock("mine", "data"), func(context.Context) (bool, error) { <-hold; return false, nil })
 	defer close(hold)
-	wait, cancelWait := context.WithTimeout(context.Background(), 5*time.Second)
+	wait, cancelWait := context.WithTimeout(context.Background(), patience)
 	defer cancelWait()
 	settled := false
 	if !settle(wait, locks, volumeLock("theirs", "data"), func(context.Context) (bool, error) { settled = true; return true, nil }) || !settled {

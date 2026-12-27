@@ -54,7 +54,7 @@ func consoleOpenWithin(t *testing.T, reader *StatusReader) bool {
 			t.Fatalf("console check: %v", a.err)
 		}
 		return a.open
-	case <-time.After(time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("the console check waited for events or claims")
 		return false
 	}

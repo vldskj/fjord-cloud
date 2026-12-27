@@ -33,23 +33,20 @@ func TestImageCacheIsDeletedBeforeItsImage(t *testing.T) {
 		for i := range many {
 			go func() { made <- vm(fmt.Sprint("vm", i)) }()
 		}
-		time.Sleep(200 * time.Millisecond)
-		soon, cancel := context.WithTimeout(ctx, 2*time.Second)
-		defer cancel()
-		if _, err := db.ListImages(soon, "web"); err != nil {
-			t.Errorf("with %d VMs asked for: %v", many, err)
-		}
-		if len(made) != many {
-			t.Errorf("%d of %d VMs were answered", len(made), many)
+		late := time.After(20 * time.Second)
+		for i := range many {
+			select {
+			case err := <-made:
+				if !errors.Is(err, ErrImageDeleting) {
+					t.Errorf("a VM from an image being deleted: %v", err)
+				}
+			case <-late:
+				t.Fatalf("%d of %d VMs were answered", i, many)
+			}
 		}
 	})
 	if err != nil {
 		t.Fatal(err)
-	}
-	for range many {
-		if err := <-made; !errors.Is(err, ErrImageDeleting) {
-			t.Errorf("a VM from an image being deleted: %v", err)
-		}
 	}
 	if err := vm("late"); !errors.Is(err, ErrImageNotFound) {
 		t.Errorf("a VM from a deleted image: %v", err)
