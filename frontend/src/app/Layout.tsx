@@ -30,7 +30,7 @@ import { languageOptions, useI18n } from "../i18n";
 import type { Language } from "../i18n";
 import { ActionMenu, Alert, Badge, Empty, Select, Spinner, Switch } from "../ui";
 import { Logo } from "../ui/Logo";
-import { keys, useContainersOn, useKubernetesClusters, useKubernetesOn, useProjects, useSnapshotsOn } from "./queries";
+import { keys, useContainersOn, useKubernetesClusters, useKubernetesOn, useProjects, useKeyPairsOn, useSnapshotsOn } from "./queries";
 import { useSession, useSetMe, withNext } from "./session";
 
 const LAST_PROJECT_KEY = "fjord-project";
@@ -70,6 +70,7 @@ export function projectPath(projectId: string, path = "") {
 export function Layout() {
   const { t, language, setLanguage, errorText } = useI18n();
   const snapshotsOn = useSnapshotsOn();
+  const keyPairsOn = useKeyPairsOn();
   const containersOn = useContainersOn();
   const kubernetesOn = useKubernetesOn();
   const params = useParams();
@@ -198,7 +199,13 @@ export function Layout() {
                 <NavItem to={projectPath(projectId, "images")} icon={ImageIcon}>
                   {t.navImages}
                 </NavItem>
-                <PlannedItem icon={KeyRound}>{t.navKeyPairs}</PlannedItem>
+                {keyPairsOn ? (
+                  <NavItem to={projectPath(projectId, "key-pairs")} icon={KeyRound}>
+                    {t.navKeyPairs}
+                  </NavItem>
+                ) : (
+                  <PlannedItem icon={KeyRound}>{t.navKeyPairs}</PlannedItem>
+                )}
                 {(kubernetesOn || (clusters && clusters.length > 0)) && (
                   <>
                     <span className="nav-section">{t.navKubernetes}</span>

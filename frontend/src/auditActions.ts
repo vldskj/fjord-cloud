@@ -8,6 +8,8 @@ const names: Record<string, [ko: string, en: string]> = {
   "POST /auth/login": ["로그인", "Log in"],
   "POST /auth/logout": ["로그아웃", "Log out"],
   "PUT /auth/password": ["비밀번호 바꾸기", "Change password"],
+  "POST /key-pairs": ["키 페어 만들기", "Create key pair"],
+  "DELETE /key-pairs/{keyPairID}": ["키 페어 삭제", "Delete key pair"],
   "POST /admin/users": ["사용자 만들기", "Create user"],
   "PATCH /admin/users/{userID}": ["사용자 수정", "Edit user"],
   "DELETE /admin/users/{userID}": ["사용자 삭제", "Delete user"],

@@ -318,7 +318,7 @@ SELECT * FROM (VALUES
 ) AS defaults (id, project_id, name, os_type, source_url, status, scope)
 WHERE EXISTS (SELECT 1 FROM first)
 ON CONFLICT (id) DO NOTHING;
-`+securityGroupSchema+seedDefaultSecurityGroups+floatingIPSchema+loadBalancerSchema+vpcDNSSchema+vmAddressSchema+containerSchema+accountSchema+projectQuotaSchema+kubernetesClusterSchema+kubernetesWorkerSchema+auditSchema)
+`+securityGroupSchema+seedDefaultSecurityGroups+floatingIPSchema+loadBalancerSchema+vpcDNSSchema+vmAddressSchema+containerSchema+accountSchema+projectQuotaSchema+kubernetesClusterSchema+kubernetesWorkerSchema+auditSchema+keyPairSchema)
 	return err
 }
 
@@ -411,7 +411,7 @@ ORDER BY created_at DESC, name`, projectID)
 
 const vmSelectColumns = "id, project_id, name, image_id, machine_type_id, subnet_id, status, created_at, cpu, memory_bytes, root_disk_bytes, " +
 	"root_disk_generation, revert_disk, COALESCE(reverting_to, ''), COALESCE(revert_error, ''), os_type, firmware, install_iso_attached, " +
-	"COALESCE(driver_iso_image_id, '')"
+	"COALESCE(driver_iso_image_id, ''), key_pair_name, key_pair_fingerprint"
 
 // scanVirtualMachine reads a row selected with vmSelectColumns.
 func scanVirtualMachine(row pgx.Row) (domain.VirtualMachine, error) {
@@ -419,7 +419,7 @@ func scanVirtualMachine(row pgx.Row) (domain.VirtualMachine, error) {
 	var machineTypeID, subnetID *string
 	if err := row.Scan(&vm.ID, &vm.ProjectID, &vm.Name, &vm.ImageID, &machineTypeID, &subnetID, &vm.Status, &vm.CreatedAt,
 		&vm.CPU, &vm.MemoryBytes, &vm.RootDiskBytes, &vm.RootDiskGeneration, &vm.RevertDisk, &vm.RevertingTo, &vm.RevertError,
-		&vm.OSType, &vm.Firmware, &vm.InstallISOAttached, &vm.DriverISOImageID); err != nil {
+		&vm.OSType, &vm.Firmware, &vm.InstallISOAttached, &vm.DriverISOImageID, &vm.KeyPairName, &vm.KeyPairFingerprint); err != nil {
 		return domain.VirtualMachine{}, err
 	}
 	if machineTypeID != nil {
@@ -579,6 +579,19 @@ func (p *Postgres) CreateVirtualMachine(ctx context.Context, projectID string, i
 		}
 	}
 
+	var keyPair domain.KeyPair
+	if input.CloudInit != nil && input.CloudInit.KeyPairID != "" {
+		if boot != nil || osType == "windows" {
+			return domain.VirtualMachineProvisioningPlan{}, ErrKeyPairUnsupported
+		}
+		if keyPair, err = keyPairForVM(ctx, tx, input.RequestedBy, input.CloudInit.KeyPairID); err != nil {
+			return domain.VirtualMachineProvisioningPlan{}, err
+		}
+		cloudInit := *input.CloudInit
+		cloudInit.SSHPublicKey = keyPair.PublicKey
+		input.CloudInit = &cloudInit
+	}
+
 	size, err := resolveVirtualMachineSize(ctx, tx, machineTypeID, input.Custom)
 	if err != nil {
 		return domain.VirtualMachineProvisioningPlan{}, err
@@ -619,10 +632,10 @@ WHERE id = $1 AND project_id = $2`, subnetID, projectID).
 	}
 	vm, err := scanVirtualMachine(tx.QueryRow(ctx, `
 INSERT INTO virtual_machines (id, project_id, name, image_id, machine_type_id, subnet_id, status, cpu, memory_bytes, root_disk_bytes,
-  os_type, firmware, install_iso_attached, driver_iso_image_id)
-VALUES ($1, $2, $3, $4, $5, $6, 'Provisioning', $7, $8, $9, $10, $11, $12, $13)
+  os_type, firmware, install_iso_attached, driver_iso_image_id, key_pair_name, key_pair_fingerprint)
+VALUES ($1, $2, $3, $4, $5, $6, 'Provisioning', $7, $8, $9, $10, $11, $12, $13, $14, $15)
 RETURNING `+vmSelectColumns, vmID, projectID, name, imageID, nullableString(machineTypeID), nullableString(subnetID),
-		size.CPU, size.MemoryBytes, size.RootDiskBytes, osType, firmware, installISO != nil, nullableString(driverISOID)))
+		size.CPU, size.MemoryBytes, size.RootDiskBytes, osType, firmware, installISO != nil, nullableString(driverISOID), keyPair.Name, keyPair.Fingerprint))
 	if isUniqueViolation(err) {
 		return domain.VirtualMachineProvisioningPlan{}, ErrVirtualMachineNameTaken
 	}

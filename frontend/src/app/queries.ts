@@ -14,6 +14,7 @@ export const keys = {
   allMachineTypes: ["machine-types", "all"] as const,
   customMachineType: ["machine-types", "custom"] as const,
   health: ["health"] as const,
+  keyPairs: ["key-pairs"] as const,
   preflight: ["preflight"] as const,
   vms: (projectId: string) => ["vms", projectId] as const,
   vm: (projectId: string, vmId: string) => ["vm", projectId, vmId] as const,
@@ -168,6 +169,16 @@ export function usePublicSubnets() {
 // useFloatingIPsOn says whether floating IPs are set up on this cluster, on the same terms.
 export function useFloatingIPsOn() {
   return useHealth().data?.floatingIps !== false;
+}
+
+// useKeyPairsOn says whether the API keeps key pairs. An older one does not, and does not say so either.
+export function useKeyPairsOn() {
+  return useHealth().data?.keyPairs === true;
+}
+
+// useKeyPairs is the key pairs of who is logged in, newest first.
+export function useKeyPairs() {
+  return useQuery({ queryKey: keys.keyPairs, queryFn: api.keyPairs, enabled: useKeyPairsOn(), staleTime: 30000 });
 }
 
 export function useSecurityGroups(projectId: string) {

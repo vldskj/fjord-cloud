@@ -261,6 +261,9 @@ export function VMDetail() {
                   label: t.detailMachineType,
                   value: fill(t.detailMachineTypeValue, { name: machineTypeLabel, cpu: vm.cpu, mem: formatBytes(vm.memoryBytes) }),
                 },
+                ...(vm.keyPairName
+                  ? [{ label: t.createSshHow, value: <>{vm.keyPairName} <span className="mono muted">{vm.keyPairFingerprint}</span></> }]
+                  : []),
                 { label: t.created, value: `${formatDateTime(vm.createdAt, language)} (${formatRelative(vm.createdAt, language)})` },
               ]}
             />

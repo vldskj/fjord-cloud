@@ -208,6 +208,9 @@ type VirtualMachine struct {
 	// CD-ROM, and the driver ISO in the second CD-ROM, if any.
 	InstallISOAttached bool   `json:"installIsoAttached"`
 	DriverISOImageID   string `json:"driverIsoImageId,omitempty"`
+	// The key pair the VM was created with, as it was then; empty without one.
+	KeyPairName        string `json:"keyPairName,omitempty"`
+	KeyPairFingerprint string `json:"keyPairFingerprint,omitempty"`
 }
 
 type CreateVirtualMachineInput struct {
@@ -222,6 +225,8 @@ type CreateVirtualMachineInput struct {
 	// SecurityGroupIDs are groups in the subnet's VPC; empty attaches the VPC's default group.
 	SecurityGroupIDs []string
 	CloudInit        *CloudInitConfig
+	// RequestedBy is the user whose key pairs CloudInit may name.
+	RequestedBy string
 	// Boot installs from an ISO onto a blank root disk, in place of ImageID; CloudInit is not used then.
 	Boot *BootFromISO
 }
@@ -253,6 +258,8 @@ type CloudInitConfig struct {
 	Password string `json:"password"`
 	// SSHPublicKey may hold several, one per line. See ParseSSHPublicKeys.
 	SSHPublicKey string `json:"sshPublicKey"`
+	// KeyPairID is a key pair of who asks, in place of SSHPublicKey.
+	KeyPairID string `json:"keyPairId"`
 }
 
 type VirtualMachineProvisioningPlan struct {

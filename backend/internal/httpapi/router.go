@@ -598,6 +598,8 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			"floatingIps": floatingIPsAvailable(r.Context(), deps),
 			// The console hides snapshots when this is false.
 			"snapshots": snapshotsAvailable(r.Context(), deps.SnapshotStateReader),
+			// The console offers key pairs only when this is true: an older API has none.
+			"keyPairs": true,
 			// The console hides containers when this is false.
 			"containers": containersAvailable(r.Context(), deps),
 			// The console hides Kubernetes clusters when this is false, and offers these versions.
@@ -830,6 +832,10 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		request.MachineTypeID = strings.TrimSpace(request.MachineTypeID)
 		var boot *domain.BootFromISO
 		if request.Boot != nil {
+			if request.CloudInit != nil && request.CloudInit.KeyPairID != "" {
+				writeKeyPairUnsupported(w)
+				return
+			}
 			boot = &domain.BootFromISO{ISO: strings.TrimSpace(request.Boot.ISO), DriverISO: strings.TrimSpace(request.Boot.DriverISO), OSType: request.Boot.OSType}
 			request.CloudInit = nil // an installer sets up its own accounts
 		}
@@ -847,6 +853,10 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		if request.CloudInit != nil {
 			if name := strings.TrimSpace(request.CloudInit.Username); name != "" && !linuxUsername.MatchString(name) {
 				writeError(w, http.StatusBadRequest, "INVALID_USERNAME", "username must be lowercase letters, digits, _ or -, start with a letter or _, and be at most 32 characters")
+				return
+			}
+			if request.CloudInit.KeyPairID != "" && strings.TrimSpace(request.CloudInit.SSHPublicKey) != "" {
+				writeError(w, http.StatusBadRequest, "INVALID_VM_REQUEST", "cloudInit takes either keyPairId or sshPublicKey")
 				return
 			}
 			// Hashing takes longer the longer it is.
@@ -930,7 +940,9 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		// below removes them again; the VM record stays as it always has.
 		// From here on what is made must be finished or removed again, also when the client leaves meanwhile.
 		ctx := context.WithoutCancel(r.Context())
+		user, _ := CurrentUser(ctx)
 		input := domain.CreateVirtualMachineInput{
+			RequestedBy:      user.ID,
 			Name:             request.Name,
 			ImageID:          request.ImageID,
 			MachineTypeID:    request.MachineTypeID,
@@ -972,6 +984,10 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 				writeError(w, http.StatusConflict, "VM_NAME_TAKEN", "a virtual machine with this name already exists")
 			case errors.Is(err, storepkg.ErrImageNotFound):
 				writeError(w, http.StatusBadRequest, "INVALID_IMAGE", "imageId not found in this project")
+			case errors.Is(err, storepkg.ErrKeyPairNotFound):
+				writeError(w, http.StatusBadRequest, "KEY_PAIR_NOT_FOUND", "you have no key pair cloudInit.keyPairId")
+			case errors.Is(err, storepkg.ErrKeyPairUnsupported):
+				writeKeyPairUnsupported(w)
 			case errors.Is(err, storepkg.ErrImageIsISO):
 				writeError(w, http.StatusBadRequest, "IMAGE_IS_ISO", "an install iso cannot be a virtual machine's disk")
 			case errors.Is(err, storepkg.ErrImageNotISO):
@@ -1635,6 +1651,10 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		&SubnetGuardSync{store: store, provisioner: networkProvisioner, locks: locks, failures: failureLog{"subnet guard sync", map[string]time.Time{}}},
 		&FloatingIPSync{list: deps.FloatingIPNetworks, ready: deps.NetworkStatusReader, network: networkProvisioner, locks: locks},
 		&SecurityGroupSync{store: store, provisioner: networkProvisioner, locks: locks, failures: failureLog{"security group sync", map[string]time.Time{}}}
+}
+
+func writeKeyPairUnsupported(w http.ResponseWriter) {
+	writeError(w, http.StatusBadRequest, "KEY_PAIR_UNSUPPORTED", storepkg.ErrKeyPairUnsupported.Error())
 }
 
 // mountableImage says whether a VM made from imageID, or installed from an ISO, runs cloud-init to mount its
