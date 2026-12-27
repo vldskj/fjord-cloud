@@ -513,6 +513,7 @@ export class ApiError extends Error {
     readonly leftovers: string[] = [], // what the cluster still has of a project, when that is why it is not deleted
     readonly retryAfter = 0, // seconds until the same is let through, when the API says so
     readonly exceeded: QuotaExcess[] = [], // the limits a refused request would go over
+    readonly line = 0, // of a field with several lines, counted from 1, when that one is refused
   ) {
     super(message);
   }
@@ -535,17 +536,19 @@ async function send(method: string, path: string, body?: unknown, signal?: Abort
     let code = "";
     let leftovers: string[] | undefined;
     let exceeded: QuotaExcess[] | undefined;
+    let line: number | undefined;
     let message = `${method} ${path}: ${response.status}`;
     try {
-      const payload = (await response.json()) as { error?: { code?: string; message?: string; leftovers?: string[]; exceeded?: QuotaExcess[] } };
+      const payload = (await response.json()) as { error?: { code?: string; message?: string; leftovers?: string[]; exceeded?: QuotaExcess[]; line?: number } };
       code = payload.error?.code ?? "";
       message = payload.error?.message ?? message;
       leftovers = payload.error?.leftovers;
       exceeded = payload.error?.exceeded;
+      line = payload.error?.line;
     } catch {
       // Not a JSON error body (e.g. a proxy error page).
     }
-    throw new ApiError(code, response.status, message, leftovers, Number(response.headers.get("Retry-After")) || 0, exceeded);
+    throw new ApiError(code, response.status, message, leftovers, Number(response.headers.get("Retry-After")) || 0, exceeded, line);
   }
   return response;
 }
