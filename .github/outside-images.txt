@@ -20,13 +20,13 @@ quay.io/kubevirt/virt-controller:v1.9.1
 quay.io/kubevirt/virt-handler:v1.9.1
 quay.io/kubevirt/virt-launcher:v1.9.1
 quay.io/kubevirt/virt-exportproxy:v1.9.1
-quay.io/kubevirt/cdi-operator:v1.66.1
-quay.io/kubevirt/cdi-controller:v1.66.1
-quay.io/kubevirt/cdi-apiserver:v1.66.1
-quay.io/kubevirt/cdi-uploadproxy:v1.66.1
-quay.io/kubevirt/cdi-importer:v1.66.1
-quay.io/kubevirt/cdi-cloner:v1.66.1
-quay.io/kubevirt/cdi-uploadserver:v1.66.1
+quay.io/kubevirt/cdi-operator:v1.67.0
+quay.io/kubevirt/cdi-controller:v1.67.0
+quay.io/kubevirt/cdi-apiserver:v1.67.0
+quay.io/kubevirt/cdi-uploadproxy:v1.67.0
+quay.io/kubevirt/cdi-importer:v1.67.0
+quay.io/kubevirt/cdi-cloner:v1.67.0
+quay.io/kubevirt/cdi-uploadserver:v1.67.0
 
 # Networks
 docker.io/kubeovn/vpc-nat-gateway:v1.16.14

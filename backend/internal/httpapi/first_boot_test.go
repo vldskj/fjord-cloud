@@ -71,7 +71,7 @@ func TestEmptyLoginFieldsReachTheFirstBoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.DeleteImage(context.Background(), "platform", win.ID, win.CreatedAt) })
+	t.Cleanup(func() { _ = db.DeleteImage(context.Background(), "platform", win.ID, win.CreatedAt, nil) })
 	if ok, err := db.SetImageCacheState(ctx, win.ID, win.CacheStatus, domain.ImageCacheState{CacheVolume: domain.ImageCacheVolumeName(win.ID),
 		CacheStatus: domain.ImageCacheReady, Status: "Ready"}); err != nil || !ok {
 		t.Fatalf("windows image ready: %v %v", ok, err)

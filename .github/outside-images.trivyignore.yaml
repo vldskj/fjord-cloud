@@ -5,10 +5,6 @@ vulnerabilities:
     paths: ["usr/local/bin/gosu"]
     statement: The newest postgres:16-alpine still has it.
     expired_at: 2027-01-31
-  - id: CVE-2025-68121
-    paths: ["usr/bin/cdi-*", "usr/bin/csv-generator", "usr/bin/openstack-populator", "usr/bin/ovirt-populator"]
-    statement: Waits for the next update of CDI.
-    expired_at: 2027-02-28
   - id: CVE-2026-37236
     paths: ["usr/local/bin/etcd", "usr/local/bin/etcdctl", "usr/local/bin/etcdutl"]
     statement: Waits for the next update of etcd.
