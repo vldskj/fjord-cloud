@@ -144,17 +144,18 @@ func registerRevertRoutes(router chi.Router, store Store, provisioner Provisione
 	})
 }
 
-// settleReverts reads the volumes' states, finishes the reverts whose new disk is ready, ends the ones whose
-// new disk failed and removes stale disks. It returns the states it read (nil if it could not read them)
-// and whether it changed any volume, in which case the caller reads the volumes again.
-func settleReverts(ctx context.Context, store Store, provisioner Provisioner, reader VolumeStateReader, locks *vpcLocks, projectID string, volumes []domain.Volume) (map[string]kubevirt.VolumeState, bool) {
+// settleReverts reads the volumes' states, within statusReadTimeout, finishes the reverts whose new disk is ready,
+// ends the ones whose new disk failed and removes stale disks. It returns the states it read, whether it could read
+// them (true with no reader or no volumes: nothing was left unread), and whether it changed any volume, in which case
+// the caller reads the volumes again.
+func settleReverts(ctx context.Context, store Store, provisioner Provisioner, reader VolumeStateReader, locks *vpcLocks, projectID string, volumes []domain.Volume) (map[string]kubevirt.VolumeState, bool, bool) {
 	if reader == nil || len(volumes) == 0 {
-		return nil, false
+		return nil, true, false
 	}
-	states, err := reader.VolumeStates(ctx, volumes)
+	states, err := readVolumeStates(ctx, reader, volumes)
 	if err != nil {
 		log.Printf("read volume states: %v", err)
-		return nil, false
+		return nil, false, false
 	}
 	changed := false
 	for _, v := range volumes {
@@ -169,7 +170,7 @@ func settleReverts(ctx context.Context, store Store, provisioner Provisioner, re
 			changed = true
 		}
 	}
-	return states, changed
+	return states, true, changed
 }
 
 // removeStaleDisks removes disks the volume neither uses nor is making. It reads the volume again under its

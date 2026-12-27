@@ -460,6 +460,7 @@ export type Volume = {
   revertError?: string; // why the last revert failed
   growing?: boolean; // the cluster has not given the disk sizeBytes yet
   growMessage?: string; // what the cluster says against growing it
+  stateUnread?: boolean; // the cluster did not answer in time: status is what the database alone implies
   createdAt: string;
 };
 

@@ -216,7 +216,7 @@ func refuseWithoutVPCNetworking(w http.ResponseWriter, deps Dependencies) bool {
 }
 
 // statusReadTimeout bounds each cluster read in a list, so a slow API server costs a stale status, not the list.
-const statusReadTimeout = 3 * time.Second
+var statusReadTimeout = 3 * time.Second
 
 // liveNetworkStatus replaces a VPC's stored status, which only says the record was saved, with what the cluster
 // reports. On a cluster without VPC networking nothing was made, so the VPC is Unavailable. If the cluster

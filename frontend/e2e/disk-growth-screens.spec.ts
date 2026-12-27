@@ -28,6 +28,8 @@ async function mock(page: Page, m: Mock) {
         return ok([{ id: "p", name: "P", description: "", createdAt }]);
       case "/projects/p/volumes/d":
         return ok(m.volume);
+      case "/projects/p/volumes":
+        return ok(m.volume ? [m.volume] : []);
       case "/projects/p/vms/x":
         return ok(m.vm);
     }
@@ -105,4 +107,16 @@ test("a disk larger than the database says is not grown, and says how large it i
   await dialog.getByLabel("새 크기 (GiB)").fill("40");
   await dialog.getByRole("button", { name: "늘리기" }).click();
   await expect(dialog.getByText("디스크가 이미 50 GiB입니다. 그보다 크게 입력하세요")).toBeVisible();
+});
+
+test("a volume whose state the cluster did not give in time says so, on the list and its page", async ({ page }) => {
+  await mock(page, { growth: true, volume: { ...volume, status: "InUse", vmId: "x", stateUnread: true }, asked: [] });
+  for (const path of ["/projects/p/volumes", "/projects/p/volumes/d"]) {
+    await page.goto(path);
+    await expect(page.getByText("최신 상태를 불러오지 못했습니다")).toBeVisible();
+  }
+  await mock(page, { growth: true, volume, asked: [] });
+  await page.goto("/projects/p/volumes/d");
+  await expect(page.getByRole("heading", { name: "data-1" })).toBeVisible();
+  await expect(page.getByText("최신 상태를 불러오지 못했습니다")).toHaveCount(0);
 });

@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -22,17 +23,39 @@ type VolumeStateReader interface {
 }
 
 // withVolumeState fills in status and the guest device path. Without a reader, or when the cluster cannot be
-// read, an attached volume is in use and a detached one available.
+// read within statusReadTimeout, an attached volume is in use and a detached one available, and a cluster that could
+// not be read is said to have been so.
 func withVolumeState(ctx context.Context, reader VolumeStateReader, volumes []domain.Volume) []domain.Volume {
-	var states map[string]kubevirt.VolumeState
-	if reader != nil {
-		var err error
-		if states, err = reader.VolumeStates(ctx, volumes); err != nil {
-			log.Printf("read volume states: %v", err)
-		}
+	if reader == nil {
+		return applyVolumeStates(volumes, nil)
+	}
+	states, err := readVolumeStates(ctx, reader, volumes)
+	if err != nil {
+		log.Printf("read volume states: %v", err)
+		return stateUnread(applyVolumeStates(volumes, nil))
 	}
 	return applyVolumeStates(volumes, states)
 }
+
+// readVolumeStates reads volumes' states for a list or a look at one, within statusReadTimeout: a cluster that does
+// not answer costs the states, not the answer.
+func readVolumeStates(ctx context.Context, reader VolumeStateReader, volumes []domain.Volume) (map[string]kubevirt.VolumeState, error) {
+	ctx, cancel := context.WithTimeout(ctx, statusReadTimeout)
+	defer cancel()
+	return reader.VolumeStates(ctx, volumes)
+}
+
+// stateUnread marks volumes whose states could not be read.
+func stateUnread(volumes []domain.Volume) []domain.Volume {
+	for i := range volumes {
+		volumes[i].StateUnread = true
+	}
+	return volumes
+}
+
+// stateToChangeTimeout bounds the read of the state of a volume a request is to change: longer than a list's, since
+// the request is refused without it, but not without end, so that a cluster that does not answer holds no request.
+var stateToChangeTimeout = 10 * time.Second
 
 // volumeStateToChange reads the state of a volume a request is to change. When the cluster cannot say, the volume
 // would pass for one in the state the store alone implies, available if detached; so the request is answered 503
@@ -41,7 +64,10 @@ func volumeStateToChange(ctx context.Context, w http.ResponseWriter, reader Volu
 	var states map[string]kubevirt.VolumeState
 	if reader != nil {
 		var err error
-		if states, err = reader.VolumeStates(ctx, []domain.Volume{v}); err != nil {
+		read, cancel := context.WithTimeout(ctx, stateToChangeTimeout)
+		states, err = reader.VolumeStates(read, []domain.Volume{v})
+		cancel()
+		if err != nil {
 			log.Printf("read the state of volume %s: %v", v.ID, err)
 			writeError(w, http.StatusServiceUnavailable, "VOLUME_STATE_UNAVAILABLE", "the volume's state could not be read from the cluster; try again")
 			return v, false
@@ -270,7 +296,7 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 			writeVolumeError(w, 0, err)
 			return
 		}
-		states, changed := settleReverts(r.Context(), store, provisioner, reader, vmLocks, projectID, volumes)
+		states, read, changed := settleReverts(r.Context(), store, provisioner, reader, vmLocks, projectID, volumes)
 		if changed {
 			if volumes, err = store.ListVolumes(r.Context(), projectID); err != nil {
 				writeVolumeError(w, 0, err)
@@ -279,7 +305,11 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 			writeJSON(w, http.StatusOK, map[string]any{"data": withVolumeState(r.Context(), reader, volumes)})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"data": applyVolumeStates(volumes, states)})
+		volumes = applyVolumeStates(volumes, states)
+		if !read {
+			volumes = stateUnread(volumes)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"data": volumes})
 	})
 
 	router.Get(base+"/{volumeID}", func(w http.ResponseWriter, r *http.Request) {
@@ -289,7 +319,7 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 			writeVolumeError(w, 0, err)
 			return
 		}
-		states, changed := settleReverts(r.Context(), store, provisioner, reader, vmLocks, projectID, []domain.Volume{v})
+		states, read, changed := settleReverts(r.Context(), store, provisioner, reader, vmLocks, projectID, []domain.Volume{v})
 		if changed {
 			if v, err = store.GetVolume(r.Context(), projectID, v.ID); err != nil {
 				writeVolumeError(w, 0, err)
@@ -298,7 +328,11 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 			writeJSON(w, http.StatusOK, map[string]any{"data": withVolumeState(r.Context(), reader, []domain.Volume{v})[0]})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"data": applyVolumeStates([]domain.Volume{v}, states)[0]})
+		one := applyVolumeStates([]domain.Volume{v}, states)
+		if !read {
+			one = stateUnread(one)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"data": one[0]})
 	})
 
 	router.Post(base, func(w http.ResponseWriter, r *http.Request) {

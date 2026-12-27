@@ -168,6 +168,7 @@ export function VolumeDetail() {
           {volume.growMessage}
         </Alert>
       )}
+      {volume.stateUnread && <Alert tone="warning" title={t.loadStale} />}
       {remove.isError && <Alert tone="error">{errorText(remove.error)}</Alert>}
       {cancelRevert.isError && <Alert tone="error">{errorText(cancelRevert.error)}</Alert>}
       {volume.revertError && !reverting && (
