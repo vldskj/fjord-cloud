@@ -101,9 +101,19 @@ func TestVMFromAnImageKeepsItsLoginAndMounts(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() { e.deleteUntilGone(t, "/projects/"+project+"/images/"+image.Data.ID) })
+	// There is no route for one image: it is found by ID in the project's list.
 	eventually(t, 20*time.Minute, "the image to be ready", func() (bool, string) {
-		e.call(t, http.MethodGet, "/projects/"+project+"/images/"+image.Data.ID, nil, &image)
-		return image.Data.Status == "Ready", image.Data.Status
+		var list struct {
+			Data []struct{ ID, Status string } `json:"data"`
+		}
+		e.mustCall(t, http.MethodGet, "/projects/"+project+"/images", nil, http.StatusOK, &list)
+		for _, i := range list.Data {
+			if i.ID == image.Data.ID {
+				return i.Status == "Ready", i.Status
+			}
+		}
+		t.Fatalf("image %s is not in the list", image.Data.ID)
+		return false, ""
 	})
 	e.deleteVM(t, project, sourceID) // at most two VMs at once
 
