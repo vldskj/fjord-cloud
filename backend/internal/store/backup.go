@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -62,6 +63,17 @@ CREATE TABLE IF NOT EXISTS backup_store (
   total_bytes bigint NOT NULL DEFAULT 0
 );
 INSERT INTO backup_store (one) VALUES (true) ON CONFLICT DO NOTHING;
+
+-- What the line knows of its work: whether its Job was started, how far it got and when it last got further, and how
+-- it ended, kept before the Job and its log go. A delete that failed waits until retry_at.
+ALTER TABLE backup_store
+  ADD COLUMN IF NOT EXISTS work_started boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS work_progress bigint NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS work_progress_at timestamptz,
+  ADD COLUMN IF NOT EXISTS work_outcome_at timestamptz,
+  ADD COLUMN IF NOT EXISTS work_failure text NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS work_result text NOT NULL DEFAULT '';
+ALTER TABLE backups ADD COLUMN IF NOT EXISTS retry_at timestamptz;
 `
 
 var (
@@ -90,6 +102,13 @@ const (
 	BackupWorkRestore = "restore"
 	BackupWorkDelete  = "delete"
 	BackupWorkBackup  = "backup"
+	BackupWorkCheck   = "check"
+)
+
+// The IDs of a check's work: whether it may write the store's mark.
+const (
+	BackupCheckMark = "mark"
+	BackupCheckRead = "read"
 )
 
 const backupSelectColumns = `id, project_id, name, kind, source_id, source_name, source_disk_generation, size_bytes, stored_bytes, disks,
@@ -209,7 +228,8 @@ func (p *Postgres) NextBackupWork(ctx context.Context) (domain.BackupWork, bool,
 		return domain.BackupWork{}, false, err
 	}
 	for _, w := range []struct{ kind, status string }{{BackupWorkDelete, domain.BackupDeleting}, {BackupWorkBackup, domain.BackupQueued}} {
-		b, err := scanBackup(p.pool.QueryRow(ctx, `SELECT `+backupSelectColumns+` FROM backups WHERE status = $1`+nextInTurn, w.status))
+		b, err := scanBackup(p.pool.QueryRow(ctx, `SELECT `+backupSelectColumns+` FROM backups
+WHERE status = $1 AND (retry_at IS NULL OR retry_at <= now())`+nextInTurn, w.status))
 		if err == nil {
 			return domain.BackupWork{Kind: w.kind, Backup: b}, true, nil
 		}
@@ -259,15 +279,125 @@ WHERE id = $1 AND status = 'Queued'`, w.Backup.ID)
 		if tag.RowsAffected() == 0 {
 			return ErrBackupWorkGone
 		}
-		_, err = tx.Exec(ctx, `UPDATE backup_store SET work_kind = $1, work_id = $2, last_project = $3`, w.Kind, workID(w), w.Backup.ProjectID)
+		return takeLine(ctx, tx, w.Kind, workID(w), w.Backup.ProjectID)
+	})
+}
+
+// takeLine gives the slot to a piece of work, with nothing known of it yet.
+func takeLine(ctx context.Context, tx pgx.Tx, kind, id, project string) error {
+	_, err := tx.Exec(ctx, `
+UPDATE backup_store SET work_kind = $1, work_id = $2, last_project = CASE WHEN $3 = '' THEN last_project ELSE $3 END,
+  work_started = false, work_progress = 0, work_progress_at = now(), work_outcome_at = NULL, work_failure = '', work_result = ''`,
+		kind, id, project)
+	return err
+}
+
+// StartCheckWork takes the slot for a check of the store; with mark the check may write the store's mark.
+func (p *Postgres) StartCheckWork(ctx context.Context, mark bool) error {
+	id := BackupCheckRead
+	if mark {
+		id = BackupCheckMark
+	}
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		var kind string
+		if err := tx.QueryRow(ctx, `SELECT work_kind FROM backup_store FOR UPDATE`).Scan(&kind); err != nil {
+			return err
+		}
+		if kind != "" {
+			return ErrBackupLineBusy
+		}
+		return takeLine(ctx, tx, BackupWorkCheck, id, "")
+	})
+}
+
+// FinishCheck frees the slot of a check.
+func (p *Postgres) FinishCheck(ctx context.Context) error {
+	_, err := p.pool.Exec(ctx, `UPDATE backup_store SET work_kind = '', work_id = '' WHERE work_kind = 'check'`)
+	return err
+}
+
+// LineWork is what the line does and what it knows of it.
+type LineWork struct {
+	Busy     bool
+	Kind, ID string
+	// Started says whether its Job was made.
+	Started bool
+	// Progress is how much of the disk was done, and ProgressAge how long ago that last grew, by the database's clock.
+	Progress    int64
+	ProgressAge time.Duration
+	// OutcomeSet says how it ended is known, OutcomeAge how long ago: Failure is empty when it went well, and Result
+	// is what it found.
+	OutcomeSet bool
+	OutcomeAge time.Duration
+	Failure    string
+	Result     string
+	// Backup is the backup it works on; Volume the volume a restore fills.
+	Backup domain.Backup
+	Volume domain.Volume
+}
+
+// CurrentBackupWork returns what the line does, with the rows it works on.
+func (p *Postgres) CurrentBackupWork(ctx context.Context) (LineWork, error) {
+	var w LineWork
+	var progressAge, outcomeAge *float64
+	if err := p.pool.QueryRow(ctx, `
+SELECT work_kind, work_id, work_started, work_progress, extract(epoch FROM now() - work_progress_at)::float8,
+  extract(epoch FROM now() - work_outcome_at)::float8, work_failure, work_result FROM backup_store`).
+		Scan(&w.Kind, &w.ID, &w.Started, &w.Progress, &progressAge, &outcomeAge, &w.Failure, &w.Result); err != nil {
+		return w, err
+	}
+	w.Busy, w.OutcomeSet = w.Kind != "", outcomeAge != nil
+	w.ProgressAge, w.OutcomeAge = seconds(progressAge), seconds(outcomeAge)
+	var err error
+	switch w.Kind {
+	case BackupWorkBackup, BackupWorkDelete:
+		w.Backup, err = scanBackup(p.pool.QueryRow(ctx, `SELECT `+backupSelectColumns+` FROM backups WHERE id = $1`, w.ID))
+	case BackupWorkRestore:
+		if w.Volume, err = scanVolume(p.pool.QueryRow(ctx, `SELECT `+volumeSelectColumns+` FROM volumes WHERE id = $1`, w.ID)); err == nil {
+			w.Backup, err = p.GetBackup(ctx, w.Volume.ProjectID, w.Volume.SourceBackupID)
+		}
+	}
+	return w, err
+}
+
+// seconds is a duration from what the database counted, 0 for none.
+func seconds(s *float64) time.Duration {
+	if s == nil {
+		return 0
+	}
+	return time.Duration(*s * float64(time.Second))
+}
+
+// MarkWorkStarted records that the Job of the work was made.
+func (p *Postgres) MarkWorkStarted(ctx context.Context, id string) error {
+	_, err := p.pool.Exec(ctx, `UPDATE backup_store SET work_started = true WHERE work_id = $1`, id)
+	return err
+}
+
+// RecordWorkProgress records how much of the disk the work has done; the time moves only when it grows. A backup's
+// row gets it too, for the console.
+func (p *Postgres) RecordWorkProgress(ctx context.Context, id string, bytes int64) error {
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+UPDATE backup_store SET work_progress_at = CASE WHEN $2 > work_progress THEN now() ELSE work_progress_at END,
+  work_progress = GREATEST(work_progress, $2)
+WHERE work_id = $1`, id, bytes); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+UPDATE backups SET progress_at = CASE WHEN $2 > progress_bytes THEN now() ELSE progress_at END,
+  progress_bytes = GREATEST(progress_bytes, $2)
+WHERE id = $1 AND status IN ('Running', 'Cancelling')`, id, bytes)
 		return err
 	})
 }
 
-// CurrentBackupWork returns what the line does, and false when it does nothing.
-func (p *Postgres) CurrentBackupWork(ctx context.Context) (kind string, id string, busy bool, err error) {
-	err = p.pool.QueryRow(ctx, `SELECT work_kind, work_id FROM backup_store`).Scan(&kind, &id)
-	return kind, id, kind != "", err
+// SetWorkOutcome keeps how the work ended, the first time it is told.
+func (p *Postgres) SetWorkOutcome(ctx context.Context, id string, failure string, result string) error {
+	_, err := p.pool.Exec(ctx, `
+UPDATE backup_store SET work_outcome_at = now(), work_failure = $2, work_result = $3
+WHERE work_id = $1 AND work_outcome_at IS NULL`, id, failure, result)
+	return err
 }
 
 // freeLine gives the slot back if id holds it.
@@ -305,15 +435,6 @@ WHERE id = $1 AND status IN ('Running', 'Cancelling')`, id, failure, encoded, st
 	})
 }
 
-// RecordBackupProgress records how much of the disk the copy has read; progress_at moves only when it grows.
-func (p *Postgres) RecordBackupProgress(ctx context.Context, id string, bytes int64) error {
-	_, err := p.pool.Exec(ctx, `
-UPDATE backups SET progress_at = CASE WHEN $2 > progress_bytes THEN now() ELSE progress_at END,
-  progress_bytes = GREATEST(progress_bytes, $2)
-WHERE id = $1 AND status IN ('Running', 'Cancelling')`, id, bytes)
-	return err
-}
-
 // FinishBackupDelete removes the row of a backup whose files are gone, and frees the line.
 func (p *Postgres) FinishBackupDelete(ctx context.Context, id string) error {
 	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
@@ -324,11 +445,15 @@ func (p *Postgres) FinishBackupDelete(ctx context.Context, id string) error {
 	})
 }
 
+// deleteRetryAfter is how long a backup whose files could not be deleted waits for its next try.
+const deleteRetryAfter = `interval '10 minutes'`
+
 // FailBackupDelete keeps a backup whose files could not be deleted in Deleting, with why, and frees the line; it is
-// tried again in its next turn.
+// tried again after a while.
 func (p *Postgres) FailBackupDelete(ctx context.Context, id string, why string) error {
 	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `UPDATE backups SET status_message = $2 WHERE id = $1 AND status = 'Deleting'`, id, why); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE backups SET status_message = $2, retry_at = now() + `+deleteRetryAfter+`
+WHERE id = $1 AND status = 'Deleting'`, id, why); err != nil {
 			return err
 		}
 		return freeLine(ctx, tx, id)
@@ -410,6 +535,12 @@ WHERE id = $1 AND restore_state IN ('Running', 'Cancelling')`, volumeID, failure
 	})
 }
 
+// FailQueuedRestore fails a volume that waits to be filled and cannot be, without the line's slot.
+func (p *Postgres) FailQueuedRestore(ctx context.Context, volumeID string, why string) error {
+	_, err := p.pool.Exec(ctx, `UPDATE volumes SET restore_state = 'Failed', restore_error = $2 WHERE id = $1 AND restore_state = 'Queued'`, volumeID, why)
+	return err
+}
+
 // CancelRestore asks for the filling of a volume to stop. A volume still waiting is left for the caller to delete
 // at once; one being filled is marked Cancelling, and the line stops its pod.
 func (p *Postgres) CancelRestore(ctx context.Context, projectID string, volumeID string) (domain.Volume, error) {
@@ -422,8 +553,11 @@ RETURNING `+volumeSelectColumns, projectID, volumeID))
 // GetBackupStore returns what is known of the backup store.
 func (p *Postgres) GetBackupStore(ctx context.Context) (domain.BackupStoreState, error) {
 	var s domain.BackupStoreState
-	err := p.pool.QueryRow(ctx, `SELECT store_id, last_project, checked_at, check_error, free_bytes, total_bytes FROM backup_store`).
-		Scan(&s.StoreID, &s.LastProject, &s.CheckedAt, &s.CheckError, &s.FreeBytes, &s.TotalBytes)
+	var age *float64
+	err := p.pool.QueryRow(ctx, `SELECT store_id, last_project, checked_at, extract(epoch FROM now() - checked_at)::float8, check_error,
+  free_bytes, total_bytes FROM backup_store`).
+		Scan(&s.StoreID, &s.LastProject, &s.CheckedAt, &age, &s.CheckError, &s.FreeBytes, &s.TotalBytes)
+	s.CheckAge = seconds(age)
 	return s, err
 }
 

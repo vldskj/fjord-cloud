@@ -1,0 +1,448 @@
+package httpapi
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
+	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
+)
+
+// ownTestDB is a database of the test's own: the backup line is the whole database's.
+func ownTestDB(t *testing.T) (*storepkg.Postgres, string) {
+	t.Helper()
+	admin := os.Getenv("FJORD_STORE_TEST_DATABASE_URL")
+	if admin == "" {
+		t.Skip("FJORD_STORE_TEST_DATABASE_URL is required")
+	}
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close(context.Background()) })
+	name := fmt.Sprintf("backup_line_test_%d", time.Now().UnixNano())
+	if _, err := conn.Exec(ctx, "CREATE DATABASE "+name); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := conn.Exec(context.Background(), "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)"); err != nil {
+			t.Error(err)
+		}
+	})
+	at, _ := url.Parse(admin)
+	at.Path = "/" + name
+	db, err := storepkg.NewPostgres(at.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(db.Close)
+	if err := db.ApplySchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return db, at.String()
+}
+
+// fakeMover runs no pod: each Job is what the test says of it.
+type fakeMover struct {
+	mu       sync.Mutex
+	jobs     map[string]*kubevirt.MoverState
+	started  []string
+	reserves []int64
+	// stuck Jobs do not go when removed, as a pod on an NFS server that does not answer.
+	stuck   map[string]bool
+	storage string
+	failTo  error
+}
+
+func newFakeMover() *fakeMover {
+	return &fakeMover{jobs: map[string]*kubevirt.MoverState{}, stuck: map[string]bool{}, storage: kubevirt.StoreSameStorage}
+}
+
+func (f *fakeMover) add(kind, id string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failTo != nil {
+		return "", f.failTo
+	}
+	name := kubevirt.MoverJobName(kind, id)
+	if _, ok := f.jobs[name]; !ok {
+		f.jobs[name] = &kubevirt.MoverState{}
+		f.started = append(f.started, kind+" "+id)
+	}
+	return name, nil
+}
+
+func (f *fakeMover) StartBackup(_ context.Context, b domain.Backup, reserve int64) (string, error) {
+	f.reserves = append(f.reserves, reserve)
+	return f.add("backup", b.ID)
+}
+func (f *fakeMover) StartRestore(_ context.Context, _ domain.Backup, v domain.Volume) (string, error) {
+	return f.add("restore", v.ID)
+}
+func (f *fakeMover) StartDelete(_ context.Context, b domain.Backup) (string, error) {
+	return f.add("delete", b.ID)
+}
+func (f *fakeMover) StartCheck(_ context.Context, mark bool) (string, error) {
+	if mark {
+		return f.add("check", "mark")
+	}
+	return f.add("check", "read")
+}
+func (f *fakeMover) State(_ context.Context, name string) (kubevirt.MoverState, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if s, ok := f.jobs[name]; ok {
+		return *s, nil
+	}
+	return kubevirt.MoverState{Gone: true}, nil
+}
+func (f *fakeMover) Remove(_ context.Context, name string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.stuck[name] {
+		return false, nil
+	}
+	delete(f.jobs, name)
+	return true, nil
+}
+func (f *fakeMover) StoreStorage(context.Context, string) string { return f.storage }
+
+// set changes what a Job says.
+func (f *fakeMover) set(kind, id string, change func(*kubevirt.MoverState)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s, ok := f.jobs[kubevirt.MoverJobName(kind, id)]
+	if !ok {
+		panic("no job " + kind + " " + id)
+	}
+	change(s)
+}
+
+const markResult = `{"storeId":"0123456789abcdef0123456789abcdef","present":[],"freeBytes":100,"totalBytes":1000}`
+
+type lineTest struct {
+	t      *testing.T
+	ctx    context.Context
+	db     *storepkg.Postgres
+	sql    *pgx.Conn
+	mover  *fakeMover
+	states fakeVolumeStates
+	prov   *recordingProvisioner
+	line   *BackupLine
+}
+
+func newLineTest(t *testing.T) *lineTest {
+	db, at := ownTestDB(t)
+	conn, err := pgx.Connect(context.Background(), at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close(context.Background()) })
+	lt := &lineTest{t: t, ctx: context.Background(), db: db, sql: conn, mover: newFakeMover(), states: fakeVolumeStates{},
+		prov: &recordingProvisioner{}}
+	lt.line = NewBackupLine(lt.db, lt.mover, lt.states, lt.prov, 0)
+	return lt
+}
+
+// later moves what the line knows back by d, as if d had passed.
+func (lt *lineTest) later(d time.Duration) {
+	lt.t.Helper()
+	if _, err := lt.sql.Exec(lt.ctx, `UPDATE backup_store SET work_progress_at = work_progress_at - $1::interval,
+  work_outcome_at = work_outcome_at - $1::interval, checked_at = checked_at - $1::interval`, fmt.Sprintf("%d seconds", int(d.Seconds()))); err != nil {
+		lt.t.Fatal(err)
+	}
+}
+
+func (lt *lineTest) round() {
+	lt.t.Helper()
+	if err := lt.line.round(lt.ctx); err != nil {
+		lt.t.Fatalf("round: %v", err)
+	}
+}
+
+// marked runs the first check, which marks the store.
+func (lt *lineTest) marked() {
+	lt.t.Helper()
+	lt.round()
+	lt.mover.set("check", "mark", func(s *kubevirt.MoverState) { s.Done, s.Result = true, markResult })
+	lt.round()
+	if s, _ := lt.db.GetBackupStore(lt.ctx); s.StoreID != "0123456789abcdef0123456789abcdef" || s.CheckError != "" {
+		lt.t.Fatalf("store after the first check %+v", s)
+	}
+}
+
+func (lt *lineTest) volume(name string) domain.Volume {
+	lt.t.Helper()
+	v, err := lt.db.CreateVolume(lt.ctx, "platform", domain.CreateVolumeInput{Name: name, SizeGiB: 1})
+	if err != nil {
+		lt.t.Fatal(err)
+	}
+	lt.states[v.ID] = kubevirt.VolumeState{Status: kubevirt.VolumeAvailable}
+	return v
+}
+
+func (lt *lineTest) backup(name string, v domain.Volume) domain.Backup {
+	lt.t.Helper()
+	b, err := lt.db.CreateBackup(lt.ctx, "platform", name, v, "admin")
+	if err != nil {
+		lt.t.Fatal(err)
+	}
+	return b
+}
+
+func (lt *lineTest) status(b domain.Backup) domain.Backup {
+	lt.t.Helper()
+	got, err := lt.db.GetBackup(lt.ctx, "platform", b.ID)
+	if err != nil {
+		lt.t.Fatal(err)
+	}
+	return got
+}
+
+const manifest = `{"version":1,"disks":[{"file":"disk-0.img.gz","sizeBytes":1073741824,"diskSha256":"aa","fileBytes":4096,"fileSha256":"bb"}]}`
+
+// The first round checks the store and marks it; a backup then runs to the end, and its disks come from the result.
+func TestLineBacksUpAVolume(t *testing.T) {
+	lt := newLineTest(t)
+	lt.marked()
+	v := lt.volume("data")
+	b := lt.backup("data-1", v)
+	lt.round()
+	if got := lt.status(b); got.Status != domain.BackupRunning {
+		t.Fatalf("after its turn: %s", got.Status)
+	}
+	if lt.mover.reserves[0] != 20 {
+		t.Fatalf("reserve on the disks' storage: %v", lt.mover.reserves)
+	}
+	lt.mover.set("backup", b.ID, func(s *kubevirt.MoverState) { s.Progress = 1 << 29 })
+	lt.round()
+	if got := lt.status(b); got.ProgressBytes != 1<<29 {
+		t.Fatalf("progress %d", got.ProgressBytes)
+	}
+	lt.mover.set("backup", b.ID, func(s *kubevirt.MoverState) { s.Done, s.Result = true, manifest })
+	lt.round()
+	got := lt.status(b)
+	if got.Status != domain.BackupReady || got.StoredBytes != 4096 || len(got.Disks) != 1 || got.Disks[0].DiskSHA256 != "aa" {
+		t.Fatalf("ready %+v", got)
+	}
+	if cur, _ := lt.db.CurrentBackupWork(lt.ctx); cur.Busy {
+		t.Fatal("slot still taken")
+	}
+	if len(lt.mover.jobs) != 0 {
+		t.Fatalf("jobs left %v", lt.mover.jobs)
+	}
+}
+
+// On another storage the reserve is smaller; a set one wins over both.
+func TestLineReserve(t *testing.T) {
+	lt := newLineTest(t)
+	lt.mover.storage = kubevirt.StoreOtherStorage
+	lt.marked()
+	lt.backup("a", lt.volume("a"))
+	lt.round()
+	lt.line.reservePercent = 33
+	lt.mover.set("backup", mustCurrent(lt).ID, func(s *kubevirt.MoverState) { s.Done, s.Result = true, manifest })
+	lt.round()
+	lt.backup("b", lt.volume("b"))
+	lt.round()
+	if fmt.Sprint(lt.mover.reserves) != "[5 33]" {
+		t.Fatalf("reserves %v", lt.mover.reserves)
+	}
+}
+
+func mustCurrent(lt *lineTest) storepkg.LineWork {
+	lt.t.Helper()
+	cur, err := lt.db.CurrentBackupWork(lt.ctx)
+	if err != nil || !cur.Busy {
+		lt.t.Fatalf("current %+v %v", cur, err)
+	}
+	return cur
+}
+
+// A Job that fails, one that makes no progress for ten minutes, and one that goes away all fail their backup.
+func TestLineFailures(t *testing.T) {
+	lt := newLineTest(t)
+	lt.marked()
+	failed := lt.backup("f", lt.volume("f"))
+	lt.round()
+	lt.mover.set("backup", failed.ID, func(s *kubevirt.MoverState) { s.Failed, s.Message = true, "the backup store has no room for this disk" })
+	lt.round()
+	if got := lt.status(failed); got.Status != domain.BackupFailed || got.StatusMessage != "the backup store has no room for this disk" {
+		t.Fatalf("failed %+v", got)
+	}
+	stalled := lt.backup("s", lt.volume("s"))
+	lt.round()
+	lt.round()
+	lt.later(11 * time.Minute)
+	lt.round()
+	if got := lt.status(stalled); got.Status != domain.BackupFailed || !strings.Contains(got.StatusMessage, "no progress") {
+		t.Fatalf("stalled %+v", got)
+	}
+	vanished := lt.backup("g", lt.volume("g"))
+	lt.round()
+	lt.mover.Remove(lt.ctx, kubevirt.MoverJobName("backup", vanished.ID))
+	lt.round()
+	if got := lt.status(vanished); got.Status != domain.BackupFailed || !strings.Contains(got.StatusMessage, "went away") {
+		t.Fatalf("vanished %+v", got)
+	}
+	// A volume that is not available when its turn comes is not copied.
+	busy := lt.volume("busy")
+	nb := lt.backup("busy-1", busy)
+	lt.states[busy.ID] = kubevirt.VolumeState{Status: kubevirt.VolumeMissing, Message: "the disk is gone"}
+	lt.round()
+	lt.round()
+	if got := lt.status(nb); got.Status != domain.BackupFailed || !strings.Contains(got.StatusMessage, "Missing") {
+		t.Fatalf("missing volume %+v", got)
+	}
+	for _, s := range lt.mover.started {
+		if s == "backup "+nb.ID {
+			t.Fatal("a Job was made for a volume that is not there")
+		}
+	}
+}
+
+// A cancelled backup stops its Job, and the line waits for the pod to be gone before it frees the volume and goes on;
+// then its files are deleted, and the row goes.
+func TestLineCancelWaitsForThePod(t *testing.T) {
+	lt := newLineTest(t)
+	lt.marked()
+	v := lt.volume("c")
+	b := lt.backup("c-1", v)
+	other := lt.backup("o-1", lt.volume("o"))
+	lt.round()
+	if err := lt.db.MarkBackupDeleting(lt.ctx, "platform", b.ID); err != nil {
+		t.Fatal(err)
+	}
+	lt.mover.stuck[kubevirt.MoverJobName("backup", b.ID)] = true
+	lt.round()
+	lt.later(11 * time.Minute)
+	lt.round()
+	if got := lt.status(b); got.Status != domain.BackupCancelling {
+		t.Fatalf("while its pod stays %s", got.Status)
+	}
+	if cur := mustCurrent(lt); cur.ID != b.ID {
+		t.Fatalf("the line went on: %s", cur.ID)
+	}
+	if !lt.line.Status().Stuck {
+		t.Fatal("not told as stuck")
+	}
+	if err := lt.db.CheckVolumeFree(lt.ctx, "platform", v.ID); !errors.Is(err, storepkg.ErrBackupInProgress) {
+		t.Fatalf("volume freed while the pod stays: %v", err)
+	}
+	delete(lt.mover.stuck, kubevirt.MoverJobName("backup", b.ID))
+	lt.round()
+	if lt.line.Status().Stuck {
+		t.Fatal("still stuck")
+	}
+	if got := lt.status(b); got.Status != domain.BackupDeleting {
+		t.Fatalf("after its pod went %s", got.Status)
+	}
+	// Deleting its files goes before the next backup.
+	lt.round()
+	if cur := mustCurrent(lt); cur.Kind != storepkg.BackupWorkDelete || cur.ID != b.ID {
+		t.Fatalf("next %+v", cur)
+	}
+	lt.mover.set("delete", b.ID, func(s *kubevirt.MoverState) { s.Done, s.Result = true, "{}" })
+	lt.round()
+	if _, err := lt.db.GetBackup(lt.ctx, "platform", b.ID); !errors.Is(err, storepkg.ErrBackupNotFound) {
+		t.Fatalf("row after delete: %v", err)
+	}
+	lt.round()
+	if cur := mustCurrent(lt); cur.ID != other.ID {
+		t.Fatalf("next %+v", cur)
+	}
+}
+
+// A volume made from a backup waits for its blank disk, is filled, and can then be used; a cancelled one is deleted.
+func TestLineRestores(t *testing.T) {
+	lt := newLineTest(t)
+	lt.marked()
+	b := lt.backup("r", lt.volume("r"))
+	lt.round()
+	lt.mover.set("backup", b.ID, func(s *kubevirt.MoverState) { s.Done, s.Result = true, manifest })
+	lt.round()
+	b = lt.status(b)
+	v, err := lt.db.CreateVolumeFromBackup(lt.ctx, "platform", "restored", b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lt.states[v.ID] = kubevirt.VolumeState{Status: kubevirt.VolumeCreating}
+	lt.round()
+	if cur, _ := lt.db.CurrentBackupWork(lt.ctx); cur.Busy {
+		t.Fatal("started before the blank disk was made")
+	}
+	lt.states[v.ID] = kubevirt.VolumeState{Status: kubevirt.VolumeAvailable}
+	lt.round()
+	lt.mover.set("restore", v.ID, func(s *kubevirt.MoverState) { s.Done, s.Result = true, "{}" })
+	lt.round()
+	got, _ := lt.db.GetVolume(lt.ctx, "platform", v.ID)
+	if got.RestoreState != "" {
+		t.Fatalf("filled volume %+v", got)
+	}
+	// One whose blank disk failed fails without a Job.
+	bad, _ := lt.db.CreateVolumeFromBackup(lt.ctx, "platform", "bad", b)
+	lt.states[bad.ID] = kubevirt.VolumeState{Status: kubevirt.VolumeFailed, Message: "no space"}
+	lt.round()
+	if got, _ := lt.db.GetVolume(lt.ctx, "platform", bad.ID); got.RestoreState != domain.RestoreFailed || !strings.Contains(got.RestoreError, "no space") {
+		t.Fatalf("bad %+v", got)
+	}
+	// A cancelled one is deleted once its pod is gone, in the cluster too.
+	c, _ := lt.db.CreateVolumeFromBackup(lt.ctx, "platform", "cancelled", b)
+	lt.states[c.ID] = kubevirt.VolumeState{Status: kubevirt.VolumeAvailable}
+	lt.round()
+	if _, err := lt.db.CancelRestore(lt.ctx, "platform", c.ID); err != nil {
+		t.Fatal(err)
+	}
+	lt.round()
+	if _, err := lt.db.GetVolume(lt.ctx, "platform", c.ID); !errors.Is(err, storepkg.ErrVolumeNotFound) {
+		t.Fatalf("cancelled volume: %v", err)
+	}
+	if !slices.Contains(lt.prov.volumes.deleted, c.ID) {
+		t.Fatal("its disk was not deleted")
+	}
+}
+
+// A check that cannot read the store, or finds another one, makes everything unknown; checks come back every six hours.
+func TestLineChecks(t *testing.T) {
+	lt := newLineTest(t)
+	lt.round()
+	lt.mover.set("check", "mark", func(s *kubevirt.MoverState) { s.Failed, s.Message = true, "permission denied" })
+	lt.round()
+	if s, _ := lt.db.GetBackupStore(lt.ctx); s.CheckError != "permission denied" || s.StoreID != "" {
+		t.Fatalf("failed check %+v", s)
+	}
+	// It is tried again after a minute, still allowed to mark.
+	lt.round()
+	if cur, _ := lt.db.CurrentBackupWork(lt.ctx); cur.Busy {
+		t.Fatal("tried again at once")
+	}
+	lt.later(2 * time.Minute)
+	lt.round()
+	lt.mover.set("check", "mark", func(s *kubevirt.MoverState) { s.Done, s.Result = true, markResult })
+	lt.round()
+	lt.later(7 * time.Hour)
+	lt.round()
+	cur := mustCurrent(lt)
+	if cur.Kind != storepkg.BackupWorkCheck || cur.ID != storepkg.BackupCheckRead {
+		t.Fatalf("later check %+v", cur)
+	}
+	lt.mover.set("check", "read", func(s *kubevirt.MoverState) {
+		s.Done, s.Result = true, `{"storeId":"ffffffffffffffffffffffffffffffff","present":[],"freeBytes":1,"totalBytes":2}`
+	})
+	lt.round()
+	if s, _ := lt.db.GetBackupStore(lt.ctx); s.CheckError == "" || s.StoreID != "0123456789abcdef0123456789abcdef" {
+		t.Fatalf("another store %+v", s)
+	}
+}

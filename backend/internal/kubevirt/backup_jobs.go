@@ -38,8 +38,6 @@ type MoverSettings struct {
 	StoreClaim string
 	// ReadMiBps limits how fast a disk or a backup is read.
 	ReadMiBps int64
-	// ReservePercent of the store is kept free.
-	ReservePercent int64
 	// AvoidControlPlane keeps the pods off control-plane nodes, whose etcd shares their disk.
 	AvoidControlPlane bool
 }
@@ -59,8 +57,9 @@ func NewMoverJobs(namespace string, client kubernetes.Interface, settings MoverS
 	return m
 }
 
-// moverJobName names the Job of a piece of work; IDs can be longer than a name may be, so it is a hash.
-func moverJobName(kind string, id string) string {
+// MoverJobName names the Job of a piece of work, by its kind and the ID the line keeps for it; IDs can be longer than a
+// name may be, so it is a hash.
+func MoverJobName(kind string, id string) string {
 	sum := sha256.Sum256([]byte(kind + "/" + id))
 	return "fjord-mover-" + kind + "-" + hex.EncodeToString(sum[:])[:16]
 }
@@ -143,21 +142,21 @@ func (m *MoverJobs) start(ctx context.Context, job *batchv1.Job) (string, error)
 	return job.Name, err
 }
 
-func (m *MoverJobs) rate() string    { return strconv.FormatInt(m.settings.ReadMiBps, 10) }
-func (m *MoverJobs) reserve() string { return strconv.FormatInt(m.settings.ReservePercent, 10) }
+func (m *MoverJobs) rate() string { return strconv.FormatInt(m.settings.ReadMiBps, 10) }
 
-// StartBackup starts the Job that copies a volume's disk into the backup's folder.
-func (m *MoverJobs) StartBackup(ctx context.Context, b domain.Backup) (string, error) {
-	name := moverJobName("backup", b.ID)
+// StartBackup starts the Job that copies a volume's disk into the backup's folder, keeping reservePercent of the store
+// free.
+func (m *MoverJobs) StartBackup(ctx context.Context, b domain.Backup, reservePercent int64) (string, error) {
+	name := MoverJobName("backup", b.ID)
 	return m.start(ctx, m.job(name, "backup", b, m.deadline(b.SizeBytes),
-		[]string{"--source", "/source/disk.img", "--store", "/store", "--read-mibps", m.rate(), "--reserve-percent", m.reserve()},
+		[]string{"--source", "/source/disk.img", "--store", "/store", "--read-mibps", m.rate(), "--reserve-percent", strconv.FormatInt(reservePercent, 10)},
 		moverMount{name: "source", claim: VolumeClaimName(b.SourceID, b.SourceDiskGeneration), path: "/source", readOnly: true},
 		moverMount{name: "store", claim: m.settings.StoreClaim, path: "/store", subPath: backupFolder(b)}))
 }
 
 // StartRestore starts the Job that fills a new volume's blank disk from a backup.
 func (m *MoverJobs) StartRestore(ctx context.Context, b domain.Backup, v domain.Volume) (string, error) {
-	name := moverJobName("restore", v.ID)
+	name := MoverJobName("restore", v.ID)
 	return m.start(ctx, m.job(name, "restore", b, m.deadline(b.SizeBytes),
 		[]string{"--store", "/store", "--target", "/target/disk.img", "--read-mibps", m.rate()},
 		moverMount{name: "store", claim: m.settings.StoreClaim, path: "/store", subPath: backupFolder(b), readOnly: true},
@@ -166,7 +165,7 @@ func (m *MoverJobs) StartRestore(ctx context.Context, b domain.Backup, v domain.
 
 // StartDelete starts the Job that empties a backup's folder.
 func (m *MoverJobs) StartDelete(ctx context.Context, b domain.Backup) (string, error) {
-	name := moverJobName("delete", b.ID)
+	name := MoverJobName("delete", b.ID)
 	return m.start(ctx, m.job(name, "delete", b, 1800, []string{"--store", "/store"},
 		moverMount{name: "store", claim: m.settings.StoreClaim, path: "/store", subPath: backupFolder(b)}))
 }
@@ -178,12 +177,17 @@ func (m *MoverJobs) StartCheck(ctx context.Context, mark bool) (string, error) {
 	if mark {
 		args = append(args, "--mark")
 	}
-	return m.start(ctx, m.job(moverJobName(kind, strconv.FormatBool(mark)), kind, domain.Backup{}, 600, args,
+	return m.start(ctx, m.job(MoverJobName(kind, checkID(mark)), kind, domain.Backup{}, 600, args,
 		moverMount{name: "store", claim: m.settings.StoreClaim, path: "/store", readOnly: !mark}))
 }
 
-// CheckJobName is the name of the check Job, for reading and removing it.
-func CheckJobName(mark bool) string { return moverJobName("check", strconv.FormatBool(mark)) }
+// checkID is the ID the line keeps for a check: whether it may mark the store.
+func checkID(mark bool) string {
+	if mark {
+		return "mark"
+	}
+	return "read"
+}
 
 // MoverState is what a Job says.
 type MoverState struct {
@@ -316,4 +320,12 @@ func (m *MoverJobs) StoreStorage(ctx context.Context, diskClaim string) string {
 		return StoreSameStorage
 	}
 	return StoreOtherStorage
+}
+
+// CheckResult is what a check of the store found, as the mover writes it.
+type CheckResult struct {
+	StoreID    string   `json:"storeId"`
+	Present    []string `json:"present"`
+	FreeBytes  int64    `json:"freeBytes"`
+	TotalBytes int64    `json:"totalBytes"`
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
@@ -285,8 +286,8 @@ func TestStartBackupWorkRaces(t *testing.T) {
 	if err := db.StartBackupWork(ctx, domain.BackupWork{Kind: BackupWorkBackup, Backup: b2}); !errors.Is(err, ErrBackupWorkGone) {
 		t.Fatalf("cancelled meanwhile: %v", err)
 	}
-	if _, _, busy, err := db.CurrentBackupWork(ctx); busy || err != nil {
-		t.Fatalf("line after a refused start: %v %v", busy, err)
+	if cur, err := db.CurrentBackupWork(ctx); cur.Busy || err != nil {
+		t.Fatalf("line after a refused start: %v %v", cur.Busy, err)
 	}
 }
 
@@ -335,7 +336,7 @@ func TestRestoredVolumeWaitsToBeFilled(t *testing.T) {
 	if got := mustVolume(t, db, v.ID); got.RestoreState != domain.RestoreFailed || got.RestoreError != RestoreCancelled {
 		t.Fatalf("a cancelled restore that ended: %q %q", got.RestoreState, got.RestoreError)
 	}
-	if _, _, busy, _ := db.CurrentBackupWork(ctx); busy {
+	if cur, _ := db.CurrentBackupWork(ctx); cur.Busy {
 		t.Fatal("line still busy")
 	}
 	if err := db.DeleteVolume(ctx, "platform", v.ID, noCluster); err != nil {
@@ -428,5 +429,129 @@ func TestStoreCheck(t *testing.T) {
 	}
 	if state(here) != "" {
 		t.Fatalf("failed check: %q", state(here))
+	}
+}
+
+// The slot keeps what the line knows of its work across restarts of the API: whether its Job was started, how far it
+// got, and how it ended, which is kept before the Job, and its log, go.
+func TestLineRemembersItsWork(t *testing.T) {
+	db, ctx, sfx := backupTestDB(t)
+	v := createTestVolume(t, db, ctx, "platform", "lm-"+sfx)
+	b := mustBackup(t, db, "platform", "lmb-"+sfx, v)
+	w, _, _ := db.NextBackupWork(ctx)
+	if err := db.StartBackupWork(ctx, w); err != nil {
+		t.Fatal(err)
+	}
+	cur, err := db.CurrentBackupWork(ctx)
+	if err != nil || !cur.Busy || cur.Kind != BackupWorkBackup || cur.ID != b.ID || cur.Started || cur.OutcomeSet || cur.Backup.ID != b.ID {
+		t.Fatalf("after start %+v %v", cur, err)
+	}
+	if err := db.MarkWorkStarted(ctx, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RecordWorkProgress(ctx, b.ID, 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	cur, _ = db.CurrentBackupWork(ctx)
+	got, _ := db.GetBackup(ctx, "platform", b.ID)
+	if !cur.Started || cur.Progress != 1<<20 || cur.ProgressAge > time.Minute || got.ProgressBytes != 1<<20 {
+		t.Fatalf("progress %+v %+v", cur, got)
+	}
+	// Progress that does not grow does not move the time.
+	exec(t, db, `UPDATE backup_store SET work_progress_at = work_progress_at - interval '1 hour'`)
+	db.RecordWorkProgress(ctx, b.ID, 1<<20)
+	if cur, _ = db.CurrentBackupWork(ctx); cur.ProgressAge < time.Hour {
+		t.Fatalf("the time moved without progress: %s", cur.ProgressAge)
+	}
+	if err := db.SetWorkOutcome(ctx, b.ID, "", `{"version":1}`); err != nil {
+		t.Fatal(err)
+	}
+	// A second outcome does not replace the first.
+	db.SetWorkOutcome(ctx, b.ID, "stalled", "")
+	cur, _ = db.CurrentBackupWork(ctx)
+	if !cur.OutcomeSet || cur.Failure != "" || cur.Result != `{"version":1}` || cur.OutcomeAge > time.Minute {
+		t.Fatalf("outcome %+v", cur)
+	}
+	// Another work's id changes nothing.
+	if err := db.SetWorkOutcome(ctx, "other", "x", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.FinishBackup(ctx, b.ID, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if cur, _ := db.CurrentBackupWork(ctx); cur.Busy {
+		t.Fatalf("after finish %+v", cur)
+	}
+}
+
+// A restore's work carries its volume and backup; a check takes the slot like any work.
+func TestLineWorkOfRestoreAndCheck(t *testing.T) {
+	db, ctx, sfx := backupTestDB(t)
+	v := createTestVolume(t, db, ctx, "platform", "lw-"+sfx)
+	b := mustBackup(t, db, "platform", "lwb-"+sfx, v)
+	db.StartBackupWork(ctx, domain.BackupWork{Kind: BackupWorkBackup, Backup: b})
+	db.FinishBackup(ctx, b.ID, nil, "")
+	restored, err := db.CreateVolumeFromBackup(ctx, "platform", "lwv-"+sfx, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.StartCheckWork(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.StartCheckWork(ctx, false); !errors.Is(err, ErrBackupLineBusy) {
+		t.Fatalf("second check: %v", err)
+	}
+	if _, ok, _ := db.NextBackupWork(ctx); ok {
+		t.Fatal("next while checking")
+	}
+	cur, _ := db.CurrentBackupWork(ctx)
+	if cur.Kind != BackupWorkCheck || cur.ID != BackupCheckMark {
+		t.Fatalf("check %+v", cur)
+	}
+	if err := db.FinishCheck(ctx); err != nil {
+		t.Fatal(err)
+	}
+	w, ok, err := db.NextBackupWork(ctx)
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	db.StartBackupWork(ctx, w)
+	cur, _ = db.CurrentBackupWork(ctx)
+	if cur.Kind != BackupWorkRestore || cur.ID != restored.ID || cur.Volume.ID != restored.ID || cur.Backup.ID != b.ID {
+		t.Fatalf("restore %+v", cur)
+	}
+}
+
+// A delete that failed waits before its next turn, and a queued restore can fail without taking the slot.
+func TestLineWaitsAfterAFailedDelete(t *testing.T) {
+	db, ctx, sfx := backupTestDB(t)
+	v := createTestVolume(t, db, ctx, "platform", "fd-"+sfx)
+	b := mustBackup(t, db, "platform", "fdb-"+sfx, v)
+	db.StartBackupWork(ctx, domain.BackupWork{Kind: BackupWorkBackup, Backup: b})
+	db.FinishBackup(ctx, b.ID, nil, "")
+	if err := db.MarkBackupDeleting(ctx, "platform", b.ID); err != nil {
+		t.Fatal(err)
+	}
+	w, _, _ := db.NextBackupWork(ctx)
+	db.StartBackupWork(ctx, w)
+	if err := db.FailBackupDelete(ctx, b.ID, "the pod did not start"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := db.NextBackupWork(ctx); ok {
+		t.Fatal("a failed delete came straight back")
+	}
+	exec(t, db, `UPDATE backups SET retry_at = now() - interval '1 second' WHERE id = '`+b.ID+`'`)
+	if w, ok, _ := db.NextBackupWork(ctx); !ok || w.Backup.ID != b.ID {
+		t.Fatal("a failed delete did not come back")
+	}
+	b2 := mustBackup(t, db, "platform", "fdb2-"+sfx, createTestVolume(t, db, ctx, "platform", "fd2-"+sfx))
+	db.StartBackupWork(ctx, domain.BackupWork{Kind: BackupWorkBackup, Backup: b2})
+	db.FinishBackup(ctx, b2.ID, nil, "")
+	rv, _ := db.CreateVolumeFromBackup(ctx, "platform", "fdv-"+sfx, b2)
+	if err := db.FailQueuedRestore(ctx, rv.ID, "the blank disk failed"); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustVolume(t, db, rv.ID); got.RestoreState != domain.RestoreFailed || got.RestoreError != "the blank disk failed" {
+		t.Fatalf("%+v", got)
 	}
 }

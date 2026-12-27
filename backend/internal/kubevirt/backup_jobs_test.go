@@ -17,7 +17,7 @@ import (
 func testMover(objects ...runtime.Object) (*MoverJobs, *fake.Clientset) {
 	client := fake.NewSimpleClientset(objects...)
 	m := NewMoverJobs("fjord-vms", client, MoverSettings{Image: "ghcr.io/x/fjord-api:abc", StoreClaim: "fjord-backups",
-		ReadMiBps: 40, ReservePercent: 20, AvoidControlPlane: true})
+		ReadMiBps: 40, AvoidControlPlane: true})
 	return m, client
 }
 
@@ -28,7 +28,7 @@ var testBackup = domain.Backup{ID: "platform-bk-1a2b3c", ProjectID: "platform", 
 // no token, no root, no added capability, a read-only root file system, and not on a control-plane node.
 func TestBackupJobIsConfined(t *testing.T) {
 	m, client := testMover()
-	name, err := m.StartBackup(context.Background(), testBackup)
+	name, err := m.StartBackup(context.Background(), testBackup, 20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +36,7 @@ func TestBackupJobIsConfined(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(name) > 63 || job.Annotations["fjord-cloud.io/backup-id"] != testBackup.ID || job.Labels["app.kubernetes.io/name"] != "fjord-mover" {
+	if name != MoverJobName("backup", testBackup.ID) || len(name) > 63 || job.Annotations["fjord-cloud.io/backup-id"] != testBackup.ID || job.Labels["app.kubernetes.io/name"] != "fjord-mover" {
 		t.Fatalf("job %s %v %v", name, job.Labels, job.Annotations)
 	}
 	spec := job.Spec
@@ -154,11 +154,11 @@ func TestOtherJobsMountWhatTheyNeed(t *testing.T) {
 func TestStartIsOnce(t *testing.T) {
 	m, client := testMover()
 	ctx := context.Background()
-	a, err := m.StartBackup(ctx, testBackup)
+	a, err := m.StartBackup(ctx, testBackup, 20)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := m.StartBackup(ctx, testBackup)
+	b, err := m.StartBackup(ctx, testBackup, 20)
 	if err != nil || a != b {
 		t.Fatalf("again: %s %s %v", a, b, err)
 	}
@@ -178,7 +178,7 @@ func moverPod(job string, phase corev1.PodPhase) *corev1.Pod {
 func TestJobState(t *testing.T) {
 	m, client := testMover()
 	ctx := context.Background()
-	name, _ := m.StartBackup(ctx, testBackup)
+	name, _ := m.StartBackup(ctx, testBackup, 20)
 	logs := "progress 1048576\nprogress 2097152\n"
 	m.logs = func(context.Context, string) (string, error) { return logs, nil }
 	client.CoreV1().Pods("fjord-vms").Create(ctx, moverPod(name, corev1.PodRunning), metav1.CreateOptions{})

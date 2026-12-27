@@ -92,7 +92,9 @@ type BackupStoreState struct {
 	// LastProject is the project whose work went last, so that the next one goes to another project first.
 	LastProject string
 	CheckedAt   *time.Time
-	CheckError  string
-	FreeBytes   int64
-	TotalBytes  int64
+	// CheckAge is how long ago the last check was, by the database's clock.
+	CheckAge   time.Duration
+	CheckError string
+	FreeBytes  int64
+	TotalBytes int64
 }
