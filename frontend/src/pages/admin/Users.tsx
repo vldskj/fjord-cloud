@@ -5,6 +5,7 @@ import { useState } from "react";
 import { api } from "../../api";
 import type { Role, User } from "../../api";
 import { keys, untilRead } from "../../app/queries";
+import { useTellElsewhere } from "../../app/leaving";
 import { useSession } from "../../app/session";
 import { fill, formatDateTime } from "../../format";
 import { useI18n } from "../../i18n";
@@ -31,7 +32,11 @@ export function Users() {
     void queryClient.invalidateQueries({ queryKey: keys.adminProjects });
     void queryClient.invalidateQueries({ queryKey: keys.me }); // it may have been about the one who is looking
   };
-  const enable = useMutation({ mutationFn: (user: User) => api.admin.updateUser(user.id, { disabled: false }), onSettled: refresh });
+  const { orTell } = useTellElsewhere();
+  const enable = useMutation({
+    mutationFn: (user: User) => orTell({ noun: t.nounUser, verb: t.usrEnable, name: user.id }, api.admin.updateUser(user.id, { disabled: false })),
+    onSettled: refresh,
+  });
 
   const all = users.data ?? [];
   const activeAdmins = all.filter((user) => user.role === "admin" && !user.disabled).length;

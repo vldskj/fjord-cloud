@@ -5,7 +5,7 @@ import { Link, useParams, useSearchParams } from "react-router";
 import { api } from "../api";
 import type { RuleDirection, SecurityGroupDetail as Group, SecurityGroupVM } from "../api";
 import { projectPath, useProject } from "../app/Layout";
-import { useNavigateHere } from "../app/leaving";
+import { useNavigateHere, useTellElsewhere } from "../app/leaving";
 import { keys, LIST_REFRESH_MS, untilLost, useContainersOn, useVPCNetworking } from "../app/queries";
 import { fill } from "../format";
 import { useI18n } from "../i18n";
@@ -23,6 +23,7 @@ function GroupPage({ groupId }: { groupId: string }) {
   const { t, errorText } = useI18n();
   const { projectId, projectName } = useProject();
   const navigate = useNavigateHere();
+  const { orTell } = useTellElsewhere();
   const queryClient = useQueryClient();
   const confirm = useConfirm();
   const containersOn = useContainersOn();
@@ -33,7 +34,7 @@ function GroupPage({ groupId }: { groupId: string }) {
     refetchInterval: untilLost<Group>(LIST_REFRESH_MS),
   });
   const remove = useMutation({
-    mutationFn: () => api.deleteSecurityGroup(projectId, groupId),
+    mutationFn: () => orTell({ noun: t.nounSecurityGroup, verb: t.delete, name: detail.data?.name ?? groupId }, api.deleteSecurityGroup(projectId, groupId)),
     onSuccess: () => {
       navigate(projectPath(projectId, "security-groups"));
       void queryClient.invalidateQueries({ queryKey: keys.securityGroups(projectId), exact: true });

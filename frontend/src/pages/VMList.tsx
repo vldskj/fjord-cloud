@@ -5,6 +5,7 @@ import { Link, useNavigate } from "react-router";
 import { api } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { machineTypeName, nameOr, firstLoad, keys, LIST_REFRESH_MS, neverLoaded, noteVMAction, useAllSubnets, useAllMachineTypes, useImages, useNetworks, useVMs } from "../app/queries";
+import { useTellElsewhere } from "../app/leaving";
 import { fill, formatBytes, formatDateTime } from "../format";
 import { statusTone, useI18n } from "../i18n";
 import { ActionMenu, Alert, Badge, Breadcrumbs, Button, Empty, IconButton, Input, ListCard, Select, Spinner, useConfirm, useSelection } from "../ui";
@@ -59,6 +60,7 @@ export function VMList() {
     restart: selection.picked.filter((vm) => vm.status === "Running"),
   };
 
+  const { tell } = useTellElsewhere();
   async function runPower(action: PowerAction) {
     const targets = targetsOf[action];
     if (targets.length === 0) {
@@ -83,6 +85,14 @@ export function VMList() {
     const results = await Promise.allSettled(targets.map((vm) => call(projectId, vm.id, vm.createdAt)));
     const failures = results.filter((result): result is PromiseRejectedResult => result.status === "rejected");
     if (failures.length > 0) {
+      tell(
+        {
+          noun: t.nounVm,
+          verb: { start: t.vmStart, stop: t.vmStop, restart: t.vmRestart }[action],
+          name: targets.filter((_, i) => results[i].status === "rejected").map((vm) => vm.name).join(", "),
+        },
+        ...failures.map((failure) => failure.reason),
+      );
       setBulkError(fill(t.vmBulkFailed, { n: failures.length, reason: errorText(failures[0].reason) }));
     }
     setBusy(false);

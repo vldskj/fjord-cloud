@@ -1,6 +1,6 @@
 import { type ReactNode, useRef, useState } from "react";
 import { fill } from "../format";
-import { useSlow } from "../app/leaving";
+import { useSlow, useTellElsewhere } from "../app/leaving";
 import { neverLoaded } from "../app/queries";
 import { useI18n } from "../i18n";
 import { Alert, Button, Modal } from "../ui";
@@ -100,6 +100,7 @@ export function BulkDeleteDialog({
   const counted = (n: number) => fill(count ?? t.countThings, { n });
   const [running, setRunning] = useState(false);
   const [picks] = useState(initialPicks);
+  const { tell } = useTellElsewhere();
   const deletable = picks.filter((pick) => !pick.skip);
 
   async function run() {
@@ -115,6 +116,7 @@ export function BulkDeleteDialog({
       left = failures.map((failure) => failure.pick);
     }
     setRunning(false);
+    tell({ noun, verb: act, name: failures.map(({ pick }) => pick.name).join(", ") }, ...failures.map(({ error }) => error));
     onDone(failures);
   }
 

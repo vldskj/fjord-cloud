@@ -1,8 +1,9 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { api } from "../api";
 import type { FloatingIP, FloatingIPTargetType, VirtualMachine } from "../api";
 import { keys, useAllSubnets, useContainers, useContainersOn, useFloatingIPs, useLoadBalancers, useNetworks, useVMs } from "../app/queries";
+import { useTellElsewhere } from "../app/leaving";
 import { fill } from "../format";
 import { statusTone, useI18n } from "../i18n";
 import { Alert, Badge, Button, Field, Modal, Select, useConfirm } from "../ui";
@@ -45,7 +46,12 @@ export function useDetachFloatingIP(projectId: string) {
   const { t } = useI18n();
   const confirm = useConfirm();
   const refresh = useRefreshFloatingIPs(projectId);
-  const detach = useMutation({ mutationFn: (id: string) => api.detachFloatingIp(projectId, id), onSettled: refresh });
+  const { orTell } = useTellElsewhere();
+  const address = useRef("");
+  const detach = useMutation({
+    mutationFn: (id: string) => orTell({ noun: t.nounFloatingIp, verb: t.fipDetach, name: address.current }, api.detachFloatingIp(projectId, id)),
+    onSettled: refresh,
+  });
   async function ask(ip: { id: string; address: string }, targetName: string) {
     const ok = await confirm({
       title: t.fipDetachTitle,
@@ -55,6 +61,7 @@ export function useDetachFloatingIP(projectId: string) {
       danger: true,
     });
     if (ok) {
+      address.current = ip.address;
       detach.mutate(ip.id);
     }
   }

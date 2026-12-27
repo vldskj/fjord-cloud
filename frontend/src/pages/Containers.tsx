@@ -4,6 +4,7 @@ import { Link, useNavigate } from "react-router";
 import { api } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { useContainers, useContainersOn, useVPCNetworking } from "../app/queries";
+import { useTellElsewhere } from "../app/leaving";
 import { fill } from "../format";
 import { useI18n } from "../i18n";
 import { ActionMenu, Alert, Breadcrumbs, Button, Empty, Input, ListCard, Select, Spinner, useSelection } from "../ui";
@@ -60,11 +61,14 @@ export function Containers() {
     setAsking(action);
   };
 
+  const { tell } = useTellElsewhere();
   async function start() {
     setError("");
     setStarting(true);
     const results = await Promise.allSettled(startable.map((c) => api.startContainer(projectId, c.id)));
-    setError(startFailure(results.flatMap((result, i) => (result.status === "rejected" ? [{ pick: startable[i], error: result.reason }] : []))));
+    const failures = results.flatMap((result, i) => (result.status === "rejected" ? [{ pick: startable[i], error: result.reason as unknown }] : []));
+    tell({ noun: t.nounContainer, verb: t.vmStart, name: failures.map(({ pick }) => pick.name).join(", ") }, ...failures.map(({ error }) => error));
+    setError(startFailure(failures));
     setStarting(false);
     refresh();
   }

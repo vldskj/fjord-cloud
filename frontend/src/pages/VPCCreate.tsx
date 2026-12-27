@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { ApiError, api } from "../api";
 import type { SubnetInput } from "../api";
 import { projectPath, useProject } from "../app/Layout";
-import { useNavigateHere } from "../app/leaving";
+import { useNavigateHere, useTellElsewhere } from "../app/leaving";
 import { keys, usePublicSubnets, useVPCNetworking } from "../app/queries";
 import type { Range } from "../cidr";
 import { contains, nextFreeBlock, overlaps, parseCidr } from "../cidr";
@@ -28,6 +28,7 @@ export function VPCCreate() {
   const networking = useVPCNetworking();
   const publicAllowed = usePublicSubnets();
   const navigate = useNavigateHere();
+  const { orTell } = useTellElsewhere();
   const queryClient = useQueryClient();
   const [name, setName] = useState("");
   const [cidr, setCidr] = useState("10.20.0.0/16");
@@ -70,11 +71,14 @@ export function VPCCreate() {
 
   const create = useMutation({
     mutationFn: () =>
-      api.createNetwork(projectId, {
-        name: name.trim(),
-        cidr: cidr.trim(),
-        subnets: rows.map((row) => ({ name: row.name.trim(), cidr: row.cidr.trim(), type: row.type })),
-      }),
+      orTell(
+        { noun: t.nounVpc, verb: t.create, name: name.trim() },
+        api.createNetwork(projectId, {
+          name: name.trim(),
+          cidr: cidr.trim(),
+          subnets: rows.map((row) => ({ name: row.name.trim(), cidr: row.cidr.trim(), type: row.type })),
+        }),
+      ),
     onSuccess: async (network) => {
       // Invalidating does not restart a first load that is still running, and its answer may lack the new VPC.
       await queryClient.cancelQueries({ queryKey: keys.networks(projectId) });

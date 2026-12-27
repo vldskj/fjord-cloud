@@ -875,6 +875,7 @@ const ko = {
   fipSearch: "주소 또는 연결 대상으로 찾기",
   fipAddress: "주소",
   fipAllocate: "플로팅 IP 할당",
+  fipAllocateVerb: "할당",
   fipRelease: "해제",
   fipReleaseMessage: "선택한 플로팅 IP를 해제합니다. 같은 주소를 다시 받지 못할 수 있습니다.",
   fipSkipAttached: "{name}에 연결됨",
@@ -1036,6 +1037,8 @@ const ko = {
   adminPublicInUse: "사용 중 (전체 프로젝트)",
 
   errorNETWORK_ERROR: "API 서버에 연결할 수 없습니다",
+  failedElsewhere: "{noun} {verb} 실패: {name}",
+  showList: "목록 보기",
   slowChange: "오래 걸리고 있습니다. 다른 화면으로 가도 계속됩니다",
   errorREAD_TIMEOUT: "서버가 제때 답하지 않았습니다. 잠시 뒤 다시 시도하세요",
   errorNETWORK_CIDR_INVALID: "VPC CIDR은 사설 대역(10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16) 안의 /16~/28이어야 합니다",
@@ -2160,6 +2163,7 @@ const en: Messages = {
   fipSearch: "Address or target",
   fipAddress: "Address",
   fipAllocate: "Allocate floating IP",
+  fipAllocateVerb: "Allocate",
   fipRelease: "Release",
   fipReleaseMessage: "Releases the selected floating IPs. You may not get the same address again.",
   fipSkipAttached: "attached to {name}",
@@ -2321,6 +2325,8 @@ const en: Messages = {
   adminPublicInUse: "In use (all projects)",
 
   errorNETWORK_ERROR: "Cannot reach the API server",
+  failedElsewhere: "{verb} failed: {noun} {name}",
+  showList: "Show the list",
   slowChange: "This is taking long. It goes on if you leave this page",
   errorREAD_TIMEOUT: "The server did not answer in time. Try again shortly",
   errorNETWORK_CIDR_INVALID: "VPC CIDR must be a /16 to /28 inside a private range (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16)",

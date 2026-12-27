@@ -7,7 +7,7 @@ import { api, ApiError } from "../api";
 import type { Image, KeyPair, MachineSize, MachineType } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { isHostOf, parseCidr } from "../cidr";
-import { useNavigateHere } from "../app/leaving";
+import { useNavigateHere, useTellElsewhere } from "../app/leaving";
 import { keys, useAllSubnets, useCustomMachineType, useHealth, useImages, useKeyPairs, useKeyPairsOn, useMachineTypes, useNetworks, useVPCNetworking, useSecurityGroups } from "../app/queries";
 import { publicKeyProblem } from "../app/sshKey";
 import { bytesToGib, fill, formatBytes, gibToBytes } from "../format";
@@ -26,6 +26,7 @@ export function VMCreate() {
   const { projectId, projectName } = useProject();
   const networking = useVPCNetworking();
   const navigate = useNavigateHere();
+  const { orTell } = useTellElsewhere();
   const queryClient = useQueryClient();
   const images = useImages(projectId);
   const machineTypes = useMachineTypes();
@@ -167,24 +168,27 @@ export function VMCreate() {
 
   const create = useMutation({
     mutationFn: () =>
-      api.createVM(projectId, {
-        name: name.trim(),
-        ...(fromIso && iso ? { boot: { iso: iso.id, driverIso: driverIso?.id, osType } } : { imageId }),
-        ...(useCustom ? { custom: customSize } : { machineTypeId }),
-        subnetId: subnet?.id,
-        privateIp: subnet ? privateIp.trim() || undefined : undefined,
-        securityGroupIds: subnet && groupIds ? pickedGroups.map((group) => group.id) : undefined,
-        cloudInit: fromIso
-          ? undefined
-          : {
-              username: username.trim() || undefined,
-              password: password || undefined,
-              sshPublicKey: sshMode === "typed" ? sshKey.trim() || undefined : undefined,
-              keyPairId: sshMode === "saved" ? keyPair?.id : undefined,
-            },
-        volumes: newVolumes.length ? newVolumes.map((v) => ({ name: v.name.trim(), sizeGiB: Number(v.size) })) : undefined,
-        mountVolumes: newVolumes.length && volumesMountable && mountVolumes ? true : undefined,
-      }),
+      orTell(
+        { noun: t.nounVm, verb: t.create, name: name.trim() },
+        api.createVM(projectId, {
+          name: name.trim(),
+          ...(fromIso && iso ? { boot: { iso: iso.id, driverIso: driverIso?.id, osType } } : { imageId }),
+          ...(useCustom ? { custom: customSize } : { machineTypeId }),
+          subnetId: subnet?.id,
+          privateIp: subnet ? privateIp.trim() || undefined : undefined,
+          securityGroupIds: subnet && groupIds ? pickedGroups.map((group) => group.id) : undefined,
+          cloudInit: fromIso
+            ? undefined
+            : {
+                username: username.trim() || undefined,
+                password: password || undefined,
+                sshPublicKey: sshMode === "typed" ? sshKey.trim() || undefined : undefined,
+                keyPairId: sshMode === "saved" ? keyPair?.id : undefined,
+              },
+          volumes: newVolumes.length ? newVolumes.map((v) => ({ name: v.name.trim(), sizeGiB: Number(v.size) })) : undefined,
+          mountVolumes: newVolumes.length && volumesMountable && mountVolumes ? true : undefined,
+        }),
+      ),
     onSuccess: (vm) => {
       void queryClient.invalidateQueries({ queryKey: keys.vms(projectId) });
       void queryClient.invalidateQueries({ queryKey: keys.securityGroups(projectId) });

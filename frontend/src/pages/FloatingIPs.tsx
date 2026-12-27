@@ -6,6 +6,7 @@ import { api } from "../api";
 import type { FloatingIP } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { keys, useFloatingIPs, useFloatingIPsOn } from "../app/queries";
+import { useTellElsewhere } from "../app/leaving";
 import { fill, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
 import { Alert, Breadcrumbs, Button, Empty, Input, ListCard, Spinner, useSelection } from "../ui";
@@ -27,7 +28,8 @@ export function FloatingIPs() {
   const [releasing, setReleasing] = useState(false);
   const [releaseError, setReleaseError] = useState("");
   const refresh = () => void queryClient.invalidateQueries({ queryKey: keys.floatingIps(projectId) });
-  const allocate = useMutation({ mutationFn: () => api.allocateFloatingIp(projectId), onSuccess: refresh });
+  const { orTell } = useTellElsewhere();
+  const allocate = useMutation({ mutationFn: () => orTell({ noun: t.nounFloatingIp, verb: t.fipAllocateVerb }, api.allocateFloatingIp(projectId)), onSuccess: refresh });
 
   const all = ips.data ?? [];
   const query = search.trim().toLowerCase();

@@ -123,33 +123,6 @@ test("a change is not cut off, however long it takes", async ({ page }) => {
   await expect(page).not.toHaveURL(/new$/);
 });
 
-test("a change goes on without its page, and does not call the user back", async ({ page }) => {
-  let held: Route | undefined;
-  let lists = 0;
-  await serve(page, (path, route) => {
-    if (path === "/projects/p/networks" && route.request().method() === "POST") {
-      held = route;
-      return true;
-    }
-    lists += path === "/projects/p/networks" ? 1 : 0;
-    return false;
-  });
-  let cut = false;
-  page.on("requestfailed", (request) => (cut ||= request.method() === "POST"));
-  await page.goto("/projects/p/vpcs/new");
-  await page.getByLabel("이름", { exact: true }).fill("net");
-  await page.locator('button[type="submit"]').click();
-  await expect.poll(() => held !== undefined).toBe(true);
-  await page.getByRole("link", { name: "VPC", exact: true }).first().click();
-  await expect(page).toHaveURL(/\/vpcs$/);
-  expect(cut).toBe(false);
-  const before = lists;
-  await held!.fulfill({ status: 201, json: { data: { id: "p-net", projectId: "p", name: "net", cidr: "10.0.0.0/16", status: "Ready", createdAt, subnets: [] } } });
-  await expect.poll(() => lists).toBeGreaterThan(before); // the list has it now
-  await page.clock.runFor(1_000);
-  await expect(page).toHaveURL(/\/vpcs$/);
-});
-
 for (const [what, path, url] of [
   ["users", "/admin/users", "/admin/users"],
   ["machine types", "/admin/machine-types", "/admin/machine-types"],

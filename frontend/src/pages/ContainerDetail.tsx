@@ -6,7 +6,7 @@ import { Link, useLocation, useParams } from "react-router";
 import { api } from "../api";
 import type { Container } from "../api";
 import { projectPath, useProject } from "../app/Layout";
-import { useNavigateHere } from "../app/leaving";
+import { useNavigateHere, useTellElsewhere } from "../app/leaving";
 import { useContainer, useFloatingIPsOn, useSecurityGroups } from "../app/queries";
 import { joinCommand } from "../command";
 import { fill, formatBytes, formatDateTime } from "../format";
@@ -52,7 +52,11 @@ function ContainerPage({ id }: { id: string }) {
     restart: useDeleteFailureText(t.vmRestart),
     delete: useDeleteFailureText(),
   };
-  const start = useMutation({ mutationFn: () => api.startContainer(projectId, id), onSettled: refresh });
+  const { orTell } = useTellElsewhere();
+  const start = useMutation({
+    mutationFn: () => orTell({ noun: t.nounContainer, verb: t.vmStart, name: detail.data?.name ?? id }, api.startContainer(projectId, id)),
+    onSettled: refresh,
+  });
   // Left by the create page when the container was made but its floating IP was not attached.
   const location = useLocation();
   const attachError = (location.state as { attachError?: string } | null)?.attachError;

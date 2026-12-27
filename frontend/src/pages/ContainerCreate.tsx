@@ -7,6 +7,7 @@ import { api } from "../api";
 import type { ContainerInput, RestartPolicy } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { useAllSubnets, useContainersOn, useFloatingIPs, useFloatingIPsOn, useNetworks, useSecurityGroups, useVPCNetworking } from "../app/queries";
+import { useTellElsewhere } from "../app/leaving";
 import { splitCommand } from "../command";
 import { fill, formatBytes, gibToBytes } from "../format";
 import { useI18n } from "../i18n";
@@ -43,6 +44,7 @@ export function ContainerCreate() {
   const on = useContainersOn();
   const floatingIpsOn = useFloatingIPsOn();
   const navigate = useNavigate();
+  const { tell, orTell } = useTellElsewhere();
   const refresh = useRefreshContainers(projectId);
   const ips = useFloatingIPs(projectId);
   const [name, setName] = useState("");
@@ -102,7 +104,7 @@ export function ContainerCreate() {
 
   const create = useMutation({
     mutationFn: async ({ body, address }: { body: ContainerInput; address: string }) => {
-      const { id } = await api.createContainer(projectId, body);
+      const { id } = await orTell({ noun: t.nounContainer, verb: t.create, name: body.name }, api.createContainer(projectId, body));
       if (!address) {
         return { id, attachError: "" };
       }
@@ -112,6 +114,7 @@ export function ContainerCreate() {
         await api.attachFloatingIp(projectId, ipId, { type: "container", id });
         return { id, attachError: "" };
       } catch (error) {
+        tell({ noun: t.nounFloatingIp, verb: t.fipAttach, name: body.name }, error);
         return { id, attachError: errorText(error) };
       }
     },

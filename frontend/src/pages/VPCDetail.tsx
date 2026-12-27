@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Link, useParams } from "react-router";
 import { api } from "../api";
 import { projectPath, useProject } from "../app/Layout";
-import { useNavigateHere } from "../app/leaving";
+import { useNavigateHere, useTellElsewhere } from "../app/leaving";
 import { keys, useContainers, useContainersOn, useNetworks, useSecurityGroups, useVMs, useVPCNetworking, whileSettingUp } from "../app/queries";
 import { fill } from "../format";
 import { statusTone, useI18n } from "../i18n";
@@ -20,6 +20,7 @@ export function VPCDetail() {
   const networking = useVPCNetworking();
   const networkId = useParams().networkId ?? "";
   const navigate = useNavigateHere();
+  const { orTell } = useTellElsewhere();
   const queryClient = useQueryClient();
   const confirm = useConfirm();
   const networks = useNetworks(projectId);
@@ -39,7 +40,7 @@ export function VPCDetail() {
   const failureText = useDeleteFailureText();
 
   const deleteVPC = useMutation({
-    mutationFn: (createdAt: string) => api.deleteNetwork(projectId, networkId, createdAt),
+    mutationFn: (createdAt: string) => orTell({ noun: t.nounVpc, verb: t.delete, name: network?.name ?? networkId }, api.deleteNetwork(projectId, networkId, createdAt)),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: keys.networks(projectId) });
       void queryClient.invalidateQueries({ queryKey: keys.securityGroups(projectId) });

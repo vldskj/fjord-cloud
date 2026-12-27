@@ -6,6 +6,7 @@ import { startUpload, useUploads } from "../uploads";
 import type { ApiError, CreateImageRequest, Image } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { keys, useImages, useVMs } from "../app/queries";
+import { useTellElsewhere } from "../app/leaving";
 import { fill } from "../format";
 import { useI18n } from "../i18n";
 import { Alert, Breadcrumbs, Button, Input, ListCard, Tabs, useSelection } from "../ui";
@@ -28,7 +29,9 @@ export function Images() {
   const [deleteError, setDeleteError] = useState("");
   const invalidate = () => queryClient.invalidateQueries({ queryKey: keys.images(projectId) });
   const uploads = useUploads();
+  const { tell } = useTellElsewhere();
   const refused = (image: Image, reason: ApiError) => {
+    tell({ noun: t.nounImage, verb: t.register, name: image.name }, reason);
     const why = `${image.name}: ${errorText(reason)}`;
     setDeleteError(why);
     void api.deleteImage(projectId, image.id, image.createdAt)
