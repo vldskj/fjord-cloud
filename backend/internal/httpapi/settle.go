@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"runtime/debug"
 	"sync"
 	"time"
 
@@ -25,15 +24,17 @@ type settlingKey struct {
 }
 
 type settlement struct {
-	done    chan struct{}
-	changed bool // once done
+	done chan struct{}
+	// Once done:
+	changed bool
+	err     error // what is left for the next look
 }
 
 // settle ends what a look found unfinished, and says whether that changed the volume or VM by the time wait ends. The
 // look does not wait longer, but what was begun goes on for changeTimeout: ended with the look, it could stop between
 // the cluster and the database each time. Whatever is left then is found by the next look. Looks that come meanwhile
 // share it instead of queueing up behind its lock.
-func settle(wait context.Context, locks *vpcLocks, name lockName, change func(ctx context.Context) bool) bool {
+func settle(wait context.Context, locks *vpcLocks, name lockName, change func(ctx context.Context) (bool, error)) bool {
 	key := settlingKey{locks, name}
 	mine := &settlement{done: make(chan struct{})}
 	found, shared := settling.LoadOrStore(key, mine)
@@ -42,17 +43,19 @@ func settle(wait context.Context, locks *vpcLocks, name lockName, change func(ct
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(wait), changeTimeout)
 			defer cancel()
 			defer func() {
-				// This is outside the request, whose panics net/http catches: here one would end the API.
-				if p := recover(); p != nil {
-					log.Printf("settle %v: panic: %v\n%s", name, p, debug.Stack())
+				if mine.err != nil {
+					log.Printf("settle %v: %v", name, mine.err)
 				}
 				settling.Delete(key)
 				close(mine.done)
 			}()
-			mine.changed = change(ctx)
+			// This is outside the request, whose panics net/http catches: here one would end the API.
+			defer crash.Into(&mine.err, fmt.Sprintf("settle %v", name))
+			mine.changed, mine.err = change(ctx)
 		}()
 	}
 	s := found.(*settlement)
+	fullLookOf(wait).settles(name, s)
 	select {
 	case <-s.done:
 		return s.changed
@@ -61,26 +64,65 @@ func settle(wait context.Context, locks *vpcLocks, name lockName, change func(ct
 	}
 }
 
-// LookAndSettle runs look and waits for all that it began to settle, as a look itself does not wait for long. It fails
-// when look does, a panic included, and when something still goes on as ctx ends.
-func LookAndSettle(ctx context.Context, look func() error) error {
-	err := crash.Call("look at everything", look)
-	return errors.Join(err, WaitSettled(ctx))
+// fullLook gathers what the looks of one LookAndSettle do not tell in their answers.
+type fullLook struct {
+	mu      sync.Mutex
+	settled map[*settlement]lockName
+	unread  []error
 }
 
-// WaitSettled waits for what looks have begun to settle until now, and fails when some of it still goes on as ctx ends.
-func WaitSettled(ctx context.Context) error {
-	begun := map[lockName]<-chan struct{}{}
+type fullLookKey struct{}
+
+// fullLookOf is nil for a look of its own, and then nothing is gathered.
+func fullLookOf(ctx context.Context) *fullLook {
+	l, _ := ctx.Value(fullLookKey{}).(*fullLook)
+	return l
+}
+
+func (l *fullLook) settles(name lockName, s *settlement) {
+	if l != nil {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.settled[s] = name
+	}
+}
+
+// goesOn adds what is being settled now, also for others: they may have moved a volume already, and then the looks of
+// this one find nothing to settle on it.
+func (l *fullLook) goesOn() {
 	settling.Range(func(key, s any) bool {
-		begun[key.(settlingKey).name] = s.(*settlement).done
+		l.settles(key.(settlingKey).name, s.(*settlement))
 		return true
 	})
-	for name, done := range begun {
+}
+
+// couldNotRead is for a state without which a look does not know what there is to settle.
+func (l *fullLook) couldNotRead(err error) {
+	if l != nil {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.unread = append(l.unread, err)
+	}
+}
+
+// LookAndSettle runs look, whose looks take its ctx, and waits for all that is settled meanwhile, as a look itself does
+// not wait for long. It fails when look does, a panic included, when a look could not read what there is to settle, and when
+// something was not settled or still goes on as ctx ends.
+func LookAndSettle(ctx context.Context, look func(ctx context.Context) error) error {
+	all := &fullLook{settled: map[*settlement]lockName{}}
+	all.goesOn()
+	errs := []error{crash.Call("look at everything", func() error { return look(context.WithValue(ctx, fullLookKey{}, all)) })}
+	all.goesOn()
+	all.mu.Lock()
+	defer all.mu.Unlock()
+	errs = append(errs, all.unread...)
+	for s, name := range all.settled {
 		select {
-		case <-done:
+		case <-s.done:
+			errs = append(errs, s.err)
 		case <-ctx.Done():
-			return fmt.Errorf("still settling %v: %w", name, ctx.Err())
+			errs = append(errs, fmt.Errorf("still settling %v: %w", name, ctx.Err()))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }

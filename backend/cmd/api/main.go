@@ -422,7 +422,7 @@ func lookAtEverything(db *store.Postgres, reader *kubevirt.StatusReader, api htt
 	started := time.Now()
 	for ; ; time.Sleep(15 * time.Second) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-		readonly.Round("disks", httpapi.LookAndSettle(ctx, func() error { return lookAtProjects(ctx, db, reader, api) }))
+		readonly.Round("disks", httpapi.LookAndSettle(ctx, func(ctx context.Context) error { return lookAtProjects(ctx, db, reader, api) }))
 		cancel()
 		// The slowest loops go every minute, and some begin with waiting.
 		if time.Since(started) > 75*time.Second {

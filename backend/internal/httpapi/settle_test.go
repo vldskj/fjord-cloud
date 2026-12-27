@@ -53,11 +53,15 @@ func (e *snapEnv) quick(t *testing.T, path string) map[string]any {
 // settled waits until nothing is being settled.
 func settled(t *testing.T) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	if err := WaitSettled(ctx); err != nil {
-		t.Fatal(err)
-	}
+	late := time.After(5 * time.Second)
+	settling.Range(func(key, s any) bool {
+		select {
+		case <-s.(*settlement).done:
+		case <-late:
+			t.Fatalf("still settling %v", key.(settlingKey).name)
+		}
+		return true
+	})
 }
 
 func shortSettle(t *testing.T) {
@@ -86,16 +90,14 @@ func TestAVolumeLookDoesNotWaitForADeletion(t *testing.T) {
 	if len(h.begun) != 0 {
 		t.Error("asked for again while it is under way")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
-	defer cancel()
-	if err := WaitSettled(ctx); err == nil || !strings.Contains(err.Error(), vol) {
-		t.Errorf("WaitSettled while it hangs: %v", err)
+	// A look at everything shares what goes on, and has not ended though all its lists were answered.
+	if err := e.lookAtAll(t, 200*time.Millisecond); err == nil || !strings.Contains(err.Error(), "still settling") || !strings.Contains(err.Error(), vol) {
+		t.Errorf("a look at everything while it hangs: %v", err)
 	}
-	// Nor has a look at everything ended by then, though all its lists were answered.
-	if err := LookAndSettle(ctx, func() error { return nil }); err == nil || !strings.Contains(err.Error(), vol) {
-		t.Errorf("LookAndSettle while it hangs: %v", err)
+	go func() { time.Sleep(50 * time.Millisecond); h.letGo <- errors.New("no connection") }()
+	if err := e.lookAtAll(t, 5*time.Second); err == nil || !strings.Contains(err.Error(), "old disk 0: no connection") {
+		t.Errorf("a look at everything while it fails: %v", err)
 	}
-	h.letGo <- errors.New("no connection")
 	settled(t)
 	v, _ := e.store.GetVolume(context.Background(), "platform", vol)
 	if v.DiskGeneration != 1 || v.RevertingTo != "" || len(e.prov.reverts.disksDeleted) != 0 {
@@ -269,7 +271,7 @@ func TestAVMMadeAnewIsNotSettledByWhatWasReadBefore(t *testing.T) {
 		read := e.vm()
 		e.store.vms[e.store.findVM("platform", testVM)].CreatedAt = read.CreatedAt.Add(time.Second)
 		locks := &vpcLocks{}
-		if settleVMRevert(t.Context(), e.store, e.prov, locks, "platform", read, kubevirt.RootDiskState{Revert: state}) {
+		if changed, err := settleVMRevert(t.Context(), e.store, e.prov, locks, "platform", read, kubevirt.RootDiskState{Revert: state}); changed || err != nil {
 			t.Errorf("%s: settled", state)
 		}
 		e.store.vms[e.store.findVM("platform", testVM)].RootDiskGeneration = 2
@@ -281,10 +283,10 @@ func TestAVMMadeAnewIsNotSettledByWhatWasReadBefore(t *testing.T) {
 }
 
 func TestALookAtEverythingThatPanicsHasFailed(t *testing.T) {
-	if err := LookAndSettle(t.Context(), func() error { panic("broken look") }); err == nil || !strings.Contains(err.Error(), "broken look") {
+	if err := LookAndSettle(t.Context(), func(context.Context) error { panic("broken look") }); err == nil || !strings.Contains(err.Error(), "broken look") {
 		t.Errorf("a panic: %v", err)
 	}
-	if err := LookAndSettle(t.Context(), func() error { return nil }); err != nil {
+	if err := LookAndSettle(t.Context(), func(context.Context) error { return nil }); err != nil {
 		t.Errorf("nothing to settle: %v", err)
 	}
 }

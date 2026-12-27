@@ -382,7 +382,10 @@ func TestKubernetesStuckDelete(t *testing.T) {
 	f.loop.round(ctx)
 	f.wantCalls("the second round leaves the vpc alone", "unlink fails")
 	f.k.unlinkErr = nil
-	f.loop.stuck["k8s-prod"] = time.Now()
+	if len(f.loop.failures.logged) != 1 {
+		t.Errorf("a cluster left alone no longer fails: %v", f.loop.failures.logged)
+	}
+	f.loop.stuck = map[string]stuckDelete{}
 	f.loop.round(ctx)
 	if len(f.k.clusters) != 0 {
 		t.Error("not tried again after the pause")

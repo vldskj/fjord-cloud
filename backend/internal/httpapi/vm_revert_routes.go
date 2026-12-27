@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 
@@ -281,6 +282,7 @@ func settleVMReverts(ctx context.Context, store Store, provisioner Provisioner, 
 	states, err := reader.RootDiskStates(ctx, vms)
 	if err != nil {
 		log.Printf("read root disk states: %v", err)
+		fullLookOf(ctx).couldNotRead(fmt.Errorf("read root disk states: %w", err))
 		return vms
 	}
 	wait, cancel := context.WithTimeout(ctx, settleWait)
@@ -291,13 +293,16 @@ func settleVMReverts(ctx context.Context, store Store, provisioner Provisioner, 
 		if !reverted && len(st.StaleDisks) == 0 {
 			continue
 		}
-		if settle(wait, locks, vmLock(projectID, vm.ID), func(ctx context.Context) bool {
+		if settle(wait, locks, vmLock(projectID, vm.ID), func(ctx context.Context) (bool, error) {
 			// The revert first: a stale disk that does not go must not hold it up.
-			done := reverted && settleVMRevert(ctx, store, provisioner, locks, projectID, vm, st)
-			if len(st.StaleDisks) > 0 {
-				removeStaleRootDisks(ctx, store, provisioner, locks, projectID, vm, st.StaleDisks)
+			done, err := false, error(nil)
+			if reverted {
+				done, err = settleVMRevert(ctx, store, provisioner, locks, projectID, vm, st)
 			}
-			return done
+			if len(st.StaleDisks) > 0 {
+				err = errors.Join(err, removeStaleRootDisks(ctx, store, provisioner, locks, projectID, vm, st.StaleDisks))
+			}
+			return done, err
 		}) {
 			if cur, err := store.GetVirtualMachine(ctx, projectID, vm.ID); err == nil {
 				cur.Status = vm.Status
@@ -311,67 +316,72 @@ func settleVMReverts(ctx context.Context, store Store, provisioner Provisioner, 
 // removeStaleRootDisks removes root disks the VM neither uses nor is making, reading the VM again under its
 // lock as every root disk is made under it. One made anew under the same name has the ID of the VM that was read, but
 // not its disks.
-func removeStaleRootDisks(ctx context.Context, store Store, provisioner Provisioner, locks *vpcLocks, projectID string, read domain.VirtualMachine, stale []int) {
+func removeStaleRootDisks(ctx context.Context, store Store, provisioner Provisioner, locks *vpcLocks, projectID string, read domain.VirtualMachine, stale []int) error {
 	unlock, err := locks.lock(ctx, vmLock(projectID, read.ID))
 	if err != nil {
-		return
+		return fmt.Errorf("wait for VM %s: %w", read.ID, err)
 	}
 	defer unlock()
 	vm, err := store.GetVirtualMachine(ctx, projectID, read.ID)
-	if err != nil || !vm.CreatedAt.Equal(read.CreatedAt) {
-		return
+	if errors.Is(err, storepkg.ErrNotFound) || err == nil && !vm.CreatedAt.Equal(read.CreatedAt) {
+		return nil
 	}
+	if err != nil {
+		return fmt.Errorf("read VM %s: %w", read.ID, err)
+	}
+	var errs []error
 	for _, generation := range stale {
 		// A disk numbered past what the database knows came after it, as after a restored backup.
 		if generation == vm.RootDiskGeneration || (vm.RevertingTo != "" && generation == vm.RevertDisk) || generation > max(vm.RootDiskGeneration, vm.RevertDisk) {
 			continue
 		}
 		if err := provisioner.DeleteRootDisk(ctx, vm, generation); err != nil {
-			log.Printf("remove VM %s's stale root disk %d: %v", vm.ID, generation, err)
+			errs = append(errs, fmt.Errorf("remove VM %s's stale root disk %d: %w", vm.ID, generation, err))
 		}
 	}
+	return errors.Join(errs...)
 }
 
-func settleVMRevert(ctx context.Context, store Store, provisioner Provisioner, locks *vpcLocks, projectID string, read domain.VirtualMachine, st kubevirt.RootDiskState) bool {
+func settleVMRevert(ctx context.Context, store Store, provisioner Provisioner, locks *vpcLocks, projectID string, read domain.VirtualMachine, st kubevirt.RootDiskState) (bool, error) {
 	unlock, err := locks.lock(ctx, vmLock(projectID, read.ID))
 	if err != nil {
-		return false
+		return false, fmt.Errorf("wait for VM %s: %w", read.ID, err)
 	}
 	defer unlock()
 	// The state was read for this attempt; a cancel or another read may have ended it meanwhile, or the VM may have
 	// been made anew under the same name, which gives it the same ID.
 	vm, err := store.GetVirtualMachine(ctx, projectID, read.ID)
-	if err != nil || !vm.CreatedAt.Equal(read.CreatedAt) || vm.RevertingTo == "" || vm.RevertDisk != read.RevertDisk {
-		return false
+	if errors.Is(err, storepkg.ErrNotFound) || err == nil && (!vm.CreatedAt.Equal(read.CreatedAt) || vm.RevertingTo == "" || vm.RevertDisk != read.RevertDisk) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read VM %s: %w", read.ID, err)
 	}
 	if st.Revert == kubevirt.RevertSucceeded {
 		// The VM goes onto the new disk before the record says so: if this fails nothing changed, and the
 		// next read tries again.
 		if err := provisioner.UseRootDisk(ctx, vm, vm.RevertDisk); err != nil {
-			log.Printf("move VM %s onto root disk %d: %v", vm.ID, vm.RevertDisk, err)
-			return false
+			return false, fmt.Errorf("move VM %s onto root disk %d: %w", vm.ID, vm.RevertDisk, err)
 		}
 		old, err := store.FinishVMRevert(ctx, projectID, vm.ID, vm.RevertDisk)
 		if err != nil {
-			log.Printf("finish revert of %s: %v", vm.ID, err)
-			return false
+			return false, fmt.Errorf("finish revert of %s: %w", vm.ID, err)
 		}
 		// If this fails, the old disk is found stale on a later read.
 		if err := provisioner.DeleteRootDisk(ctx, old, old.RootDiskGeneration); err != nil {
-			log.Printf("remove VM %s's old root disk %d: %v", vm.ID, old.RootDiskGeneration, err)
+			return true, fmt.Errorf("remove VM %s's old root disk %d: %w", vm.ID, old.RootDiskGeneration, err)
 		}
-		return true
+		return true, nil
 	}
 	message := st.Message
 	if message == "" {
 		message = "the cluster could not make the new disk"
 	}
 	if err := store.EndVMRevert(ctx, projectID, vm.ID, vm.RevertDisk, message); err != nil {
-		log.Printf("end failed revert of %s: %v", vm.ID, err)
-		return false
+		return false, fmt.Errorf("end failed revert of %s: %w", vm.ID, err)
 	}
 	if err := provisioner.DeleteRootDisk(ctx, vm, vm.RevertDisk); err != nil {
-		log.Printf("remove failed revert disk of %s: %v", vm.ID, err)
+		return true, fmt.Errorf("remove failed revert disk of %s: %w", vm.ID, err)
 	}
-	return true
+	return true, nil
 }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
+	"github.com/vldskj/fjord-cloud/backend/internal/readonly"
 )
 
 var errPrivateIPInUse = &apiError{http.StatusConflict, "PRIVATE_IP_IN_USE", "the private ip is already in use"}
@@ -51,6 +52,7 @@ func releasePrivateIP(ctx context.Context, provisioner NetworkProvisioner, subne
 	defer cancel()
 	if err := provisioner.ReleaseAddress(ctx, subnet, ip); err != nil {
 		log.Printf("give back %s in subnet %s: %v", ip, subnet.ID, err)
+		readonly.Missed("give back "+ip+" in subnet "+subnet.ID, err)
 	}
 }
 
@@ -70,6 +72,7 @@ func chosenAddressRelease(ctx context.Context, store Store, provisioner NetworkP
 	}
 	if err != nil {
 		log.Printf("read the private ip of vm %s: %v", vm.ID, err)
+		readonly.Missed("give back the private ip of vm "+vm.ID, err)
 		return func() {}
 	}
 	return func() { releasePrivateIP(ctx, provisioner, subnet, ip) }

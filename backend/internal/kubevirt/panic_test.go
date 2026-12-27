@@ -3,6 +3,7 @@ package kubevirt
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log"
 	"os"
 	"strings"
@@ -90,4 +91,50 @@ func TestAPanicInOneOfSeveralReadsIsTheCallers(t *testing.T) {
 		}
 	}()
 	together(func() {}, func() { panic("broken read") })
+}
+
+type unreadableSnapshots struct{}
+
+func (unreadableSnapshots) SnapshotState(context.Context, string, string) (bool, bool, bool, error) {
+	return false, false, false, errors.New("no connection")
+}
+
+// A failed import that could not be deleted, and a snapshot that could not be read, keep the read-only list incomplete.
+// The image of the first is not looked at again.
+func TestWhatTheImageCacheFailsAtIsOnTheList(t *testing.T) {
+	size := int64(1 << 30)
+	image := domain.Image{ID: "a", ProjectID: "platform", Status: "Importing", CacheVolume: "image-a", VirtualSizeBytes: &size}
+	failed, waiting := image, image
+	failed.SourceURL, failed.CacheStatus = "https://example.com/a", domain.ImageCacheImporting
+	waiting.SourceKind, waiting.SourceSnapshotID, waiting.CacheStatus = domain.ImageSourceSnapshot, "snap", domain.ImageCachePending
+	for name, c := range map[string]struct {
+		image     domain.Image
+		snapshots ImageSnapshotSource
+		objects   []runtime.Object
+	}{
+		"failed import": {failed, fakeSnapshotSource{}, []runtime.Object{cacheObject("cdi.kubevirt.io/v1beta1", "DataVolume", "image-a", "uid-a", imageSourceKey(failed), map[string]any{"phase": "Failed"})}},
+		"snapshot":      {waiting, unreadableSnapshots{}, nil},
+	} {
+		var out bytes.Buffer
+		log.SetOutput(&out)
+		readonly.Enable("image cache")
+		store := &fakeImageCacheStore{images: []domain.Image{c.image}}
+		applier := &recordingApplier{deleteErrs: map[string]error{"DataVolume": errors.New("no connection")}, deleteErr: errors.New("no connection")}
+		cache := NewImageCache("fjord-vms", "kv", "ReadWriteMany", applier, NewStatusReader("fjord-vms", "kv", statusesClient(c.objects...)), store, c.snapshots)
+		readonly.Round("image cache", cache.ReconcileOnce(t.Context()))
+		if name == "failed import" {
+			if store.states["a"].CacheStatus != domain.ImageCacheFailed {
+				t.Errorf("%s: %+v", name, store.states["a"])
+			}
+			store.images = nil // as the database lists no failed ones
+			readonly.Round("image cache", nil)
+		}
+		out.Reset()
+		readonly.Summarize()
+		readonly.Disable()
+		log.SetOutput(os.Stderr)
+		if !strings.Contains(out.String(), "NOT complete") || !strings.Contains(out.String(), "no connection") {
+			t.Errorf("%s: %s", name, &out)
+		}
+	}
 }
