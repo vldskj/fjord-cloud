@@ -670,7 +670,7 @@ RETURNING `+vmSelectColumns, vmID, projectID, name, imageID, nullableString(mach
 	}
 	if boot == nil {
 		// An installer sets up its own accounts.
-		plan.CloudInit = normalizeCloudInit(input.CloudInit)
+		plan.CloudInit = normalizeCloudInit(input.CloudInit, osType)
 	}
 	return plan, nil
 }
@@ -722,7 +722,10 @@ func (p *Postgres) EjectCDROM(ctx context.Context, projectID, vmID string, index
 	return nil
 }
 
-func normalizeCloudInit(input *domain.CloudInitConfig) *domain.CloudInitConfig {
+// normalizeCloudInit trims what the request asks cloud-init to set up. Asked with every field empty, as the screen
+// sends it, a VM still gets user data, which leaves the image's accounts alone and mounts new volumes; a Windows image
+// has no cloud-init, so it gets none. Not asked at all, it gets none.
+func normalizeCloudInit(input *domain.CloudInitConfig, osType string) *domain.CloudInitConfig {
 	if input == nil {
 		return nil
 	}
@@ -732,7 +735,10 @@ func normalizeCloudInit(input *domain.CloudInitConfig) *domain.CloudInitConfig {
 		SSHPublicKey: strings.TrimSpace(input.SSHPublicKey),
 	}
 	if cloudInit.Username == "" && cloudInit.Password == "" && cloudInit.SSHPublicKey == "" {
-		return nil
+		if osType == "windows" {
+			return nil
+		}
+		return &cloudInit
 	}
 	if cloudInit.Username == "" {
 		cloudInit.Username = "cloudia"
