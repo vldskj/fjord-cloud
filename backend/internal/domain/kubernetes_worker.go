@@ -45,6 +45,9 @@ const (
 	// KubernetesLeaveTimeout is how long what comes next waits for a worker that goes. The VM of one on a dead host may
 	// not go for days.
 	KubernetesLeaveTimeout = 2 * KubernetesDrainTimeout
+	// kubernetesAwayTimeout is how long a worker that is to be replaced must have been not ready to go before the new one
+	// is there. For a moment any worker may be so.
+	kubernetesAwayTimeout = time.Minute
 	// KubernetesRepairTimeout is how long a worker may be not ready before another takes its place, and how long
 	// another must have been ready by then.
 	KubernetesRepairTimeout = 10 * time.Minute
@@ -102,6 +105,11 @@ func (w KubernetesWorker) Broken(now time.Time) bool {
 	return w.Joined && !w.Ready && !w.NotReadySince.IsZero() && now.Sub(w.NotReadySince) > KubernetesRepairTimeout
 }
 
+// away says whether a worker has been not ready for longer than a moment.
+func (w KubernetesWorker) away(now time.Time) bool {
+	return w.Joined && !w.Ready && !w.NotReadySince.IsZero() && now.Sub(w.NotReadySince) > kubernetesAwayTimeout
+}
+
 // steady says whether a worker has been fine for long enough to tell that others which are not are broken, and not
 // just on their way back after something kept all of them away.
 func (w KubernetesWorker) steady(now time.Time) bool {
@@ -131,8 +139,8 @@ func (c *KubernetesCluster) AddressesToCome(hasAddress func(worker string) bool)
 
 // PlanKubernetesWorkers says how many workers to add and which ones to remove next. An upgrade adds one worker of the
 // new version, waits until it is ready, and only then removes an old one, so a version that does not work stops there
-// with the old workers in place. A worker that is to be replaced goes the same way, unless it is not ready: then there is
-// nothing to wait for.
+// with the old workers in place. A worker that is to be replaced goes the same way, unless it is not ready for
+// longer than a moment: then there is nothing to wait for.
 func PlanKubernetesWorkers(c KubernetesCluster, now time.Time) (add int, remove []string) {
 	var stay []KubernetesWorker
 	leaving := false
@@ -157,10 +165,10 @@ func PlanKubernetesWorkers(c KubernetesCluster, now time.Time) (add int, remove 
 
 	// The new worker an upgrade waits for.
 	isPending := func(w KubernetesWorker) bool { return !c.outdated(w) && !w.healthy() }
-	// Someone who asks for it knows better than the above whether a new one helps, also when no other is fine. But when
-	// it does not, that ends with the first.
-	if !leaving && len(remove) == 0 && !slices.ContainsFunc(stay, isPending) {
-		if i := slices.IndexFunc(stay, func(w KubernetesWorker) bool { return w.Replacing && !w.healthy() }); i >= 0 {
+	// Someone who asks for it knows better than the above whether a new one helps, also when no other is fine. The next
+	// one waits until the new one is ready, or broke as well.
+	if !leaving && len(remove) == 0 && !slices.ContainsFunc(stay, func(w KubernetesWorker) bool { return isPending(w) && !w.Broken(now) }) {
+		if i := slices.IndexFunc(stay, func(w KubernetesWorker) bool { return w.Replacing && w.away(now) }); i >= 0 {
 			remove = append(remove, stay[i].ID)
 			stay = slices.Delete(stay, i, i+1)
 		}

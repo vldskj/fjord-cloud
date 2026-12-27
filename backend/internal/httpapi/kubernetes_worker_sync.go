@@ -285,6 +285,10 @@ func (s *KubernetesSync) changeWorkers(ctx context.Context, k domain.KubernetesC
 	wait := add > 0 && !ready
 	if wait {
 		add = 0
+		// One that is to be replaced stays until there can be another.
+		remove = slices.DeleteFunc(remove, func(id string) bool {
+			return slices.ContainsFunc(k.Workers, func(w domain.KubernetesWorker) bool { return w.ID == id && w.Replacing })
+		})
 	}
 	if add > 0 || len(remove) > 0 {
 		// The user's cluster may have taken long to answer since k was read.

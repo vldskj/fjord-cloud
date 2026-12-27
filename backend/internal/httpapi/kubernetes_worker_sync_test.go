@@ -407,12 +407,18 @@ func TestASlowClusterIsTheOnlyFailure(t *testing.T) {
 // longAgo makes the loop think that it has seen the workers as they are for longer than a broken one is waited for.
 func (f kubernetesFixture) longAgo(ids ...string) {
 	f.t.Helper()
+	f.ago(domain.KubernetesRepairTimeout+time.Second, ids...)
+}
+
+// ago moves the time since which workers have been as they are back by that long.
+func (f kubernetesFixture) ago(d time.Duration, ids ...string) {
+	f.t.Helper()
 	for _, id := range ids {
 		seen, ok := f.loop.seen[id]
 		if !ok {
 			f.t.Fatalf("%s was not seen", id)
 		}
-		seen.since = seen.since.Add(-domain.KubernetesRepairTimeout - time.Second)
+		seen.since = seen.since.Add(-d)
 		f.loop.seen[id] = seen
 	}
 }
@@ -615,10 +621,26 @@ func TestKubernetesOnlyWorkerIsReplacedThoughItIsNotReady(t *testing.T) {
 	f.loop.round(t.Context())
 	f.expect("POST", clusterPath+"/workers/w1/replace", "", 202, "")
 	f.k.podsLeft = 1
+	f.ago(2*time.Minute, "w1")
 	f.wantWorkerCalls("the new one does not wait", "token w2", "vm w2 v1.36.0")
 	f.wantWorkerCalls("the pods get their time, as it may not be broken", "drain w1")
 	f.longAgo("w1")
 	f.wantWorkerCalls("it is", "unvm w1", "untoken w1", "unnode w1", "forget w1")
+}
+
+func TestKubernetesWorkerStaysUntilThereCanBeAnother(t *testing.T) {
+	f := newKubernetesFixture(t).up().withWorker()
+	f.k.nodes["w1"] = false
+	f.loop.round(t.Context())
+	f.ago(2*time.Minute, "w1")
+	f.expect("POST", clusterPath+"/workers/w1/replace", "", 202, "")
+	f.k.calls, f.k.noImage = nil, true
+	f.wantWorkerCalls("there is no image for workers yet", []string{}...)
+	if !f.k.worker("w1").DeletingAt.IsZero() {
+		t.Error("it goes without another in its place")
+	}
+	f.k.noImage = false
+	f.wantWorkerCalls("now there is", "token w2", "vm w2 v1.36.0")
 }
 
 func TestKubernetesWorkerIsNotReplacedWhen(t *testing.T) {

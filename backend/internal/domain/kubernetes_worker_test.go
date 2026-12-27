@@ -2,6 +2,7 @@ package domain
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"slices"
 	"testing"
 	"time"
@@ -11,8 +12,8 @@ func TestPlanKubernetesWorkers(t *testing.T) {
 	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
 	// o and n are ready workers of the old and the new version, O and N ones that are not, c one that has yet to
 	// join, x one that never did, b one of the new version that broke, r one that is ready since just now, d one that goes, and D
-	// one that should have gone long ago. p is a ready one to be replaced, and q one that is not ready. Later ones are
-	// newer.
+	// one that should have gone long ago. p is a ready one to be replaced, q one that has not been ready for a while, and
+	// s one that is not since just now. Later ones are newer.
 	cluster := func(count int, workers string) KubernetesCluster {
 		c := KubernetesCluster{Version: "v2", WorkerCount: count}
 		for i, kind := range workers {
@@ -35,6 +36,8 @@ func TestPlanKubernetesWorkers(t *testing.T) {
 			case 'p':
 				w.Replacing = true
 			case 'q':
+				w.Replacing, w.Ready, w.NotReadySince = true, false, now.Add(-2*time.Minute)
+			case 's':
 				w.Replacing, w.Ready, w.NotReadySince = true, false, now
 			case 'r':
 				w.ReadySince = now.Add(-KubernetesRepairTimeout)
@@ -91,6 +94,8 @@ func TestPlanKubernetesWorkers(t *testing.T) {
 		{"replace: the only one", "p", 1, 1, nil},
 		{"replace: not ready, so at once", "nq", 2, 1, []string{"q1"}},
 		{"replace: the only one, not ready", "q", 1, 1, []string{"q0"}},
+		{"replace: not ready for a moment, so one more first", "s", 1, 1, nil},
+		{"replace: beside others that broke", "bq", 2, 1, []string{"q1"}},
 		{"replace: one at a time", "qq", 2, 1, []string{"q0"}},
 		{"replace: one at a time, while the first goes", "dq", 2, 1, nil},
 		{"replace: the next waits for the new one", "qc", 2, 0, nil},
@@ -108,6 +113,53 @@ func TestPlanKubernetesWorkers(t *testing.T) {
 		add, remove := PlanKubernetesWorkers(cluster(c.count, c.workers), now)
 		if add != c.add || !slices.Equal(remove, c.remove) {
 			t.Errorf("%s: add %d remove %v, want %d %v", c.name, add, remove, c.add, c.remove)
+		}
+	}
+}
+
+// However the workers are when some are to be replaced, all of these are in the end, and no ready one goes too early.
+func TestPlanKubernetesReplacementEnds(t *testing.T) {
+	random := rand.New(rand.NewPCG(1, 2))
+	for range 1000 {
+		now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+		c := KubernetesCluster{Version: "v1", WorkerCount: 1 + random.IntN(5)}
+		begin, ready := "", 0
+		for i := range c.WorkerCount {
+			since := now.Add(-time.Duration(random.IntN(20)) * time.Minute)
+			w := KubernetesWorker{ID: fmt.Sprint("old", i), Version: "v1", Joined: true, Ready: random.IntN(2) == 0, Replacing: random.IntN(2) == 0, CreatedAt: now.Add(-time.Hour)}
+			if w.Ready {
+				w.ReadySince = since
+				ready++
+			} else {
+				w.NotReadySince = since
+			}
+			begin += fmt.Sprintf(" ready %v replacing %v since %s,", w.Ready, w.Replacing, now.Sub(since))
+			c.Workers = append(c.Workers, w)
+		}
+		made := 0
+		for range 8 * 60 {
+			add, remove := PlanKubernetesWorkers(c, now)
+			c.Workers = slices.DeleteFunc(c.Workers, func(w KubernetesWorker) bool { return slices.Contains(remove, w.ID) })
+			for range add {
+				made++
+				c.Workers = append(c.Workers, KubernetesWorker{ID: fmt.Sprint("new", made), Version: "v1", CreatedAt: now})
+			}
+			now = now.Add(time.Minute)
+			fine := 0
+			for i := range c.Workers {
+				if w := &c.Workers[i]; !w.Joined && now.Sub(w.CreatedAt) >= 3*time.Minute {
+					w.Joined, w.Ready, w.ReadySince = true, true, now
+				}
+				if c.Workers[i].Ready {
+					fine++
+				}
+			}
+			if fine < ready || len(c.Workers) > c.WorkerCount+1 {
+				t.Fatalf("%d ready of %d workers, from%s", fine, len(c.Workers), begin)
+			}
+		}
+		if len(c.Workers) != c.WorkerCount || slices.ContainsFunc(c.Workers, func(w KubernetesWorker) bool { return w.Replacing }) {
+			t.Fatalf("ends with %+v, from%s", c.Workers, begin)
 		}
 	}
 }
