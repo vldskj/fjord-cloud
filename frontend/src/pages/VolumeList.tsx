@@ -140,7 +140,7 @@ export function VolumeList() {
       {creating && (
         <CreateVolumeDialog
           projectId={projectId}
-          vms={vms.data ?? []}
+          vms={vms}
           volumes={all}
           onClose={() => setCreating(false)}
           onCreated={(volume) => {

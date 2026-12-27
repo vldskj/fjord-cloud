@@ -197,10 +197,19 @@ export function useLoadBalancers(projectId: string) {
   });
 }
 
-// useContainersOn says whether this cluster can run containers, undefined until the API answers.
+// neverLoaded says that asking failed and there is nothing from before to show. It stays true while it is asked again,
+// so that what says so does not come and go.
+export const neverLoaded = (query: { data?: unknown; errorUpdateCount: number }) => query.data === undefined && query.errorUpdateCount > 0;
+
+// useServed says whether this cluster serves something, undefined until the API answers. When that cannot be read it
+// says yes: a screen then asks for the thing itself and tells how that went, and the shell tells the rest (Layout).
+function useServed(feature: "containers" | "kubernetes" | "snapshots") {
+  const health = useHealth();
+  return health.data ? health.data[feature] === true : neverLoaded(health) || undefined;
+}
+
 export function useContainersOn() {
-  const health = useHealth().data;
-  return health && health.containers === true;
+  return useServed("containers");
 }
 
 const changingContainerStatuses = new Set(["Creating", "Restarting", "Stopping", "Deleting"]);
@@ -229,10 +238,8 @@ export function useContainer(projectId: string, id: string) {
   return useQuery({ queryKey: keys.container(projectId, id), queryFn: () => api.container(projectId, id), refetchInterval: untilLost(BUSY_REFRESH_MS) });
 }
 
-// useKubernetesOn says whether this cluster can run Kubernetes clusters, undefined until the API answers.
 export function useKubernetesOn() {
-  const health = useHealth().data;
-  return health && health.kubernetes === true;
+  return useServed("kubernetes");
 }
 
 export function useKubernetesVersions() {
@@ -270,22 +277,20 @@ export function useLoadBalancer(projectId: string, id: string) {
   });
 }
 
-// useSnapshotsOn says whether this cluster serves snapshots. Unlike the others it stays off until the API says
-// so: a cluster without them cannot take any.
 export function useSnapshotsOn() {
-  return useHealth().data?.snapshots === true;
+  return useServed("snapshots");
 }
 
-export function useSnapshots(projectId: string, enabled = true) {
+export function useSnapshots(projectId: string, enabled: boolean | undefined) {
   return useQuery({
     queryKey: keys.snapshots(projectId),
     queryFn: () => api.snapshots(projectId),
-    enabled: projectId !== "" && enabled,
+    enabled: projectId !== "" && enabled === true,
     refetchInterval: (query) =>
       (query.state.data ?? []).some((s: Snapshot) => s.status === "Creating") ? BUSY_REFRESH_MS : LIST_REFRESH_MS,
   });
 }
 
-function useHealth() {
+export function useHealth() {
   return useQuery({ queryKey: keys.health, queryFn: api.health, refetchInterval: 30000, retry: 0 });
 }

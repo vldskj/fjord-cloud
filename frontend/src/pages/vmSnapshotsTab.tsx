@@ -15,7 +15,7 @@ import { Alert, Button, Card, Spinner } from "../ui";
 // stopped. status is the VM's status as its page shows it.
 export function SnapshotsTab({ projectId, vm, status }: { projectId: string; vm: VirtualMachine; status: string }) {
   const { t, language, statusText, errorText } = useI18n();
-  const snapshots = useSnapshots(projectId);
+  const snapshots = useSnapshots(projectId, true);
   const refresh = useSnapshotRefresh(projectId);
   const [dialog, setDialog] = useState<"" | "snapshot" | "revert">("");
   const own = (snapshots.data ?? []).filter((s) => s.source === "rootdisk" && s.vmId === vm.id);

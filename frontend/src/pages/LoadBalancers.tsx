@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { api } from "../api";
 import { projectPath, useProject } from "../app/Layout";
-import { keys, useLoadBalancers, useNetworks, useVPCNetworking } from "../app/queries";
+import { keys, neverLoaded, useLoadBalancers, useNetworks, useVPCNetworking } from "../app/queries";
 import { fill } from "../format";
 import { useI18n } from "../i18n";
 import { Alert, Breadcrumbs, Button, Empty, Input, ListCard, Select, Spinner, useSelection } from "../ui";
@@ -75,6 +75,7 @@ export function LoadBalancers() {
             </div>
             <Select className="input select toolbar-filter" aria-label={t.subnetVpcFilter} value={vpc} onChange={(event) => setVpc(event.target.value)}>
               <option value="">{t.subnetAllVpcs}</option>
+              {neverLoaded(networks) && <option disabled>{t.loadFailed}</option>}
               {(networks.data ?? []).map((network) => (
                 <option key={network.id} value={network.id}>
                   {network.name}

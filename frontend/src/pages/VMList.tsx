@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { api } from "../api";
 import { projectPath, useProject } from "../app/Layout";
-import { machineTypeMap, machineTypeName, keys, LIST_REFRESH_MS, useAllSubnets, useAllMachineTypes, useImages, useNetworks, useVMs } from "../app/queries";
+import { machineTypeMap, machineTypeName, keys, LIST_REFRESH_MS, neverLoaded, useAllSubnets, useAllMachineTypes, useImages, useNetworks, useVMs } from "../app/queries";
 import { fill, formatBytes, formatDateTime } from "../format";
 import { statusTone, useI18n } from "../i18n";
 import { ActionMenu, Alert, Badge, Breadcrumbs, Button, Empty, IconButton, Input, ListCard, Select, Spinner, useConfirm, useSelection } from "../ui";
@@ -97,7 +97,7 @@ export function VMList() {
     }
     const subnet = subnets.byId.get(subnetId);
     if (!subnet) {
-      return <span className="mono">{subnetId}</span>;
+      return neverLoaded(networks) || subnets.missing ? "—" : <span className="mono">{subnetId}</span>;
     }
     return (
       <Link to={projectPath(projectId, `vpcs/${subnet.networkId}`)}>
@@ -187,6 +187,7 @@ export function VMList() {
                 {t.subnetAllVpcs}
               </option>
               <option value="-">{t.vmDefaultNetwork}</option>
+              {neverLoaded(networks) && <option disabled>{t.loadFailed}</option>}
               {(networks.data ?? []).map((network) => (
                 <option key={network.id} value={network.id}>
                   {network.name}

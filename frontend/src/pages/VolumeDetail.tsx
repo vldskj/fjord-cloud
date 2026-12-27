@@ -231,7 +231,7 @@ export function VolumeDetail() {
       {dialog === "revert" && <RevertDialog projectId={projectId} volume={volume} snapshots={own} onClose={() => setDialog("")} />}
       {dialog === "snapshot" && <TakeSnapshotDialog projectId={projectId} volume={volume} onClose={() => setDialog("")} />}
       {dialog === "attach" && (
-        <AttachToVMDialog projectId={projectId} volume={volume} vms={vms.data ?? []} volumes={volumes.data ?? []} onClose={() => setDialog("")} />
+        <AttachToVMDialog projectId={projectId} volume={volume} vms={vms} volumes={volumes.data ?? []} onClose={() => setDialog("")} />
       )}
       {dialog === "detach" && <DetachDialog projectId={projectId} volume={volume} vmName={vmName} onClose={() => setDialog("")} />}
     </>
