@@ -144,7 +144,7 @@ func refuseWithoutUploadRoom(w http.ResponseWriter, r *http.Request) bool {
 // auditLimited writes that somebody was refused for having too many requests, without what they were for: IDs in a path
 // can be made up, and each would be a line of its own.
 func (a *accounts) auditLimited(r *http.Request, user domain.User, refused *tooMany) {
-	entry, ok := a.auditEntry(r)
+	entry, _, ok := a.auditEntry(r)
 	if a.options.Audit == nil || !ok {
 		log.Printf("%s: %s", user.ID, refused.message)
 		return

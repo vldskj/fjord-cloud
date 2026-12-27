@@ -106,6 +106,7 @@ export type AuditEntry = {
   projectName: string; // as it was then
   action: string; // method and route
   targetId: string;
+  targetName?: string; // as it was then; empty when not known
   status: number;
   errorCode: string;
   count: number;

@@ -228,6 +228,7 @@ func (a *accounts) serveUser(w http.ResponseWriter, r *http.Request, account cur
 		a.own.ServeHTTP(w, r)
 		return
 	}
+	nameTarget(w)
 	a.api.ServeHTTP(w, r)
 }
 
@@ -264,6 +265,7 @@ func (a *accounts) whileAllowed(w http.ResponseWriter, r *http.Request, projectI
 			writeError(w, http.StatusNotFound, "PROJECT_NOT_FOUND", "project was not found")
 			return
 		}
+		nameTarget(w)
 		r.Body = &timedBody{r.Body, http.NewResponseController(w), a.options.BodyWait}
 		a.api.ServeHTTP(w, r)
 		return
@@ -295,6 +297,7 @@ func (a *accounts) whileAllowed(w http.ResponseWriter, r *http.Request, projectI
 			}
 		}
 	}()
+	nameTarget(w)
 	a.api.ServeHTTP(w, r.WithContext(ctx))
 }
 

@@ -9,7 +9,7 @@ const entry = (id: number, fields: object) => ({
 const P = "/api/v1/projects/{projectID}";
 const none = { projectId: "", projectName: "" };
 const entries = [
-  entry(90, { action: `DELETE ${P}/vms/{vmID}`, targetId: "platform-web-1", status: 204 }),
+  entry(90, { action: `DELETE ${P}/vms/{vmID}`, targetId: "platform-web-1", targetName: "Shop front", status: 204 }),
   entry(89, { ...none, userId: "jun", action: "GET /api/v1/admin/users", status: 403, errorCode: "ADMIN_REQUIRED", result: "refused", count: 3 }),
   entry(88, { action: `DELETE ${P}/vms/{vmID}/cdroms/{index}`, targetId: "platform-web-1/0", status: 409, errorCode: "NOT_IN_THE_TEXTS", result: "failed" }),
   entry(87, { ...none, userId: "admin", action: "PATCH /api/v1/admin/users/{userID}", targetId: "minji", detail: "name role:admin" }),
@@ -58,7 +58,7 @@ test("the audit log says who did what, and how it went", async ({ page }) => {
   await page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "작업 기록" }).click();
   await expect(page.getByRole("heading", { name: "작업 기록" })).toBeVisible();
 
-  await expect(row(page, "가상 머신 삭제")).toContainText(/:10.*minji.*platform-web-1.*Platform.*성공/);
+  await expect(row(page, "가상 머신 삭제")).toContainText(/:10.*minji.*Shop frontplatform-web-1.*Platform.*성공/);
   await expect(row(page, "조회")).toContainText(/jun.*거절.*관리자만 할 수 있습니다 · 3번/);
   await expect(row(page, "ISO 빼기")).toContainText(/platform-web-1\/0.*실패NOT_IN_THE_TEXTS/);
   await expect(row(page, "사용자 수정")).toContainText("이름, 역할: 관리자");
@@ -83,6 +83,8 @@ test("the audit log says who did what, and how it went", async ({ page }) => {
   }
   await dialog.getByRole("button", { name: "닫기" }).click();
   await expect(dialog).toBeHidden();
+  await page.getByRole("button", { name: "가상 머신 삭제" }).click();
+  await expect(page.getByRole("dialog", { name: "가상 머신 삭제" })).toContainText("Shop frontplatform-web-1");
 });
 
 test("the audit log asks for what is picked, and for older entries", async ({ page }) => {

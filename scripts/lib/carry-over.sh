@@ -40,7 +40,8 @@ COPY was"
 log="CREATE TABLE IF NOT EXISTS audit_logs (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, at timestamptz NOT NULL DEFAULT now(),
   user_id text NOT NULL DEFAULT '', project_id text NOT NULL DEFAULT '', project_name text NOT NULL DEFAULT '', action text NOT NULL,
   target_id text NOT NULL DEFAULT '', status int NOT NULL DEFAULT 0, error_code text NOT NULL DEFAULT '', count int NOT NULL DEFAULT 1);
-ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS detail text NOT NULL DEFAULT '';"
+ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS detail text NOT NULL DEFAULT '';
+ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS target_name text NOT NULL DEFAULT '';"
 mark="INSERT INTO audit_logs (action, target_id, status, detail) SELECT 'database restore', :'before', 200, :'backup'
   WHERE NOT EXISTS (SELECT 1 FROM audit_logs WHERE action = 'database restore' AND target_id = :'before');"
 
@@ -78,13 +79,14 @@ DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM users WHERE role = 'admin' AND NOT di
     # entries have other numbers.
     nth='row_number() OVER (PARTITION BY at, user_id, action ORDER BY id) AS nth'
     columns="at, user_id, project_id, project_name, action, target_id, status, error_code, count, detail"
-    with "SELECT id, $columns FROM audit_logs" "$log CREATE TEMP TABLE carried (LIKE audit_logs); COPY carried (id, $columns)" "
+    # An older API made no target_name.
+    with "SELECT id, $columns, COALESCE(to_jsonb(l) ->> 'target_name', '') FROM audit_logs l" "$log CREATE TEMP TABLE carried (LIKE audit_logs); COPY carried (id, $columns, target_name)" "
 CREATE TEMP TABLE pairs AS SELECT c.id AS theirs, a.id AS ours
   FROM (SELECT id, at, user_id, action, $nth FROM carried) c LEFT JOIN (SELECT id, at, user_id, action, $nth FROM audit_logs) a USING (at, user_id, action, nth)
   WHERE NOT EXISTS (SELECT 1 FROM audit_logs WHERE action = 'database restore' AND target_id = :'before');
-UPDATE audit_logs a SET target_id = c.target_id, status = c.status, error_code = c.error_code, count = c.count, detail = c.detail
+UPDATE audit_logs a SET target_id = c.target_id, status = c.status, error_code = c.error_code, count = c.count, detail = c.detail, target_name = c.target_name
   FROM carried c JOIN pairs ON theirs = c.id WHERE ours = a.id;
-INSERT INTO audit_logs ($columns) SELECT $columns FROM carried WHERE id IN (SELECT theirs FROM pairs WHERE ours IS NULL) ORDER BY id;
+INSERT INTO audit_logs ($columns, target_name) SELECT $columns, target_name FROM carried WHERE id IN (SELECT theirs FROM pairs WHERE ours IS NULL) ORDER BY id;
 $mark"
     ;;
   mark) printf '%s\n' 'SET client_min_messages = warning;' "$log" "$mark" | sql -d "$restored" -v before="$before" -v backup="$backup" -f - ;;
