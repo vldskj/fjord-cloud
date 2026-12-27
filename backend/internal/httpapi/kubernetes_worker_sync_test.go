@@ -51,6 +51,23 @@ func (f *fakeKubernetes) ChangeKubernetesWorkers(_ context.Context, read domain.
 	}
 	return *k, nil
 }
+func (f *fakeKubernetes) SetKubernetesWorkerReplacing(ctx context.Context, read domain.KubernetesCluster, id string, replacing bool) (domain.KubernetesCluster, error) {
+	f.noteSave(ctx)
+	return f.change(read.ProjectID, read.ID, func(k *domain.KubernetesCluster) error {
+		if k.Deleting {
+			return store.ErrKubernetesDeleting
+		}
+		w := f.worker(id)
+		if w.ID == "" {
+			return store.ErrKubernetesWorkerNotFound
+		}
+		if !w.DeletingAt.IsZero() {
+			return store.ErrKubernetesWorkerLeaving
+		}
+		w.Replacing = replacing
+		return nil
+	})
+}
 func (f *fakeKubernetes) SetKubernetesWorkerNode(_ context.Context, id string, joined, ready bool) error {
 	w := f.worker(id)
 	w.Joined, w.Ready = w.Joined || joined, ready
@@ -569,4 +586,53 @@ func TestKubernetesOnlyWorkerIsExplainedDuringARound(t *testing.T) {
 		f.loop.round(t.Context())
 	}
 	<-done
+}
+
+func TestKubernetesWorkerIsReplacedWhenAsked(t *testing.T) {
+	f := newKubernetesFixture(t).up().withWorker()
+	const replace = clusterPath + "/workers/w1/replace"
+	f.answers("POST", replace, "", 202, `"replacing":true`)
+	f.wantWorkerCalls("a new one first", "token w2", "vm w2 v1.36.0")
+	f.expect("POST", replace, "", 202, "")
+	f.wantWorkerCalls("asked twice", []string{}...)
+	f.answers("DELETE", replace, "", 202, `"replacing":false`)
+	f.wantWorkerCalls("not after all", []string{}...)
+	f.wantWorkerCalls("the new one goes", "untoken w2", "unvm w2", "forget w2")
+	f.expect("POST", replace, "", 202, "")
+	f.wantWorkerCalls("again", "token w3", "vm w3 v1.36.0")
+	f.k.nodes["w3"] = true
+	f.wantWorkerCalls("it is ready", "untoken w3")
+	f.expect("DELETE", replace, "", 409, "KUBERNETES_WORKER_BUSY")
+	f.expect("POST", replace, "", 409, "KUBERNETES_WORKER_BUSY")
+	f.wantWorkerCalls("and takes the place", "drain w1", "untoken w1", "unnode w1", "unvm w1", "forget w1")
+	f.wantWorkerCalls("settled", []string{}...)
+	f.expect("POST", replace, "", 404, "KUBERNETES_WORKER_NOT_FOUND")
+}
+
+func TestKubernetesOnlyWorkerIsReplacedThoughItIsNotReady(t *testing.T) {
+	f := newKubernetesFixture(t).up().withWorker()
+	f.k.nodes["w1"] = false
+	f.loop.round(t.Context())
+	f.expect("POST", clusterPath+"/workers/w1/replace", "", 202, "")
+	f.k.podsLeft = 1
+	f.wantWorkerCalls("the new one does not wait", "token w2", "vm w2 v1.36.0")
+	f.wantWorkerCalls("the pods get their time, as it may not be broken", "drain w1")
+	f.longAgo("w1")
+	f.wantWorkerCalls("it is", "unvm w1", "untoken w1", "unnode w1", "forget w1")
+}
+
+func TestKubernetesWorkerIsNotReplacedWhen(t *testing.T) {
+	for want, change := range map[string]func(f kubernetesFixture){
+		"KUBERNETES_UPGRADING":    func(f kubernetesFixture) { f.k.clusters[0].Version = "v1.37.0" },
+		"KUBERNETES_NOT_RUNNING":  func(f kubernetesFixture) { f.k.states["k8s-prod"].Ready = false },
+		"KUBERNETES_DELETING":     func(f kubernetesFixture) { f.k.clusters[0].Deleting = true },
+		"KUBERNETES_STORAGE_FULL": func(f kubernetesFixture) { f.loop.setStorage("k8s-prod", domain.KubernetesStorageFull) },
+	} {
+		f := newKubernetesFixture(t).up().withWorker()
+		change(f)
+		f.expect("POST", clusterPath+"/workers/w1/replace", "", 409, want)
+		if f.k.worker("w1").Replacing {
+			t.Errorf("%s: it is all the same", want)
+		}
+	}
 }

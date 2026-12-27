@@ -66,6 +66,9 @@ type KubernetesWorker struct {
 	Reason    string    `json:"reason"` // why it is still in status Creating or not replaced, when that is known
 	CreatedAt time.Time `json:"createdAt"`
 
+	// Replacing says that someone asked for another in its place, which has not come yet or is only just there.
+	Replacing bool `json:"replacing"`
+
 	// Joined says that its node has been in the cluster, Ready that it was fine when last seen.
 	Joined bool `json:"-"`
 	Ready  bool `json:"-"`
@@ -105,12 +108,17 @@ func (w KubernetesWorker) steady(now time.Time) bool {
 	return w.healthy() && !w.ReadySince.IsZero() && now.Sub(w.ReadySince) > KubernetesRepairTimeout
 }
 
+// outdated says whether another worker is to take the place of w: one of the cluster's version, or one that was asked for.
+func (c *KubernetesCluster) outdated(w KubernetesWorker) bool {
+	return w.Version != c.Version || w.Replacing
+}
+
 // AddressesToCome says how many more addresses the cluster's workers will take in its subnet, also the one that an
-// upgrade adds for a while. A worker has its address only some time after its record, and one that goes keeps its own
+// upgrade or a replacement adds for a while. A worker has its address only some time after its record, and one that goes keeps its own
 // while another comes in its place.
 func (c *KubernetesCluster) AddressesToCome(hasAddress func(worker string) bool) int {
 	want, have := c.WorkerCount, 0
-	if want > 0 && slices.ContainsFunc(c.Workers, func(w KubernetesWorker) bool { return w.DeletingAt.IsZero() && w.Version != c.Version }) {
+	if want > 0 && slices.ContainsFunc(c.Workers, func(w KubernetesWorker) bool { return w.DeletingAt.IsZero() && c.outdated(w) }) {
 		want++
 	}
 	for _, w := range c.Workers {
@@ -123,7 +131,8 @@ func (c *KubernetesCluster) AddressesToCome(hasAddress func(worker string) bool)
 
 // PlanKubernetesWorkers says how many workers to add and which ones to remove next. An upgrade adds one worker of the
 // new version, waits until it is ready, and only then removes an old one, so a version that does not work stops there
-// with the old workers in place.
+// with the old workers in place. A worker that is to be replaced goes the same way, unless it is not ready: then there is
+// nothing to wait for.
 func PlanKubernetesWorkers(c KubernetesCluster, now time.Time) (add int, remove []string) {
 	var stay []KubernetesWorker
 	leaving := false
@@ -146,9 +155,18 @@ func PlanKubernetesWorkers(c KubernetesCluster, now time.Time) (add int, remove 
 		}
 	}
 
-	hasOld := slices.ContainsFunc(stay, func(w KubernetesWorker) bool { return w.Version != c.Version })
 	// The new worker an upgrade waits for.
-	pending := slices.IndexFunc(stay, func(w KubernetesWorker) bool { return w.Version == c.Version && !w.healthy() })
+	isPending := func(w KubernetesWorker) bool { return !c.outdated(w) && !w.healthy() }
+	// Someone who asks for it knows better than the above whether a new one helps, also when no other is fine. But when
+	// it does not, that ends with the first.
+	if !leaving && len(remove) == 0 && !slices.ContainsFunc(stay, isPending) {
+		if i := slices.IndexFunc(stay, func(w KubernetesWorker) bool { return w.Replacing && !w.healthy() }); i >= 0 {
+			remove = append(remove, stay[i].ID)
+			stay = slices.Delete(stay, i, i+1)
+		}
+	}
+	hasOld := slices.ContainsFunc(stay, c.outdated)
+	pending := slices.IndexFunc(stay, isPending)
 	excess := len(stay) - c.WorkerCount
 	if excess <= 0 {
 		add = -excess
@@ -164,14 +182,14 @@ func PlanKubernetesWorkers(c KubernetesCluster, now time.Time) (add int, remove 
 		stay = slices.Delete(stay, pending, pending+1)
 		excess--
 	}
-	// The least useful first: not ready, then of the old version, then the newest.
+	// The least useful first: not ready, then of the old version or to be replaced, then the newest.
 	slices.SortStableFunc(stay, func(a, b KubernetesWorker) int {
 		rank := func(w KubernetesWorker) int {
 			r := 0
 			if w.healthy() {
 				r += 2
 			}
-			if w.Version == c.Version {
+			if !c.outdated(w) {
 				r++
 			}
 			return r

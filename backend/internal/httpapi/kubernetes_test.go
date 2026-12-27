@@ -506,6 +506,7 @@ func TestKubernetesSubnetHasRoom(t *testing.T) {
 	free(0, "w1", "w2", "w3")
 	f.expect("PUT", clusterPath+"/worker-count", `{"workerCount":4}`, 409, small)
 	f.expect("PUT", clusterPath+"/version", `{"version":"v1.37.0"}`, 409, small)
+	f.expect("POST", clusterPath+"/workers/w1/replace", "", 409, small)
 	f.expect("PUT", clusterPath+"/worker-count", `{"workerCount":2}`, 202, "")
 	f.expect("PUT", clusterPath+"/worker-count", `{"workerCount":3}`, 202, "")
 	free(1, "w1", "virt-launcher-w2-abcde", "w3")

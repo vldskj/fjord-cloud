@@ -76,14 +76,16 @@ var projectCalls = map[string][]projectCall{
 	"DELETE /images/{imageID}":     {{path: "/images/<image>"}},
 	"PUT /images/{imageID}/upload": {{path: "/images/<image>/upload", own: http.StatusConflict}},
 
-	"GET /kubernetes-clusters":                            {{path: "/kubernetes-clusters"}},
-	"POST /kubernetes-clusters":                           {{path: "/kubernetes-clusters", body: `{"name":"new","version":"v1.36.0","subnetId":"<subnet>","machineTypeId":"large","workerCount":0}`}},
-	"GET /kubernetes-clusters/{clusterID}":                {{path: "/kubernetes-clusters/<cluster>"}},
-	"DELETE /kubernetes-clusters/{clusterID}":             {{path: "/kubernetes-clusters/<cluster>"}},
-	"POST /kubernetes-clusters/{clusterID}/kubeconfig":    {{path: "/kubernetes-clusters/<cluster>/kubeconfig"}},
-	"DELETE /kubernetes-clusters/{clusterID}/kubeconfigs": {{path: "/kubernetes-clusters/<cluster>/kubeconfigs", admin: true}},
-	"PUT /kubernetes-clusters/{clusterID}/version":        {{path: "/kubernetes-clusters/<cluster>/version", body: `{"version":"v1.37.0"}`}},
-	"PUT /kubernetes-clusters/{clusterID}/worker-count":   {{path: "/kubernetes-clusters/<cluster>/worker-count", body: `{"workerCount":1}`}},
+	"GET /kubernetes-clusters":                                           {{path: "/kubernetes-clusters"}},
+	"POST /kubernetes-clusters":                                          {{path: "/kubernetes-clusters", body: `{"name":"new","version":"v1.36.0","subnetId":"<subnet>","machineTypeId":"large","workerCount":0}`}},
+	"GET /kubernetes-clusters/{clusterID}":                               {{path: "/kubernetes-clusters/<cluster>"}},
+	"DELETE /kubernetes-clusters/{clusterID}":                            {{path: "/kubernetes-clusters/<cluster>"}},
+	"POST /kubernetes-clusters/{clusterID}/kubeconfig":                   {{path: "/kubernetes-clusters/<cluster>/kubeconfig"}},
+	"DELETE /kubernetes-clusters/{clusterID}/kubeconfigs":                {{path: "/kubernetes-clusters/<cluster>/kubeconfigs", admin: true}},
+	"PUT /kubernetes-clusters/{clusterID}/version":                       {{path: "/kubernetes-clusters/<cluster>/version", body: `{"version":"v1.37.0"}`}},
+	"PUT /kubernetes-clusters/{clusterID}/worker-count":                  {{path: "/kubernetes-clusters/<cluster>/worker-count", body: `{"workerCount":1}`}},
+	"POST /kubernetes-clusters/{clusterID}/workers/{workerID}/replace":   {{path: "/kubernetes-clusters/<cluster>/workers/<worker>/replace"}},
+	"DELETE /kubernetes-clusters/{clusterID}/workers/{workerID}/replace": {{path: "/kubernetes-clusters/<cluster>/workers/<worker>/replace"}},
 
 	"GET /load-balancers":                             {{path: "/load-balancers"}, {path: "/load-balancers?networkId=<network>"}},
 	"POST /load-balancers":                            {{path: "/load-balancers", body: `{"name":"new","subnetId":"<subnet>",` + newListener + `}`}},
@@ -322,6 +324,8 @@ func (w *twoProjects) fill(project, prefix, net string) things {
 	}
 	add("cluster", "/kubernetes-clusters", `{"name":"NAME","version":"v1.36.0","subnetId":"<subnet>","machineTypeId":"large","workerCount":0}`)
 	w.k8s.states[made["cluster"]] = &domain.KubernetesControlPlaneState{Ready: true, Version: "v1.36.0", Endpoint: net + "250.1"}
+	made["worker"] = made["cluster"] + "-w"
+	w.sql(`INSERT INTO kubernetes_workers (id, cluster_id, version, joined, ready) VALUES ($1, $2, 'v1.36.0', true, true)`, made["worker"], made["cluster"])
 	return made
 }
 

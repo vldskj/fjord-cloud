@@ -11,7 +11,8 @@ func TestPlanKubernetesWorkers(t *testing.T) {
 	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
 	// o and n are ready workers of the old and the new version, O and N ones that are not, c one that has yet to
 	// join, x one that never did, b one of the new version that broke, r one that is ready since just now, d one that goes, and D
-	// one that should have gone long ago. Later ones are newer.
+	// one that should have gone long ago. p is a ready one to be replaced, and q one that is not ready. Later ones are
+	// newer.
 	cluster := func(count int, workers string) KubernetesCluster {
 		c := KubernetesCluster{Version: "v2", WorkerCount: count}
 		for i, kind := range workers {
@@ -19,6 +20,8 @@ func TestPlanKubernetesWorkers(t *testing.T) {
 			switch kind {
 			case 'o':
 				w.Version = "v1"
+			case 'P':
+				w.Version, w.Replacing = "v1", true
 			case 'O':
 				w.Version, w.Ready = "v1", false
 			case 'N':
@@ -29,6 +32,10 @@ func TestPlanKubernetesWorkers(t *testing.T) {
 				w.Joined, w.Ready = false, false
 			case 'x':
 				w.Joined, w.Ready, w.CreatedAt = false, false, now.Add(-time.Hour)
+			case 'p':
+				w.Replacing = true
+			case 'q':
+				w.Replacing, w.Ready, w.NotReadySince = true, false, now
 			case 'r':
 				w.ReadySince = now.Add(-KubernetesRepairTimeout)
 			case 'd':
@@ -78,6 +85,19 @@ func TestPlanKubernetesWorkers(t *testing.T) {
 		{"one broke while another cannot go", "nnbD", 3, 1, []string{"b2"}},
 		{"upgrade: one cannot go", "onD", 2, 1, nil},
 		{"upgrade: one cannot go, the new one is there", "oonD", 2, 0, []string{"o1"}},
+		{"replace: one more first", "np", 2, 1, nil},
+		{"replace: the new one is not ready", "npc", 2, 0, nil},
+		{"replace: it goes", "npn", 2, 0, []string{"p1"}},
+		{"replace: the only one", "p", 1, 1, nil},
+		{"replace: not ready, so at once", "nq", 2, 1, []string{"q1"}},
+		{"replace: the only one, not ready", "q", 1, 1, []string{"q0"}},
+		{"replace: one at a time", "qq", 2, 1, []string{"q0"}},
+		{"replace: one at a time, while the first goes", "dq", 2, 1, nil},
+		{"replace: the next waits for the new one", "qc", 2, 0, nil},
+		{"replace: all, one at a time", "pp", 2, 1, nil},
+		{"replace: fewer are wanted", "nnp", 2, 0, []string{"p2"}},
+		{"replace: not after all, and the new one goes", "nnc", 2, 0, []string{"c2"}},
+		{"replace: an upgrade does it", "Pp", 2, 1, nil},
 		{"one that cannot go is not replaced twice", "nnD", 2, 0, nil},
 		{"no more than half too many with those that go", "dddddddddddd", 10, 4, nil},
 		{"nor for a small cluster", "ddddddddddd", 2, 0, nil},

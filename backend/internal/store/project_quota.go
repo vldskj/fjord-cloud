@@ -33,8 +33,8 @@ const imageVolumeBytes = `COALESCE(ceil(COALESCE(i.min_root_disk_bytes, floor(i.
 
 // projectAmounts selects what a project has, in the order of domain.QuotaResources. VMs count also while stopped.
 // A Kubernetes cluster counts with the workers it is to have, which come some time after they were asked for, or with
-// those that stay when they are more, and with those that are leaving, as new ones do not wait for them. An upgrade
-// has one more for a while, but adds it only when none is leaving, or none that still has time to. A snapshot
+// those that stay when they are more, and with those that are leaving, as new ones do not wait for them. An upgrade,
+// or replacing a worker that is ready, has one more for a while, but adds it only when none is leaving, or none that still has time to. A snapshot
 // counts with the size of its disk, and an image with the volume it is kept in (domain.ImageCacheBytes), which is deleted when
 // the image fails. A VM also has a copy of each ISO in its CD-ROMs, which counts as disk until it is taken out. id is an
 // SQL expression.
@@ -45,7 +45,7 @@ func projectAmounts(id string) string {
     FROM kubernetes_clusters k CROSS JOIN LATERAL (
       SELECT count(*) FILTER (WHERE w.deleting_at IS NOT NULL) AS leaving, count(*) FILTER (WHERE w.deleting_at IS NULL) AS staying,
         COALESCE(bool_or(w.deleting_at > now() - make_interval(secs => ` + leaveSeconds + `)), false) AS busy,
-        COALESCE(bool_or(w.deleting_at IS NULL AND w.version <> k.version), false) AS old
+        COALESCE(bool_or(w.deleting_at IS NULL AND (w.version <> k.version OR w.replacing AND w.ready)), false) AS old
       FROM kubernetes_workers w WHERE w.cluster_id = k.id) w
     WHERE k.project_id = ` + id + `) k`
 	sum := func(what, from string) string { return `(SELECT COALESCE(sum(` + what + `), 0) FROM ` + from + `)` }

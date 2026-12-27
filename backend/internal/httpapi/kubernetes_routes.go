@@ -85,6 +85,8 @@ type KubernetesStore interface {
 	UpgradeKubernetesCluster(ctx context.Context, projectID, id, from string, workers int, version string, versions []string) (domain.KubernetesCluster, error)
 	// SetKubernetesWorkerCount fails, as an upgrade does, when the version or the number of workers is not what it was.
 	SetKubernetesWorkerCount(ctx context.Context, projectID, id, from string, workers, count int) (domain.KubernetesCluster, error)
+	// SetKubernetesWorkerReplacing fails so too, and for a worker that is not there to stay.
+	SetKubernetesWorkerReplacing(ctx context.Context, read domain.KubernetesCluster, id string, replacing bool) (domain.KubernetesCluster, error)
 	// MarkKubernetesClusterDeleting comes before DeleteKubernetesCluster, which only removes the record.
 	MarkKubernetesClusterDeleting(ctx context.Context, projectID, id string) (domain.KubernetesCluster, error)
 	DeleteKubernetesCluster(ctx context.Context, id string) error
@@ -148,6 +150,10 @@ func kubernetesError(action string, err error) *apiError {
 		return &apiError{http.StatusConflict, "KUBERNETES_DELETING", err.Error()}
 	case errors.Is(err, storepkg.ErrKubernetesChanged):
 		return &apiError{http.StatusConflict, "KUBERNETES_NOT_RUNNING", err.Error()}
+	case errors.Is(err, storepkg.ErrKubernetesWorkerNotFound):
+		return &apiError{http.StatusNotFound, "KUBERNETES_WORKER_NOT_FOUND", err.Error()}
+	case errors.Is(err, storepkg.ErrKubernetesWorkerLeaving), errors.Is(err, storepkg.ErrKubernetesWorkerCreating):
+		return &apiError{http.StatusConflict, "KUBERNETES_WORKER_BUSY", err.Error()}
 	case errors.Is(err, errSubnetAddresses):
 		log.Print(err)
 		return errKubernetesProvision
@@ -214,6 +220,8 @@ func (s kubernetesRoutes) register(router chi.Router) {
 		router.Delete("/{clusterID}", s.delete)
 		router.Put("/{clusterID}/version", s.setVersion)
 		router.Put("/{clusterID}/worker-count", s.setWorkerCount)
+		router.Post("/{clusterID}/workers/{workerID}/replace", s.replaceWorker)
+		router.Delete("/{clusterID}/workers/{workerID}/replace", s.keepWorker)
 		router.Post("/{clusterID}/kubeconfig", s.kubeconfig)
 		router.Delete("/{clusterID}/kubeconfigs", s.resetKubeconfigs)
 	})
@@ -616,6 +624,61 @@ func (s kubernetesRoutes) setWorkerCount(w http.ResponseWriter, r *http.Request)
 	}
 	saved, err := save(r.Context())
 	s.changed(w, r, "change the workers of", saved, err)
+}
+
+// replaceWorker asks for another worker in the place of one. No screen has it yet.
+func (s kubernetesRoutes) replaceWorker(w http.ResponseWriter, r *http.Request) {
+	k, apiErr := s.read(r)
+	if apiErr != nil {
+		apiErr.write(w)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
+	defer cancel()
+	state, err := s.k.ControlPlanes.State(ctx, k.ID)
+	if err != nil {
+		log.Printf("read control plane of %s: %v", k.ID, err)
+		errKubernetesStatus.write(w)
+		return
+	}
+	k.SetState(state)
+	switch {
+	case k.Deleting:
+	case k.Upgrading(state): // which replaces them all
+		writeError(w, http.StatusConflict, "KUBERNETES_UPGRADING", "a worker cannot be replaced during an upgrade")
+		return
+	case k.Status != domain.KubernetesRunning:
+		writeError(w, http.StatusConflict, "KUBERNETES_NOT_RUNNING", "the kubernetes cluster must be running for a worker to be replaced")
+		return
+	case s.sync.storageOf(k.ID) == domain.KubernetesStorageFull:
+		errKubernetesFull.write(w)
+		return
+	}
+	id := chi.URLParam(r, "workerID")
+	saved, apiErr := s.saveWithRoom(r, k, func(k *domain.KubernetesCluster) {
+		k.Workers = slices.Clone(k.Workers)
+		for i := range k.Workers {
+			k.Workers[i].Replacing = k.Workers[i].Replacing || k.Workers[i].ID == id
+		}
+	}, func(ctx context.Context) (domain.KubernetesCluster, error) {
+		return s.k.Store.SetKubernetesWorkerReplacing(ctx, k, id, true)
+	})
+	if apiErr != nil {
+		apiErr.write(w)
+		return
+	}
+	s.changed(w, r, "replace a worker of", saved, nil)
+}
+
+// keepWorker takes that back while the worker is still there. The new one goes again if it has come.
+func (s kubernetesRoutes) keepWorker(w http.ResponseWriter, r *http.Request) {
+	k, apiErr := s.read(r)
+	if apiErr != nil {
+		apiErr.write(w)
+		return
+	}
+	saved, err := s.k.Store.SetKubernetesWorkerReplacing(r.Context(), k, chi.URLParam(r, "workerID"), false)
+	s.changed(w, r, "keep a worker of", saved, err)
 }
 
 func (s kubernetesRoutes) delete(w http.ResponseWriter, r *http.Request) {

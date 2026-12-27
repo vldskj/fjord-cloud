@@ -248,6 +248,72 @@ func TestQuotaOfUpgrade(t *testing.T) {
 	workers(2)
 }
 
+func TestQuotaOfReplacedWorkers(t *testing.T) {
+	db, subnetID, machineType := quotaDB(t)
+	ctx := context.Background()
+	k, err := db.CreateKubernetesCluster(ctx, "web", "10.0.0.9", 100, domain.KubernetesClusterInput{Name: "k", Version: "v1.36.0", SubnetID: subnetID, MachineTypeID: machineType, WorkerCount: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k = addWorkers(t, db, k, 2)
+	good, bad := k.Workers[0].ID, k.Workers[1].ID
+	replace := func(id string, replacing bool) error {
+		t.Helper()
+		read, err := db.GetKubernetesCluster(ctx, "web", k.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = db.SetKubernetesWorkerReplacing(ctx, read, id, replacing)
+		return err
+	}
+	workers := func(want int64) {
+		t.Helper()
+		if u, err := db.GetProjectUsage(ctx, "web"); err != nil || u.Usage["kubernetesWorkers"] != want {
+			t.Errorf("%v %v, want %d workers", u.Usage, err, want)
+		}
+	}
+	if err := replace(good, true); !errors.Is(err, ErrKubernetesWorkerCreating) {
+		t.Errorf("one that has yet to join: %v", err)
+	}
+	if err := errors.Join(db.SetKubernetesWorkerNode(ctx, good, true, true), db.SetKubernetesWorkerNode(ctx, bad, true, false)); err != nil {
+		t.Fatal(err)
+	}
+	setQuota(t, db, limits{"kubernetesWorkers": 2})
+	wantExcess(t, "a ready one", replace(good, true), domain.QuotaExcess{Resource: "kubernetesWorkers", Requested: 1, Used: 2, Limit: 2})
+	if err := replace(bad, true); err != nil {
+		t.Errorf("one that is not ready, without room: %v", err)
+	}
+	workers(2)
+	setQuota(t, db, limits{"kubernetesWorkers": 3})
+	if err := errors.Join(replace(good, true), replace(good, true)); err != nil {
+		t.Errorf("with room, twice: %v", err)
+	}
+	workers(3)
+	setQuota(t, db, limits{"kubernetesWorkers": 1})
+	stale, err := db.GetKubernetesCluster(ctx, "web", k.ID)
+	if err != nil || !stale.Workers[0].Replacing || !stale.Workers[1].Replacing {
+		t.Fatalf("%+v, %v", stale.Workers, err)
+	}
+	if err := errors.Join(replace(good, false), replace(bad, false)); err != nil {
+		t.Errorf("not after all, over the limit: %v", err)
+	}
+	workers(2)
+	if _, err := db.ChangeKubernetesWorkers(ctx, stale, 0, []string{good}); !errors.Is(err, ErrKubernetesChanged) {
+		t.Errorf("replaced although it no longer is to be: %v", err)
+	}
+	if err := replace("nope", true); !errors.Is(err, ErrKubernetesWorkerNotFound) {
+		t.Errorf("no such worker: %v", err)
+	}
+	exec(t, db, `UPDATE kubernetes_workers SET deleting_at = now()`)
+	if err := replace(good, false); !errors.Is(err, ErrKubernetesWorkerLeaving) {
+		t.Errorf("one that goes: %v", err)
+	}
+	stale.Version = "v1.35.0"
+	if _, err := db.SetKubernetesWorkerReplacing(ctx, stale, bad, true); !errors.Is(err, ErrKubernetesChanged) {
+		t.Errorf("an upgrade came first: %v", err)
+	}
+}
+
 func TestVirtualMachineQuotaWithVolumes(t *testing.T) {
 	db, _, machineType := quotaDB(t)
 	in := domain.CreateVirtualMachineInput{Name: "a", ImageID: "platform-cirros", MachineTypeID: machineType}
