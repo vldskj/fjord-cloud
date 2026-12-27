@@ -186,6 +186,35 @@ subjects:
     name: fjord-api
     namespace: fjord-system
 ---
+# What the VMs use is read from the virt-handler of each node, whose certificate is checked with KubeVirt's CA.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: fjord-api-vm-usage
+  namespace: kubevirt
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["kubevirt-ca"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: fjord-api-vm-usage
+  namespace: kubevirt
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: fjord-api-vm-usage
+subjects:
+  - kind: ServiceAccount
+    name: fjord-api
+    namespace: fjord-system
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:

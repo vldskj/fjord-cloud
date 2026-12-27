@@ -557,6 +557,8 @@ type Dependencies struct {
 	Containers ContainerCluster
 	// Kubernetes runs users' Kubernetes clusters; nil turns them off.
 	Kubernetes *Kubernetes
+	// VMUsage has what VMs used, which VMUsageSync writes; nil turns monitoring off.
+	VMUsage VMUsageStore
 }
 
 func NewRouter(version string, store Store) http.Handler {
@@ -653,6 +655,8 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			"snapshots": has["snapshots"],
 			// The console offers key pairs only when this is true: an older API has none.
 			"keyPairs": true,
+			// The console shows what VMs use only when this is true.
+			"monitoring": deps.VMUsage != nil,
 			// The console hides containers when this is false.
 			"containers": has["containers"],
 			// The console hides Kubernetes clusters when this is false, and offers these versions.
@@ -1371,6 +1375,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 	registerRevertRoutes(router, store, provisioner, deps.VolumeStateReader, deps.SnapshotStateReader, vmLocks)
 	registerVMRevertRoutes(router, store, provisioner, deps.SnapshotStateReader, vmLocks)
 	registerCDROMRoutes(router, store, provisioner, deps.SnapshotStateReader, vmLocks)
+	registerVMUsageRoutes(router, store, deps.VMUsage)
 
 	router.Get("/api/v1/projects/{projectID}/networks", func(w http.ResponseWriter, r *http.Request) {
 		networks, err := store.ListNetworks(r.Context(), chi.URLParam(r, "projectID"))
