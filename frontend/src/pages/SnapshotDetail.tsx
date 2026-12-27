@@ -80,7 +80,7 @@ export function SnapshotDetail() {
     : !source && !sourceVM
       ? undefined
       : snapshot.status !== "Ready"
-        ? t.revertSnapshotNotReady
+        ? snapshot.status === "Unknown" ? t.loadStale : t.revertSnapshotNotReady
         : sourceVM
           ? rootSnapshotBlockReason(t, statusText, sourceVM.status)
           : source && revertBlockReason(t, source, [snapshot]);
@@ -116,7 +116,7 @@ export function SnapshotDetail() {
               variant="primary"
               icon={Plus}
               disabled={snapshot.status !== "Ready"}
-              title={snapshot.status !== "Ready" ? t.snapRestoreNotReady : undefined}
+              title={snapshot.status === "Ready" ? undefined : snapshot.status === "Unknown" ? t.loadStale : t.snapRestoreNotReady}
               onClick={() => setRestoring(true)}
             >
               {t.snapRestore}
@@ -130,7 +130,7 @@ export function SnapshotDetail() {
               <Button
                 icon={ImagePlus}
                 disabled={snapshot.status !== "Ready"}
-                title={snapshot.status !== "Ready" ? t.errorSNAPSHOT_NOT_READY : undefined}
+                title={snapshot.status === "Ready" ? undefined : snapshot.status === "Unknown" ? t.loadStale : t.errorSNAPSHOT_NOT_READY}
                 onClick={() => setMakingImage(true)}
               >
                 {t.makeImage}
@@ -150,6 +150,7 @@ export function SnapshotDetail() {
         }
       />
       <StaleAlert query={detail} />
+      {snapshot.stateUnread && <Alert tone="warning" title={t.loadStale} />}
       {revertBlocked && (
         <p className="muted small" style={{ margin: "-8px 0 0", textAlign: "right" }}>
           {revertLabel}: {revertBlocked}
@@ -167,7 +168,7 @@ export function SnapshotDetail() {
                 value: <SnapshotSource projectId={projectId} snapshot={snapshot} volumes={volumes.data} vms={vms.data} />,
               },
               { label: t.volSize, value: formatBytes(snapshot.sizeBytes) },
-              { label: t.snapStored, value: snapshot.storedBytes ? `${storedText(snapshot)} ${t.snapStoredCompressed}` : "—" },
+              { label: t.snapStored, value: snapshot.storedBytes ? `${storedText(snapshot)} ${t.snapStoredCompressed}` : snapshot.stateUnread ? t.statusUnknown : "—" },
               { label: t.status, value: snapshotStatusText(t, snapshot.status) },
               { label: t.created, value: formatDateTime(snapshot.createdAt, language) },
               { label: "ID", value: <span className="mono">{snapshot.id}</span> },

@@ -1,6 +1,7 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
 import { api, ApiError } from "../api";
-import type { MachineType, Image, KubernetesCluster, Network, Subnet, Snapshot, VirtualMachine, Volume } from "../api";
+import type { MachineType, Image, KubernetesCluster, Network, Subnet, Snapshot, VirtualMachine, VirtualMachineDetail, Volume } from "../api";
 
 // How often lists that reflect cluster state are refreshed.
 export const LIST_REFRESH_MS = 15000;
@@ -45,6 +46,26 @@ const busyVMStatuses = new Set(["Provisioning", "Importing", "Starting", "Stoppi
 
 export function isVMBusy(status: string) {
   return busyVMStatuses.has(status);
+}
+
+// readVM reads a VM for its pages. When the cluster did not answer it keeps what the cluster said before, with stateUnread:
+// one slow answer must not cut an open console off.
+export async function readVM(client: QueryClient, projectId: string, vmId: string): Promise<VirtualMachineDetail> {
+  const now = await api.vm(projectId, vmId);
+  const before = client.getQueryData<VirtualMachineDetail>(keys.vm(projectId, vmId));
+  if (!now.stateUnread || now.runtimeStatus !== "Unknown" || !before || before.virtualMachine.createdAt !== now.virtualMachine.createdAt) {
+    return now;
+  }
+  return {
+    ...before,
+    virtualMachine: { ...now.virtualMachine, status: before.virtualMachine.status },
+    subnet: now.subnet,
+    network: now.network,
+    internalName: now.internalName,
+    securityGroups: now.securityGroups,
+    floatingIp: now.floatingIp,
+    stateUnread: true,
+  };
 }
 
 export function useProjects() {
@@ -98,13 +119,13 @@ export function useImages(projectId: string) {
 
 // whileSettingUp refetches every 5 seconds while kube-ovn is still setting up a VPC or subnet in the list, and
 // every 15 while one is Failed, Missing or Deleting: kube-ovn retries failures, and a record is Missing for a moment
-// between being saved and being applied.
+// between being saved and being applied. So it does while the cluster did not tell of one.
 export function whileSettingUp(query: { state: { data?: { status: string }[] } }) {
   const statuses = query.state.data?.map((item) => item.status) ?? [];
   if (statuses.includes("Provisioning")) {
     return 5000;
   }
-  return ["Failed", "Missing", "Deleting"].some((status) => statuses.includes(status)) ? 15000 : false;
+  return ["Failed", "Missing", "Deleting", "Unknown"].some((status) => statuses.includes(status)) ? 15000 : false;
 }
 
 export function useNetworks(projectId: string) {

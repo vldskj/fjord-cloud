@@ -222,7 +222,7 @@ func (fakeNetworkStatusReader) GetSubnetStatus(_ context.Context, s domain.Subne
 	return "", "", errors.New("cluster unreachable")
 }
 
-// Listed VPCs and subnets show the cluster's state, keep the stored one when the cluster cannot be read, and
+// Listed VPCs and subnets show the cluster's state, say that it is not known when the cluster cannot be read, and
 // are Unavailable on a cluster without VPC networking.
 func TestListsShowClusterStatus(t *testing.T) {
 	store := &fakeCatalogStore{}
@@ -243,7 +243,7 @@ func TestListsShowClusterStatus(t *testing.T) {
 		t.Fatalf("vpc %v", got)
 	}
 	subnets := get(router, "/api/v1/projects/platform/networks/platform-app/subnets")
-	if subnets[0]["status"] != "Failed" || subnets[0]["statusMessage"] != "cidr conflict" || subnets[1]["status"] != "Ready" {
+	if subnets[0]["status"] != "Failed" || subnets[0]["statusMessage"] != "cidr conflict" || subnets[1]["status"] != "Unknown" {
 		t.Fatalf("subnets %v", subnets)
 	}
 

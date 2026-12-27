@@ -142,13 +142,14 @@ func (p *recordingProvisioner) DeleteSnapshot(ctx context.Context, s domain.Snap
 
 // fakeSnapshotReader answers snapshot states from a map, unknown ones as Creating.
 type fakeSnapshotReader struct {
-	states   map[string]kubevirt.SnapshotState
-	halted   map[string]bool
-	roots    map[string]kubevirt.RootDiskState // missing VMs read as a ready root disk
-	missing  map[string]bool                   // VMs gone from the cluster
-	err      error                             // SnapshotStates fails with it
-	reads    int
-	unserved bool
+	states      map[string]kubevirt.SnapshotState
+	halted      map[string]bool
+	roots       map[string]kubevirt.RootDiskState // missing VMs read as a ready root disk
+	missing     map[string]bool                   // VMs gone from the cluster
+	err         error                             // SnapshotStates fails with it
+	reads       int
+	unserved    bool
+	unservedErr error // what asking whether snapshots are served fails with
 }
 
 func (f *fakeSnapshotReader) SnapshotStates(_ context.Context, snapshots []domain.Snapshot) (map[string]kubevirt.SnapshotState, error) {
@@ -172,7 +173,7 @@ func (f *fakeSnapshotReader) VirtualMachineHalted(_ context.Context, vmID string
 }
 
 func (f *fakeSnapshotReader) SnapshotsSupported(context.Context) (bool, error) {
-	return !f.unserved, nil
+	return !f.unserved && f.unservedErr == nil, f.unservedErr
 }
 
 type snapEnv struct {

@@ -298,6 +298,8 @@ type VirtualMachineDetail struct {
 	// SecurityGroups is empty for a VM on the pod network and for one created before security groups existed.
 	SecurityGroups []SecurityGroupRef `json:"securityGroups"`
 	FloatingIP     *FloatingIPRef     `json:"floatingIp,omitempty"`
+	// StateUnread says that the cluster did not answer in time, so what only it knows is left out.
+	StateUnread bool `json:"stateUnread,omitempty"`
 }
 
 type RuntimeEvent struct {

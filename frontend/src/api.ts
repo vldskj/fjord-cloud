@@ -233,6 +233,7 @@ export type VirtualMachineDetail = {
   floatingIp?: { id: string; address: string };
   internalName?: string; // the VM's name inside its VPC
   events: RuntimeEvent[] | null; // null when the cluster reported none
+  stateUnread?: boolean; // the cluster did not answer in time: what only it knows is left out
 };
 
 export type SecurityGroupRef = { id: string; name: string };
@@ -289,7 +290,7 @@ export type SecurityGroupVM = {
   securityGroups: SecurityGroupRef[];
 };
 
-export type SecurityGroupDetail = SecurityGroup & { rules: SecurityGroupRule[]; vms: SecurityGroupVM[]; containers: SecurityGroupVM[] };
+export type SecurityGroupDetail = SecurityGroup & { rules: SecurityGroupRule[]; vms: SecurityGroupVM[]; containers: SecurityGroupVM[]; addressesUnread?: boolean };
 
 export type FloatingIP = {
   id: string;
@@ -458,6 +459,7 @@ export type Volume = {
   sourceSnapshotId?: string; // the snapshot it was made from
   revertingTo?: string; // the snapshot it is being reverted to
   revertError?: string; // why the last revert failed
+  stateUnread?: boolean; // the cluster did not answer in time: status is what the database alone implies
   createdAt: string;
 };
 
@@ -474,9 +476,10 @@ export type Snapshot = {
   vmName?: string;
   sizeBytes: number; // the volume's size, which a volume made from it gets
   storedBytes?: number; // compressed size it takes, once ready
-  // Creating | Ready | Failed | Missing
+  // Creating | Ready | Failed | Missing | Unknown
   status: string;
   statusMessage?: string;
+  stateUnread?: boolean; // the cluster did not answer in time: status is what the database alone implies
   createdAt: string;
 };
 

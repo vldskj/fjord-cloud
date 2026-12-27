@@ -77,7 +77,7 @@ export function Dashboard() {
           {
             label: t.navSnapshots,
             count: snapshots.data?.length ?? 0,
-            note: fill(t.dashSnapshotsNote, { size: formatBytes(storedBytes) }),
+            note: fill(t.dashSnapshotsNote, { size: snapshots.data?.some((s) => s.stateUnread) ? "—" : formatBytes(storedBytes) }),
             color: "var(--c-info)",
             to: "snapshots",
             query: snapshots,

@@ -116,14 +116,14 @@ function GroupPage({ groupId }: { groupId: string }) {
         // The key drops the checked rows when the direction changes.
         <Rules key={tab} projectId={projectId} group={group} direction={tab} />
       ) : (
-        <Users projectId={projectId} containers={tab === "containers"} users={tab === "containers" ? containers : vms} />
+        <Users projectId={projectId} containers={tab === "containers"} users={tab === "containers" ? containers : vms} unread={tab !== "containers" && group.addressesUnread} />
       )}
     </>
   );
 }
 
 // Users lists the VMs or the containers that use the group.
-function Users({ projectId, containers, users }: { projectId: string; containers: boolean; users: SecurityGroupVM[] }) {
+function Users({ projectId, containers, users, unread }: { projectId: string; containers: boolean; users: SecurityGroupVM[]; unread?: boolean }) {
   const { t } = useI18n();
   return (
     <Card title={containers ? t.navContainers : t.vpcVms} flush>
@@ -147,7 +147,7 @@ function Users({ projectId, containers, users }: { projectId: string; containers
                     <Link to={projectPath(projectId, containers ? `containers/${user.id}` : `vms/${user.id}/network`)}>{user.name}</Link>
                   </td>
                   <td>{user.subnetName}</td>
-                  <td className="mono">{user.privateIp || "—"}</td>
+                  <td className={user.privateIp ? "mono" : undefined}>{user.privateIp || (unread ? t.statusUnknown : "—")}</td>
                   <td>{user.securityGroups.map((item) => item.name).join(", ")}</td>
                 </tr>
               ))}

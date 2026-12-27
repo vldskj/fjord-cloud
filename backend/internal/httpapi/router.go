@@ -618,7 +618,15 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		})
 	})
 
+	features := clusterFeatures{known: map[string]bool{}}
 	router.Get("/api/v1/health", func(w http.ResponseWriter, r *http.Request) {
+		has, unread := features.read(r.Context(), map[string]func(context.Context) (bool, error){
+			"publicSubnets": func(ctx context.Context) (bool, error) { return readPublicSubnets(ctx, deps) },
+			"floatingIps":   func(ctx context.Context) (bool, error) { return readFloatingIPs(ctx, deps) },
+			"snapshots":     func(ctx context.Context) (bool, error) { return readSnapshots(ctx, deps.SnapshotStateReader) },
+			"containers":    func(ctx context.Context) (bool, error) { return readContainers(ctx, deps) },
+			"kubernetes":    func(ctx context.Context) (bool, error) { return readKubernetes(ctx, deps) },
+		})
 		status := "ok"
 		if store != nil {
 			if err := store.Ping(r.Context()); err != nil {
@@ -632,16 +640,19 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			// The console hides VPC and subnet creation when this is false.
 			"vpcNetworking": !deps.VPCNetworkingUnavailable,
 			// The console offers private subnets only when this is false.
-			"publicSubnets": publicSubnetsAvailable(r.Context(), deps),
+			"publicSubnets": has["publicSubnets"],
 			// The console hides floating IPs when this is false.
-			"floatingIps": floatingIPsAvailable(r.Context(), deps),
+			"floatingIps": has["floatingIps"],
 			// The console hides snapshots when this is false.
-			"snapshots": snapshotsAvailable(r.Context(), deps.SnapshotStateReader),
+			"snapshots": has["snapshots"],
 			// The console hides containers when this is false.
-			"containers": containersAvailable(r.Context(), deps),
+			"containers": has["containers"],
 			// The console hides Kubernetes clusters when this is false, and offers these versions.
-			"kubernetes":         kubernetesAvailable(r.Context(), deps),
+			"kubernetes":         has["kubernetes"],
 			"kubernetesVersions": kubernetesVersions(deps),
+			// Those of the above that the cluster did not tell of and never did before. They are true, so that nothing is
+			// hidden that may be there.
+			"unread": unread,
 		})
 	})
 
@@ -681,7 +692,9 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 	})
 
 	router.Get("/api/v1/preflight", func(w http.ResponseWriter, r *http.Request) {
-		result, err := statusReader.GetPreflight(r.Context())
+		ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
+		defer cancel()
+		result, err := statusReader.GetPreflight(ctx)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "PREFLIGHT_UNAVAILABLE", "failed to run preflight checks")
 			return
@@ -804,10 +817,12 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		if settled := settleVMReverts(r.Context(), readCtx, store, provisioner, deps.SnapshotStateReader, vmLocks, vm.ProjectID, []domain.VirtualMachine{vm}); len(settled) == 1 {
 			vm = settled[0]
 		}
-		detail, err := statusReader.GetVirtualMachineDetail(r.Context(), vm)
+		detail, err := statusReader.GetVirtualMachineDetail(readCtx, vm)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "VM_DETAIL_UNAVAILABLE", "failed to read virtual machine detail")
-			return
+			// What the database has is still useful.
+			log.Printf("read VM %s in the cluster: %v", vm.ID, err)
+			detail = domain.VirtualMachineDetail{VirtualMachine: vm, RuntimeStatus: statusUnknown, Events: []domain.RuntimeEvent{}, StateUnread: true}
+			detail.VirtualMachine.Status = statusUnknown
 		}
 		if vm.RevertingTo != "" {
 			detail.RuntimeStatus, detail.VirtualMachine.Status = vmReverting, vmReverting
@@ -1280,7 +1295,9 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
 			return
 		}
-		detail, err := statusReader.GetVirtualMachineDetail(r.Context(), vm)
+		ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
+		defer cancel()
+		detail, err := statusReader.GetVirtualMachineDetail(ctx, vm)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "VM_CONSOLE_UNAVAILABLE", "failed to read console capability")
 			return
@@ -1303,7 +1320,9 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 				writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
 				return
 			}
-			detail, err := statusReader.GetVirtualMachineDetail(r.Context(), vm)
+			ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
+			defer cancel()
+			detail, err := statusReader.GetVirtualMachineDetail(ctx, vm)
 			if err != nil {
 				writeError(w, http.StatusInternalServerError, "VM_CONSOLE_UNAVAILABLE", "failed to read console capability")
 				return
@@ -1333,9 +1352,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			writeError(w, http.StatusInternalServerError, "NETWORKS_UNAVAILABLE", "failed to list networks")
 			return
 		}
-		for i := range networks {
-			networks[i] = liveNetworkStatus(r.Context(), deps, networks[i])
-		}
+		showStatuses(r.Context(), deps, networks, liveNetworkStatus)
 		writeJSON(w, http.StatusOK, map[string]any{"data": networks})
 	})
 
@@ -1516,9 +1533,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			writeError(w, http.StatusInternalServerError, "SUBNETS_UNAVAILABLE", "failed to list subnets")
 			return
 		}
-		for i := range subnets {
-			subnets[i] = liveSubnetStatus(r.Context(), deps, subnets[i])
-		}
+		showStatuses(r.Context(), deps, subnets, liveSubnetStatus)
 		writeJSON(w, http.StatusOK, map[string]any{"data": subnets})
 	})
 

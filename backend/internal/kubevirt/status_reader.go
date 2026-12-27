@@ -2,6 +2,8 @@ package kubevirt
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -185,7 +187,7 @@ func (r *StatusReader) GetPreflight(ctx context.Context) (domain.PreflightResult
 	checks = append(checks, r.objectCheck(ctx, schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "storageclasses"}, "", r.storageClassName, "storageClass"))
 	nodes, err := r.client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "nodes"}).List(ctx, v1.ListOptions{LabelSelector: "kubevirt.io/schedulable=true"})
 	if err != nil {
-		checks = append(checks, domain.PreflightCheck{Name: "schedulableNodes", Status: "Failed", Message: err.Error()})
+		checks = append(checks, unmet(ctx, "schedulableNodes", "Failed", err))
 	} else if len(nodes.Items) == 0 {
 		checks = append(checks, domain.PreflightCheck{Name: "schedulableNodes", Status: "Failed", Message: "No KubeVirt schedulable worker nodes found"})
 	} else {
@@ -193,25 +195,25 @@ func (r *StatusReader) GetPreflight(ctx context.Context) (domain.PreflightResult
 	}
 	vms, err := r.client.Resource(schema.GroupVersionResource{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachines"}).Namespace(r.namespace).List(ctx, v1.ListOptions{})
 	if err != nil {
-		checks = append(checks, domain.PreflightCheck{Name: "virtualMachines", Status: "Warning", Message: err.Error()})
+		checks = append(checks, unmet(ctx, "virtualMachines", "Warning", err))
 	} else {
 		checks = append(checks, domain.PreflightCheck{Name: "virtualMachines", Status: "OK", Message: "Current VM resources: " + strconv.Itoa(len(vms.Items))})
 	}
 	_, err = r.client.Resource(schema.GroupVersionResource{Group: "kubeovn.io", Version: "v1", Resource: "vpcs"}).List(ctx, v1.ListOptions{Limit: 1})
 	if err != nil {
-		checks = append(checks, domain.PreflightCheck{Name: "kube-ovn-vpc", Status: "Failed", Message: err.Error()})
+		checks = append(checks, unmet(ctx, "kube-ovn-vpc", "Failed", err))
 	} else {
 		checks = append(checks, domain.PreflightCheck{Name: "kube-ovn-vpc", Status: "OK", Message: "kube-ovn VPC CRD is available"})
 	}
 	_, err = r.client.Resource(schema.GroupVersionResource{Group: "k8s.cni.cncf.io", Version: "v1", Resource: "network-attachment-definitions"}).Namespace(r.namespace).List(ctx, v1.ListOptions{Limit: 1})
 	if err != nil {
-		checks = append(checks, domain.PreflightCheck{Name: "multus", Status: "Failed", Message: err.Error()})
+		checks = append(checks, unmet(ctx, "multus", "Failed", err))
 	} else {
 		checks = append(checks, domain.PreflightCheck{Name: "multus", Status: "OK", Message: "Multus NetworkAttachmentDefinition CRD is available"})
 	}
 	_, err = r.client.Resource(schema.GroupVersionResource{Group: "kubeovn.io", Version: "v1", Resource: "vpc-nat-gateways"}).List(ctx, v1.ListOptions{Limit: 1})
 	if err != nil {
-		checks = append(checks, domain.PreflightCheck{Name: "kube-ovn-nat-gateway", Status: "Warning", Message: "public subnet egress unavailable: " + err.Error()})
+		checks = append(checks, unmet(ctx, "kube-ovn-nat-gateway", "Warning", fmt.Errorf("public subnet egress unavailable: %w", err)))
 	} else {
 		checks = append(checks, domain.PreflightCheck{Name: "kube-ovn-nat-gateway", Status: "OK", Message: "kube-ovn VPC NAT gateway CRD is available"})
 	}
@@ -222,16 +224,20 @@ func (r *StatusReader) GetPreflight(ctx context.Context) (domain.PreflightResult
 		checks = append(checks, domain.PreflightCheck{Name: "readOnly", Status: "Warning", Message: "FJORD_READ_ONLY is on: nothing can be changed"})
 	}
 	status := "OK"
-	for _, check := range checks {
-		if check.Status == "Failed" {
-			status = "Failed"
-			break
-		}
-		if check.Status == "Warning" && status == "OK" {
-			status = "Warning"
+	for _, worse := range []string{"Warning", "Unknown", "Failed"} {
+		if slices.ContainsFunc(checks, func(check domain.PreflightCheck) bool { return check.Status == worse }) {
+			status = worse
 		}
 	}
 	return domain.PreflightResult{Status: status, Checks: checks}, nil
+}
+
+// unmet is a check that ended with err. When the time for all checks is up it says nothing about the cluster.
+func unmet(ctx context.Context, name, status string, err error) domain.PreflightCheck {
+	if ctx.Err() != nil {
+		return domain.PreflightCheck{Name: name, Status: "Unknown", Message: "the cluster did not answer in time"}
+	}
+	return domain.PreflightCheck{Name: name, Status: status, Message: err.Error()}
 }
 
 // backupLate is when the last database backup counts as too old: one every six hours, two of which failed.
@@ -242,8 +248,7 @@ func (r *StatusReader) backupCheck(ctx context.Context) domain.PreflightCheck {
 	namespace, name, _ := strings.Cut(r.backups, "/")
 	job, err := r.client.Resource(schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "cronjobs"}).Namespace(namespace).Get(ctx, name, v1.GetOptions{})
 	if err != nil {
-		check.Message = err.Error()
-		return check
+		return unmet(ctx, check.Name, check.Status, err)
 	}
 	last, err := time.Parse(time.RFC3339, statusField(job, "lastSuccessfulTime"))
 	if err != nil {
@@ -265,7 +270,7 @@ func (r *StatusReader) objectCheck(ctx context.Context, gvr schema.GroupVersionR
 		_, err = r.client.Resource(gvr).Namespace(namespace).Get(ctx, name, v1.GetOptions{})
 	}
 	if err != nil {
-		return domain.PreflightCheck{Name: label, Status: "Failed", Message: err.Error()}
+		return unmet(ctx, label, "Failed", err)
 	}
 	return domain.PreflightCheck{Name: label, Status: "OK", Message: name}
 }

@@ -105,7 +105,7 @@ func createRootDiskSnapshot(w http.ResponseWriter, r *http.Request, store Store,
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"data": withSnapshotState(r.Context(), store, reader, []domain.Snapshot{s})[0]})
+	writeJSON(w, http.StatusCreated, map[string]any{"data": withSnapshotState(r.Context(), r.Context(), store, reader, []domain.Snapshot{s})[0]})
 }
 
 // takeRootDiskSnapshot snapshots a stopped VM's root disk, or writes why not and returns false. A snapshot the

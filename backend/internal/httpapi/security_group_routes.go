@@ -151,12 +151,14 @@ func (s securityGroupRoutes) get(w http.ResponseWriter, r *http.Request) {
 		securityGroupError("list security group containers", err).write(w)
 		return
 	}
+	unread := false
 	if len(vms) > 0 && s.deps.NetworkStatusReader != nil {
 		ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
 		defer cancel()
 		ips, err := s.deps.NetworkStatusReader.VirtualMachineIPs(ctx, projectID)
 		if err != nil { // the rest of the group is still useful
 			log.Printf("read VM addresses of %s: %v", projectID, err)
+			unread = true
 		}
 		for i := range vms {
 			vms[i].PrivateIP = ips[vms[i].ID]
@@ -166,7 +168,9 @@ func (s securityGroupRoutes) get(w http.ResponseWriter, r *http.Request) {
 		domain.SecurityGroupDetail
 		VMs        []domain.SecurityGroupVM `json:"vms"`
 		Containers []domain.SecurityGroupVM `json:"containers"`
-	}{group, vms, containers}})
+		// AddressesUnread says that the addresses of VMs could not be read. One that is off has none either.
+		AddressesUnread bool `json:"addressesUnread,omitempty"`
+	}{group, vms, containers, unread}})
 }
 
 func (s securityGroupRoutes) create(w http.ResponseWriter, r *http.Request) {

@@ -1,9 +1,10 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeftRight, ClipboardPaste, Download, ExternalLink, FileText, Plug, RefreshCw, Unplug } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useParams } from "react-router";
 import { api, CONSOLE_REPLACED_CLOSE_CODE, consoleStreamURL } from "../api";
 import { lastProjectId } from "../app/Layout";
+import { BUSY_REFRESH_MS, keys, readVM } from "../app/queries";
 import { useI18n } from "../i18n";
 import { Alert, Badge, Button, Card, Empty, Spinner } from "../ui";
 import { ScreenConsole } from "./screenConsoleLazy";
@@ -305,7 +306,12 @@ export function ConsoleWindow() {
   const vmId = params.vmId ?? "";
   const screen = new URLSearchParams(useLocation().search).get("view") === "screen";
   const { t } = useI18n();
-  const detail = useQuery({ queryKey: ["vm", projectId, vmId], queryFn: () => api.vm(projectId, vmId) });
+  const queryClient = useQueryClient();
+  const detail = useQuery({
+    queryKey: keys.vm(projectId, vmId),
+    queryFn: () => readVM(queryClient, projectId, vmId),
+    refetchInterval: (query) => (query.state.data?.stateUnread ? BUSY_REFRESH_MS : false),
+  });
   useEffect(() => {
     document.title = `${detail.data?.virtualMachine.name ?? vmId} · ${screen ? t.screenTitle : t.consoleTitle}`;
   }, [detail.data, vmId, t, screen]);

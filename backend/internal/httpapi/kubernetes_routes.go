@@ -138,17 +138,21 @@ func kubernetesError(action string, err error) *apiError {
 
 // kubernetesAvailable says whether clusters can be made. When the cluster cannot be asked it says no.
 func kubernetesAvailable(ctx context.Context, deps Dependencies) bool {
-	if deps.VPCNetworkingUnavailable || deps.Kubernetes == nil || len(deps.Kubernetes.Versions) == 0 {
-		return false
-	}
-	ctx, cancel := context.WithTimeout(ctx, statusReadTimeout)
-	defer cancel()
-	ok, err := deps.Kubernetes.ControlPlanes.Available(ctx)
+	ok, err := readKubernetes(ctx, deps)
 	if err != nil {
 		log.Printf("look up kubernetes support: %v", err)
 		return false
 	}
 	return ok
+}
+
+func readKubernetes(ctx context.Context, deps Dependencies) (bool, error) {
+	if deps.VPCNetworkingUnavailable || deps.Kubernetes == nil || len(deps.Kubernetes.Versions) == 0 {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, statusReadTimeout)
+	defer cancel()
+	return deps.Kubernetes.ControlPlanes.Available(ctx)
 }
 
 // kubernetesVersions are the versions the console offers, newest first.

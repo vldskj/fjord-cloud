@@ -40,6 +40,7 @@ export function SnapshotList() {
       <Breadcrumbs crumbs={[{ label: projectName, to: projectPath(projectId) }, { label: t.navSnapshots }]} />
       {deleteError && <Alert tone="error">{deleteError}</Alert>}
       <StaleAlert query={snapshots} />
+      {snapshots.data?.some((s) => s.stateUnread) && <Alert tone="warning" title={t.loadStale} />}
       <ListCard
         title={t.snapTitle}
         count={snapshots.data ? all.length : undefined}

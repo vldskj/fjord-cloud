@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -45,6 +46,24 @@ func NewKubernetesBootLogReader(namespace string, kubeconfigPath string) (*BootL
 
 // BootLog returns the last lines of the guest console log.
 func (r *BootLogReader) BootLog(ctx context.Context, vmID string) (string, error) {
+	// The limit is for the cluster to begin its answer. The log itself may take longer.
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	begin := time.AfterFunc(bootLogBegins, func() { cancel(errBootLogSilent) })
+	defer begin.Stop()
+	text, err := r.read(ctx, vmID, begin)
+	if err != nil && context.Cause(ctx) == errBootLogSilent {
+		return "", errBootLogSilent
+	}
+	return text, err
+}
+
+// bootLogBegins is how long the cluster has to begin to answer with a log.
+const bootLogBegins = 3 * time.Second
+
+var errBootLogSilent = errors.New("the cluster did not answer in time")
+
+func (r *BootLogReader) read(ctx context.Context, vmID string, begin *time.Timer) (string, error) {
 	pod, err := r.launcherPod(ctx, vmID)
 	if err != nil {
 		return "", err
@@ -59,6 +78,7 @@ func (r *BootLogReader) BootLog(ctx context.Context, vmID string) (string, error
 		return "", err
 	}
 	defer stream.Close()
+	begin.Stop()
 	raw, err := io.ReadAll(stream)
 	if len(raw) > bootLogMaxBytes {
 		raw = raw[len(raw)-bootLogMaxBytes:]
