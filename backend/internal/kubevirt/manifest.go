@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"strconv"
 	"strings"
 	"time"
 
@@ -103,8 +104,9 @@ func BuildResources(namespace string, storageClassName string, plan domain.Virtu
 	if plan.Subnet != nil {
 		applyMultusNetwork(vm, namespace, *plan.Subnet)
 		annotations := map[string]any{}
-		if len(plan.SecurityGroups) > 0 {
-			maps.Copy(annotations, securityGroupAnnotations(namespace, *plan.Subnet, plan.SecurityGroups)["annotations"].(map[string]any))
+		if len(plan.SecurityGroups) > 0 || plan.NetworkGuard {
+			maps.Copy(annotations, securityGroupAnnotations(namespace, *plan.Subnet, plan.SecurityGroups, plan.NetworkGuard)["annotations"].(map[string]any))
+			maps.DeleteFunc(annotations, func(_ string, value any) bool { return value == nil })
 		}
 		if plan.PrivateIP != "" {
 			maps.Copy(annotations, chosenIPAnnotations(namespace, *plan.Subnet, plan.PrivateIP))
@@ -267,11 +269,11 @@ func buildCloudInitUserData(cloudInit domain.CloudInitConfig, commands ...[]stri
 		username = "cirros"
 	}
 	password := sanitizeCloudInitLine(cloudInit.Password)
-	sshPublicKey := sanitizeCloudInitLine(cloudInit.SSHPublicKey)
+	sshKeys := strings.FieldsFunc(cloudInit.SSHPublicKey, func(r rune) bool { return r == '\n' || r == '\r' })
 	var b strings.Builder
 	b.WriteString("#cloud-config\n")
 	var runcmd []string
-	if username == "cirros" && cloudInit.Username == "" && password == "" && sshPublicKey == "" {
+	if username == "cirros" && cloudInit.Username == "" && password == "" && len(sshKeys) == 0 {
 		// No account asked for: the image's own stay as they are. Its cloud.cfg would make its default user and lock
 		// that one's password (Ubuntu: users: [default], lock_passwd: True), which a VM made from another VM's image
 		// still logs in with, and may turn sshd's password login off (Rocky 9: ssh_pwauth: false); null leaves it as
@@ -288,9 +290,13 @@ func buildCloudInitUserData(cloudInit domain.CloudInitConfig, commands ...[]stri
 		if password != "" {
 			b.WriteString("    lock_passwd: false\n")
 		}
-		if sshPublicKey != "" {
+		if len(sshKeys) > 0 {
 			b.WriteString("    ssh_authorized_keys:\n")
-			fmt.Fprintf(&b, "      - %s\n", sshPublicKey)
+			for _, key := range sshKeys {
+				// Go's escapes are YAML's too. PyYAML, which cloud-init reads this with, refuses all of it over a
+				// control character, and takes U+0085 for the end of a line.
+				fmt.Fprintf(&b, "      - %s\n", strconv.QuoteToASCII(key))
+			}
 		}
 	}
 	fmt.Fprintf(&b, "ssh_pwauth: %t\n", password != "")

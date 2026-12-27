@@ -215,7 +215,7 @@ func buildVPCDNSDeployment(namespace string, c vpcDNS, d domain.VPCDNS, corefile
 	return resource
 }
 
-// ApplyVPCDNS writes a VPC's DNS server to the cluster, or updates it to records. A running server takes
+// ApplyVPCDNS writes a VPC's DNS server to the cluster, or updates it to records, where they differ. A running server takes
 // changed records without a restart. The database must have the server already.
 func (p *NetworkProvisioner) ApplyVPCDNS(ctx context.Context, d domain.VPCDNS, records []domain.DNSRecord) error {
 	if p == nil || p.applier == nil {
@@ -245,10 +245,10 @@ func (p *NetworkProvisioner) ApplyVPCDNS(ctx context.Context, d domain.VPCDNS, r
 		fmt.Fprintln(hash, data[name])
 	}
 	config["data"] = data
-	if err := p.applier.Apply(ctx, config); err != nil {
+	if err := p.applier.ApplyIfDifferent(ctx, config); err != nil {
 		return fmt.Errorf("apply config: %w", err)
 	}
-	if err := p.applier.Apply(ctx, buildVPCDNSDeployment(p.namespace, *p.dns, d, content["Corefile"])); err != nil {
+	if err := p.applier.ApplyIfDifferent(ctx, buildVPCDNSDeployment(p.namespace, *p.dns, d, content["Corefile"])); err != nil {
 		return fmt.Errorf("apply deployment: %w", err)
 	}
 	if err := p.patchEgressRoutes(ctx, d.Network.OVNVPCName, d.PublicSubnets); err != nil {

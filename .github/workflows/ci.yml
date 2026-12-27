@@ -47,12 +47,36 @@ jobs:
       - run: go vet ./...
       # The e2e tests need a real cluster, so CI only checks that they compile.
       - run: go vet -tags e2e ./e2e
-      - run: go test ./...
+      # Some tests read the manifests, whose changes the test cache does not see.
+      - run: go test -count=1 ./...
       # Store tests skip themselves without a database, which would look like a pass.
       - name: Check that no store test was skipped
         run: |
           go test -v ./internal/store > /tmp/store.log || { cat /tmp/store.log; exit 1; }
           if grep -e '--- SKIP' /tmp/store.log; then exit 1; fi
+
+  # OVN itself judges the network rules: a rule it cannot parse is dropped without a word.
+  network-rules:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      FJORD_OVN_TEST_IMAGE: docker.io/kubeovn/kube-ovn@sha256:49f615db6f1bb4ffaaea4c1d2ed9c9c44d1ee9aee0a67de3d82173314bbd5434 # v1.16.14
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - run: podman pull --quiet "$FJORD_OVN_TEST_IMAGE"
+      # A skipped or renamed test would look like a pass.
+      - working-directory: backend
+        run: |
+          go test -count=1 -v ./internal/kubevirt -run InOVN > /tmp/ovn.log || { cat /tmp/ovn.log; exit 1; }
+          cat /tmp/ovn.log
+          for name in TestSubnetGuardInOVN TestNetworkGuardInOVN; do grep -q -e "--- PASS: $name " /tmp/ovn.log; done
+          if grep -e '--- SKIP' /tmp/ovn.log; then exit 1; fi
 
   frontend:
     runs-on: ubuntu-24.04
@@ -83,7 +107,7 @@ jobs:
           if grep -E '^ +[0-9]+ (skipped|did not run|flaky)' /tmp/screens.log; then exit 1; fi
 
   images:
-    needs: [backend, frontend]
+    needs: [backend, network-rules, frontend]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:

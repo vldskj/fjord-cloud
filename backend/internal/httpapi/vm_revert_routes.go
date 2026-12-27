@@ -273,11 +273,11 @@ func registerVMRevertRoutes(router chi.Router, store Store, provisioner Provisio
 
 // settleVMReverts reads the VMs' root disks, finishes the reverts whose new disk is ready, ends the ones
 // whose new disk failed and removes stale disks. It returns the VMs, read again if any changed.
-func settleVMReverts(ctx context.Context, store Store, provisioner Provisioner, reader SnapshotStateReader, locks *vpcLocks, projectID string, vms []domain.VirtualMachine) []domain.VirtualMachine {
+func settleVMReverts(ctx, readCtx context.Context, store Store, provisioner Provisioner, reader SnapshotStateReader, locks *vpcLocks, projectID string, vms []domain.VirtualMachine) []domain.VirtualMachine {
 	if reader == nil || len(vms) == 0 {
 		return vms
 	}
-	states, err := reader.RootDiskStates(ctx, vms)
+	states, err := reader.RootDiskStates(readCtx, vms)
 	if err != nil {
 		log.Printf("read root disk states: %v", err)
 		return vms

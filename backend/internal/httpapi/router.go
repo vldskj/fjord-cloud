@@ -206,6 +206,9 @@ type BootLogReader interface {
 
 type StatusReader interface {
 	GetVirtualMachineStatus(ctx context.Context, vm domain.VirtualMachine) (string, error)
+	// VirtualMachineStatuses reads those of a project's VMs at once, for showing: they can be a second old. One it
+	// could not read is left out.
+	VirtualMachineStatuses(ctx context.Context, projectID string, vms []domain.VirtualMachine) (map[string]string, error)
 	GetVirtualMachineDetail(ctx context.Context, vm domain.VirtualMachine) (domain.VirtualMachineDetail, error)
 	GetPreflight(ctx context.Context) (domain.PreflightResult, error)
 	// VirtualMachineLeft tells what the cluster still holds of a deleted VM, as "kind name": nothing once it has let it go.
@@ -219,7 +222,8 @@ type NetworkStatusReader interface {
 	GetSubnetStatus(ctx context.Context, subnet domain.Subnet) (status string, message string, err error)
 	// HasExternalNetwork says whether the kube-ovn external network that public subnets' NAT gateway uses exists.
 	HasExternalNetwork(ctx context.Context, name string) (bool, error)
-	// VirtualMachineIPs returns the address the network gave each running VM of a project in its VPC, by VM ID,
+	// VirtualMachineIPs returns the address the network gave each running VM of a project, or for "" of all projects,
+	// in its VPC, by VM ID,
 	// empty when it cannot be told. A VM that is off is left out.
 	VirtualMachineIPs(ctx context.Context, projectID string) (map[string]string, error)
 	// SecurityGroupsInUse says whether a VM instance of a project, one that is shutting down included, still has
@@ -294,6 +298,10 @@ func (noopStatusReader) GetVirtualMachineStatus(_ context.Context, vm domain.Vir
 	return vm.Status, nil
 }
 
+func (noopStatusReader) VirtualMachineStatuses(context.Context, string, []domain.VirtualMachine) (map[string]string, error) {
+	return nil, nil
+}
+
 func (noopStatusReader) GetVirtualMachineDetail(_ context.Context, vm domain.VirtualMachine) (domain.VirtualMachineDetail, error) {
 	return domain.VirtualMachineDetail{VirtualMachine: vm, RuntimeStatus: vm.Status}, nil
 }
@@ -338,11 +346,18 @@ type NetworkProvisioner interface {
 	CreateSubnet(ctx context.Context, ovnVPCName string, subnet domain.Subnet, publicSubnets []domain.Subnet) error
 	// remainingPublicSubnets are the VPC's public subnets left once this one is deleted.
 	DeleteSubnet(ctx context.Context, ovnVPCName string, subnet domain.Subnet, remainingPublicSubnets []domain.Subnet) error
+	// SyncNetworkGuards writes the groups that close the cluster's ranges to every VPC, where they differ.
+	SyncNetworkGuards(ctx context.Context) error
 	// SyncSubnetGuards writes what the subnets of a VPC may reach, as the database has the VPC's subnets now. The
 	// caller holds the VPC lock.
 	SyncSubnetGuards(ctx context.Context, ovnVPCName string) error
 	// ApplySecurityGroup writes a group with all of its rules, replacing what is there.
 	ApplySecurityGroup(ctx context.Context, group domain.SecurityGroupDetail) error
+	// ReplaceSecurityGroup is ApplySecurityGroup that also gives a way to ask whether the network is done with it, nil
+	// for a group that was not there.
+	ReplaceSecurityGroup(ctx context.Context, group domain.SecurityGroupDetail) (handled func(context.Context) (bool, error), err error)
+	// GuardLoadBalancerPods closes the cluster's ranges to load balancers' pods that were started again.
+	GuardLoadBalancerPods(ctx context.Context, lbs []domain.LoadBalancer) error
 	DeleteSecurityGroup(ctx context.Context, group domain.SecurityGroup) error
 	// SetVirtualMachineSecurityGroups replaces the groups of a VM, running or not, without restarting it.
 	SetVirtualMachineSecurityGroups(ctx context.Context, vm domain.VirtualMachine, subnet domain.Subnet, groups []domain.SecurityGroupRef) error
@@ -386,6 +401,14 @@ func (noopNetworkProvisioner) ApplySecurityGroup(context.Context, domain.Securit
 func (noopNetworkProvisioner) DeleteSecurityGroup(context.Context, domain.SecurityGroup) error {
 	return nil
 }
+func (noopNetworkProvisioner) ReplaceSecurityGroup(context.Context, domain.SecurityGroupDetail) (func(context.Context) (bool, error), error) {
+	return nil, nil
+}
+
+func (noopNetworkProvisioner) GuardLoadBalancerPods(context.Context, []domain.LoadBalancer) error {
+	return nil
+}
+
 func (noopNetworkProvisioner) SecurityGroupDrift(context.Context, []domain.SecurityGroupDetail, []domain.VMSecurityGroups) (domain.SecurityGroupDrift, error) {
 	return domain.SecurityGroupDrift{}, nil
 }
@@ -419,6 +442,8 @@ func (noopNetworkProvisioner) ReleaseVPCDNS(context.Context, domain.VPCDNS) erro
 func (noopNetworkProvisioner) CreateSubnet(context.Context, string, domain.Subnet, []domain.Subnet) error {
 	return nil
 }
+func (noopNetworkProvisioner) SyncNetworkGuards(context.Context) error { return nil }
+
 func (noopNetworkProvisioner) SyncSubnetGuards(context.Context, string) error { return nil }
 func (noopNetworkProvisioner) DeleteSubnet(context.Context, string, domain.Subnet, []domain.Subnet) error {
 	return nil
@@ -436,6 +461,20 @@ func overlappingReservedCIDR(cidr string, reserved []netip.Prefix) (string, bool
 		}
 	}
 	return "", false
+}
+
+// VPCsInReservedRanges names the VPCs from before a range was reserved. The network guard opens a VPC's own range, so
+// what is reserved is not closed to these.
+func VPCsInReservedRanges(vpcs []domain.VPCRanges, reserved []netip.Prefix) []string {
+	var out []string
+	for _, vpc := range vpcs {
+		for _, cidr := range vpc.CIDRs {
+			if r, ok := overlappingReservedCIDR(cidr, reserved); ok {
+				out = append(out, fmt.Sprintf("%s (%s overlaps %s)", vpc.ID, cidr, r))
+			}
+		}
+	}
+	return out
 }
 
 // rollbackSubnet removes a subnet whose provisioning failed. clusterDelete is as for the store. The caller
@@ -731,23 +770,12 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			writeError(w, http.StatusInternalServerError, "VMS_UNAVAILABLE", "failed to list virtual machines")
 			return
 		}
-		vms = settleVMReverts(r.Context(), store, provisioner, deps.SnapshotStateReader, vmLocks, chi.URLParam(r, "projectID"), vms)
-		for i := range vms {
-			deleting := vms[i].Status == domain.VirtualMachineDeleting
-			status, err := statusReader.GetVirtualMachineStatus(r.Context(), vms[i])
-			if err == nil && status != "" {
-				vms[i].Status = status
-			}
-			if vms[i].RevertingTo != "" {
-				vms[i].Status = vmReverting
-			}
-			if deleting {
-				vms[i].Status = domain.VirtualMachineDeleting
-			}
-		}
+		// One limit for all that is read of the cluster here.
+		ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
+		defer cancel()
+		vms = settleVMReverts(r.Context(), ctx, store, provisioner, deps.SnapshotStateReader, vmLocks, chi.URLParam(r, "projectID"), vms)
+		showVMStatuses(ctx, statusReader, chi.URLParam(r, "projectID"), vms)
 		if len(vms) > 0 && deps.NetworkStatusReader != nil {
-			ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
-			defer cancel()
 			ips, err := deps.NetworkStatusReader.VirtualMachineIPs(ctx, chi.URLParam(r, "projectID"))
 			if err != nil { // the list is still useful without them
 				log.Printf("read VM addresses of %s: %v", chi.URLParam(r, "projectID"), err)
@@ -771,7 +799,9 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
 			return
 		}
-		if settled := settleVMReverts(r.Context(), store, provisioner, deps.SnapshotStateReader, vmLocks, vm.ProjectID, []domain.VirtualMachine{vm}); len(settled) == 1 {
+		readCtx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
+		defer cancel()
+		if settled := settleVMReverts(r.Context(), readCtx, store, provisioner, deps.SnapshotStateReader, vmLocks, vm.ProjectID, []domain.VirtualMachine{vm}); len(settled) == 1 {
 			vm = settled[0]
 		}
 		detail, err := statusReader.GetVirtualMachineDetail(r.Context(), vm)
@@ -854,6 +884,12 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 				writeError(w, http.StatusBadRequest, "VM_PASSWORD_TOO_LONG", "password must be at most 128 bytes")
 				return
 			}
+			keys, err := domain.ParseSSHPublicKeys(request.CloudInit.SSHPublicKey)
+			if bad := (domain.SSHKeyLineError{}); errors.As(err, &bad) {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": map[string]any{"code": "INVALID_SSH_KEY", "message": bad.Error(), "line": bad.Line}})
+				return
+			}
+			request.CloudInit.SSHPublicKey = strings.Join(keys, "\n")
 		}
 		if err := checkNewVolumes(request.Volumes); err != nil {
 			writeError(w, http.StatusBadRequest, "INVALID_VOLUME_REQUEST", err.Error())
@@ -1628,7 +1664,8 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			failures: failureLog{"vm delete sync", map[string]time.Time{}}},
 		&SubnetGuardSync{store: store, provisioner: networkProvisioner, locks: locks, failures: failureLog{"subnet guard sync", map[string]time.Time{}}},
 		&FloatingIPSync{list: deps.FloatingIPNetworks, ready: deps.NetworkStatusReader, network: networkProvisioner, locks: locks},
-		&SecurityGroupSync{store: store, provisioner: networkProvisioner, locks: locks, failures: failureLog{"security group sync", map[string]time.Time{}}}
+		&SecurityGroupSync{store: store, provisioner: networkProvisioner, locks: locks, failures: failureLog{"security group sync", map[string]time.Time{}},
+			wait: 30 * time.Second, pause: 2 * time.Second}
 }
 
 // mountableImage says whether a VM made from imageID, or installed from an ISO, runs cloud-init to mount its

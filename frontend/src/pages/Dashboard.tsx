@@ -44,11 +44,14 @@ export function Dashboard() {
   const imageNames = new Map((images.data ?? []).map((image) => [image.id, image.name]));
   const names = (items: typeof list) => items.map((vm) => vm.name).join(" · ");
 
+  // Counts of a status mean nothing while the status of some is not known.
+  const statuses = list.some((vm) => vm.status === "Unknown") ? { ...vms, data: undefined } : vms;
+
   const stats = [
     { label: t.dashTotalVMs, count: list.length, note: projectName, color: "var(--c-text-3)", to: "vms", query: vms },
-    { label: t.dashRunning, count: running.length, note: names(running), color: "var(--c-success)", to: "vms", query: vms },
-    { label: t.dashStopped, count: stopped.length, note: names(stopped), color: "var(--c-border-strong)", to: "vms", query: vms },
-    { label: t.dashAttention, count: attention.length, note: names(attention), color: "var(--c-error)", to: "vms", query: vms },
+    { label: t.dashRunning, count: running.length, note: names(running), color: "var(--c-success)", to: "vms", query: statuses },
+    { label: t.dashStopped, count: stopped.length, note: names(stopped), color: "var(--c-border-strong)", to: "vms", query: statuses },
+    { label: t.dashAttention, count: attention.length, note: names(attention), color: "var(--c-error)", to: "vms", query: statuses },
     ...(containersOn
       ? [
           {
@@ -158,7 +161,7 @@ export function Dashboard() {
           flush
         >
           {attention.length === 0 ? (
-            <Empty title={vms.data ? t.dashAttentionEmpty : pending(vms.isLoading)} />
+            <Empty title={statuses !== vms ? t.vmStatusUnknown : vms.data ? t.dashAttentionEmpty : pending(vms.isLoading)} />
           ) : (
             <ul className="attention-list">
               {attention.map((vm) => {

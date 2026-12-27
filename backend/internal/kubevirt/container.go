@@ -43,6 +43,7 @@ type ContainerCluster struct {
 	runtimeClass     string
 	dnsServers       []string
 	vpcDNSAddress    string
+	networkGuard     bool
 	client           kubernetes.Interface
 	exec             execFunc
 }
@@ -54,6 +55,8 @@ type ContainerConfig struct {
 	DNSServers []string
 	// VPCDNSAddress is asked instead where the VPC has a DNS server.
 	VPCDNSAddress string
+	// NetworkGuard puts the network guard's group on every container.
+	NetworkGuard bool
 }
 
 func NewContainerCluster(cfg ContainerConfig, kubeconfigPath string) (*ContainerCluster, error) {
@@ -74,7 +77,7 @@ func NewContainerCluster(cfg ContainerConfig, kubeconfigPath string) (*Container
 func newContainerCluster(cfg ContainerConfig, client kubernetes.Interface) *ContainerCluster {
 	return &ContainerCluster{
 		namespace: cfg.Namespace, networkNamespace: cfg.NetworkNamespace, runtimeClass: cfg.RuntimeClass,
-		dnsServers: cfg.DNSServers, vpcDNSAddress: cfg.VPCDNSAddress, client: client,
+		dnsServers: cfg.DNSServers, vpcDNSAddress: cfg.VPCDNSAddress, networkGuard: cfg.NetworkGuard, client: client,
 	}
 }
 
@@ -106,7 +109,7 @@ func (c *ContainerCluster) buildPod(container domain.Container, subnet domain.Su
 		prefix + "mac_address":             fixedMAC(name),
 		generationAnnotation:               strconv.Itoa(container.Generation),
 	}
-	for key, value := range securityGroupAnnotations(c.networkNamespace, subnet, container.SecurityGroups)["annotations"].(map[string]any) {
+	for key, value := range securityGroupAnnotations(c.networkNamespace, subnet, container.SecurityGroups, c.networkGuard)["annotations"].(map[string]any) {
 		if value, ok := value.(string); ok {
 			annotations[key] = value
 		}
@@ -187,7 +190,7 @@ func (c *ContainerCluster) SetSecurityGroups(ctx context.Context, id string, sub
 	if len(groups) == 0 {
 		return fmt.Errorf("container %s has no security group", id)
 	}
-	patch, err := json.Marshal(map[string]any{"metadata": securityGroupAnnotations(c.networkNamespace, subnet, groups)})
+	patch, err := json.Marshal(map[string]any{"metadata": securityGroupAnnotations(c.networkNamespace, subnet, groups, c.networkGuard)})
 	if err != nil {
 		return err
 	}
@@ -207,7 +210,7 @@ func (c *ContainerCluster) Pod(ctx context.Context, id string) (*domain.Containe
 	if err != nil {
 		return nil, err
 	}
-	state := containerPod(pod)
+	state := c.containerPod(pod)
 	return &state, nil
 }
 
@@ -223,19 +226,25 @@ func (c *ContainerCluster) Pods(ctx context.Context, projectID string) (map[stri
 	}
 	pods := make(map[string]*domain.ContainerPod, len(list.Items))
 	for i := range list.Items {
-		state := containerPod(&list.Items[i])
+		state := c.containerPod(&list.Items[i])
 		pods[list.Items[i].Labels[containerIDLabel]] = &state
 	}
 	return pods, nil
 }
 
 // containerPod reads what matters from a pod.
-func containerPod(pod *corev1.Pod) domain.ContainerPod {
+func (c *ContainerCluster) containerPod(pod *corev1.Pod) domain.ContainerPod {
 	generation, _ := strconv.Atoi(pod.Annotations[generationAnnotation])
-	p := domain.ContainerPod{Generation: generation, Terminating: pod.DeletionTimestamp != nil}
+	p := domain.ContainerPod{Generation: generation, Terminating: pod.DeletionTimestamp != nil, Guarded: !c.networkGuard}
 	for key, value := range pod.Annotations {
 		if strings.HasSuffix(key, ".kubernetes.io/security_groups") {
-			p.SecurityGroups = strings.Split(value, ",")
+			for _, name := range strings.Split(value, ",") {
+				if strings.HasPrefix(name, networkGuardPrefix) {
+					p.Guarded = true
+				} else {
+					p.SecurityGroups = append(p.SecurityGroups, name)
+				}
+			}
 		}
 	}
 	for _, condition := range pod.Status.Conditions {

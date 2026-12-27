@@ -118,6 +118,14 @@ func (r fakeStatusReader) GetVirtualMachineStatus(_ context.Context, vm domain.V
 	return vm.Status, nil
 }
 
+func (r fakeStatusReader) VirtualMachineStatuses(ctx context.Context, _ string, vms []domain.VirtualMachine) (map[string]string, error) {
+	statuses := map[string]string{}
+	for _, vm := range vms {
+		statuses[vm.ID], _ = r.GetVirtualMachineStatus(ctx, vm)
+	}
+	return statuses, nil
+}
+
 func (r fakeStatusReader) GetVirtualMachineDetail(_ context.Context, vm domain.VirtualMachine) (domain.VirtualMachineDetail, error) {
 	if detail, ok := r.details[vm.ID]; ok {
 		return detail, nil

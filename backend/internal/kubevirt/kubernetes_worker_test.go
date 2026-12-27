@@ -102,7 +102,7 @@ func TestKubernetesWorkerUserDataRefusesOddValues(t *testing.T) {
 func TestKubernetesWorkerIsNotAUsersVM(t *testing.T) {
 	w := KubernetesWorker{ID: "k8s-1-w1", ClusterID: "k8s-1", ProjectID: "platform", Size: domain.MachineSize{CPU: 2, MemoryBytes: 2 << 30, RootDiskBytes: 20 << 30},
 		Subnet: domain.Subnet{NADName: "net-a"}}
-	r := buildKubernetesWorker("fjord-vms", "fast", "image", w, "#cloud-config\nhush")
+	r := buildKubernetesWorker("fjord-vms", "fast", "image", w, "#cloud-config\nhush", true)
 	if r.FirstBoot["stringData"].(map[string]any)["userdata"] != "#cloud-config\nhush" {
 		t.Errorf("secret %v", r.FirstBoot["metadata"])
 	}

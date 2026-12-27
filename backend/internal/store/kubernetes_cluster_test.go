@@ -118,6 +118,11 @@ func TestKubernetesClusterLifecycle(t *testing.T) {
 		t.Fatalf("workers: %+v, %v", got.Workers, err)
 	}
 	first, second := got.Workers[0].ID, got.Workers[1].ID
+	ports, err := db.ListAllVMSecurityGroups(ctx)
+	if i := slices.IndexFunc(ports, func(v domain.VMSecurityGroups) bool { return v.VM.ID == first }); err != nil || i < 0 || !ports[i].Worker ||
+		len(ports[i].Groups) != 0 || ports[i].Subnet.ID != subnet.ID || ports[i].Subnet.NetworkID != network.ID || ports[i].Subnet.NADName == "" {
+		t.Errorf("ports of workers: %+v, %v", ports, err)
+	}
 	for _, err := range []error{
 		db.SetKubernetesWorkerNode(ctx, first, true, true), db.SetKubernetesWorkerNode(ctx, first, false, false),
 	} {

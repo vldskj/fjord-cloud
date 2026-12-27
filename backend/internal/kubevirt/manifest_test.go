@@ -2,6 +2,7 @@ package kubevirt
 
 import (
 	"encoding/json"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -377,5 +378,39 @@ func TestFirstBootWithNoAccountLeavesTheImagesAccounts(t *testing.T) {
 		if d := buildCloudInitUserData(c); !strings.Contains(d, "  - default\n") || !strings.Contains(d, "ssh_pwauth:") {
 			t.Errorf("%+v:\n%s", c, d)
 		}
+	}
+}
+
+// What is typed as the SSH key ends up in the user's keys as it is, and nowhere else in the user data.
+func TestCloudInitTakesSSHKeysAsTheyAre(t *testing.T) {
+	for name, c := range map[string]struct {
+		typed string
+		want  []any
+	}{
+		"plain":                  {"ssh-ed25519 AAAAone me@home", []any{"ssh-ed25519 AAAAone me@home"}},
+		"comment with a colon":   {"ssh-ed25519 AAAAone work: laptop", []any{"ssh-ed25519 AAAAone work: laptop"}},
+		"comment with a hash":    {`ssh-ed25519 AAAAone me #2 "x" 'y' \n {a} [b] <c> & 한글`, []any{`ssh-ed25519 AAAAone me #2 "x" 'y' \n {a} [b] <c> & 한글`}},
+		"options":                {`from="10.0.0.0/8",no-pty ssh-rsa AAAAone me`, []any{`from="10.0.0.0/8",no-pty ssh-rsa AAAAone me`}},
+		"a key per line":         {"ssh-ed25519 AAAAone me@home\necdsa-sha2-nistp256 AAAAtwo me@work\nsk-ssh-ed25519@openssh.com AAAAthree", []any{"ssh-ed25519 AAAAone me@home", "ecdsa-sha2-nistp256 AAAAtwo me@work", "sk-ssh-ed25519@openssh.com AAAAthree"}},
+		"YAML's other line ends": {"ssh-ed25519 AAAAone a\u0085runcmd: [x]\u2028b\u2029c", []any{"ssh-ed25519 AAAAone a\u0085runcmd: [x]\u2028b\u2029c"}},
+		"control characters":     {"ssh-ed25519 AAAAone a\x7f\x1b\tb", []any{"ssh-ed25519 AAAAone a\x7f\x1b\tb"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			data := buildCloudInitUserData(domain.CloudInitConfig{Username: "dev", SSHPublicKey: c.typed})
+			if strings.ContainsFunc(data, func(r rune) bool { return r > '~' || r < ' ' && r != '\n' }) {
+				t.Errorf("what cloud-init may refuse is not escaped: %q", data)
+			}
+			var parsed map[string]any
+			if err := yaml.Unmarshal([]byte(data), &parsed); err != nil {
+				t.Fatalf("not YAML: %v\n%s", err, data)
+			}
+			user := parsed["users"].([]any)[1].(map[string]any)
+			if got := user["ssh_authorized_keys"]; !reflect.DeepEqual(got, c.want) {
+				t.Errorf("keys = %#v, want %#v", got, c.want)
+			}
+			if commands := parsed["runcmd"].([]any); len(commands) != 1 {
+				t.Errorf("runcmd = %#v", commands)
+			}
+		})
 	}
 }

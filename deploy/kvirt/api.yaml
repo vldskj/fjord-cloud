@@ -58,7 +58,7 @@ spec:
             - name: FJORD_EGRESS_MODE
               value: node
             - name: FJORD_RESERVED_CIDRS
-              value: 10.244.0.0/16,10.96.0.0/12,10.16.0.0/16,100.64.0.0/16,172.31.50.0/24
+              value: 10.244.0.0/16,10.96.0.0/12,10.16.0.0/16,100.64.0.0/16,172.31.50.0/24,192.168.140.0/24,172.31.0.0/24
             - name: FJORD_VM_DNS_SERVERS
               value: 172.31.0.2
             # The kvirt volumes are on one NFS server, so one big upload could fill the disk every VM writes to.
