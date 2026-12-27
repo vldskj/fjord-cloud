@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { api } from "../api";
 import { projectPath, useProject } from "../app/Layout";
-import { machineTypeName, nameOr, keys, LIST_REFRESH_MS, useAllSubnets, useAllMachineTypes, useImages, useNetworks, useVMs } from "../app/queries";
+import { machineTypeName, nameOr, firstLoad, keys, LIST_REFRESH_MS, useAllSubnets, useAllMachineTypes, useImages, useNetworks, useVMs } from "../app/queries";
 import { fill, formatBytes, formatDateTime } from "../format";
 import { statusTone, useI18n } from "../i18n";
 import { ActionMenu, Alert, Badge, Breadcrumbs, Button, Empty, IconButton, Input, ListCard, Select, Spinner, useConfirm, useSelection } from "../ui";
@@ -97,7 +97,7 @@ export function VMList() {
     }
     const subnet = subnets.byId.get(subnetId);
     if (!subnet) {
-      return networks.isLoading || subnets.loading ? t.loading : <span className="mono">{subnetId}</span>;
+      return firstLoad(networks) || subnets.waitsFor(subnetId) ? t.loading : <span className="mono">{subnetId}</span>;
     }
     return (
       <Link to={projectPath(projectId, `vpcs/${subnet.networkId}`)}>

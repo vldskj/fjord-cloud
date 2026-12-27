@@ -4,13 +4,13 @@ import { expect, test, type Page } from "@playwright/test";
 // No cluster is needed.
 const createdAt = "2026-12-24T00:00:00Z";
 const vm = {
-  id: "vm-1", projectId: "p", name: "web-1", imageId: "img-1", machineTypeId: "mt-1", subnetId: "subnet-1", status: "Running",
+  id: "vm-1", projectId: "p", name: "web-1", imageId: "img-1", machineTypeId: "mt-1", subnetId: "net-1-front", status: "Running",
   cpu: 1, memoryBytes: 1 << 30, rootDiskBytes: 1 << 30, createdAt,
 };
 const image = { id: "img-1", projectId: "p", name: "Ubuntu", osType: "linux", scope: "project", format: "disk", status: "Ready", createdAt };
 const type = { id: "mt-1", name: "Small", cpu: 1, memoryBytes: 1 << 30, rootDiskBytes: 1 << 30, enabled: true };
 const network = { id: "net-1", projectId: "p", name: "vpc-one", cidr: "10.0.0.0/16", status: "Ready", createdAt };
-const subnet = { id: "subnet-1", networkId: "net-1", projectId: "p", name: "front", cidr: "10.0.0.0/24", type: "private", status: "Ready", createdAt };
+const subnet = { id: "net-1-front", networkId: "net-1", projectId: "p", name: "front", cidr: "10.0.0.0/24", type: "private", status: "Ready", createdAt };
 const volume = { id: "vol-1", projectId: "p", name: "data-1", sizeBytes: 1 << 30, status: "InUse", vmId: "vm-1", devicePath: "/dev/disk/by-id/x", createdAt };
 
 type Answers = Record<string, unknown>;
@@ -26,7 +26,7 @@ const lists: Answers = {
   "/projects/p/volumes/vol-1": volume,
 };
 
-// open shows a page whose held lists answer only after release.
+// open shows a page whose held lists answer only after release. An answer of 500 is a failure.
 async function open(page: Page, path: string, held: string[] = [], answers: Answers = {}) {
   let release = () => {};
   const released = new Promise<void>((resolve) => (release = resolve));
@@ -43,6 +43,9 @@ async function open(page: Page, path: string, held: string[] = [], answers: Answ
       return route.fulfill({ json: { data: { id: "admin", displayName: "Admin", role: "admin", mustChangePassword: false } } });
     }
     const all = { ...lists, ...answers };
+    if (all[call] === 500) {
+      return route.fulfill({ status: 500, json: { error: { code: "BROKEN", message: "no" } } });
+    }
     return route.fulfill({ json: { data: call in all ? all[call] : [] } });
   });
   await page.goto(path);
@@ -55,7 +58,7 @@ test("the VM list shows no IDs while names load", async ({ page }) => {
   const release = await open(page, "/projects/p/vms", names);
   const row = page.getByRole("row", { name: /web-1/ });
   await expect(row.getByText("불러오는 중")).toHaveCount(3);
-  await expect(row).not.toContainText(/img-1|mt-1|subnet-1/);
+  await expect(row).not.toContainText(/img-1|mt-1|net-1-front/);
   release();
   await expect(row).toContainText("Ubuntu");
   await expect(row).toContainText("Small");
@@ -77,7 +80,7 @@ test("what is gone keeps its ID", async ({ page }) => {
   await open(page, "/projects/p/vms", [], { "/projects/p/images": [], "/projects/p/networks/net-1/subnets": [] });
   const row = page.getByRole("row", { name: /web-1/ });
   await expect(row).toContainText("img-1");
-  await expect(row).toContainText("subnet-1");
+  await expect(row).toContainText("net-1-front");
   await expect(row).toContainText("Small");
 });
 
@@ -96,4 +99,32 @@ test("a volume being detached names its VM", async ({ page }) => {
   await open(page, "/projects/p/volumes/vol-1", [], { "/projects/p/volumes/vol-1": detaching });
   await expect(page.getByText("아직 가상 머신 web-1에 연결되어 있습니다")).toBeVisible();
   await expect(page.getByText(/still uses it/)).toHaveCount(0);
+});
+
+test("a list that failed does not go back to loading at a refresh", async ({ page }) => {
+  await open(page, "/projects/p/vms", [], { "/projects/p/images": 500 });
+  const row = page.getByRole("row", { name: /web-1/ });
+  await expect(row).toContainText("img-1", { timeout: 25_000 }); // queries are tried again before they fail
+  let texts = "";
+  const asked = page.waitForRequest("**/projects/p/images");
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+  await asked;
+  for (let i = 0; i < 10; i++) {
+    texts += await row.innerText();
+    await page.waitForTimeout(50);
+  }
+  expect(texts).toContain("img-1");
+  expect(texts).not.toContain("불러오는 중");
+});
+
+test("a subnet waits only for its own VPC", async ({ page }) => {
+  const other = { ...network, id: "net-2", name: "vpc-two" };
+  await open(page, "/projects/p/vms", ["/projects/p/networks/net-2/subnets"], { "/projects/p/networks": [network, other], "/projects/p/networks/net-1/subnets": [] });
+  await expect(page.getByRole("row", { name: /web-1/ })).toContainText("net-1-front");
+});
+
+test("a sentence has the VM's ID while names load", async ({ page }) => {
+  await open(page, "/projects/p/volumes/vol-1", ["/projects/p/vms"]);
+  await page.getByRole("button", { name: "떼기" }).click();
+  await expect(page.getByRole("dialog")).toContainText("가상 머신 vm-1에서 이 볼륨을 뗍니다");
 });

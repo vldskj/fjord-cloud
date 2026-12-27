@@ -60,7 +60,7 @@ export function VolumeDetail() {
   }
   const volume = shown;
   const vm = vms.data?.find((item) => item.id === volume.vmId);
-  const vmName = nameOr(vm?.name, volume.vmId ?? "", vms, t.loading);
+  const vmName = vm?.name ?? volume.vmId ?? "";
   const own = (snapshots.data ?? []).filter((s) => s.volumeId === volume.id);
   const unknown = (query: { isLoading: boolean }) => (query.isLoading ? t.loading : t.loadFailed);
   const loadError = [vms, ...(snapshotsOn ? [snapshots] : [])].find((query) => query.isError && !query.data)?.error;
@@ -171,7 +171,7 @@ export function VolumeDetail() {
             <div className="stack">
               <DescriptionList
                 items={[
-                  { label: t.kindVM, value: <Link to={projectPath(projectId, `vms/${volume.vmId}/volumes`)}>{vmName}</Link> },
+                  { label: t.kindVM, value: <Link to={projectPath(projectId, `vms/${volume.vmId}/volumes`)}>{nameOr(vm?.name, volume.vmId, vms, t.loading)}</Link> },
                   { label: t.volVmStatus, value: vm ? statusText(vm.status) : "—" },
                 ]}
               />
