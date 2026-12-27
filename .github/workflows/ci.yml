@@ -109,12 +109,15 @@ jobs:
       - run: npx playwright install --with-deps --only-shell chromium
       - name: Test the built screens
         run: |
-          npx vite preview --host 127.0.0.1 --port 5173 --strictPort > /tmp/preview.log 2>&1 &
+          ../scripts/tests/serve-web.sh fjord-web 5173
           curl -sS --retry 20 --retry-delay 1 --retry-all-errors -o /dev/null http://localhost:5173/
           npx playwright test --forbid-only --workers=3 --timeout=120000 --max-failures=5 'screens\.spec\.ts$' > /tmp/screens.log || { cat /tmp/screens.log; exit 1; }
           cat /tmp/screens.log
           # A skipped test would look like a pass.
           if grep -E '^ +[0-9]+ (skipped|did not run|flaky)' /tmp/screens.log; then exit 1; fi
+          # Nor may the Content-Security-Policy stop anything, but what its own test tries.
+          docker logs fjord-web 2>&1 | grep '^csp-report' | grep -v csp-test && exit 1
+          docker logs fjord-web 2>&1 | grep -q '^csp-report.*csp-test'
 
   images:
     needs: [backend, network-rules, frontend, restore]
