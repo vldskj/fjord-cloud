@@ -3,6 +3,7 @@ import { Camera, HardDrive, History, Link2, Link2Off, Trash2, X } from "lucide-r
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { api } from "../api";
+import type { Volume } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { BUSY_REFRESH_MS, isVolumeBusy, keys, LIST_REFRESH_MS, nameOr, untilLost, useSnapshots, useSnapshotsOn, useVMs, useVolumes } from "../app/queries";
 import { fill, formatBytes, formatDateTime } from "../format";
@@ -27,8 +28,8 @@ export function VolumeDetail() {
   const snapshots = useSnapshots(projectId, snapshotsOn);
   const detail = useQuery({
     queryKey: [...keys.volumes(projectId), volumeId],
-    queryFn: () => api.volume(projectId, volumeId),
-    refetchInterval: untilLost((query) => (isVolumeBusy(query.state.data?.status ?? "") ? BUSY_REFRESH_MS : LIST_REFRESH_MS)),
+    queryFn: ({ signal }) => api.volume(projectId, volumeId, signal),
+    refetchInterval: untilLost<Volume>((query) => (isVolumeBusy(query.state.data?.status ?? "") ? BUSY_REFRESH_MS : LIST_REFRESH_MS)),
   });
   const cancelRevert = useMutation({
     mutationFn: () => api.cancelRevert(projectId, volumeId),

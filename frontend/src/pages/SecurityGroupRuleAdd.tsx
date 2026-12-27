@@ -68,7 +68,7 @@ export function SecurityGroupRuleAdd() {
   const { t, errorText } = useI18n();
   const { projectId } = useProject();
   const groupId = useParams().groupId ?? "";
-  const detail = useQuery({ queryKey: keys.securityGroup(projectId, groupId), queryFn: () => api.securityGroup(projectId, groupId) });
+  const detail = useQuery({ queryKey: keys.securityGroup(projectId, groupId), queryFn: ({ signal }) => api.securityGroup(projectId, groupId, signal) });
   if (detail.isLoading) {
     return <Empty title={<Spinner label={t.loading} />} />;
   }

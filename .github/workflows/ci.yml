@@ -55,6 +55,15 @@ jobs:
           go test -v ./internal/store > /tmp/store.log || { cat /tmp/store.log; exit 1; }
           if grep -e '--- SKIP' /tmp/store.log; then exit 1; fi
 
+  restore:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./scripts/tests/restore-db.sh
+
   # OVN itself judges the network rules: a rule it cannot parse is dropped without a word.
   network-rules:
     runs-on: ubuntu-24.04
@@ -107,7 +116,7 @@ jobs:
           if grep -E '^ +[0-9]+ (skipped|did not run|flaky)' /tmp/screens.log; then exit 1; fi
 
   images:
-    needs: [backend, network-rules, frontend]
+    needs: [backend, network-rules, frontend, restore]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:

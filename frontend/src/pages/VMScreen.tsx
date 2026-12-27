@@ -27,7 +27,7 @@ export function ScreenConsole({
 
   const capability = useQuery({
     queryKey: ["console", projectId, vmId],
-    queryFn: () => api.console(projectId, vmId),
+    queryFn: ({ signal }) => api.console(projectId, vmId, signal),
     enabled: running,
     staleTime: 0,
     gcTime: 0,

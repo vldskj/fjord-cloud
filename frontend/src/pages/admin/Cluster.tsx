@@ -7,7 +7,7 @@ import { Alert, Badge, Button, Card, Empty, PageHeader, Spinner } from "../../ui
 
 export function Cluster() {
   const { t, statusText, errorText } = useI18n();
-  const preflight = useQuery({ queryKey: keys.preflight, queryFn: api.preflight, refetchInterval: 15000 });
+  const preflight = useQuery({ queryKey: keys.preflight, queryFn: ({ signal }) => api.preflight(signal), refetchInterval: 15000 });
 
   return (
     <>
