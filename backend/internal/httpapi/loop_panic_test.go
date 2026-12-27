@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
 
@@ -394,4 +395,56 @@ func TestAPanicWhileTakingALockLetsItGo(t *testing.T) {
 		t.Fatal("the vpc is still locked")
 	}
 	unlock()
+}
+
+// brokenSecondRead panics when a load balancer or container is read again, under the lock.
+type brokenSecondRead struct {
+	*fakeCatalogStore
+	reads *int
+}
+
+func (s brokenSecondRead) read() {
+	if *s.reads++; *s.reads == 2 {
+		panic("broken second read")
+	}
+}
+
+func (s brokenSecondRead) GetLoadBalancer(context.Context, string, string) (domain.LoadBalancer, error) {
+	s.read()
+	return domain.LoadBalancer{ID: "one", NetworkID: "vpc"}, nil
+}
+
+func (s brokenSecondRead) GetContainer(context.Context, string, string) (domain.Container, error) {
+	s.read()
+	return domain.Container{ID: "one", NetworkID: "vpc"}, nil
+}
+
+func TestAPanicWhileReadingAgainLetsTheLockGo(t *testing.T) {
+	request := httptest.NewRequest("DELETE", "/", nil)
+	request = request.WithContext(context.WithValue(request.Context(), chi.RouteCtxKey, chi.NewRouteContext()))
+	for name, take := range map[string]func(Store, *vpcLocks){
+		"load balancer": func(store Store, locks *vpcLocks) {
+			_, _, _ = loadBalancerRoutes{store: store, locks: locks}.lock(request)
+		},
+		"container": func(store Store, locks *vpcLocks) {
+			_, _, _ = containerRoutes{store: store, locks: locks}.lock(request)
+		},
+	} {
+		locks, reads := &vpcLocks{}, 0
+		func() {
+			defer func() {
+				if value := recover(); value != "broken second read" {
+					t.Errorf("%s: %v", name, value)
+				}
+			}()
+			take(brokenSecondRead{&fakeCatalogStore{}, &reads}, locks)
+		}()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		if unlock, err := locks.lock(ctx, "vpc"); err != nil {
+			t.Errorf("%s: the vpc is still locked", name)
+		} else {
+			unlock()
+		}
+		cancel()
+	}
 }
