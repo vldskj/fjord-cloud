@@ -73,9 +73,10 @@ func (s *KubernetesSync) explainAlone(k *domain.KubernetesCluster) {
 	}
 	s.mu.Lock()
 	seen, ok := s.seen[k.Workers[0].ID]
+	unseen := s.unseen()
 	s.mu.Unlock()
 	w := k.Workers[0]
-	if !ok || seen.ready != w.Ready || time.Since(seen.last) > s.unseen() {
+	if !ok || seen.ready != w.Ready || time.Since(seen.last) > unseen {
 		return
 	}
 	if setSeen(&w, seen); w.Broken(time.Now()) {

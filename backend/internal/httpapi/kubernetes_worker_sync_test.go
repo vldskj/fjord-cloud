@@ -551,3 +551,22 @@ func TestKubernetesOnlyWorkerThatBrokeIsTold(t *testing.T) {
 	f.k.worker("w1").Reason = "" // which only the fake store keeps
 	silent("one more is asked for")
 }
+
+// The page of a cluster is read while the loop runs.
+func TestKubernetesOnlyWorkerIsExplainedDuringARound(t *testing.T) {
+	f := newKubernetesFixture(t).up().withWorker()
+	k := f.k.clusters[0]
+	k.WorkerCount = 1
+	k.Workers = slices.Clone(k.Workers)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 100 {
+			f.loop.explainAlone(&k)
+		}
+	}()
+	for range 20 {
+		f.loop.round(t.Context())
+	}
+	<-done
+}
