@@ -43,6 +43,7 @@ export function VolumeList() {
       <Breadcrumbs crumbs={[{ label: projectName, to: projectPath(projectId) }, { label: t.navVolumes }]} />
       {deleteError && <Alert tone="error">{deleteError}</Alert>}
       <StaleAlert query={volumes} />
+      {volumes.data?.some((v) => v.stateUnread) && <Alert tone="warning" title={t.loadStale} />}
       <ListCard
         title={t.volTitle}
         count={volumes.data ? all.length : undefined}

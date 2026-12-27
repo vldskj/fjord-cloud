@@ -206,6 +206,8 @@ type BootLogReader interface {
 
 type StatusReader interface {
 	GetVirtualMachineStatus(ctx context.Context, vm domain.VirtualMachine) (string, error)
+	// VirtualMachineConsoleOpen says whether a VM's console can be opened now.
+	VirtualMachineConsoleOpen(ctx context.Context, vm domain.VirtualMachine) (bool, error)
 	// VirtualMachineStatuses reads those of a project's VMs at once, for showing: they can be a second old. One it
 	// could not read is left out.
 	VirtualMachineStatuses(ctx context.Context, projectID string, vms []domain.VirtualMachine) (map[string]string, error)
@@ -296,6 +298,10 @@ type noopStatusReader struct{}
 
 func (noopStatusReader) GetVirtualMachineStatus(_ context.Context, vm domain.VirtualMachine) (string, error) {
 	return vm.Status, nil
+}
+
+func (noopStatusReader) VirtualMachineConsoleOpen(_ context.Context, vm domain.VirtualMachine) (bool, error) {
+	return vm.Status == "Running", nil
 }
 
 func (noopStatusReader) VirtualMachineStatuses(context.Context, string, []domain.VirtualMachine) (map[string]string, error) {
@@ -618,7 +624,15 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		})
 	})
 
+	features := clusterFeatures{known: map[string]bool{}}
 	router.Get("/api/v1/health", func(w http.ResponseWriter, r *http.Request) {
+		has, unread := features.read(r.Context(), map[string]func(context.Context) (bool, error){
+			"publicSubnets": func(ctx context.Context) (bool, error) { return readPublicSubnets(ctx, deps) },
+			"floatingIps":   func(ctx context.Context) (bool, error) { return readFloatingIPs(ctx, deps) },
+			"snapshots":     func(ctx context.Context) (bool, error) { return readSnapshots(ctx, deps.SnapshotStateReader) },
+			"containers":    func(ctx context.Context) (bool, error) { return readContainers(ctx, deps) },
+			"kubernetes":    func(ctx context.Context) (bool, error) { return readKubernetes(ctx, deps) },
+		})
 		status := "ok"
 		if store != nil {
 			if err := store.Ping(r.Context()); err != nil {
@@ -632,16 +646,19 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			// The console hides VPC and subnet creation when this is false.
 			"vpcNetworking": !deps.VPCNetworkingUnavailable,
 			// The console offers private subnets only when this is false.
-			"publicSubnets": publicSubnetsAvailable(r.Context(), deps),
+			"publicSubnets": has["publicSubnets"],
 			// The console hides floating IPs when this is false.
-			"floatingIps": floatingIPsAvailable(r.Context(), deps),
+			"floatingIps": has["floatingIps"],
 			// The console hides snapshots when this is false.
-			"snapshots": snapshotsAvailable(r.Context(), deps.SnapshotStateReader),
+			"snapshots": has["snapshots"],
 			// The console hides containers when this is false.
-			"containers": containersAvailable(r.Context(), deps),
+			"containers": has["containers"],
 			// The console hides Kubernetes clusters when this is false, and offers these versions.
-			"kubernetes":         kubernetesAvailable(r.Context(), deps),
+			"kubernetes":         has["kubernetes"],
 			"kubernetesVersions": kubernetesVersions(deps),
+			// Those of the above that the cluster did not tell of and never did before. They are true, so that nothing is
+			// hidden that may be there.
+			"unread": unread,
 		})
 	})
 
@@ -681,7 +698,9 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 	})
 
 	router.Get("/api/v1/preflight", func(w http.ResponseWriter, r *http.Request) {
-		result, err := statusReader.GetPreflight(r.Context())
+		ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
+		defer cancel()
+		result, err := statusReader.GetPreflight(ctx)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "PREFLIGHT_UNAVAILABLE", "failed to run preflight checks")
 			return
@@ -775,7 +794,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		// One limit for all that is read of the cluster here.
 		ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
 		defer cancel()
-		vms = settleVMReverts(r.Context(), ctx, store, provisioner, deps.SnapshotStateReader, vmLocks, chi.URLParam(r, "projectID"), vms)
+		vms = settleVMReverts(ctx, store, provisioner, deps.SnapshotStateReader, vmLocks, chi.URLParam(r, "projectID"), vms)
 		showVMStatuses(ctx, statusReader, chi.URLParam(r, "projectID"), vms)
 		if len(vms) > 0 && deps.NetworkStatusReader != nil {
 			ips, err := deps.NetworkStatusReader.VirtualMachineIPs(ctx, chi.URLParam(r, "projectID"))
@@ -803,13 +822,15 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		}
 		readCtx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
 		defer cancel()
-		if settled := settleVMReverts(r.Context(), readCtx, store, provisioner, deps.SnapshotStateReader, vmLocks, vm.ProjectID, []domain.VirtualMachine{vm}); len(settled) == 1 {
+		if settled := settleVMReverts(readCtx, store, provisioner, deps.SnapshotStateReader, vmLocks, vm.ProjectID, []domain.VirtualMachine{vm}); len(settled) == 1 {
 			vm = settled[0]
 		}
-		detail, err := statusReader.GetVirtualMachineDetail(r.Context(), vm)
+		detail, err := statusReader.GetVirtualMachineDetail(readCtx, vm)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "VM_DETAIL_UNAVAILABLE", "failed to read virtual machine detail")
-			return
+			// What the database has is still useful.
+			log.Printf("read VM %s in the cluster: %v", vm.ID, err)
+			detail = domain.VirtualMachineDetail{VirtualMachine: vm, RuntimeStatus: statusUnknown, Events: []domain.RuntimeEvent{}, StateUnread: true}
+			detail.VirtualMachine.Status = statusUnknown
 		}
 		if vm.RevertingTo != "" {
 			detail.RuntimeStatus, detail.VirtualMachine.Status = vmReverting, vmReverting
@@ -1284,14 +1305,16 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
 			return
 		}
-		detail, err := statusReader.GetVirtualMachineDetail(r.Context(), vm)
+		ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
+		defer cancel()
+		open, err := statusReader.VirtualMachineConsoleOpen(ctx, vm)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "VM_CONSOLE_UNAVAILABLE", "failed to read console capability")
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"data": map[string]any{
-				"available":   detail.ConsoleAvailable && detail.RuntimeStatus == "Running",
+				"available":   open,
 				"inUse":       consoleStreamer.ConsoleInUse(vm.ID),
 				"screenInUse": consoleStreamer.ScreenInUse(vm.ID),
 				"message":     "KubeVirt console streaming is available while the VM is running",
@@ -1307,12 +1330,14 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 				writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
 				return
 			}
-			detail, err := statusReader.GetVirtualMachineDetail(r.Context(), vm)
+			ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
+			defer cancel()
+			open, err := statusReader.VirtualMachineConsoleOpen(ctx, vm)
 			if err != nil {
 				writeError(w, http.StatusInternalServerError, "VM_CONSOLE_UNAVAILABLE", "failed to read console capability")
 				return
 			}
-			if !detail.ConsoleAvailable || detail.RuntimeStatus != "Running" {
+			if !open {
 				writeError(w, http.StatusConflict, "VM_CONSOLE_UNAVAILABLE", "virtual machine console is available only while the VM is running")
 				return
 			}
@@ -1337,9 +1362,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			writeError(w, http.StatusInternalServerError, "NETWORKS_UNAVAILABLE", "failed to list networks")
 			return
 		}
-		for i := range networks {
-			networks[i] = liveNetworkStatus(r.Context(), deps, networks[i])
-		}
+		showStatuses(r.Context(), deps, networks, liveNetworkStatus)
 		writeJSON(w, http.StatusOK, map[string]any{"data": networks})
 	})
 
@@ -1520,9 +1543,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			writeError(w, http.StatusInternalServerError, "SUBNETS_UNAVAILABLE", "failed to list subnets")
 			return
 		}
-		for i := range subnets {
-			subnets[i] = liveSubnetStatus(r.Context(), deps, subnets[i])
-		}
+		showStatuses(kubevirt.ShareGatewayReads(r.Context()), deps, subnets, liveSubnetStatus)
 		writeJSON(w, http.StatusOK, map[string]any{"data": subnets})
 	})
 

@@ -2,8 +2,13 @@ package kubevirt
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -52,29 +57,66 @@ func NewDynamicStatusReader(namespace string, storageClassName string, kubeconfi
 	return reader, err
 }
 
+var (
+	virtualMachines   = schema.GroupVersionResource{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachines"}
+	dataVolumes       = schema.GroupVersionResource{Group: "cdi.kubevirt.io", Version: "v1beta1", Resource: "datavolumes"}
+	persistentVolumes = schema.GroupVersionResource{Version: "v1", Resource: "persistentvolumeclaims"}
+)
+
+// together reads several things at the same time: one after the other they add up on a slow cluster.
+func together(reads ...func()) {
+	var wg sync.WaitGroup
+	for _, read := range reads {
+		wg.Go(read)
+	}
+	wg.Wait()
+}
+
+// find is get for one that need not be there: it is nil then.
+func (r *StatusReader) find(ctx context.Context, gvr schema.GroupVersionResource, name string) (*unstructured.Unstructured, error) {
+	object, err := r.get(ctx, gvr, name)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			err = nil
+		}
+		return nil, err
+	}
+	return object, nil
+}
+
+// vmObjects are what a VM's status is worked out from.
+type vmObjects struct {
+	vm, vmi, dv *unstructured.Unstructured
+}
+
+// readVM reads them, and does others at the same time.
+func (r *StatusReader) readVM(ctx context.Context, vm domain.VirtualMachine, others ...func()) (vmObjects, error) {
+	var found vmObjects
+	var errs [3]error
+	together(append(others,
+		func() { found.vm, errs[0] = r.find(ctx, virtualMachines, vm.ID) },
+		func() { found.vmi, errs[1] = r.find(ctx, vmInstances, vm.ID) },
+		func() { found.dv, errs[2] = r.find(ctx, dataVolumes, RootDiskName(vm.ID, vm.RootDiskGeneration)) },
+	)...)
+	return found, errors.Join(errs[:]...)
+}
+
 func (r *StatusReader) GetVirtualMachineStatus(ctx context.Context, vm domain.VirtualMachine) (string, error) {
 	if r == nil || r.client == nil {
 		return vm.Status, nil
 	}
-	kubeVM, err := r.get(ctx, schema.GroupVersionResource{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachines"}, vm.ID)
-	if err != nil && !apierrors.IsNotFound(err) {
+	found, err := r.readVM(ctx, vm)
+	if err != nil {
 		return vm.Status, err
 	}
-	vmi, err := r.get(ctx, schema.GroupVersionResource{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachineinstances"}, vm.ID)
-	if err != nil && !apierrors.IsNotFound(err) {
-		return vm.Status, err
-	}
-	dv, err := r.get(ctx, schema.GroupVersionResource{Group: "cdi.kubevirt.io", Version: "v1beta1", Resource: "datavolumes"}, RootDiskName(vm.ID, vm.RootDiskGeneration))
-	if err != nil && !apierrors.IsNotFound(err) {
-		return vm.Status, err
-	}
-	status := runtimeStatus(kubeVM, vmi, dv)
+	status := runtimeStatus(found.vm, found.vmi, found.dv)
 	if status == "Importing" {
-		pvc, err := r.get(ctx, schema.GroupVersionResource{Version: "v1", Resource: "persistentvolumeclaims"}, RootDiskName(vm.ID, vm.RootDiskGeneration))
-		if err != nil && !apierrors.IsNotFound(err) {
+		disk := RootDiskName(vm.ID, vm.RootDiskGeneration)
+		pvc, err := r.find(ctx, persistentVolumes, disk)
+		if err != nil {
 			return status, err
 		}
-		importEvents, err := r.listImportEvents(ctx, RootDiskName(vm.ID, vm.RootDiskGeneration), dv, pvc)
+		importEvents, err := r.listImportEvents(ctx, disk, found.dv, pvc)
 		if err != nil {
 			return status, err
 		}
@@ -85,48 +127,69 @@ func (r *StatusReader) GetVirtualMachineStatus(ctx context.Context, vm domain.Vi
 	return status, nil
 }
 
+// VirtualMachineConsoleOpen says whether a VM's console can be opened. It reads only what its status is told from, so
+// slow events or claims do not hold a console back, and a CD-ROM copy that failed, which fails the VM on its page,
+// does not close a running VM's console.
+func (r *StatusReader) VirtualMachineConsoleOpen(ctx context.Context, vm domain.VirtualMachine) (bool, error) {
+	if r == nil || r.client == nil {
+		return vm.Status == "Running", nil
+	}
+	found, err := r.readVM(ctx, vm)
+	if err != nil {
+		return false, err
+	}
+	return consoleOpen(runtimeStatus(found.vm, found.vmi, found.dv), statusField(found.vmi, "phase")), nil
+}
+
+// GetVirtualMachineDetail reads a VM for its page. It fails when the status cannot be told. What else could not be read
+// is left out and StateUnread set; Events is nil then, as none would mean that there are none.
 func (r *StatusReader) GetVirtualMachineDetail(ctx context.Context, vm domain.VirtualMachine) (domain.VirtualMachineDetail, error) {
 	if r == nil || r.client == nil {
 		return domain.VirtualMachineDetail{VirtualMachine: vm, RuntimeStatus: vm.Status}, nil
 	}
-	kubeVM, err := r.get(ctx, schema.GroupVersionResource{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachines"}, vm.ID)
-	if err != nil && !apierrors.IsNotFound(err) {
-		return domain.VirtualMachineDetail{VirtualMachine: vm, RuntimeStatus: vm.Status}, err
+	disk := RootDiskName(vm.ID, vm.RootDiskGeneration)
+	names := cdromNames(vm)
+	var pvc *unstructured.Unstructured
+	var events []*unstructured.Unstructured
+	var pvcErr, eventsErr error
+	cdroms, cdromErrs := make([]*unstructured.Unstructured, len(names)), make([]error, len(names))
+	others := []func(){
+		func() { pvc, pvcErr = r.find(ctx, persistentVolumes, disk) },
+		func() { events, eventsErr = r.listEvents(ctx, vm.ID) },
 	}
-	vmi, err := r.get(ctx, schema.GroupVersionResource{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachineinstances"}, vm.ID)
-	if err != nil && !apierrors.IsNotFound(err) {
-		return domain.VirtualMachineDetail{VirtualMachine: vm, RuntimeStatus: vm.Status}, err
+	for i, name := range names {
+		others = append(others, func() { cdroms[i], cdromErrs[i] = r.find(ctx, dataVolumes, name) })
 	}
-	dv, err := r.get(ctx, schema.GroupVersionResource{Group: "cdi.kubevirt.io", Version: "v1beta1", Resource: "datavolumes"}, RootDiskName(vm.ID, vm.RootDiskGeneration))
-	if err != nil && !apierrors.IsNotFound(err) {
-		return domain.VirtualMachineDetail{VirtualMachine: vm, RuntimeStatus: vm.Status}, err
-	}
-	pvc, err := r.get(ctx, schema.GroupVersionResource{Version: "v1", Resource: "persistentvolumeclaims"}, RootDiskName(vm.ID, vm.RootDiskGeneration))
-	if err != nil && !apierrors.IsNotFound(err) {
-		return domain.VirtualMachineDetail{VirtualMachine: vm, RuntimeStatus: vm.Status}, err
-	}
-	events, err := r.listEvents(ctx, vm.ID)
+	found, err := r.readVM(ctx, vm, others...)
 	if err != nil {
 		return domain.VirtualMachineDetail{VirtualMachine: vm, RuntimeStatus: vm.Status}, err
 	}
-	importEvents, err := r.listImportEvents(ctx, RootDiskName(vm.ID, vm.RootDiskGeneration), dv, pvc)
-	if err != nil {
-		return domain.VirtualMachineDetail{VirtualMachine: vm, RuntimeStatus: vm.Status}, err
+
+	// Why a copy does not get on is asked only of one that is under way.
+	var importEvents []*unstructured.Unstructured
+	var importErr error
+	var copies []func()
+	if runtimeStatus(found.vm, found.vmi, found.dv) == "Importing" {
+		copies = append(copies, func() { importEvents, importErr = r.listImportEvents(ctx, disk, found.dv, pvc) })
 	}
-	detail := runtimeDetail(vm, kubeVM, vmi, dv, pvc, events, importEvents)
-	for _, name := range cdromNames(vm) {
-		cdrom, err := r.get(ctx, schema.GroupVersionResource{Group: "cdi.kubevirt.io", Version: "v1beta1", Resource: "datavolumes"}, name)
-		if apierrors.IsNotFound(err) || (err == nil && dataVolumeDone(cdrom)) {
-			continue
+	cdromEvents := make([][]*unstructured.Unstructured, len(names))
+	for i, name := range names {
+		if cdroms[i] != nil && !dataVolumeDone(cdroms[i]) {
+			copies = append(copies, func() { cdromEvents[i], cdromErrs[i] = r.listImportEvents(ctx, name, cdroms[i], nil) })
 		}
-		if err != nil {
-			return detail, err
-		}
-		cdromEvents, err := r.listImportEvents(ctx, name, cdrom, nil)
-		if err != nil {
-			return detail, err
-		}
-		applyCDROMState(&detail, cdrom, cdromEvents)
+	}
+	together(copies...)
+
+	detail := runtimeDetail(vm, found.vm, found.vmi, found.dv, pvc, events, importEvents)
+	for i := range names {
+		applyCDROMState(&detail, cdroms[i], cdromEvents[i])
+	}
+	if eventsErr != nil {
+		detail.Events = nil
+	}
+	if err := errors.Join(append(cdromErrs, pvcErr, eventsErr, importErr)...); err != nil {
+		log.Printf("read what belongs to VM %s: %v", vm.ID, err)
+		detail.StateUnread = true
 	}
 	return detail, nil
 }
@@ -157,7 +220,8 @@ func applyCDROMState(detail *domain.VirtualMachineDetail, cdrom *unstructured.Un
 		detail.RuntimeStatus, detail.FailureReason, detail.FailureMessage = "Failed", "CDROMFailed", failure
 		return
 	}
-	if detail.RuntimeStatus == "Failed" || detail.RuntimeStatus == "Running" {
+	switch detail.RuntimeStatus {
+	case "Failed", "Running", "Stopping", "Paused":
 		return
 	}
 	detail.RuntimeStatus = "Importing"
@@ -185,7 +249,7 @@ func (r *StatusReader) GetPreflight(ctx context.Context) (domain.PreflightResult
 	checks = append(checks, r.objectCheck(ctx, schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "storageclasses"}, "", r.storageClassName, "storageClass"))
 	nodes, err := r.client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "nodes"}).List(ctx, v1.ListOptions{LabelSelector: "kubevirt.io/schedulable=true"})
 	if err != nil {
-		checks = append(checks, domain.PreflightCheck{Name: "schedulableNodes", Status: "Failed", Message: err.Error()})
+		checks = append(checks, unmet(ctx, "schedulableNodes", "Failed", err))
 	} else if len(nodes.Items) == 0 {
 		checks = append(checks, domain.PreflightCheck{Name: "schedulableNodes", Status: "Failed", Message: "No KubeVirt schedulable worker nodes found"})
 	} else {
@@ -193,25 +257,25 @@ func (r *StatusReader) GetPreflight(ctx context.Context) (domain.PreflightResult
 	}
 	vms, err := r.client.Resource(schema.GroupVersionResource{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachines"}).Namespace(r.namespace).List(ctx, v1.ListOptions{})
 	if err != nil {
-		checks = append(checks, domain.PreflightCheck{Name: "virtualMachines", Status: "Warning", Message: err.Error()})
+		checks = append(checks, unmet(ctx, "virtualMachines", "Warning", err))
 	} else {
 		checks = append(checks, domain.PreflightCheck{Name: "virtualMachines", Status: "OK", Message: "Current VM resources: " + strconv.Itoa(len(vms.Items))})
 	}
 	_, err = r.client.Resource(schema.GroupVersionResource{Group: "kubeovn.io", Version: "v1", Resource: "vpcs"}).List(ctx, v1.ListOptions{Limit: 1})
 	if err != nil {
-		checks = append(checks, domain.PreflightCheck{Name: "kube-ovn-vpc", Status: "Failed", Message: err.Error()})
+		checks = append(checks, unmet(ctx, "kube-ovn-vpc", "Failed", err))
 	} else {
 		checks = append(checks, domain.PreflightCheck{Name: "kube-ovn-vpc", Status: "OK", Message: "kube-ovn VPC CRD is available"})
 	}
 	_, err = r.client.Resource(schema.GroupVersionResource{Group: "k8s.cni.cncf.io", Version: "v1", Resource: "network-attachment-definitions"}).Namespace(r.namespace).List(ctx, v1.ListOptions{Limit: 1})
 	if err != nil {
-		checks = append(checks, domain.PreflightCheck{Name: "multus", Status: "Failed", Message: err.Error()})
+		checks = append(checks, unmet(ctx, "multus", "Failed", err))
 	} else {
 		checks = append(checks, domain.PreflightCheck{Name: "multus", Status: "OK", Message: "Multus NetworkAttachmentDefinition CRD is available"})
 	}
 	_, err = r.client.Resource(schema.GroupVersionResource{Group: "kubeovn.io", Version: "v1", Resource: "vpc-nat-gateways"}).List(ctx, v1.ListOptions{Limit: 1})
 	if err != nil {
-		checks = append(checks, domain.PreflightCheck{Name: "kube-ovn-nat-gateway", Status: "Warning", Message: "public subnet egress unavailable: " + err.Error()})
+		checks = append(checks, unmet(ctx, "kube-ovn-nat-gateway", "Warning", fmt.Errorf("public subnet egress unavailable: %w", err)))
 	} else {
 		checks = append(checks, domain.PreflightCheck{Name: "kube-ovn-nat-gateway", Status: "OK", Message: "kube-ovn VPC NAT gateway CRD is available"})
 	}
@@ -222,16 +286,20 @@ func (r *StatusReader) GetPreflight(ctx context.Context) (domain.PreflightResult
 		checks = append(checks, domain.PreflightCheck{Name: "readOnly", Status: "Warning", Message: "FJORD_READ_ONLY is on: nothing can be changed"})
 	}
 	status := "OK"
-	for _, check := range checks {
-		if check.Status == "Failed" {
-			status = "Failed"
-			break
-		}
-		if check.Status == "Warning" && status == "OK" {
-			status = "Warning"
+	for _, worse := range []string{"Warning", "Unknown", "Failed"} {
+		if slices.ContainsFunc(checks, func(check domain.PreflightCheck) bool { return check.Status == worse }) {
+			status = worse
 		}
 	}
 	return domain.PreflightResult{Status: status, Checks: checks}, nil
+}
+
+// unmet is a check that ended with err. When the time for all checks is up it says nothing about the cluster.
+func unmet(ctx context.Context, name, status string, err error) domain.PreflightCheck {
+	if ctx.Err() != nil {
+		return domain.PreflightCheck{Name: name, Status: "Unknown", Message: "the cluster did not answer in time"}
+	}
+	return domain.PreflightCheck{Name: name, Status: status, Message: err.Error()}
 }
 
 // backupLate is when the last database backup counts as too old: one every six hours, two of which failed.
@@ -242,8 +310,7 @@ func (r *StatusReader) backupCheck(ctx context.Context) domain.PreflightCheck {
 	namespace, name, _ := strings.Cut(r.backups, "/")
 	job, err := r.client.Resource(schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "cronjobs"}).Namespace(namespace).Get(ctx, name, v1.GetOptions{})
 	if err != nil {
-		check.Message = err.Error()
-		return check
+		return unmet(ctx, check.Name, check.Status, err)
 	}
 	last, err := time.Parse(time.RFC3339, statusField(job, "lastSuccessfulTime"))
 	if err != nil {
@@ -265,7 +332,7 @@ func (r *StatusReader) objectCheck(ctx context.Context, gvr schema.GroupVersionR
 		_, err = r.client.Resource(gvr).Namespace(namespace).Get(ctx, name, v1.GetOptions{})
 	}
 	if err != nil {
-		return domain.PreflightCheck{Name: label, Status: "Failed", Message: err.Error()}
+		return unmet(ctx, label, "Failed", err)
 	}
 	return domain.PreflightCheck{Name: label, Status: "OK", Message: name}
 }
@@ -367,6 +434,11 @@ func runtimeStatus(vm *unstructured.Unstructured, vmi *unstructured.Unstructured
 	if strings.Contains(strings.ToLower(vmStatus), "error") || strings.Contains(strings.ToLower(vmStatus), "failed") {
 		return "Failed"
 	}
+	// KubeVirt's own order puts Stopping before Paused and Paused before Running
+	// (kubevirt v1.9.1 pkg/virt-controller/watch/vm/vm.go setPrintableStatus).
+	if vmStatus == "Stopping" || vmStatus == "Paused" {
+		return vmStatus
+	}
 	if vmiPhase == "Running" || vmStatus == "Running" {
 		return "Running"
 	}
@@ -403,11 +475,14 @@ func runtimeDetail(vm domain.VirtualMachine, kubeVM *unstructured.Unstructured, 
 		DataVolumeStatus: statusField(dv, "progress"),
 		PVCPhase:         statusField(pvc, "phase"),
 		PVCCapacity:      pvcCapacity(pvc),
-		ConsoleAvailable: runtime == "Running",
+		ConsoleAvailable: consoleOpen(runtime, statusField(vmi, "phase")),
 		Events:           runtimeEvents(events),
 	}
 	if vmi == nil {
 		return detail
+	}
+	if runtime == "Paused" {
+		detail.PauseReason = pauseReason(vmi)
 	}
 	detail.VMIIP = instanceIP(vmi)
 	return detail

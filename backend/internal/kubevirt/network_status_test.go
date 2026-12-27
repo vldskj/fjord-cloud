@@ -144,3 +144,27 @@ func TestPublicSubnetStatusFollowsEgressGateway(t *testing.T) {
 		})
 	}
 }
+
+// A list of public subnets asks for their VPC's gateway once.
+func TestGatewayIsReadOnceForAList(t *testing.T) {
+	ready := map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}
+	objects := append(gatewayObjects("n1", map[string]any{}, "CrashLoopBackOff"), ovnObject("Subnet", "a", ready), ovnObject("Subnet", "b", ready))
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		ovnSubnets: "SubnetList", deployments: "DeploymentList", corePods: "PodList",
+	}, objects...)
+	reader, ctx := NewStatusReader("fjord-vms", "", client), ShareGatewayReads(context.Background())
+	for _, name := range []string{"a", "b"} {
+		if got, _, err := reader.GetSubnetStatus(ctx, domain.Subnet{OVNSubnetName: name, NetworkID: "n1", Type: "public"}); err != nil || got != "Failed" {
+			t.Errorf("%s: %q %v", name, got, err)
+		}
+	}
+	lists := 0
+	for _, action := range client.Actions() {
+		if action.GetVerb() == "list" {
+			lists++
+		}
+	}
+	if lists != 2 { // the deployment and its pods
+		t.Errorf("%d lists", lists)
+	}
+}

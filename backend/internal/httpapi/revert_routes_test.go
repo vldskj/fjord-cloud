@@ -81,9 +81,15 @@ type revertCalls struct {
 	created, deleted []string // volumeID@generation of the disk
 	disksDeleted     []string // volumeID@generation, by DeleteVolumeDisk
 	createErr        error
+	hang             func(context.Context, string) error // what a deletion in the cluster waits for, by its disk
 }
 
-func (p *recordingProvisioner) DeleteVolumeDisk(_ context.Context, v domain.Volume, generation int) error {
+func (p *recordingProvisioner) DeleteVolumeDisk(ctx context.Context, v domain.Volume, generation int) error {
+	if p.reverts.hang != nil {
+		if err := p.reverts.hang(ctx, diskRef(v, generation)); err != nil {
+			return err
+		}
+	}
 	p.reverts.disksDeleted = append(p.reverts.disksDeleted, diskRef(v, generation))
 	return nil
 }
@@ -97,7 +103,12 @@ func (p *recordingProvisioner) CreateRevertDisk(_ context.Context, v domain.Volu
 	return p.reverts.createErr
 }
 
-func (p *recordingProvisioner) DeleteRevertDisk(_ context.Context, v domain.Volume) error {
+func (p *recordingProvisioner) DeleteRevertDisk(ctx context.Context, v domain.Volume) error {
+	if p.reverts.hang != nil {
+		if err := p.reverts.hang(ctx, diskRef(v, v.RevertDisk)); err != nil {
+			return err
+		}
+	}
 	p.reverts.deleted = append(p.reverts.deleted, diskRef(v, v.RevertDisk))
 	return nil
 }
@@ -324,7 +335,7 @@ func TestStaleDisksPastWhatTheDatabaseKnowsStay(t *testing.T) {
 	}
 	p := &recordingProvisioner{}
 	removeStaleDisks(context.Background(), store, p, &vpcLocks{}, "platform", "platform-v", []int{0, 2})
-	removeStaleRootDisks(context.Background(), store, p, &vpcLocks{}, "platform", "platform-web", []int{0, 3})
+	removeStaleRootDisks(context.Background(), store, p, &vpcLocks{}, "platform", store.vms[0], []int{0, 3})
 	if want := []string{diskRef(store.volumes[0], 0)}; !reflect.DeepEqual(p.reverts.disksDeleted, want) {
 		t.Errorf("volume disks deleted %v, want %v", p.reverts.disksDeleted, want)
 	}

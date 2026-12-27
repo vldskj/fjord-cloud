@@ -25,6 +25,8 @@ type Volume struct {
 	// Status and StatusMessage come from the cluster; the store leaves them empty.
 	Status        string `json:"status,omitempty"`
 	StatusMessage string `json:"statusMessage,omitempty"`
+	// StateUnread says the cluster did not answer in time: Status is what the database alone implies.
+	StateUnread bool `json:"stateUnread,omitempty"`
 	// DevicePath is where an attached volume shows up inside the guest.
 	DevicePath string `json:"devicePath,omitempty"`
 	// SourceSnapshotID is the snapshot the volume was made from, if any.

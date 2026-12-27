@@ -334,9 +334,7 @@ func TestSecurityGroupSync(t *testing.T) {
 		_, np, loop := newLoop()
 		readonly.Enable("security group sync")
 		defer readonly.Disable()
-		var logged bytes.Buffer
-		log.SetOutput(&logged)
-		defer log.SetOutput(os.Stderr)
+		logged := collectLog(t)
 		np.onDrift = func([]domain.SecurityGroupDetail, []domain.VMSecurityGroups) (domain.SecurityGroupDrift, error) {
 			return domain.SecurityGroupDrift{}, nil // as the second round reads what the first would have changed
 		}

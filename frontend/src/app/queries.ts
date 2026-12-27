@@ -1,6 +1,7 @@
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
 import { api, ApiError } from "../api";
-import type { MachineType, Image, KubernetesCluster, Network, Subnet, Snapshot, VirtualMachine, Volume } from "../api";
+import type { Container, MachineType, Image, KubernetesCluster, Network, Subnet, Snapshot, VirtualMachine, VirtualMachineDetail, Volume } from "../api";
 import type { Messages } from "../i18n";
 
 // How often lists that reflect cluster state are refreshed.
@@ -48,6 +49,59 @@ export function isVMBusy(status: string) {
   return busyVMStatuses.has(status);
 }
 
+// Right after a stop or restart a VM may still read as running for a moment. Its project's VMs are asked for at the
+// busy pace for a short while after one, so "Stopping" and the force stop show without a whole list interval's wait.
+const VM_ACTION_SETTLE_MS = 30000;
+const vmActionAt = new Map<string, number>();
+
+export function noteVMAction(projectId: string) {
+  vmActionAt.set(projectId, Date.now());
+}
+
+export function vmActionSettling(projectId: string) {
+  return Date.now() - (vmActionAt.get(projectId) ?? -Infinity) < VM_ACTION_SETTLE_MS;
+}
+
+// readVM reads a VM for its pages. When the cluster did not answer it keeps what the cluster said before, with stateUnread:
+// one slow answer must not cut an open console off. That it was reverting is not kept: the database tells that itself.
+export async function readVM(client: QueryClient, projectId: string, vmId: string): Promise<VirtualMachineDetail> {
+  const now = await api.vm(projectId, vmId);
+  const before = client.getQueryData<VirtualMachineDetail>(keys.vm(projectId, vmId));
+  if (
+    !now.stateUnread ||
+    now.runtimeStatus !== "Unknown" ||
+    !before ||
+    before.virtualMachine.createdAt !== now.virtualMachine.createdAt ||
+    before.runtimeStatus === "Reverting"
+  ) {
+    return now;
+  }
+  return {
+    ...before,
+    virtualMachine: { ...now.virtualMachine, status: before.virtualMachine.status },
+    subnet: now.subnet,
+    network: now.network,
+    internalName: now.internalName,
+    securityGroups: now.securityGroups,
+    floatingIp: now.floatingIp,
+    stateUnread: true,
+  };
+}
+
+// keepRead takes the named fields, which only the cluster knows, from the last answer when it did not tell them this time.
+async function keepRead<T extends { createdAt: string; status: string; stateUnread?: boolean }>(client: QueryClient, key: readonly unknown[], read: Promise<T>, fields: (keyof T)[]) {
+  const now = await read;
+  const before = client.getQueryData<T>(key);
+  if (!now.stateUnread || now.status !== "Unknown" || !before || before.createdAt !== now.createdAt) {
+    return now;
+  }
+  const kept = { ...now };
+  for (const field of fields) {
+    kept[field] = before[field];
+  }
+  return kept;
+}
+
 export function useProjects() {
   return useQuery({ queryKey: keys.projects, queryFn: api.projects, staleTime: 60000 });
 }
@@ -67,7 +121,7 @@ export function useVMs(projectId: string) {
     queryFn: () => api.vms(projectId),
     enabled: projectId !== "",
     refetchInterval: (query) =>
-      (query.state.data ?? []).some((vm: VirtualMachine) => isVMBusy(vm.status)) ? BUSY_REFRESH_MS : LIST_REFRESH_MS,
+      vmActionSettling(projectId) || (query.state.data ?? []).some((vm: VirtualMachine) => isVMBusy(vm.status)) ? BUSY_REFRESH_MS : LIST_REFRESH_MS,
   });
 }
 
@@ -99,13 +153,13 @@ export function useImages(projectId: string) {
 
 // whileSettingUp refetches every 5 seconds while kube-ovn is still setting up a VPC or subnet in the list, and
 // every 15 while one is Failed, Missing or Deleting: kube-ovn retries failures, and a record is Missing for a moment
-// between being saved and being applied.
+// between being saved and being applied. So it does while the cluster did not tell of one.
 export function whileSettingUp(query: { state: { data?: { status: string }[] } }) {
   const statuses = query.state.data?.map((item) => item.status) ?? [];
   if (statuses.includes("Provisioning")) {
     return 5000;
   }
-  return ["Failed", "Missing", "Deleting"].some((status) => statuses.includes(status)) ? 15000 : false;
+  return ["Failed", "Missing", "Deleting", "Unknown"].some((status) => statuses.includes(status)) ? 15000 : false;
 }
 
 export function useNetworks(projectId: string) {
@@ -194,7 +248,7 @@ export function useLoadBalancers(projectId: string) {
     queryKey: keys.loadBalancers(projectId),
     queryFn: () => api.loadBalancers(projectId),
     enabled: projectId !== "",
-    refetchInterval: (query) => ((query.state.data ?? []).some((lb) => lb.status !== "Ready") ? BUSY_REFRESH_MS : LIST_REFRESH_MS),
+    refetchInterval: (query) => ((query.state.data ?? []).some((lb) => lb.status !== "Ready" && lb.status !== "Unknown") ? BUSY_REFRESH_MS : LIST_REFRESH_MS),
   });
 }
 
@@ -215,11 +269,24 @@ export function useContainersOn() {
 
 const changingContainerStatuses = new Set(["Creating", "Restarting", "Stopping", "Deleting"]);
 
+// stillStopped keeps a container that was read as stopped so while the cluster does not answer. The API then says of
+// every one told to stop that it is stopping, which cannot be started.
+function stillStopped(now: Container, before: Container | undefined): Container {
+  const stopped = now.stateUnread && now.status === "Stopping" && before?.status === "Stopped" && before.createdAt === now.createdAt;
+  return stopped ? { ...now, status: "Stopped" } : now;
+}
+
 export function useContainers(projectId: string) {
+  const client = useQueryClient();
+  const queryKey = keys.containers(projectId);
   const on = useContainersOn() === true;
   return useQuery({
-    queryKey: keys.containers(projectId),
-    queryFn: () => api.containers(projectId),
+    queryKey,
+    queryFn: async () => {
+      const now = await api.containers(projectId);
+      const before = client.getQueryData<Container[]>(queryKey);
+      return now.map((c) => stillStopped(c, before?.find((b) => b.id === c.id)));
+    },
     enabled: projectId !== "" && on,
     refetchInterval: (query) => ((query.state.data ?? []).some((c) => changingContainerStatuses.has(c.status)) ? BUSY_REFRESH_MS : LIST_REFRESH_MS),
   });
@@ -236,7 +303,16 @@ export function untilLost<T>(interval: number | ((query: { state: { data: T | un
 
 // useContainer refreshes often: a container that ends and starts again changes within seconds.
 export function useContainer(projectId: string, id: string) {
-  return useQuery({ queryKey: keys.container(projectId, id), queryFn: () => api.container(projectId, id), refetchInterval: untilLost(BUSY_REFRESH_MS) });
+  const client = useQueryClient();
+  const queryKey = keys.container(projectId, id);
+  return useQuery({
+    queryKey,
+    queryFn: () => {
+      const read = api.container(projectId, id).then((now) => stillStopped(now, client.getQueryData<Container>(queryKey)));
+      return keepRead(client, queryKey, read, ["status", "reason", "message", "exitCode", "restartCount", "startedAt", "finishedAt"]);
+    },
+    refetchInterval: untilLost(BUSY_REFRESH_MS),
+  });
 }
 
 export function useKubernetesOn() {
@@ -249,7 +325,7 @@ export function useKubernetesVersions() {
 
 // A cluster also changes while it runs, as workers come and go.
 const isKubernetesBusy = (k: KubernetesCluster) =>
-  k.status !== "Running" || k.workers.length !== k.workerCount || k.workers.some((w) => w.status !== "Ready");
+  (k.status !== "Running" && k.status !== "Unknown") || k.workers.length !== k.workerCount || k.workers.some((w) => w.status !== "Ready");
 
 // useKubernetesClusters asks also where no new ones can be made: those there are stay.
 export function useKubernetesClusters(projectId: string, enabled = true) {
@@ -262,9 +338,11 @@ export function useKubernetesClusters(projectId: string, enabled = true) {
 }
 
 export function useKubernetesCluster(projectId: string, id: string) {
+  const client = useQueryClient();
+  const queryKey = keys.kubernetesCluster(projectId, id);
   return useQuery({
-    queryKey: keys.kubernetesCluster(projectId, id),
-    queryFn: () => api.kubernetesCluster(projectId, id),
+    queryKey,
+    queryFn: () => keepRead(client, queryKey, api.kubernetesCluster(projectId, id), ["status", "runningVersion", "workersWait", "workerCountChange"]),
     refetchInterval: untilLost((query) => (!query.state.data || isKubernetesBusy(query.state.data) ? BUSY_REFRESH_MS : LIST_REFRESH_MS)),
   });
 }

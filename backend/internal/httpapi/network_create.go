@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
@@ -216,11 +217,11 @@ func refuseWithoutVPCNetworking(w http.ResponseWriter, deps Dependencies) bool {
 }
 
 // statusReadTimeout bounds each cluster read in a list, so a slow API server costs a stale status, not the list.
-const statusReadTimeout = 3 * time.Second
+var statusReadTimeout = 3 * time.Second
 
 // liveNetworkStatus replaces a VPC's stored status, which only says the record was saved, with what the cluster
 // reports. On a cluster without VPC networking nothing was made, so the VPC is Unavailable. If the cluster
-// cannot be read the stored status stays.
+// cannot be read before ctx ends the status is statusUnknown.
 func liveNetworkStatus(ctx context.Context, deps Dependencies, network domain.Network) domain.Network {
 	if deps.VPCNetworkingUnavailable {
 		network.Status = "Unavailable"
@@ -229,12 +230,10 @@ func liveNetworkStatus(ctx context.Context, deps Dependencies, network domain.Ne
 	if deps.NetworkStatusReader == nil {
 		return network
 	}
-	ctx, cancel := context.WithTimeout(ctx, statusReadTimeout)
-	defer cancel()
 	status, message, err := deps.NetworkStatusReader.GetNetworkStatus(ctx, network)
 	if err != nil {
 		log.Printf("read vpc %s status: %v", network.ID, err)
-		return network
+		status, message = statusUnknown, ""
 	}
 	network.Status, network.StatusMessage = status, message
 	return network
@@ -249,20 +248,44 @@ func liveSubnetStatus(ctx context.Context, deps Dependencies, subnet domain.Subn
 	if deps.NetworkStatusReader == nil {
 		return subnet
 	}
-	ctx, cancel := context.WithTimeout(ctx, statusReadTimeout)
-	defer cancel()
 	status, message, err := deps.NetworkStatusReader.GetSubnetStatus(ctx, subnet)
 	if err != nil {
 		log.Printf("read subnet %s status: %v", subnet.ID, err)
-		return subnet
+		status, message = statusUnknown, ""
 	}
 	subnet.Status, subnet.StatusMessage = status, message
 	return subnet
 }
 
+// statusReads is how many states are read at the same time.
+const statusReads = 8
+
+// showStatuses puts the cluster's state on each item, with one limit for them all.
+func showStatuses[T any](ctx context.Context, deps Dependencies, items []T, live func(context.Context, Dependencies, T) T) {
+	ctx, cancel := context.WithTimeout(ctx, statusReadTimeout)
+	defer cancel()
+	readTogether(items, func(item *T) { *item = live(ctx, deps, *item) })
+}
+
+// readTogether calls read for each item, for statusReads of them at the same time.
+func readTogether[T any](items []T, read func(item *T)) {
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, statusReads)
+	for i := range items {
+		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			read(&items[i])
+		})
+	}
+	wg.Wait()
+}
+
 // refuseUnusableSubnet refuses to put something new into a subnet that is partly or wholly gone from the cluster. The
 // caller holds the VPC's lock. When the cluster cannot be asked it leaves the failure to provisioning.
 func refuseUnusableSubnet(ctx context.Context, deps Dependencies, subnet domain.Subnet) *apiError {
+	ctx, cancel := context.WithTimeout(ctx, statusReadTimeout)
+	defer cancel()
 	switch liveSubnetStatus(ctx, deps, subnet).Status {
 	case domain.SubnetDeleting, domain.SubnetMissing:
 		return &apiError{http.StatusConflict, "SUBNET_NOT_USABLE", "the subnet is being deleted or is not in the cluster; pick another one"}
@@ -274,20 +297,24 @@ func refuseUnusableSubnet(ctx context.Context, deps Dependencies, subnet domain.
 // network its NAT gateway attaches to exists. When the cluster cannot be asked, it says yes and leaves the
 // failure to provisioning.
 func publicSubnetsAvailable(ctx context.Context, deps Dependencies) bool {
-	if deps.VPCNetworkingUnavailable {
-		return false
-	}
-	if deps.NetworkStatusReader == nil || deps.OVNExternalNetwork == "" {
-		return true
-	}
-	ctx, cancel := context.WithTimeout(ctx, statusReadTimeout)
-	defer cancel()
-	ok, err := deps.NetworkStatusReader.HasExternalNetwork(ctx, deps.OVNExternalNetwork)
+	ok, err := readPublicSubnets(ctx, deps)
 	if err != nil {
 		log.Printf("look up external network %s: %v", deps.OVNExternalNetwork, err)
 		return true
 	}
 	return ok
+}
+
+func readPublicSubnets(ctx context.Context, deps Dependencies) (bool, error) {
+	if deps.VPCNetworkingUnavailable {
+		return false, nil
+	}
+	if deps.NetworkStatusReader == nil || deps.OVNExternalNetwork == "" {
+		return true, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, statusReadTimeout)
+	defer cancel()
+	return deps.NetworkStatusReader.HasExternalNetwork(ctx, deps.OVNExternalNetwork)
 }
 
 func refusePublicSubnet(w http.ResponseWriter) {

@@ -41,6 +41,7 @@ export function LoadBalancers() {
       {!networking && <NetworkingOffNotice />}
       {deleteError && <Alert tone="error">{deleteError}</Alert>}
       <StaleAlert query={loadBalancers} />
+      {loadBalancers.data?.some((lb) => lb.status === "Unknown") && <Alert tone="warning" title={t.loadStale} />}
       <ListCard
         title={t.navLoadBalancers}
         count={loadBalancers.data ? all.length : undefined}

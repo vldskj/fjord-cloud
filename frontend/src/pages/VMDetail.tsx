@@ -5,7 +5,7 @@ import { Link, useNavigate, useParams } from "react-router";
 import { api } from "../api";
 import type { VirtualMachineDetail } from "../api";
 import { projectPath, useProject } from "../app/Layout";
-import { BUSY_REFRESH_MS, isVMBusy, keys, LIST_REFRESH_MS, machineTypeName, nameOr, untilLost, useAllMachineTypes, useFloatingIPs, useFloatingIPsOn, useImages, useSecurityGroups, useSnapshotsOn, useVPCNetworking } from "../app/queries";
+import { BUSY_REFRESH_MS, isVMBusy, keys, LIST_REFRESH_MS, machineTypeName, nameOr, noteVMAction, readVM, untilLost, useAllMachineTypes, useFloatingIPs, useFloatingIPsOn, useImages, useSecurityGroups, useSnapshotsOn, useVPCNetworking, vmActionSettling } from "../app/queries";
 import { fill, formatBytes, formatQuantity, formatDateTime, formatRelative } from "../format";
 import { statusTone, useI18n } from "../i18n";
 import { Alert, Badge, Button, Card, DescriptionList, Empty, PageHeader, Segmented, Spinner, Tabs, useConfirm } from "../ui";
@@ -42,8 +42,10 @@ export function VMDetail() {
   const [pickedConsoleView, setConsoleView] = useState<ConsoleView>();
   const detail = useQuery({
     queryKey: keys.vm(projectId, vmId),
-    queryFn: () => api.vm(projectId, vmId),
-    refetchInterval: untilLost((query) => (isVMBusy(query.state.data?.runtimeStatus ?? "") ? BUSY_REFRESH_MS : LIST_REFRESH_MS)),
+    queryFn: () => readVM(queryClient, projectId, vmId),
+    refetchInterval: untilLost((query) =>
+      vmActionSettling(projectId) || isVMBusy(query.state.data?.runtimeStatus ?? "") ? BUSY_REFRESH_MS : LIST_REFRESH_MS,
+    ),
   });
 
   const refresh = () => {
@@ -63,6 +65,7 @@ export function VMDetail() {
         navigate(projectPath(projectId, "vms"));
         return;
       }
+      noteVMAction(projectId);
       refresh();
     },
   });
@@ -84,10 +87,14 @@ export function VMDetail() {
   const events = data.events ?? [];
   const vm = data.virtualMachine;
   const status = data.runtimeStatus || vm.status;
+  const told = (value: string) => value || (status === "Unknown" ? t.statusUnknown : "");
   const running = status === "Running";
   const stopped = status === "Stopped";
   const reverting = status === "Reverting";
   const deleting = status === "Deleting";
+  const paused = status === "Paused";
+  // A stopping guest still runs, and one that does not shut down is watched from its console.
+  const consoleOpen = running || status === "Stopping";
   // Off at once, for a guest that does not shut down when asked or holds up its deletion. A VM being deleted whose
   // guest is gone already waits only for its disks, which a force stop does nothing for.
   const forceStoppable = status === "Stopping" || (deleting && data.vmiPhase !== "");
@@ -168,7 +175,7 @@ export function VMDetail() {
         subtitle={<span className="mono">{vm.id}</span>}
         actions={
           <>
-            <Button variant="primary" icon={Terminal} disabled={!running} onClick={() => setTab("console")}>
+            <Button variant="primary" icon={Terminal} disabled={!consoleOpen} title={paused ? t.vmConsolePaused : undefined} onClick={() => setTab("console")}>
               {t.vmConsole}
             </Button>
             {stopped || reverting ? (
@@ -223,11 +230,17 @@ export function VMDetail() {
         }
       />
       <StaleAlert query={detail} />
+      {data.stateUnread && <Alert tone="warning" title={t.loadStale} />}
       {makingImage && <MakeImageDialog projectId={projectId} vm={{ ...vm, status }} onClose={() => setMakingImage(false)} />}
       {action.isError && <Alert tone="error">{errorText(action.error)}</Alert>}
       {vm.revertError && !reverting && (
         <Alert tone="warning" title={t.revertFailedTitle}>
           {vm.revertError}
+        </Alert>
+      )}
+      {paused && (
+        <Alert tone={data.pauseReason === "IOError" ? "error" : "warning"}>
+          {data.pauseReason === "IOError" ? t.vmPausedIOError : data.pauseReason === "User" ? t.vmPausedUser : t.vmPausedOther}
         </Alert>
       )}
       {(data.failureReason || data.failureMessage) && (
@@ -270,14 +283,14 @@ export function VMDetail() {
               items={[
                 { label: t.detailProject, value: projectName },
                 { label: t.vmNetwork, value: networkLabel },
-                { label: t.detailIp, value: data.vmiIp },
+                { label: t.detailIp, value: told(data.vmiIp) },
                 ...(data.network
                   ? [
                       { label: t.kindFloatingIp, value: data.floatingIp?.address },
                       { label: t.navSecurityGroups, value: (data.securityGroups ?? []).map((group) => group.name).join(", ") || t.sgNone },
                     ]
                   : []),
-                { label: t.detailNode, value: data.nodeName },
+                { label: t.detailNode, value: told(data.nodeName) },
               ]}
             />
           </Card>
@@ -316,17 +329,17 @@ export function VMDetail() {
             />
           </div>
           {consoleView === "screen" ? (
-            <ScreenConsole projectId={projectId} vmId={vmId} running={running} />
+            <ScreenConsole projectId={projectId} vmId={vmId} running={consoleOpen} />
           ) : (
             <>
               <SerialConsole
                 projectId={projectId}
                 vmId={vmId}
-                running={running}
+                running={consoleOpen}
                 onShowBootLog={() => document.getElementById("boot-log")?.scrollIntoView({ behavior: "smooth" })}
               />
               <div id="boot-log">
-                <BootLog projectId={projectId} vmId={vmId} running={running} />
+                <BootLog projectId={projectId} vmId={vmId} running={consoleOpen || paused} />
               </div>
             </>
           )}
@@ -336,7 +349,7 @@ export function VMDetail() {
       {tab === "events" && (
         <Card title={t.detailTabEvents} flush>
           {events.length === 0 ? (
-            <Empty title={t.detailNoEvents} />
+            <Empty title={status === "Unknown" || (data.stateUnread && !data.events) ? t.loadFailed : t.detailNoEvents} />
           ) : (
             <ul className="events">
               {events.map((event, index) => {
@@ -371,13 +384,15 @@ function NetworkTab({ projectId, data, subnetLabel }: { projectId: string; data:
   const [dialog, setDialog] = useState<"groups" | "floatingIp">();
   const [seenAt, setSeenAt] = useState(""); // when the VM was made, as it was when the dialog was opened
   const { network, subnet, floatingIp, virtualMachine: vm } = data;
+  const unknown = data.runtimeStatus === "Unknown";
+  const address = data.vmiIp || (unknown ? t.statusUnknown : "");
   if (!network) {
     return (
       <Card title={t.detailTabNetwork}>
         <DescriptionList
           items={[
             { label: t.detailVpc, value: t.vmDefaultNetwork },
-            { label: t.detailIp, value: data.vmiIp },
+            { label: t.detailIp, value: address },
             { label: t.detailEgress, value: t.detailEgressPod },
           ]}
         />
@@ -388,7 +403,7 @@ function NetworkTab({ projectId, data, subnetLabel }: { projectId: string; data:
   const vpcGroups = (groups.data ?? []).filter((group) => group.networkId === network.id);
   const ipStatus = ips.data?.find((ip) => ip.id === floatingIp?.id)?.status;
   // Why a floating IP cannot be attached now, if so.
-  const blocked = !floatingIpsOn ? t.fipOff : subnet?.type !== "public" ? t.fipNeedsPublic : !data.vmiIp ? t.errorTARGET_ADDRESS_UNKNOWN : undefined;
+  const blocked = !floatingIpsOn ? t.fipOff : subnet?.type !== "public" ? t.fipNeedsPublic : !data.vmiIp ? (unknown ? t.loadStale : t.errorTARGET_ADDRESS_UNKNOWN) : undefined;
   return (
     <>
       {detach.isError && <Alert tone="error">{errorText(detach.error)}</Alert>}
@@ -423,7 +438,7 @@ function NetworkTab({ projectId, data, subnetLabel }: { projectId: string; data:
             { label: t.detailVpc, value: `${network.name}${network.cidr ? ` (${network.cidr})` : ""}` },
             { label: t.detailSubnet, value: subnetLabel },
             { label: t.detailGateway, value: subnet?.gateway ?? "" },
-            { label: t.detailIp, value: data.vmiIp },
+            { label: t.detailIp, value: address },
             { label: t.detailInternalName, value: data.internalName && <span className="mono">{data.internalName}</span> },
             {
               label: t.kindFloatingIp,

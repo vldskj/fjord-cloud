@@ -58,20 +58,24 @@ func attachFloatingIPError(kind string, err error) *apiError {
 // floatingIPsAvailable says whether addresses can be given out: a range is set and the external network they
 // are on exists. When the cluster cannot be asked, it says yes and leaves the failure to attaching.
 func floatingIPsAvailable(ctx context.Context, deps Dependencies) bool {
-	if deps.VPCNetworkingUnavailable || len(deps.FloatingIPRanges) == 0 {
-		return false
-	}
-	if deps.NetworkStatusReader == nil {
-		return true
-	}
-	ctx, cancel := context.WithTimeout(ctx, statusReadTimeout)
-	defer cancel()
-	ok, err := deps.NetworkStatusReader.HasExternalNetwork(ctx, deps.FloatingIPNetwork)
+	ok, err := readFloatingIPs(ctx, deps)
 	if err != nil {
 		log.Printf("look up external network %s: %v", deps.FloatingIPNetwork, err)
 		return true
 	}
 	return ok
+}
+
+func readFloatingIPs(ctx context.Context, deps Dependencies) (bool, error) {
+	if deps.VPCNetworkingUnavailable || len(deps.FloatingIPRanges) == 0 {
+		return false, nil
+	}
+	if deps.NetworkStatusReader == nil {
+		return true, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, statusReadTimeout)
+	defer cancel()
+	return deps.NetworkStatusReader.HasExternalNetwork(ctx, deps.FloatingIPNetwork)
 }
 
 func refuseWithoutFloatingIPs(w http.ResponseWriter, r *http.Request, deps Dependencies) bool {
@@ -100,7 +104,7 @@ func (s floatingIPRoutes) register(router chi.Router) {
 	router.Delete(ips+"/{floatingIPID}/target", s.detach)
 }
 
-// withStatus marks the attached floating IPs whose NAT rule is in place as Ready.
+// withStatus marks the attached floating IPs whose NAT rule is in place as Ready, or all as unknown when that cannot be read.
 func (s floatingIPRoutes) withStatus(ctx context.Context, ips []domain.FloatingIP) {
 	attached := false
 	for _, f := range ips {
@@ -114,10 +118,13 @@ func (s floatingIPRoutes) withStatus(ctx context.Context, ips []domain.FloatingI
 	ready, err := s.deps.NetworkStatusReader.ReadyFloatingIPs(ctx)
 	if err != nil {
 		log.Printf("read floating ip status: %v", err)
-		return
 	}
 	for i := range ips {
-		if ips[i].Target != nil && ready[ips[i].Target.OVNName] {
+		switch {
+		case ips[i].Target == nil:
+		case err != nil:
+			ips[i].Status = domain.StatusUnknown
+		case ready[ips[i].Target.OVNName]:
 			ips[i].Status = "Ready"
 		}
 	}

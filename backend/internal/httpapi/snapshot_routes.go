@@ -39,15 +39,27 @@ func snapshotsAvailable(ctx context.Context, reader SnapshotStateReader) bool {
 	return ok
 }
 
+// readSnapshots is snapshotsAvailable for a look, which waits no longer than statusReadTimeout.
+func readSnapshots(ctx context.Context, reader SnapshotStateReader) (bool, error) {
+	if reader == nil {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, statusReadTimeout)
+	defer cancel()
+	return reader.SnapshotsSupported(ctx)
+}
+
 // withSnapshotState fills in status from the cluster and records the first time a snapshot is seen ready.
-// When the cluster cannot be read, a snapshot once seen ready is Ready and any other is Creating.
-func withSnapshotState(ctx context.Context, store Store, reader SnapshotStateReader, snapshots []domain.Snapshot) []domain.Snapshot {
-	states, err := reader.SnapshotStates(ctx, snapshots)
+// When the cluster cannot be read before read ends, a snapshot once seen ready is Ready and any other is statusUnknown,
+// and all are said to be unread.
+func withSnapshotState(ctx, read context.Context, store Store, reader SnapshotStateReader, snapshots []domain.Snapshot) []domain.Snapshot {
+	states, err := reader.SnapshotStates(read, snapshots)
 	if err != nil {
 		log.Printf("read snapshot states: %v", err)
 	}
 	for i := range snapshots {
 		s := &snapshots[i]
+		s.StateUnread = err != nil
 		st, ok := states[s.ID]
 		switch {
 		case ok:
@@ -59,6 +71,8 @@ func withSnapshotState(ctx context.Context, store Store, reader SnapshotStateRea
 			}
 		case s.ReadyAt != nil:
 			s.Status = kubevirt.SnapshotReady
+		case err != nil:
+			s.Status = statusUnknown
 		default:
 			s.Status = kubevirt.SnapshotCreating
 		}
@@ -246,7 +260,9 @@ func registerSnapshotRoutes(router chi.Router, store Store, provisioner Provisio
 			writeSnapshotError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"data": withSnapshotState(r.Context(), store, reader, snapshots)})
+		read, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
+		defer cancel()
+		writeJSON(w, http.StatusOK, map[string]any{"data": withSnapshotState(r.Context(), read, store, reader, snapshots)})
 	})
 
 	router.Get(base+"/{snapshotID}", func(w http.ResponseWriter, r *http.Request) {
@@ -258,7 +274,9 @@ func registerSnapshotRoutes(router chi.Router, store Store, provisioner Provisio
 			writeSnapshotError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"data": withSnapshotState(r.Context(), store, reader, []domain.Snapshot{s})[0]})
+		read, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
+		defer cancel()
+		writeJSON(w, http.StatusOK, map[string]any{"data": withSnapshotState(r.Context(), read, store, reader, []domain.Snapshot{s})[0]})
 	})
 
 	router.Post(base, func(w http.ResponseWriter, r *http.Request) {
@@ -352,7 +370,7 @@ func registerSnapshotRoutes(router chi.Router, store Store, provisioner Provisio
 			writeError(w, http.StatusBadGateway, "SNAPSHOT_PROVISION_FAILED", "failed to create the snapshot in the cluster")
 			return
 		}
-		writeJSON(w, http.StatusCreated, map[string]any{"data": withSnapshotState(r.Context(), store, reader, []domain.Snapshot{s})[0]})
+		writeJSON(w, http.StatusCreated, map[string]any{"data": withSnapshotState(r.Context(), r.Context(), store, reader, []domain.Snapshot{s})[0]})
 	})
 
 	router.Delete(base+"/{snapshotID}", func(w http.ResponseWriter, r *http.Request) {

@@ -27,6 +27,7 @@ type fakeKubernetes struct {
 	states     map[string]*domain.KubernetesControlPlaneState
 	missing    bool
 	askErr     error
+	stateErr   error // what reading a control plane fails with
 	calls      []string
 	fail       string // calls that begin so fail
 	// beforeUpgrade stands for what another request does just before an upgrade is saved.
@@ -148,6 +149,9 @@ func (f *fakeKubernetes) Apply(ctx context.Context, cp domain.KubernetesControlP
 func (f *fakeKubernetes) State(_ context.Context, id string) (*domain.KubernetesControlPlaneState, error) {
 	if f.onState != nil {
 		f.onState()
+	}
+	if f.stateErr != nil {
+		return nil, f.stateErr
 	}
 	return f.states[id], nil
 }
@@ -656,4 +660,22 @@ func TestKubernetesUnavailable(t *testing.T) {
 		t.Errorf("without a cluster: %s", got)
 	}
 	plain.expect("GET", "/kubernetes-clusters", "", 409, "KUBERNETES_UNAVAILABLE")
+}
+
+// While the control plane cannot be read a cluster is shown as unknown, not as being made, and what depends on its state
+// is refused. Deleting does not depend on it.
+func TestKubernetesStateUnreadable(t *testing.T) {
+	f := newKubernetesFixture(t).up()
+	f.k.stateErr = errors.New("no connection")
+	for _, path := range []string{"/kubernetes-clusters", clusterPath} {
+		f.answers("GET", path, "", 200, `"status":"Unknown"`)
+		f.answers("GET", path, "", 200, `"workerCountChange":"none"`)
+	}
+	f.expect("PUT", clusterPath+"/version", `{"version":"v1.37.0"}`, 502, "KUBERNETES_STATUS_UNAVAILABLE")
+	f.expect("PUT", clusterPath+"/worker-count", `{"workerCount":5}`, 502, "KUBERNETES_STATUS_UNAVAILABLE")
+	if k := f.k.clusters[0]; k.Version != "v1.36.0" || k.WorkerCount == 5 {
+		t.Errorf("changed all the same: %+v", k)
+	}
+	f.answers("DELETE", clusterPath, "", 202, `"status":"Deleting"`)
+	f.answers("GET", clusterPath, "", 200, `"status":"Deleting"`)
 }

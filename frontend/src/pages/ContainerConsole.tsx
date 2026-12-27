@@ -114,6 +114,9 @@ export function ContainerConsole({ projectId, container, standalone }: { project
 
 // notRunningText says why a container has no output or shell now.
 function notRunningText(t: Messages, { status }: Container) {
+  if (status === "Unknown") {
+    return t.loadStale;
+  }
   return status === "Stopped" || status === "Stopping" ? t.ctrOffNow : status === "Creating" || status === "Error" ? t.ctrNotStarted : t.ctrNotRunning;
 }
 

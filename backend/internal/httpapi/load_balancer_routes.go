@@ -245,7 +245,7 @@ func (s loadBalancerRoutes) restoreListeners(ctx context.Context, before ...doma
 const loadBalancerReads = 8
 
 // addState fills in what the database does not know: the status, the targets' addresses and states, and
-// whether their security groups let the load balancer in. What cannot be read is left out.
+// whether their security groups let the load balancer in. A status that cannot be read is unknown, and the rest is left out.
 func (s loadBalancerRoutes) addState(ctx context.Context, projectID string, lbs []domain.LoadBalancer) {
 	if len(lbs) == 0 {
 		return
@@ -274,8 +274,12 @@ func (s loadBalancerRoutes) addState(ctx context.Context, projectID string, lbs 
 			if err != nil {
 				log.Printf("read state of load balancer %s: %v", lbs[i].ID, err)
 			}
-			if ready && lbs[i].Status != domain.LoadBalancerDeleting {
+			switch {
+			case lbs[i].Status == domain.LoadBalancerDeleting:
+			case ready:
 				lbs[i].Status = "Ready"
+			case err != nil:
+				lbs[i].Status = domain.StatusUnknown
 			}
 			states[i] = targets
 		})
@@ -290,6 +294,7 @@ func (s loadBalancerRoutes) addState(ctx context.Context, projectID string, lbs 
 		markBlocked(lbs, groups)
 	}
 	for i, lb := range lbs {
+		lbs[i].AddressesUnread = addressErr != nil
 		s.setTargetAddresses(lb, addresses)
 		for _, l := range lb.Listeners {
 			for j := range l.Targets {
