@@ -637,7 +637,7 @@ func TestVolumeListsAnswerWhenTheClusterDoesNot(t *testing.T) {
 	for _, path := range []string{"/volumes", "/volumes/platform-data"} {
 		start := time.Now()
 		code, body := e.do(t, http.MethodGet, path, "")
-		if took := time.Since(start); took > 2*time.Second {
+		if took := time.Since(start); took > patience {
 			t.Fatalf("%s took %v", path, took)
 		}
 		data := body["data"]

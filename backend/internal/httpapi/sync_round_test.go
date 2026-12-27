@@ -62,6 +62,7 @@ func TestInGroups(t *testing.T) {
 		items = append(items, i)
 	}
 	group := func(i int) string { return fmt.Sprint(i % 8) }
+	full := make(chan struct{}) // closed once as many run as may
 	inGroups(items, group, func(i int) {
 		mu.Lock()
 		running[group(i)]++
@@ -73,9 +74,16 @@ func TestInGroups(t *testing.T) {
 		for _, r := range running {
 			n += r
 		}
+		if most < syncParallel && n >= syncParallel {
+			close(full)
+		}
 		most = max(most, n)
 		mu.Unlock()
-		time.Sleep(5 * time.Millisecond)
+		select {
+		case <-full:
+		case <-time.After(patience):
+		}
+		time.Sleep(5 * time.Millisecond) // for one more than allowed to begin
 		mu.Lock()
 		running[group(i)]--
 		mu.Unlock()
@@ -103,7 +111,7 @@ func (p *stuckDNS) ApplyVPCDNS(ctx context.Context, d domain.VPCDNS, _ []domain.
 	if d.Network.ID == "vpc-0" {
 		select {
 		case <-p.others:
-		case <-time.After(5 * time.Second):
+		case <-time.After(patience):
 			return errors.New("the others wait for this one")
 		}
 		return nil

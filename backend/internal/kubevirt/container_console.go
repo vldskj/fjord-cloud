@@ -13,7 +13,6 @@ import (
 
 	"github.com/gorilla/websocket"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/util/httpstream"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -58,6 +57,9 @@ done`, session}
 
 const hangUpTimeout = 15 * time.Second
 
+// hangUpAfter is how long a shell may take to be let go of before it is hung up all the same.
+const hangUpAfter = 3 * time.Second
+
 // execFunc runs a command in a container until it ends or ctx does.
 type execFunc func(ctx context.Context, id string, command []string, streams remotecommand.StreamOptions) error
 
@@ -65,18 +67,10 @@ func clusterExec(cfg *rest.Config, client kubernetes.Interface, namespace string
 	return func(ctx context.Context, id string, command []string, streams remotecommand.StreamOptions) error {
 		url := client.CoreV1().RESTClient().Post().Namespace(namespace).Resource("pods").Name(containerPodName(id)).SubResource("exec").
 			VersionedParams(&corev1.PodExecOptions{Container: userContainer, Command: command, Stdin: streams.Stdin != nil, Stdout: true, TTY: streams.Tty}, scheme.ParameterCodec).URL()
-		// An API server from before 1.29 takes only the older protocol.
-		spdy, err := remotecommand.NewSPDYExecutor(cfg, http.MethodPost, url)
-		if err != nil {
-			return err
-		}
-		socket, err := remotecommand.NewWebSocketExecutor(cfg, http.MethodGet, url.String())
-		if err != nil {
-			return err
-		}
-		executor, err := remotecommand.NewFallbackExecutor(socket, spdy, func(err error) bool {
-			return httpstream.IsUpgradeFailure(err) || httpstream.IsHTTPSProxyError(err)
-		})
+		// Not over WebSocket: client-go goes on pinging for ever, in a goroutine of its own, once a write has timed out.
+		// That happens whenever a console closes more than a minute after the last key, as the message that ends the
+		// input is written with the deadline of the last one.
+		executor, err := remotecommand.NewSPDYExecutor(cfg, http.MethodPost, url)
 		if err != nil {
 			return err
 		}
@@ -169,7 +163,22 @@ func (c *ContainerCluster) StreamConsole(w http.ResponseWriter, r *http.Request,
 
 	output := &socketWriter{end: cancel, conn: conn}
 	session := "fjord-console-" + rand.Text()
-	err = c.exec(ctx, id, consoleShell(session), remotecommand.StreamOptions{Stdin: typed, Stdout: output, Tty: true, TerminalSizeQueue: sizes})
+	// In a goroutine of its own, as it may not end with ctx: client-go waits for what is typed to be sent, and that waits
+	// for as long as nothing in the container reads it. Hanging up ends that too.
+	ended := make(chan error, 1)
+	go func() {
+		ended <- crash.Call("run the console of container "+id, func() error {
+			return c.exec(ctx, id, consoleShell(session), remotecommand.StreamOptions{Stdin: typed, Stdout: output, Tty: true, TerminalSizeQueue: sizes})
+		})
+	}()
+	select {
+	case err = <-ended:
+	case <-ctx.Done():
+		select {
+		case <-ended:
+		case <-time.After(hangUpAfter):
+		}
+	}
 	if ctx.Err() != nil { // the browser went first
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hangUpTimeout)
 		defer cancel()

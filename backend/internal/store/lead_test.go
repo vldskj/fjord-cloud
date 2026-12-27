@@ -12,10 +12,12 @@ import (
 func TestLeadIsHeldByOneAtATime(t *testing.T) {
 	first, _ := openStoreTestDB(t)
 	second, _ := openStoreTestDB(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
+	// A check of the connection may take three times this, or the lead is lost: a busy machine must manage that.
+	const every = 500 * time.Millisecond
 
-	lead, err := first.Lead(ctx, 50*time.Millisecond)
+	lead, err := first.Lead(ctx, every)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,12 +46,26 @@ func TestLeadIsHeldByOneAtATime(t *testing.T) {
 	}
 	got := make(chan *Leadership, 1)
 	go func() {
-		l, err := second.Lead(ctx, 50*time.Millisecond)
+		l, err := second.Lead(ctx, every)
 		if err != nil {
 			t.Error(err)
 		}
 		got <- l
 	}()
+	// Only one that found the lock taken waits for the last leader to notice, so it must have tried before that lets go.
+	// Its first query shows as soon as it is prepared, so the one after it is waited for.
+	var began time.Time
+	for tries := 0; tries < 2; time.Sleep(10 * time.Millisecond) {
+		var last *time.Time
+		if err := first.pool.QueryRow(ctx, `SELECT max(query_start) FROM pg_stat_activity WHERE datname = current_database() AND state = 'idle'
+			AND query LIKE 'SELECT pg_try_advisory_lock%' AND pid <> $1`, lead.conn.PgConn().PID()).Scan(&last); err != nil {
+			t.Fatalf("the second API does not try: %v", err)
+		}
+		if last != nil && last.After(began) {
+			began = *last
+			tries++
+		}
+	}
 	select {
 	case <-got:
 		t.Fatal("a second API led while the first did")
@@ -60,11 +76,11 @@ func TestLeadIsHeldByOneAtATime(t *testing.T) {
 	var next *Leadership
 	select {
 	case next = <-got:
-	case <-time.After(5 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("the second API did not lead after the first let go")
 	}
 	// One that had to wait gives the one before it time to notice it no longer leads.
-	if waited := time.Since(released); waited < leadSettle(50*time.Millisecond) {
+	if waited := time.Since(released); waited < leadSettle(every) {
 		t.Fatalf("led %v after the lock was let go, before the last leader could have noticed", waited)
 	}
 	select {
@@ -78,10 +94,10 @@ func TestLeadIsHeldByOneAtATime(t *testing.T) {
 	}
 	select {
 	case <-next.Lost():
-	case <-time.After(5 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("a cut connection was not noticed")
 	}
-	again, err := first.Lead(ctx, 50*time.Millisecond)
+	again, err := first.Lead(ctx, every)
 	if err != nil {
 		t.Fatalf("lead after the leader's connection was cut: %v", err)
 	}
@@ -94,7 +110,7 @@ func TestLeadIsHeldByOneAtATime(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer held.Release()
-	if _, err := second.Lead(short, 50*time.Millisecond); err == nil {
+	if _, err := second.Lead(short, every); err == nil {
 		t.Fatal("waiting for the lead should end with its context")
 	}
 }

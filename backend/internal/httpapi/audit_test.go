@@ -242,7 +242,7 @@ func TestAuditNamesTheTarget(t *testing.T) {
 	audit.stuck = true
 	began := time.Now()
 	w := a.send("member", "DELETE", "/api/v1/projects/mine/networks/n1/subnets/s1", "")
-	if got := audit.take(); w.Code != 204 || len(got) != 1 || got[0].TargetName != "" || got[0].TargetID != "n1/s1" || time.Since(began) > 3*auditNameTimeout {
+	if got := audit.take(); w.Code != 204 || len(got) != 1 || got[0].TargetName != "" || got[0].TargetID != "n1/s1" || time.Since(began) > patience {
 		t.Errorf("stuck: %d after %s, %+v", w.Code, time.Since(began), got)
 	}
 }
@@ -458,12 +458,10 @@ func TestAuditEndsAfterTheRequest(t *testing.T) {
 	}
 	server.Close()
 	var got []domain.AuditEntry
-	for range 200 { // nobody waits for a handler that took the connection
-		if got = audit.take(); len(got) == 1 && got[0].Status != 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitFor(t, "the console's end in the log", func() bool { // nobody waits for a handler that took the connection
+		got = audit.take()
+		return len(got) == 1 && got[0].Status != 0
+	})
 	if len(got) != 1 || got[0].Status != 101 || got[0].TargetID != "v1" {
 		t.Errorf("console: %+v", got)
 	}

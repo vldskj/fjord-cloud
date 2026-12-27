@@ -259,6 +259,8 @@ func (s *lockedStore) has(vmID string) bool {
 type stuckProvisioner struct {
 	noopProvisioner
 	stuck map[string]bool
+	// fail ends one try at a stuck VM for each value, or all when it is closed.
+	fail  chan struct{}
 	mu    sync.Mutex
 	tries map[string]int
 	// running is how many deletes are under way, most the most that were at once.
@@ -277,8 +279,12 @@ func (p *stuckProvisioner) DeleteVirtualMachine(ctx context.Context, vm domain.V
 		p.mu.Unlock()
 	}()
 	if p.stuck[vm.ID] {
-		<-ctx.Done()
-		return ctx.Err()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-p.fail:
+			return errors.New("no answer")
+		}
 	}
 	return nil
 }
@@ -291,7 +297,7 @@ func (p *stuckProvisioner) triesAt(vmID string) int {
 
 func newStuckDeleteLoop(stuck ...string) (*VMDeleteSync, *lockedStore, *stuckProvisioner) {
 	store := &lockedStore{fakeCatalogStore: &fakeCatalogStore{}}
-	provisioner := &stuckProvisioner{stuck: map[string]bool{}, tries: map[string]int{}}
+	provisioner := &stuckProvisioner{fail: make(chan struct{}), stuck: map[string]bool{}, tries: map[string]int{}}
 	for _, id := range stuck {
 		provisioner.stuck[id] = true
 		store.vms = append(store.vms, domain.VirtualMachine{ID: id, ProjectID: "platform", Status: domain.VirtualMachineDeleting})
@@ -306,22 +312,31 @@ func newStuckDeleteLoop(stuck ...string) (*VMDeleteSync, *lockedStore, *stuckPro
 // not after a try at each of them.
 func TestStuckVMDeletesDoNotHoldUpANewOne(t *testing.T) {
 	stuck := []string{"platform-a", "platform-b", "platform-c", "platform-d", "platform-e", "platform-f"}
-	loop, store, _ := newStuckDeleteLoop(stuck...)
+	loop, store, provisioner := newStuckDeleteLoop(stuck...)
+	loop.timeout = time.Hour
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go loop.Run(ctx, 20*time.Millisecond)
-	time.Sleep(time.Second) // every stuck one has been tried and has failed
+	waitFor(t, "every stuck one has failed", func() bool {
+		select {
+		case provisioner.fail <- struct{}{}:
+		default:
+		}
+		loop.mu.Lock()
+		defer loop.mu.Unlock()
+		return !slices.ContainsFunc(stuck, func(id string) bool { return loop.tries[id] == nil || loop.tries[id].failures == 0 })
+	})
+	waitFor(t, "they are tried again, all but one of the places taken", func() bool {
+		provisioner.mu.Lock()
+		defer provisioner.mu.Unlock()
+		return provisioner.running >= deletesAtOnce-1
+	})
+	time.Sleep(200 * time.Millisecond) // for one more than allowed to begin
 
 	store.mu.Lock()
 	store.vms = append(store.vms, domain.VirtualMachine{ID: "platform-new", ProjectID: "platform", Status: domain.VirtualMachineDeleting})
 	store.mu.Unlock()
-	deadline := time.Now().Add(200 * time.Millisecond) // less than one try at a stuck VM
-	for store.has("platform-new") {
-		if time.Now().After(deadline) {
-			t.Fatal("the new VM waited behind the stuck ones")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	waitFor(t, "the new VM goes while tries at the stuck ones go on", func() bool { return !store.has("platform-new") })
 }
 
 // No more than four VMs are tried at once, however many are being deleted.
@@ -331,11 +346,17 @@ func TestVMDeleteSyncTriesFourAtOnce(t *testing.T) {
 		stuck = append(stuck, fmt.Sprintf("platform-%d", i))
 	}
 	loop, _, provisioner := newStuckDeleteLoop(stuck...)
-	loop.timeout = 50 * time.Millisecond
+	loop.timeout = time.Hour
 	for range 5 {
 		loop.round(context.Background())
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond) // for one more than allowed to begin
 	}
+	waitFor(t, "four at once", func() bool {
+		provisioner.mu.Lock()
+		defer provisioner.mu.Unlock()
+		return provisioner.running >= 4
+	})
+	close(provisioner.fail) // and the others follow
 	loop.settle()
 	provisioner.mu.Lock()
 	defer provisioner.mu.Unlock()
