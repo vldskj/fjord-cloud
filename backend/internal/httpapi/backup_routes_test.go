@@ -318,11 +318,42 @@ func TestBackupEstimate(t *testing.T) {
 	}
 	v := e.volume(t, "data")
 	code, body := e.do(t, http.MethodGet, projectBase+"/volumes/"+v.ID+"/backup-estimate", "")
-	// Each 1 GiB at 40 MiB/s is 25.6 s, plus 60 s: the restore and the waiting backup ahead, then its own.
-	if code != http.StatusOK || data(body)["seconds"] != float64(3*(26+60)) {
+	// Each 1 GiB at 40 MiB/s is 25.6 s, plus 60 s: the waiting backup ahead, then its own. A restore reads its disk
+	// three times: to see it is blank, to fill it, and to check it.
+	if code != http.StatusOK || data(body)["seconds"] != float64(2*(26+60)+77+60) {
 		t.Fatalf("estimate: %d %v", code, body)
 	}
 	if code, body := e.do(t, http.MethodGet, projectBase+"/volumes/nope/backup-estimate", ""); code != http.StatusNotFound {
 		t.Fatalf("unknown volume: %d %v", code, body)
+	}
+}
+
+// A waiting restore is cancelled, and its volume deleted, only when its disk is not attached: one that is may hold
+// data. A held volume attached in the cluster is not deleted either.
+func TestRestoreCancelLeavesAttachedDisks(t *testing.T) {
+	e := newBackupEnv(t, true)
+	e.known(t)
+	ctx := context.Background()
+	b := e.readyBackup(t, "a")
+	v, err := e.db.CreateVolumeFromBackup(ctx, "platform", "attached", b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.states[v.ID] = kubevirt.VolumeState{Status: kubevirt.VolumeInUse}
+	if code, body := e.do(t, http.MethodPost, projectBase+"/volumes/"+v.ID+"/restore/cancel", ""); code != http.StatusConflict || errCode(body) != "VOLUME_BUSY" {
+		t.Fatalf("cancel: %d %v", code, body)
+	}
+	if got, err := e.db.GetVolume(ctx, "platform", v.ID); err != nil || got.RestoreState != domain.RestoreQueued || slices.Contains(e.prov.volumes.deleted, v.ID) {
+		t.Fatalf("after: %+v %v", got, err)
+	}
+	if err := e.db.HoldQueuedRestore(ctx, v.ID, "attached"); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := e.do(t, http.MethodDelete, projectBase+"/volumes/"+v.ID, ""); code != http.StatusConflict || errCode(body) != "VOLUME_BUSY" {
+		t.Fatalf("delete a held one that is attached: %d %v", code, body)
+	}
+	e.states[v.ID] = kubevirt.VolumeState{Status: kubevirt.VolumeAvailable}
+	if code, body := e.do(t, http.MethodDelete, projectBase+"/volumes/"+v.ID, ""); code != http.StatusNoContent && code != http.StatusAccepted {
+		t.Fatalf("delete once detached: %d %v", code, body)
 	}
 }

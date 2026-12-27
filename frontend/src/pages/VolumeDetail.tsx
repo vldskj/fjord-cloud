@@ -80,8 +80,24 @@ export function VolumeDetail() {
   const reverting = volume.status === "Reverting";
   const ownBackups = (backups.data?.data ?? []).filter((b) => b.sourceId === volume.id);
   const restoringNow = volume.status === "Restoring" && volume.restoreState !== "Cancelling";
+  // A held volume may be attached in the cluster: its status then says so, and restoreState that it is held.
+  const held = volume.restoreState === "Held";
+  const heldInUse = held && volume.status !== "Held";
   const backupBlocked = !backups.data ? unknown(backups) : !backups.data.store.known ? t.backupStoreUnknown : backupBlockReason(t, volume);
   const revertBlocked = reverting ? undefined : snapshots.data ? revertBlockReason(t, volume, own) : unknown(snapshots);
+
+  async function onCancelRestore() {
+    const ok = await confirm({
+      title: t.volRestoreCancel,
+      message: `${volume.name} — ${t.volRestoreCancelMessage}`,
+      confirmLabel: t.volRestoreCancel,
+      cancelLabel: t.cancel,
+      danger: true,
+    });
+    if (ok) {
+      cancelRestore.mutate();
+    }
+  }
 
   async function onKeep() {
     const ok = await confirm({
@@ -122,11 +138,11 @@ export function VolumeDetail() {
         actions={
           <>
             {restoringNow && (
-              <Button variant="danger" icon={X} loading={cancelRestore.isPending} onClick={() => cancelRestore.mutate()}>
+              <Button variant="danger" icon={X} loading={cancelRestore.isPending} onClick={onCancelRestore}>
                 {t.volRestoreCancel}
               </Button>
             )}
-            {volume.status === "Held" && (
+            {held && (
               <Button icon={Check} loading={acceptRestore.isPending} onClick={onKeep}>
                 {t.volRestoreKeep}
               </Button>
@@ -163,8 +179,8 @@ export function VolumeDetail() {
             <Button
               variant="danger"
               icon={Trash2}
-              disabled={Boolean(volume.vmId) || isVolumeBusy(volume.status) || snapshots.isLoading}
-              title={volume.vmId ? t.volDeleteAttachedHint : undefined}
+              disabled={Boolean(volume.vmId) || heldInUse || isVolumeBusy(volume.status) || snapshots.isLoading}
+              title={volume.vmId ? t.volDeleteAttachedHint : heldInUse ? t.volDiskInUse : undefined}
               loading={remove.isPending}
               onClick={onDelete}
             >
@@ -190,9 +206,9 @@ export function VolumeDetail() {
       {cancelRevert.isError && <Alert tone="error">{errorText(cancelRevert.error)}</Alert>}
       {cancelRestore.isError && <Alert tone="error">{errorText(cancelRestore.error)}</Alert>}
       {acceptRestore.isError && <Alert tone="error">{errorText(acceptRestore.error)}</Alert>}
-      {volume.status === "Held" && (
+      {held && (
         <Alert tone="warning" title={t.volHeldTitle}>
-          {volume.statusMessage}
+          {volume.restoreError || volume.statusMessage}
         </Alert>
       )}
       {volume.revertError && !reverting && (

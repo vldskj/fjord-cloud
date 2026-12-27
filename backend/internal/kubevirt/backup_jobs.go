@@ -249,6 +249,8 @@ type MoverState struct {
 	// Refused says why the mover would not start, when it is one the line handles apart: RefusedHasData or
 	// RefusedOtherStore.
 	Refused string
+	// Blank says a restore found its disk blank, and may have written to it since: what is on it is then ours.
+	Blank bool
 }
 
 // The refusals the mover tells apart, on a "refused <reason>" line.
@@ -316,6 +318,8 @@ func (m *MoverJobs) State(ctx context.Context, name string) (MoverState, error) 
 				present = append(present, strings.TrimPrefix(line, "present "))
 			case strings.HasPrefix(line, "result "):
 				s.Result = strings.TrimPrefix(line, "result ")
+			case line == "blank":
+				s.Blank = true
 			case strings.HasPrefix(line, "refused "):
 				s.Refused = strings.TrimPrefix(line, "refused ")
 			case strings.HasPrefix(line, "error ") && s.Failed:

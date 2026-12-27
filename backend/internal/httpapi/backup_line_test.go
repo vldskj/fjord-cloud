@@ -423,6 +423,7 @@ func TestLineRestores(t *testing.T) {
 	c, _ := lt.db.CreateVolumeFromBackup(lt.ctx, "platform", "cancelled", b)
 	lt.states[c.ID] = kubevirt.VolumeState{Status: kubevirt.VolumeAvailable}
 	lt.round()
+	lt.mover.set("restore", c.ID, func(s *kubevirt.MoverState) { s.Blank = true })
 	if _, err := lt.db.CancelRestore(lt.ctx, "platform", c.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -665,5 +666,115 @@ func TestLineInReadOnlyMode(t *testing.T) {
 		if !strings.Contains(out.String(), id) {
 			t.Errorf("%s not listed in %q", id, out.String())
 		}
+	}
+}
+
+// A restore cancelled before its mover found the disk blank may be cancelled on a disk that holds data, as after the
+// database was put back: the volume is held, not deleted, whether its Job runs, went away or cannot be read.
+func TestLineCancelBeforeBlankHolds(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		after func(lt *lineTest, v domain.Volume)
+	}{
+		{"reading", func(*lineTest, domain.Volume) {}},
+		{"gone", func(lt *lineTest, v domain.Volume) { lt.mover.Remove(lt.ctx, kubevirt.MoverJobName("restore", v.ID)) }},
+		{"unread", func(lt *lineTest, _ domain.Volume) { lt.mover.stateErr = errors.New("the kubelet does not answer") }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			lt := newLineTest(t)
+			lt.marked()
+			b := lt.readyBackup("cb")
+			v := lt.restore("cb-r", b, kubevirt.VolumeAvailable)
+			lt.round()
+			if _, err := lt.db.CancelRestore(lt.ctx, "platform", v.ID); err != nil {
+				t.Fatal(err)
+			}
+			c.after(lt, v)
+			lt.round()
+			lt.mover.stateErr = nil
+			lt.round()
+			if got := lt.volumeNow(v.ID); got.RestoreState != domain.RestoreHeld {
+				t.Fatalf("%q %q", got.RestoreState, got.RestoreError)
+			}
+			if slices.Contains(lt.prov.volumes.deleted, v.ID) {
+				t.Fatal("its disk was deleted")
+			}
+		})
+	}
+}
+
+// Once its mover found the disk blank, what is on it is ours: a cancel deletes it, and a failure leaves it failed.
+func TestLineCancelAfterBlankDeletes(t *testing.T) {
+	lt := newLineTest(t)
+	lt.marked()
+	b := lt.readyBackup("ab")
+	v := lt.restore("ab-r", b, kubevirt.VolumeAvailable)
+	lt.round()
+	lt.mover.set("restore", v.ID, func(s *kubevirt.MoverState) { s.Blank, s.Progress = true, 1<<20 })
+	if _, err := lt.db.CancelRestore(lt.ctx, "platform", v.ID); err != nil {
+		t.Fatal(err)
+	}
+	lt.round()
+	if _, err := lt.db.GetVolume(lt.ctx, "platform", v.ID); !errors.Is(err, storepkg.ErrVolumeNotFound) || !slices.Contains(lt.prov.volumes.deleted, v.ID) {
+		t.Fatalf("after a cancel: %v", err)
+	}
+	f := lt.restore("ab-f", b, kubevirt.VolumeAvailable)
+	lt.round()
+	lt.mover.set("restore", f.ID, func(s *kubevirt.MoverState) {
+		s.Blank, s.Failed, s.Message = true, true, "the volume read back is not the backup's disk"
+	})
+	lt.round()
+	lt.round()
+	if got := lt.volumeNow(f.ID); got.RestoreState != domain.RestoreFailed {
+		t.Fatalf("written then failed: %q", got.RestoreState)
+	}
+}
+
+// A restore that stops before its mover found the disk blank wrote nothing: the volume is held, so that its owner may
+// keep what is on it, whether it failed, stalled, or its log could not be read.
+func TestLineFailureBeforeBlankHolds(t *testing.T) {
+	lt := newLineTest(t)
+	lt.marked()
+	b := lt.readyBackup("fb")
+	failed := lt.restore("fb-f", b, kubevirt.VolumeAvailable)
+	lt.round()
+	lt.mover.set("restore", failed.ID, func(s *kubevirt.MoverState) {
+		s.Failed, s.Message = true, "the mover failed; its log could not be read"
+	})
+	lt.round()
+	lt.round()
+	if got := lt.volumeNow(failed.ID); got.RestoreState != domain.RestoreHeld || !strings.Contains(got.RestoreError, "log could not be read") {
+		t.Fatalf("failed: %q %q", got.RestoreState, got.RestoreError)
+	}
+	stalled := lt.restore("fb-s", b, kubevirt.VolumeAvailable)
+	lt.round()
+	lt.round()
+	lt.later(11 * time.Minute)
+	lt.round()
+	lt.round()
+	if got := lt.volumeNow(stalled.ID); got.RestoreState != domain.RestoreHeld {
+		t.Fatalf("stalled: %q %q", got.RestoreState, got.RestoreError)
+	}
+}
+
+// The read-only list says what goes: a cancelled restore's volume and disk, a cancelled backup's files.
+func TestLineInReadOnlyModeTellsDeletes(t *testing.T) {
+	lt := newLineTest(t)
+	lt.marked()
+	b := lt.readyBackup("rd")
+	v := lt.restore("rd-r", b, kubevirt.VolumeAvailable)
+	lt.round()
+	if _, err := lt.db.CancelRestore(lt.ctx, "platform", v.ID); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+	readonly.Enable("backup line")
+	defer readonly.Disable()
+	lt.round()
+	readonly.Summarize()
+	if strings.Contains(out.String(), "fill volume "+v.ID) || !strings.Contains(out.String(), "would delete volume "+v.ID) {
+		t.Fatalf("%q", out.String())
 	}
 }

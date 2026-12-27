@@ -35,8 +35,12 @@ var (
 	ErrOtherStore = errors.New("the backup store is not the one this cloud's database knows")
 )
 
-// afterWrite runs on the target after it is written and synced, before it is read back. Tests break it there.
-var afterWrite = func(*os.File) error { return nil }
+// afterWrite runs on the target after it is written and synced, before it is read back: it drops the target from
+// the page cache, so that the read back comes from the storage. Tests break the target there.
+var afterWrite = dropCache
+
+// beforeWrite runs once the target is found blank, before the first byte is written. Tests look there.
+var beforeWrite = func() {}
 
 // CheckMark says whether the store whose mark folder is dir carries the id the database knows.
 func CheckMark(dir string, id string) error {
@@ -368,6 +372,9 @@ func Restore(ctx context.Context, dir string, target string, o Options) error {
 	}); err != nil {
 		return err
 	}
+	// From here on what is on the target is ours: the line may delete it when the restore is cancelled.
+	fmt.Fprintln(o.Progress, "blank")
+	beforeWrite()
 	if err := expand(ctx, dir, d, o, d.SizeBytes, func(off int64, b []byte) error {
 		if bytes.Equal(b, zero[:len(b)]) {
 			return nil

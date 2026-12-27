@@ -70,8 +70,9 @@ func (b *Backups) estimate(ctx context.Context, bytes int64) (int64, error) {
 		return 0, err
 	}
 	seconds := copySeconds(bytes, b.ReadMiBps)
+	// A restore reads its disk three times: to see it is blank, to fill it, and to check it.
 	for _, size := range restores {
-		seconds += copySeconds(size, b.ReadMiBps)
+		seconds += copySeconds(3*size, b.ReadMiBps)
 	}
 	for _, ahead := range all {
 		if ahead.Status == domain.BackupQueued || ahead.Status == domain.BackupRunning {
@@ -316,6 +317,20 @@ func registerBackupRoutes(router chi.Router, backups *Backups, store Store, prov
 			return
 		}
 		defer unlockVolume()
+		// A waiting restore's volume is deleted at once, its disk with it: not while the disk is in use, as it may then
+		// hold data.
+		if v, err := store.GetVolume(r.Context(), projectID, chi.URLParam(r, "volumeID")); err == nil && v.RestoreState == domain.RestoreQueued {
+			states, err := volumes.VolumeStates(r.Context(), []domain.Volume{v})
+			if err != nil {
+				log.Printf("read the state of volume %s: %v", v.ID, err)
+				writeError(w, http.StatusServiceUnavailable, "VOLUME_STATE_UNAVAILABLE", "the volume's state could not be read from the cluster; try again")
+				return
+			}
+			if st, ok := states[v.ID]; ok && !deletable(st.Status) {
+				writeError(w, http.StatusConflict, "VOLUME_BUSY", "the volume's disk is "+st.Status+"; it may hold data, so it is not deleted")
+				return
+			}
+		}
 		v, err := backups.Store.CancelRestore(r.Context(), projectID, chi.URLParam(r, "volumeID"))
 		if errors.Is(err, storepkg.ErrRestoreNotRunning) {
 			writeError(w, http.StatusConflict, "RESTORE_NOT_RUNNING", "the volume is not being made from its backup now")

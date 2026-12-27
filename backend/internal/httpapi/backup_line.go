@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -242,7 +243,7 @@ func (l *BackupLine) notReadyRestore(ctx context.Context, w domain.BackupWork, s
 
 // listWork, in read-only mode, starts nothing: it lists what the line would do, by the IDs of what it works on.
 func (l *BackupLine) listWork(ctx context.Context, cur storepkg.LineWork) error {
-	if cur.Busy {
+	if cur.Busy && !(cur.Kind == storepkg.BackupWorkRestore && cur.Volume.RestoreState == domain.RestoreCancelling) {
 		readonly.Would("change", "follow the backup line's %s %s, and end it", cur.Kind, cur.ID)
 	}
 	st, err := l.store.GetBackupStore(ctx)
@@ -257,6 +258,11 @@ func (l *BackupLine) listWork(ctx context.Context, cur storepkg.LineWork) error 
 		return err
 	}
 	for _, v := range restores {
+		if v.RestoreState == domain.RestoreCancelling {
+			readonly.Would("delete", "volume %s of project %s and its disk, whose restore from backup %s was cancelled, once its Job is gone"+
+				" (or keep it, held, when its copy had not found the disk blank)", v.ID, v.ProjectID, v.SourceBackupID)
+			continue
+		}
 		readonly.Would("create", "a Job to fill volume %s of project %s from backup %s (%s)", v.ID, v.ProjectID, v.SourceBackupID, v.RestoreState)
 	}
 	backups, err := l.store.ListAllBackups(ctx)
@@ -265,8 +271,10 @@ func (l *BackupLine) listWork(ctx context.Context, cur storepkg.LineWork) error 
 	}
 	for _, b := range backups {
 		switch b.Status {
-		case domain.BackupQueued, domain.BackupRunning, domain.BackupCancelling:
+		case domain.BackupQueued, domain.BackupRunning:
 			readonly.Would("create", "a Job to copy volume %s of project %s into backup %s (%s)", b.SourceID, b.ProjectID, b.ID, b.Status)
+		case domain.BackupCancelling:
+			readonly.Would("delete", "the Job copying volume %s of project %s, then the files of backup %s", b.SourceID, b.ProjectID, b.ID)
 		case domain.BackupDeleting:
 			readonly.Would("create", "a Job to delete the files of backup %s of project %s", b.ID, b.ProjectID)
 		}
@@ -324,16 +332,10 @@ func (l *BackupLine) follow(ctx context.Context, cur storepkg.LineWork) error {
 
 // watch starts the work's Job when it has none, and reads it otherwise. ended says how it ended is known.
 func (l *BackupLine) watch(ctx context.Context, cur storepkg.LineWork) (failure, result string, ended bool, err error) {
-	if cur.Kind == storepkg.BackupWorkBackup && cur.Backup.Status == domain.BackupCancelling {
-		return cancelled, "", true, nil
+	if cur.Kind == storepkg.BackupWorkRestore {
+		return l.watchRestore(ctx, cur)
 	}
-	if cur.Kind == storepkg.BackupWorkRestore && cur.Volume.RestoreState == domain.RestoreCancelling {
-		// A volume the mover found not blank is held even when cancelled: what is on it was not put there by us.
-		if cur.Started {
-			if s, err := l.jobs.State(ctx, kubevirt.MoverJobName(cur.Kind, cur.ID)); err == nil && s.Refused == kubevirt.RefusedHasData {
-				return s.Message, heldResult, true, nil
-			}
-		}
+	if cur.Backup.Status == domain.BackupCancelling {
 		return cancelled, "", true, nil
 	}
 	stalled := cur.ProgressAge >= backupStallAfter
@@ -341,10 +343,7 @@ func (l *BackupLine) watch(ctx context.Context, cur storepkg.LineWork) (failure,
 		if stalled {
 			return "the mover's Job could not be made for " + backupStallAfter.String(), "", true, nil
 		}
-		if err := l.start(ctx, cur); err != nil {
-			return "", "", false, err
-		}
-		return "", "", false, l.store.MarkWorkStarted(ctx, cur.ID)
+		return "", "", false, l.startJob(ctx, cur)
 	}
 	s, err := l.jobs.State(ctx, kubevirt.MoverJobName(cur.Kind, cur.ID))
 	if err != nil {
@@ -355,9 +354,6 @@ func (l *BackupLine) watch(ctx context.Context, cur storepkg.LineWork) (failure,
 		return "", "", false, err
 	}
 	switch {
-	case s.Gone && cur.Kind == storepkg.BackupWorkRestore:
-		// Nothing tells how far it went, nor whose Job it was: the volume is kept, for its owner to look at.
-		return "its copy went away before it ended; it may be partly filled", heldResult, true, nil
 	case s.Gone:
 		return "the mover's Job went away before it ended", "", true, nil
 	case s.Done:
@@ -366,11 +362,67 @@ func (l *BackupLine) watch(ctx context.Context, cur storepkg.LineWork) (failure,
 		if s.Message == "" {
 			s.Message = "the mover failed"
 		}
-		if cur.Kind == storepkg.BackupWorkRestore && s.Refused == kubevirt.RefusedHasData {
-			return s.Message, heldResult, true, nil
-		}
 		return shownFailure(s.Message), "", true, nil
 	}
+	return l.progress(ctx, cur, s, stalled)
+}
+
+// watchRestore is watch for a restore. Until its mover has said it found the disk blank, the disk may hold data that
+// is not ours (as when the database was put back to before the volume was filled): however the restore ends then,
+// cancelled included, the volume is held, never failed or deleted. After that, what is on the disk is ours.
+func (l *BackupLine) watchRestore(ctx context.Context, cur storepkg.LineWork) (failure, result string, ended bool, err error) {
+	hold := func(why string) (string, string, bool, error) {
+		return why + "; it may hold data it was not made from", heldResult, true, nil
+	}
+	stalled := cur.ProgressAge >= backupStallAfter
+	cancelling := cur.Volume.RestoreState == domain.RestoreCancelling
+	if !cur.Started {
+		switch {
+		case cancelling:
+			return hold("it was cancelled before its copy started")
+		case stalled:
+			return hold("its copy could not be started for " + backupStallAfter.String())
+		}
+		return "", "", false, l.startJob(ctx, cur)
+	}
+	s, err := l.jobs.State(ctx, kubevirt.MoverJobName(cur.Kind, cur.ID))
+	switch {
+	case err != nil && cancelling:
+		return hold("it was cancelled while its copy could not be read: " + err.Error())
+	case err != nil && stalled:
+		return hold(fmt.Sprintf("its copy could not be read for %s: %v", backupStallAfter, err))
+	case err != nil:
+		return "", "", false, err
+	case s.Refused == kubevirt.RefusedHasData:
+		return s.Message, heldResult, true, nil
+	case s.Gone:
+		return hold("its copy went away before it ended")
+	case cancelling && s.Blank:
+		return cancelled, "", true, nil
+	case cancelling:
+		return hold("it was cancelled before its copy found the disk blank")
+	case s.Done:
+		return "", s.Result, true, nil
+	case s.Failed && s.Blank:
+		// Our own copy wrote to it, and did not finish: it is not to be used, nor tried again.
+		return shownFailure(cmp.Or(s.Message, "the mover failed")), "", true, nil
+	case s.Failed:
+		return hold(cmp.Or(s.Message, "the mover failed"))
+	case stalled && s.Progress <= cur.Progress && !s.Blank:
+		return hold(fmt.Sprintf("its copy made no progress for %s before it found the disk blank", backupStallAfter))
+	}
+	return l.progress(ctx, cur, s, stalled)
+}
+
+func (l *BackupLine) startJob(ctx context.Context, cur storepkg.LineWork) error {
+	if err := l.start(ctx, cur); err != nil {
+		return err
+	}
+	return l.store.MarkWorkStarted(ctx, cur.ID)
+}
+
+// progress keeps how far a running Job got, and gives it up when it got no further for a while.
+func (l *BackupLine) progress(ctx context.Context, cur storepkg.LineWork, s kubevirt.MoverState, stalled bool) (string, string, bool, error) {
 	if s.Progress > cur.Progress {
 		return "", "", false, l.store.RecordWorkProgress(ctx, cur.ID, s.Progress)
 	}
