@@ -36,7 +36,8 @@ import (
 // one the request works, of one in another project it must be answered as if there were no such thing.
 type projectCall struct {
 	path, body string
-	own        int // the answer with own things; 0 is any success
+	own        int  // the answer with own things; 0 is any success
+	admin      bool // only admins may do it
 }
 
 const (
@@ -80,7 +81,7 @@ var projectCalls = map[string][]projectCall{
 	"GET /kubernetes-clusters/{clusterID}":                {{path: "/kubernetes-clusters/<cluster>"}},
 	"DELETE /kubernetes-clusters/{clusterID}":             {{path: "/kubernetes-clusters/<cluster>"}},
 	"POST /kubernetes-clusters/{clusterID}/kubeconfig":    {{path: "/kubernetes-clusters/<cluster>/kubeconfig"}},
-	"DELETE /kubernetes-clusters/{clusterID}/kubeconfigs": {{path: "/kubernetes-clusters/<cluster>/kubeconfigs"}},
+	"DELETE /kubernetes-clusters/{clusterID}/kubeconfigs": {{path: "/kubernetes-clusters/<cluster>/kubeconfigs", admin: true}},
 	"PUT /kubernetes-clusters/{clusterID}/version":        {{path: "/kubernetes-clusters/<cluster>/version", body: `{"version":"v1.37.0"}`}},
 	"PUT /kubernetes-clusters/{clusterID}/worker-count":   {{path: "/kubernetes-clusters/<cluster>/worker-count", body: `{"workerCount":1}`}},
 
@@ -177,7 +178,11 @@ type twoProjects struct {
 	halted   *fakeSnapshotReader
 	volumes  fakeVolumeStates
 	deps     Dependencies
+	role     string // of who asks
 }
+
+// asker is a member of the project "mine".
+const asker = "asker"
 
 func newTwoProjects(t *testing.T, database string, before *twoProjects) *twoProjects {
 	t.Helper()
@@ -228,7 +233,8 @@ func (running) GetVirtualMachineDetail(_ context.Context, vm domain.VirtualMachi
 
 func (w *twoProjects) ask(method, project, path, body string) (int, string) {
 	rec := httptest.NewRecorder()
-	w.router.ServeHTTP(rec, httptest.NewRequest(method, "/api/v1/projects/"+project+path, strings.NewReader(body)))
+	r := httptest.NewRequest(method, "/api/v1/projects/"+project+path, strings.NewReader(body))
+	w.router.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), accountKey{}, currentAccount{user: domain.User{ID: asker, Role: w.role}})))
 	return rec.Code, rec.Body.String()
 }
 
@@ -563,6 +569,8 @@ func TestThingsOfOtherProjects(t *testing.T) {
 	mine := first.fill("mine", "own", "10.55.")
 	theirs := first.fill("theirs", secret, secretNet)
 	missing := nobodys(theirs)
+	first.sql(`INSERT INTO users (id, display_name, password_hash, role) VALUES ($1, $1, '', 'user')`, asker)
+	first.sql(`INSERT INTO project_members (project_id, user_id) VALUES ('mine', $1)`, asker)
 	first.store.Close()
 	// What still ran in the background must not hold the template.
 	if _, err := databases.conn.Exec(ctx, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1`, template); err != nil {
@@ -576,6 +584,9 @@ func TestThingsOfOtherProjects(t *testing.T) {
 				_, address := databases.create(t, template)
 				w := newTwoProjects(t, address, first)
 				defer w.store.Close()
+				if c.admin {
+					w.role = domain.RoleAdmin
+				}
 				before := w.tables()
 
 				pathOnly, _, _ := strings.Cut(c.path, "?")
