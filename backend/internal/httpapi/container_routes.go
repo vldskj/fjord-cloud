@@ -374,10 +374,12 @@ func (s containerRoutes) lock(r *http.Request) (domain.Container, func(), *apiEr
 	if err != nil {
 		return c, nil, errNetworkBusy
 	}
+	handedOver := false
+	defer unlockUnless(&handedOver, unlock)
 	if c, apiErr = s.read(r); apiErr != nil {
-		unlock()
 		return c, nil, apiErr
 	}
+	handedOver = true
 	return c, unlock, nil
 }
 

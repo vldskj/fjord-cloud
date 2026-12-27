@@ -410,21 +410,26 @@ func backfillImageSizes(db imageSizes, prober httpapi.ImageProber) {
 		return
 	}
 	for _, image := range images {
-		size, err := prober.VirtualSize(ctx, image.SourceURL)
-		if err != nil {
-			log.Printf("image size backfill: %s: %v", image.ID, err)
-			if errors.Is(err, imageprobe.ErrUploadFormat) || errors.Is(err, imageprobe.ErrOtherFiles) {
-				state := domain.ImageCacheState{CacheVolume: image.CacheVolume, CacheStatus: domain.ImageCacheFailed, Status: "Failed", StatusMessage: "쓸 수 없는 형식입니다. qcow2, raw, iso 파일 하나로 다시 등록하세요"}
-				if _, err := db.SetImageCacheState(ctx, image.ID, image.CacheStatus, state); err != nil {
-					log.Printf("image size backfill: %s: save: %v", image.ID, err)
-				}
-			}
-			continue
-		}
-		if err := db.SetImageVirtualSize(ctx, image.ID, size); err != nil {
-			log.Printf("image size backfill: %s: save: %v", image.ID, err)
-			continue
-		}
-		log.Printf("image size backfill: %s is %d bytes", image.ID, size)
+		backfillImageSize(ctx, db, prober, image)
 	}
+}
+
+func backfillImageSize(ctx context.Context, db imageSizes, prober httpapi.ImageProber, image domain.Image) {
+	defer crash.Log("image size backfill of " + image.ID)
+	size, err := prober.VirtualSize(ctx, image.SourceURL)
+	if err != nil {
+		log.Printf("image size backfill: %s: %v", image.ID, err)
+		if errors.Is(err, imageprobe.ErrUploadFormat) || errors.Is(err, imageprobe.ErrOtherFiles) {
+			state := domain.ImageCacheState{CacheVolume: image.CacheVolume, CacheStatus: domain.ImageCacheFailed, Status: "Failed", StatusMessage: "쓸 수 없는 형식입니다. qcow2, raw, iso 파일 하나로 다시 등록하세요"}
+			if _, err := db.SetImageCacheState(ctx, image.ID, image.CacheStatus, state); err != nil {
+				log.Printf("image size backfill: %s: save: %v", image.ID, err)
+			}
+		}
+		return
+	}
+	if err := db.SetImageVirtualSize(ctx, image.ID, size); err != nil {
+		log.Printf("image size backfill: %s: save: %v", image.ID, err)
+		return
+	}
+	log.Printf("image size backfill: %s is %d bytes", image.ID, size)
 }

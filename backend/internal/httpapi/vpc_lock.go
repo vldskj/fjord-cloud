@@ -17,6 +17,14 @@ type vpcLocks struct {
 	locks map[string]chan struct{}
 }
 
+// unlockUnless is deferred by what takes a lock for its caller: it lets the lock go when it was not handed over, also
+// after a panic, which ends only the request.
+func unlockUnless(handedOver *bool, unlock func()) {
+	if !*handedOver {
+		unlock()
+	}
+}
+
 // lock waits for the VPC's lock and returns the function that releases it. It gives up when ctx ends, so a
 // request whose client has gone does not queue behind a slow one.
 func (v *vpcLocks) lock(ctx context.Context, networkID string) (func(), error) {

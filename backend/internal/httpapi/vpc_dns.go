@@ -258,59 +258,65 @@ func (s *VPCDNSSync) look(ctx context.Context) (failures map[string]error) {
 		failures["list dns servers"] = err
 		return failures
 	}
-	type lookup struct {
-		addresses map[string]string
-		err       error
-	}
-	projects := map[string]lookup{}
+	projects := map[string]vmLookup{}
 	asking := map[string]bool{}
 	for _, d := range servers {
-		if !s.dns.deps.VPCDNS {
-			if err := s.locked(ctx, d.Network.ID, func(ctx context.Context) error { return s.remove(ctx, d.Network.ID) }); err != nil {
-				failures["remove dns server of vpc "+d.Network.ID] = err
-			}
-			continue
-		}
-		for _, vm := range d.VMs {
-			if s.asking[vm.ID] {
-				asking[vm.ID] = true
-			}
-		}
-		project, ok := projects[d.Network.ProjectID]
-		if !ok {
-			project.addresses, project.err = withTimeout(ctx, func(ctx context.Context) (map[string]string, error) {
-				return s.dns.addresses(ctx, d.Network.ProjectID)
-			})
-			projects[d.Network.ProjectID] = project
-		}
-		if project.err != nil {
-			failures["read VM addresses of "+d.Network.ProjectID] = project.err
-			continue
-		}
-		applied := s.dns.lastApplied(d.Network.ID)
-		if applied.form != dnsForm(d, vpcDNSRecords(d, s.dns.ofVPC(d, project.addresses))) || time.Since(applied.at) >= dnsReapplyInterval {
-			err := s.locked(ctx, d.Network.ID, func(ctx context.Context) error { return s.dns.apply(ctx, d.Network.ID) })
-			if err != nil && !errors.Is(err, storepkg.ErrNotFound) { // it may have been deleted since
-				failures["apply dns server of vpc "+d.Network.ID] = err
-			}
-			if err != nil {
-				continue
-			}
-		}
-		for _, vm := range d.VMs {
-			if asking[vm.ID] {
-				continue
-			}
-			err := s.setVMDNS(ctx, vm, true)
-			if err == nil {
-				asking[vm.ID] = true
-			} else if !errors.Is(err, kubevirt.ErrVirtualMachineNotFound) { // which is being created or deleted
-				failures["set dns server of vm "+vm.ID] = err
-			}
+		if err := s.lookAt(ctx, d, projects, asking, failures); err != nil {
+			failures["dns server of vpc "+d.Network.ID] = err
 		}
 	}
 	s.asking = asking
 	return failures
+}
+
+// lookAt brings one VPC's server up to date, and notes in asking which of its VMs ask it and in failures what failed. It
+// returns only a panic.
+func (s *VPCDNSSync) lookAt(ctx context.Context, d domain.VPCDNS, projects map[string]vmLookup, asking map[string]bool, failures map[string]error) (err error) {
+	defer crash.Into(&err, "dns server of vpc "+d.Network.ID)
+	if !s.dns.deps.VPCDNS {
+		if err := s.locked(ctx, d.Network.ID, func(ctx context.Context) error { return s.remove(ctx, d.Network.ID) }); err != nil {
+			failures["remove dns server of vpc "+d.Network.ID] = err
+		}
+		return nil
+	}
+	for _, vm := range d.VMs {
+		if s.asking[vm.ID] {
+			asking[vm.ID] = true
+		}
+	}
+	project, ok := projects[d.Network.ProjectID]
+	if !ok {
+		project.addresses, project.err = withTimeout(ctx, func(ctx context.Context) (map[string]string, error) {
+			return s.dns.addresses(ctx, d.Network.ProjectID)
+		})
+		projects[d.Network.ProjectID] = project
+	}
+	if project.err != nil {
+		failures["read VM addresses of "+d.Network.ProjectID] = project.err
+		return nil
+	}
+	applied := s.dns.lastApplied(d.Network.ID)
+	if applied.form != dnsForm(d, vpcDNSRecords(d, s.dns.ofVPC(d, project.addresses))) || time.Since(applied.at) >= dnsReapplyInterval {
+		err := s.locked(ctx, d.Network.ID, func(ctx context.Context) error { return s.dns.apply(ctx, d.Network.ID) })
+		if err != nil && !errors.Is(err, storepkg.ErrNotFound) { // it may have been deleted since
+			failures["apply dns server of vpc "+d.Network.ID] = err
+		}
+		if err != nil {
+			return nil
+		}
+	}
+	for _, vm := range d.VMs {
+		if asking[vm.ID] {
+			continue
+		}
+		err := s.setVMDNS(ctx, vm, true)
+		if err == nil {
+			asking[vm.ID] = true
+		} else if !errors.Is(err, kubevirt.ErrVirtualMachineNotFound) { // which is being created or deleted
+			failures["set dns server of vm "+vm.ID] = err
+		}
+	}
+	return nil
 }
 
 // remove takes a VPC's server away after DNS was turned off.
@@ -336,7 +342,8 @@ func (s *VPCDNSSync) remove(ctx context.Context, networkID string) error {
 	return s.dns.forget(ctx, d)
 }
 
-func (s *VPCDNSSync) setVMDNS(ctx context.Context, vm domain.VirtualMachine, vpcDNS bool) error {
+func (s *VPCDNSSync) setVMDNS(ctx context.Context, vm domain.VirtualMachine, vpcDNS bool) (err error) {
+	defer crash.Into(&err, "dns of vm "+vm.ID)
 	ctx, cancel := context.WithTimeout(ctx, changeTimeout)
 	defer cancel()
 	return s.vms.SetVirtualMachineDNS(ctx, vm, vpcDNS)

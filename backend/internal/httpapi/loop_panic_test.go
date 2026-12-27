@@ -3,8 +3,10 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"io"
 	"log"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -260,4 +262,136 @@ type brokenGroups struct{ Store }
 
 func (brokenGroups) ListTargetSecurityGroups(context.Context, string, []string) (map[string][]domain.SecurityGroupDetail, error) {
 	panic("broken groups")
+}
+
+// brokenVMDNS panics at one VM's DNS setting.
+type brokenVMDNS struct {
+	*recordingProvisioner
+	id string
+}
+
+func (p brokenVMDNS) SetVirtualMachineDNS(ctx context.Context, vm domain.VirtualMachine, vpcDNS bool) error {
+	if vm.ID == p.id {
+		panic("broken VM")
+	}
+	return p.recordingProvisioner.SetVirtualMachineDNS(ctx, vm, vpcDNS)
+}
+
+// brokenProject panics at the addresses of the VMs of project "broken".
+type brokenProject struct{ NetworkStatusReader }
+
+func (r brokenProject) VirtualMachineIPs(ctx context.Context, projectID string) (map[string]string, error) {
+	if projectID == "broken" {
+		panic("broken project")
+	}
+	return r.NetworkStatusReader.VirtualMachineIPs(ctx, projectID)
+}
+
+// A VM or VPC that panics keeps no other from its DNS server.
+func TestOnePanicDoesNotHoldTheOthersDNSUp(t *testing.T) {
+	var out bytes.Buffer
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+	f := newDNSFixture("a")
+	f.store.networks = append([]domain.Network{{ID: "broken-app", ProjectID: "broken", Name: "app", CIDR: "10.0.0.0/16", OVNVPCName: "fjord-vpc-broken-app"}}, f.store.networks...)
+	f.store.subnets = append(f.store.subnets, domain.Subnet{ID: "b", ProjectID: "broken", NetworkID: "broken-app", Name: "b", Type: "private", CIDR: "10.0.0.0/24", Gateway: "10.0.0.1"})
+	for _, id := range []string{"one", "two"} {
+		f.store.vms = append(f.store.vms, domain.VirtualMachine{ID: id, ProjectID: "platform", SubnetID: "a"})
+	}
+	f.deps.Provisioner = brokenVMDNS{f.vms, "one"}
+	f.deps.NetworkStatusReader = brokenProject{f.deps.NetworkStatusReader}
+	f.restart()
+	f.sync.round(t.Context())
+	if got := strings.Join(f.vms.dnsCalls, ","); got != "two true" {
+		t.Errorf("VMs told of their server: %q", got)
+	}
+	for _, want := range []string{"broken-app: panic: broken project", "vm one: panic: broken VM"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("%q is not in %s", want, &out)
+		}
+	}
+	f.vms.dnsCalls = nil
+	if f.sync.round(t.Context()); len(f.vms.dnsCalls) != 0 {
+		t.Errorf("told again: %v", f.vms.dnsCalls)
+	}
+}
+
+// A load balancer that panics keeps no other from being written.
+func TestOnePanicDoesNotHoldTheOtherLoadBalancersUp(t *testing.T) {
+	log.SetOutput(&bytes.Buffer{})
+	defer log.SetOutput(os.Stderr)
+	f := newLBFixture(t, func(d *Dependencies) { d.NetworkStatusReader = brokenProject{d.NetworkStatusReader} }).withWeb()
+	f.store.loadBalancers = append([]domain.LoadBalancer{{ID: "lb-broken", ProjectID: "broken", NetworkID: "broken-app"}}, f.store.loadBalancers...)
+	_, loop, _, _, _, _, _, _ := NewRouterWithSyncs(f.deps) // which has written nothing yet
+	loop.round(t.Context())
+	if len(f.provisioner.loadBalancerCalls) == 0 {
+		t.Error("the other was not written")
+	}
+}
+
+// A container that panics as its next step is chosen keeps no other from its own.
+func TestOnePanicDoesNotHoldTheOtherContainersUp(t *testing.T) {
+	log.SetOutput(&bytes.Buffer{})
+	defer log.SetOutput(os.Stderr)
+	f := newContainerFixture(t)
+	for _, id := range []string{"one", "two"} { // whose pods are lost
+		f.store.containers = append(f.store.containers, domain.Container{ID: id, ProjectID: "platform", NetworkID: "platform-app", Launched: true, RestartPolicy: domain.RestartAlways})
+	}
+	_, _, _, loop, _, _, _, _ := NewRouterWithSyncs(f.deps)
+	asked := 0
+	loop.now = func() time.Time {
+		if asked++; asked == 1 {
+			panic("broken clock")
+		}
+		return time.Now()
+	}
+	loop.round(t.Context())
+	if len(loop.retries) != 1 {
+		t.Errorf("waits begun: %d", len(loop.retries))
+	}
+}
+
+// The transport reads an upload's body in a goroutine of its own. A panic there is the failure of that upload.
+func TestAPanicInAnUploadsBodyFailsTheUpload(t *testing.T) {
+	log.SetOutput(&bytes.Buffer{})
+	defer log.SetOutput(os.Stderr)
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { _, _ = io.Copy(io.Discard, r.Body) }))
+	defer server.Close()
+	body := &progressReader{reader: strings.NewReader("file"), size: 4, report: func(int) { panic("broken store") }}
+	request, _ := http.NewRequest("POST", server.URL, body)
+	request.ContentLength = 4
+	response, err := http.DefaultClient.Do(request)
+	if err == nil {
+		response.Body.Close()
+		t.Error("sent as if nothing had happened")
+	}
+}
+
+type brokenDetach struct{ *fakeCatalogStore }
+
+func (brokenDetach) GetFloatingIPOfTarget(context.Context, string, string, string) (domain.FloatingIP, error) {
+	panic("broken floating ip")
+}
+
+// A request that panics while it takes a lock for its caller lets the lock go.
+func TestAPanicWhileTakingALockLetsItGo(t *testing.T) {
+	f := newContainerFixture(t)
+	locks := &vpcLocks{}
+	routes := floatingIPRoutes{store: brokenDetach{f.store}, locks: locks}
+	vm := domain.VirtualMachine{ID: "platform-vm", ProjectID: "platform", SubnetID: f.store.subnets[0].ID}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("the panic is not the request's any more")
+			}
+		}()
+		_, _, _ = routes.lockForDelete(t.Context(), vm, loadBalancerRoutes{store: f.store})
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	unlock, err := locks.lock(ctx, f.store.subnets[0].NetworkID)
+	if err != nil {
+		t.Fatal("the vpc is still locked")
+	}
+	unlock()
 }

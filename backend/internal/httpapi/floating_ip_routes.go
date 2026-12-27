@@ -392,17 +392,18 @@ func (s floatingIPRoutes) lockForDelete(ctx context.Context, vm domain.VirtualMa
 	if err != nil {
 		return nil, nil, &apiError{http.StatusServiceUnavailable, "NETWORK_BUSY", "the vpc is busy; try again"}
 	}
+	handedOver := false
+	defer unlockUnless(&handedOver, unlock)
 	keepVM, apiErr = loadBalancers.removeTarget(ctx, vm.ProjectID, vm.ID, s.store.ListLoadBalancersOfVM, s.store.RemoveLoadBalancerTarget)
 	if apiErr != nil {
-		unlock()
 		return nil, nil, apiErr
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), changeTimeout)
 	defer cancel()
 	if apiErr := detachFloatingIPOf(ctx, s.store, s.provisioner, vm.ProjectID, domain.FloatingIPTargetVM, vm.ID); apiErr != nil {
 		keepVM()
-		unlock()
 		return nil, nil, apiErr
 	}
+	handedOver = true
 	return unlock, keepVM, nil
 }

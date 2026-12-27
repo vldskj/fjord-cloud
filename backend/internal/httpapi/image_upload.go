@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/imageprobe"
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
@@ -262,7 +263,7 @@ func receiveUpload(w http.ResponseWriter, r *http.Request, deps Dependencies, st
 }
 
 // progressReader counts what passes through it and reports the share sent, at most every progressEvery.
-// It stays below 100 until the cluster has the whole file.
+// It stays below 100 until the cluster has the whole file. The HTTP transport reads it in a goroutine of its own.
 type progressReader struct {
 	reader   io.Reader
 	size     int64
@@ -271,8 +272,9 @@ type progressReader struct {
 	report   func(percent int)
 }
 
-func (p *progressReader) Read(b []byte) (int, error) {
-	n, err := p.reader.Read(b)
+func (p *progressReader) Read(b []byte) (n int, err error) {
+	defer crash.Into(&err, "read an upload")
+	n, err = p.reader.Read(b)
 	p.sent += int64(n)
 	if n > 0 && time.Since(p.reported) >= progressEvery {
 		p.reported = time.Now()

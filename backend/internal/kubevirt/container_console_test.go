@@ -150,3 +150,14 @@ func TestContainerConsoleEndsWhenOutputCannotBeSent(t *testing.T) {
 	_ = conn.Close()
 	waitDone(t, done)
 }
+
+// client-go writes a shell's output and asks for the terminal's size in goroutines of its own.
+func TestAPanicInAConsoleEndsTheConsole(t *testing.T) {
+	ended := false
+	if _, err := (&socketWriter{end: func() { ended = true }}).Write([]byte("x")); err == nil || !ended {
+		t.Errorf("Write: %v, ended %v", err, ended)
+	}
+	if size := (terminalSizes{}).Next(); size != nil {
+		t.Errorf("Next: %v", size)
+	}
+}

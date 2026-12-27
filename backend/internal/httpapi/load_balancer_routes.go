@@ -507,10 +507,12 @@ func (s loadBalancerRoutes) lock(r *http.Request) (domain.LoadBalancer, func(), 
 	if err != nil {
 		return lb, nil, errNetworkBusy
 	}
+	handedOver := false
+	defer unlockUnless(&handedOver, unlock)
 	if lb, err = s.store.GetLoadBalancer(r.Context(), projectID, id); err != nil {
-		unlock()
 		return lb, nil, loadBalancerError("read load balancer", err)
 	}
+	handedOver = true
 	return lb, unlock, nil
 }
 

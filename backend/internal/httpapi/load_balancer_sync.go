@@ -54,43 +54,54 @@ func (s *LoadBalancerSync) round(ctx context.Context) {
 	if lbs, err := s.list(ctx); err != nil {
 		failures["list load balancers"] = err
 	} else {
-		type lookup struct {
-			addresses map[string]string
-			err       error
-		}
-		projects := map[string]lookup{}
+		projects := map[string]vmLookup{}
 		for _, lb := range lbs {
-			if lb.Status == domain.LoadBalancerDeleting {
-				if err := s.update(ctx, lb); err != nil {
-					failures["delete load balancer "+lb.ID] = err
-				}
-				continue
-			}
-			project, ok := projects[lb.ProjectID]
-			if !ok {
-				project.addresses, project.err = s.addresses(ctx, lb.ProjectID)
-				projects[lb.ProjectID] = project
-			}
-			if project.err != nil {
-				failures["read VM addresses of "+lb.ProjectID] = project.err
-				continue
-			}
-			s.routes.setTargetAddresses(lb, project.addresses)
-			if s.routes.lastApplied(lb.ID).form == appliedForm(lb) {
-				continue
-			}
-			err := s.update(ctx, lb)
-			if errors.Is(err, errTargetAddressUnknown) {
-				s.waited[lb.ID]++
-				continue
-			}
-			delete(s.waited, lb.ID)
-			if err != nil {
-				failures["apply load balancer "+lb.ID] = err
+			if err := s.look(ctx, lb, projects, failures); err != nil {
+				failures["look at load balancer "+lb.ID] = err
 			}
 		}
 	}
 	s.failures.log(failures)
+}
+
+// vmLookup is what reading the addresses of a project's VMs gave.
+type vmLookup struct {
+	addresses map[string]string
+	err       error
+}
+
+// look brings one load balancer up to date and notes in failures what failed. It returns only a panic.
+func (s *LoadBalancerSync) look(ctx context.Context, lb domain.LoadBalancer, projects map[string]vmLookup, failures map[string]error) (err error) {
+	defer crash.Into(&err, "load balancer "+lb.ID)
+	if lb.Status == domain.LoadBalancerDeleting {
+		if err := s.update(ctx, lb); err != nil {
+			failures["delete load balancer "+lb.ID] = err
+		}
+		return nil
+	}
+	project, ok := projects[lb.ProjectID]
+	if !ok {
+		project.addresses, project.err = s.addresses(ctx, lb.ProjectID)
+		projects[lb.ProjectID] = project
+	}
+	if project.err != nil {
+		failures["read VM addresses of "+lb.ProjectID] = project.err
+		return nil
+	}
+	s.routes.setTargetAddresses(lb, project.addresses)
+	if s.routes.lastApplied(lb.ID).form == appliedForm(lb) {
+		return nil
+	}
+	err = s.update(ctx, lb)
+	if errors.Is(err, errTargetAddressUnknown) {
+		s.waited[lb.ID]++
+		return nil
+	}
+	delete(s.waited, lb.ID)
+	if err != nil {
+		failures["apply load balancer "+lb.ID] = err
+	}
+	return nil
 }
 
 func (s *LoadBalancerSync) list(ctx context.Context) ([]domain.LoadBalancer, error) {
