@@ -176,7 +176,7 @@ func TestApplyLoadBalancerOrder(t *testing.T) {
 	}
 	// The address is reserved and guarded before a pod takes it.
 	if want := []string{
-		"patch Subnet/" + subnet.OVNSubnetName, "apply SecurityGroup/fjord-lb-1", "apply ConfigMap/fjord-lb-1",
+		"patch Subnet/" + subnet.OVNSubnetName, "apply SecurityGroup/fjord-lb-1-b", "apply SecurityGroup/fjord-lb-1", "apply ConfigMap/fjord-lb-1",
 		"apply Deployment/fjord-lb-1", "patch pods fjord-cloud.io/load-balancer-id=lb-1",
 	}; !reflect.DeepEqual(applier.calls, want) {
 		t.Fatalf("calls\n got %v\nwant %v", applier.calls, want)
@@ -184,7 +184,7 @@ func TestApplyLoadBalancerOrder(t *testing.T) {
 	if got, want := excludeIPs(applier.patchedResources[0]), []any{"10.0.0.1", "10.0.0.250", "10.0.0.252"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("excludeIps %v, want %v", got, want)
 	}
-	if got := applier.resources[1]["data"].(map[string]any)["haproxy.cfg"]; got != BuildLoadBalancerConfig(lb) {
+	if got := applier.resources[2]["data"].(map[string]any)["haproxy.cfg"]; got != BuildLoadBalancerConfig(lb) {
 		t.Errorf("config map holds %v", got)
 	}
 	hash := func(a *recordingApplier) any {
@@ -235,7 +235,7 @@ func TestDeleteLoadBalancerWaitsForPod(t *testing.T) {
 		t.Fatal(err)
 	}
 	if want := []string{
-		"delete and wait Deployment/fjord-lb-1", "delete ConfigMap/fjord-lb-1", "delete SecurityGroup/fjord-lb-1",
+		"delete and wait Deployment/fjord-lb-1", "delete ConfigMap/fjord-lb-1", "delete SecurityGroup/fjord-lb-1", "delete SecurityGroup/fjord-lb-1-b",
 		"patch Subnet/" + subnet.OVNSubnetName,
 	}; !reflect.DeepEqual(applier.calls, want) {
 		t.Fatalf("calls\n got %v\nwant %v", applier.calls, want)

@@ -65,7 +65,7 @@ func TestVirtualMachineIsCreatedWithItsSecurityGroups(t *testing.T) {
 		return got
 	}
 	// port_security keeps the VM from sending with another VM's address, which rules go by.
-	if got := annotations(plan); !reflect.DeepEqual(got, map[string]any{sgAnnotation: "fjord-sg-1,fjord-sg-2", portSecurityAnnotation: "true"}) {
+	if got := annotations(plan); !reflect.DeepEqual(got, map[string]any{sgAnnotation: "fjord-sg-1,fjord-sg-1-b,fjord-sg-2,fjord-sg-2-b", portSecurityAnnotation: "true"}) {
 		t.Errorf("annotations %v", got)
 	}
 	plan.Subnet, plan.SecurityGroups = nil, nil
@@ -93,10 +93,10 @@ func TestSetVirtualMachineSecurityGroups(t *testing.T) {
 		t.Fatalf("patched %v", applier.patchedResources)
 	}
 	template := applier.patchedResources[0]["spec"].(map[string]any)["template"].(map[string]any)
-	if !reflect.DeepEqual(template, map[string]any{"metadata": annotations("fjord-sg-1", "true")}) {
+	if !reflect.DeepEqual(template, map[string]any{"metadata": annotations("fjord-sg-1,fjord-sg-1-b", "true")}) {
 		t.Errorf("vm template patch %v", template)
 	}
-	if len(applier.patchedPods) != 1 || applier.patchedPods[0].selector != "fjord-cloud.io/vm-id=data-vm" || !reflect.DeepEqual(applier.patchedPods[0].patch, map[string]any{"metadata": annotations("fjord-sg-1", "true")}) {
+	if len(applier.patchedPods) != 1 || applier.patchedPods[0].selector != "fjord-cloud.io/vm-id=data-vm" || !reflect.DeepEqual(applier.patchedPods[0].patch, map[string]any{"metadata": annotations("fjord-sg-1,fjord-sg-1-b", "true")}) {
 		t.Errorf("pod patch %v", applier.patchedPods)
 	}
 
@@ -280,6 +280,7 @@ func TestSecurityGroupDrift(t *testing.T) {
 		return &unstructured.Unstructured{Object: o}
 	}
 	on := func(groups string) map[string]any {
+		groups = strings.ReplaceAll(groups, "b", "b,b-b") // with its twin
 		return map[string]any{"annotations": map[string]any{sgAnnotation: groups, portSecurityAnnotation: "true"}}
 	}
 	vm := func(name string, metadata map[string]any) *unstructured.Unstructured {
@@ -307,13 +308,13 @@ func TestSecurityGroupDrift(t *testing.T) {
 	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
 		ovnSecurityGroups: "SecurityGroupList", kubernetesWorkerVMs: "VirtualMachineList", vmInstances: "VirtualMachineInstanceList", corePods: "PodList",
 	},
-		vm("same", on("b,a")), instance("same", on("a,b")), pod("same", "Running", on("a,b")), pod("same", "Succeeded", on("old")),
-		vm("off", on("a,b")),
-		vm("definition", on("a")), instance("definition", on("a,b")), pod("definition", "Running", on("a,b")),
-		vm("instance", on("a,b")), instance("instance", on("a")), pod("instance", "Running", on("a,b")),
-		vm("pod", on("a,b")), instance("pod", on("a,b")), pod("pod", "Running", on("a,b,c")),
+		vm("same", map[string]any{"annotations": map[string]any{sgAnnotation: "b-b,b", portSecurityAnnotation: "true"}}), instance("same", on("b")), pod("same", "Running", on("b")), pod("same", "Succeeded", on("old")),
+		vm("off", on("b")),
+		vm("definition", on("a")), instance("definition", on("b")), pod("definition", "Running", on("b")),
+		vm("instance", on("b")), instance("instance", on("a")), pod("instance", "Running", on("b")),
+		vm("pod", on("b")), instance("pod", on("b")), pod("pod", "Running", on("b,c")),
 		vm("bare", map[string]any{}),
-		vm("spoofs", map[string]any{"annotations": map[string]any{sgAnnotation: "a,b"}}),
+		vm("spoofs", map[string]any{"annotations": map[string]any{sgAnnotation: "b,b-b"}}),
 		vm("before-groups", map[string]any{}),
 	)
 	lb := func(name string, ports ...int) domain.SecurityGroupDetail {
@@ -332,7 +333,7 @@ func TestSecurityGroupDrift(t *testing.T) {
 
 	var vms []domain.VMSecurityGroups
 	for _, name := range []string{"same", "off", "definition", "instance", "pod", "bare", "spoofs", "not-there"} {
-		vms = append(vms, domain.VMSecurityGroups{VM: domain.VirtualMachine{ID: name}, Subnet: domain.Subnet{NADName: "fjord-net-data-web-a"}, Groups: []domain.SecurityGroupRef{{OVNName: "a"}, {OVNName: "b"}}})
+		vms = append(vms, domain.VMSecurityGroups{VM: domain.VirtualMachine{ID: name}, Subnet: domain.Subnet{NADName: "fjord-net-data-web-a"}, Groups: []domain.SecurityGroupRef{{OVNName: "b"}}})
 	}
 	vms = append(vms, domain.VMSecurityGroups{VM: domain.VirtualMachine{ID: "before-groups"}, Subnet: domain.Subnet{NADName: "fjord-net-data-web-a"}})
 	groups := []domain.SecurityGroupDetail{detail("kept", ssh, ping, out), detail("more", ssh, out), detail("less", ssh, out), detail("no-out", ssh, out), detail("missing", out), lb("lb-kept", 80, 443), lb("lb-changed", 81), lb("lb-missing", 80)}

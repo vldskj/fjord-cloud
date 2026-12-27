@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
@@ -128,11 +129,26 @@ func (s *fakeCatalogStore) SetVirtualMachineSecurityGroups(_ context.Context, pr
 func (p *recordingNetworkProvisioner) ApplySecurityGroup(ctx context.Context, g domain.SecurityGroupDetail) error {
 	p.applyCtxErr = ctx.Err()
 	p.appliedGroups = append(p.appliedGroups, g)
+	if p.restoreErr != nil {
+		return p.restoreErr
+	}
 	// Only the first write fails, so a rollback's write shows.
 	if p.groupErr != nil && len(p.appliedGroups) == 1 {
 		return p.groupErr
 	}
 	return nil
+}
+
+func (p *recordingNetworkProvisioner) ChangeSecurityGroup(ctx context.Context, g domain.SecurityGroupDetail) error {
+	if p.changeErr != nil {
+		p.appliedGroups = append(p.appliedGroups, g)
+		return p.changeErr
+	}
+	return p.ApplySecurityGroup(ctx, g)
+}
+
+func (p *recordingNetworkProvisioner) SecurityGroupApplied(context.Context, domain.SecurityGroupDetail) (bool, error) {
+	return !p.behind, p.appliedErr
 }
 
 func (p *recordingNetworkProvisioner) DeleteSecurityGroup(_ context.Context, g domain.SecurityGroup) error {
@@ -345,6 +361,87 @@ func TestSecurityGroupChangesRollBack(t *testing.T) {
 	f.expect("PUT", "/vms/platform-vm/security-groups", `{"securityGroupIds":["sg-web"]}`, 502, "SECURITY_GROUP_PROVISION_FAILED")
 	if len(f.store.vmGroups["platform-vm"]) != 0 || !reflect.DeepEqual(f.provisioner.vmGroups, [][]string{{"fjord-sg-web"}, {}}) {
 		t.Errorf("vm: stored %v, cluster %v", f.store.vmGroups, f.provisioner.vmGroups)
+	}
+}
+
+func TestSecurityGroupChangeTheNetworkIsNotDoneWith(t *testing.T) {
+	down := errors.New("down")
+	half := fmt.Errorf("%w: %w", domain.ErrSecurityGroupHalfWritten, down)
+	for name, x := range map[string]struct {
+		changeErr, restoreErr error
+		applying              bool
+	}{
+		"takes longer":                             {domain.ErrSecurityGroupPending, nil, true},
+		"half written, and put back":               {half, nil, false},
+		"half written, and cannot be put back":     {half, down, true},
+		"not written, and nothing can be put back": {down, down, false},
+	} {
+		for _, change := range [][3]string{{"POST", "/security-groups/sg-web/rules", newRules}, {"DELETE", "/security-groups/sg-web/rules/rule-1", ""}} {
+			f := newSGFixture(t, nil)
+			f.provisioner.changeErr, f.provisioner.restoreErr = x.changeErr, x.restoreErr
+			adds, rules := change[0] == "POST", 1
+			switch {
+			case !x.applying:
+				f.expect(change[0], change[1], change[2], 502, "SECURITY_GROUP_PROVISION_FAILED")
+				if last := f.provisioner.appliedGroups; len(last) != 2 || len(last[1].Rules) != 1 || last[1].Rules[0].ID != "rule-1" {
+					t.Errorf("%s: %s: put back %+v", name, change[0], last)
+				}
+			case adds:
+				f.expect(change[0], change[1], change[2], 201, "")
+				rules = 3
+			default:
+				f.expect(change[0], change[1], change[2], 202, "")
+				rules = 0
+			}
+			if got := f.store.groups[1].Rules; len(got) != rules {
+				t.Errorf("%s: %s: %d rules saved, want %d", name, change[0], len(got), rules)
+			}
+		}
+	}
+
+	f := newSGFixture(t, nil)
+	for _, x := range []struct {
+		behind bool
+		err    error
+		want   any
+	}{{false, nil, nil}, {true, nil, true}, {false, down, nil}} {
+		f.provisioner.behind, f.provisioner.appliedErr = x.behind, x.err
+		if got := f.expect("GET", "/security-groups/sg-web", "", 200, "").(map[string]any)["applying"]; got != x.want {
+			t.Errorf("behind %v, %v: applying is %v", x.behind, x.err, got)
+		}
+	}
+}
+
+func TestSwapGroups(t *testing.T) {
+	swapPause = time.Millisecond
+	refs := func(names string) (out []domain.SecurityGroupRef) {
+		for _, name := range strings.Fields(names) {
+			out = append(out, domain.SecurityGroupRef{OVNName: name})
+		}
+		return out
+	}
+	for _, x := range []struct {
+		before, after string
+		want          []string
+	}{
+		{"a", "b", []string{"b a", "b"}},
+		{"a b", "b c", []string{"b c a", "b c"}},
+		{"a b", "b", []string{"b"}}, // what goes is closed at once
+		{"a", "a b", []string{"a b"}},
+		{"", "a", []string{"a"}},
+	} {
+		var got []string
+		_ = swapGroups(context.Background(), refs(x.before), refs(x.after), func(groups []domain.SecurityGroupRef) error {
+			names := []string{}
+			for _, g := range groups {
+				names = append(names, g.OVNName)
+			}
+			got = append(got, strings.Join(names, " "))
+			return nil
+		})
+		if !reflect.DeepEqual(got, x.want) {
+			t.Errorf("%q to %q: set %q, want %q", x.before, x.after, got, x.want)
+		}
 	}
 }
 

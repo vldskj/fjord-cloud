@@ -36,6 +36,8 @@ type NetworkProvisioner struct {
 	guard *subnetGuard
 	// vpcRanges lists the VPCs for the network guard; nil without one.
 	vpcRanges VPCRangesLookup
+	// groupPause is how long the nodes get to follow the first half of a security group before the second is written.
+	groupPause, groupPoll time.Duration
 }
 
 type nodeEgress struct {
@@ -45,7 +47,7 @@ type nodeEgress struct {
 }
 
 func NewNetworkProvisioner(namespace string, externalNetwork string, applier Applier) *NetworkProvisioner {
-	return &NetworkProvisioner{namespace: namespace, externalNetwork: externalNetwork, applier: applier}
+	return &NetworkProvisioner{namespace: namespace, externalNetwork: externalNetwork, applier: applier, groupPause: 2 * time.Second, groupPoll: 200 * time.Millisecond}
 }
 
 // UseNodeEgress switches public subnets to the node egress mode: a gateway pod running image masquerades them

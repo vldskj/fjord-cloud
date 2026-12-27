@@ -100,6 +100,20 @@ fetched_by_flux() {
   return 1
 }
 
+# A version that does not know the twins of security groups deletes them when it starts. One that stayed would go on
+# allowing what the version before allowed.
+twins_gone() {
+  local left _
+  if git grep -q 'func TwinGroup' "$1" -- backend/internal/domain; then return 0; fi
+  for _ in $(seq 1 30); do
+    left=$(k get security-groups.kubeovn.io -l 'app.kubernetes.io/managed-by in (fjord,fjord-load-balancer)' -o name) || left="unknown"
+    left=$(grep -E -- '-b$|^unknown$' <<<"$left") || return 0
+    sleep "${FJORD_POLL_SECONDS:-2}"
+  done
+  echo "$left"
+  return 1
+}
+
 finish() {
   local branch held resume left
   held=$(holder)
@@ -113,6 +127,8 @@ finish() {
   fi
   git show origin/deploy:kvirt/fjord.yaml | k apply -f -
   rollout
+  left=$(twins_gone "$(git show origin/deploy:COMMIT)") ||
+    fail "main runs, but these security groups of the version before are still there; see the API's log, and run this again:" "$left"
   resume=$(flux get -o 'jsonpath={.metadata.annotations.fjord-cloud\.io/trial-resume}')
   if [ "$resume" = true ]; then
     fetched_by_flux gitrepository/fjord "deploy@sha1:$(git rev-parse origin/deploy)" ||

@@ -137,6 +137,20 @@ test("a VM's address that could not be read is not taken for none", async ({ pag
   await expect(row).toContainText("—");
 });
 
+test("a group says while its rules are being applied", async ({ page }) => {
+  const group = { id: "g", projectId: "p", networkId: "n", networkName: "vpc-one", name: "group-one", createdAt, rules: [], vms: [], containers: [] };
+  const answers: Record<string, unknown> = { "/projects/p/security-groups/g": { ...group, applying: true } };
+  await serve(page, answers);
+  await page.goto("/projects/p/security-groups/g");
+  const applying = page.getByText("지운 규칙은 아직 열려 있을 수 있습니다");
+  await expect(applying).toBeVisible();
+  await shot(page, "group-applying");
+  await page.reload(); // it is not only said to the one who made the change
+  await expect(applying).toBeVisible();
+  answers["/projects/p/security-groups/g"] = group;
+  await expect(applying).toBeHidden({ timeout: 10_000 }); // asked for again by itself, and soon
+});
+
 test("snapshots say what is not known", async ({ page }) => {
   const snapshot = (id: string, status: string) => ({ id, projectId: "p", name: id, source: "volume", volumeId: "v", volumeName: "data", sizeBytes: 2 ** 30, status, createdAt, stateUnread: true });
   await serve(page, { "/projects/p/snapshots": [snapshot("old", "Ready"), snapshot("new", "Unknown")], "/projects/p/snapshots/new": snapshot("new", "Unknown") });

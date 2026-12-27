@@ -674,7 +674,7 @@ type slowNetworks struct {
 	free chan struct{}
 }
 
-func (p slowNetworks) ApplySecurityGroup(context.Context, domain.SecurityGroupDetail) error {
+func (p slowNetworks) ChangeSecurityGroup(context.Context, domain.SecurityGroupDetail) error {
 	p.busy <- "group"
 	<-p.free
 	return nil

@@ -94,6 +94,10 @@ type recordingNetworkProvisioner struct {
 	guardSyncs     int // calls of SyncNetworkGuards
 	onDrift        func(groups []domain.SecurityGroupDetail, vms []domain.VMSecurityGroups) (domain.SecurityGroupDrift, error)
 	handled        func(context.Context) (bool, error) // of ReplaceSecurityGroup
+	changeErr      error                               // of ChangeSecurityGroup
+	restoreErr     error                               // of every ApplySecurityGroup
+	behind         bool                                // the network does not have the groups as given
+	appliedErr     error                               // of SecurityGroupApplied
 	guardedLBs     []domain.LoadBalancer
 }
 

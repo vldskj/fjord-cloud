@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -93,36 +94,60 @@ func (s securityGroupRoutes) lockGroup(w http.ResponseWriter, r *http.Request) (
 		securityGroupError("read security group", err).write(w)
 		return domain.SecurityGroupDetail{}, nil
 	}
-	return group, s.lock(w, r, group.NetworkID)
-}
-
-// apply writes a group to the cluster as it is in the database now.
-func (s securityGroupRoutes) apply(ctx context.Context, projectID, groupID string) error {
-	group, err := s.store.GetSecurityGroup(ctx, projectID, groupID)
-	if err != nil {
-		return err
+	unlock := s.lock(w, r, group.NetworkID)
+	if unlock == nil {
+		return group, nil
 	}
-	return s.provisioner.ApplySecurityGroup(ctx, group)
+	// Again under the lock: its rules may have changed while this waited.
+	if group, err = s.store.GetSecurityGroup(r.Context(), group.ProjectID, group.ID); err != nil {
+		unlock()
+		securityGroupError("read security group", err).write(w)
+		return group, nil
+	}
+	return group, unlock
 }
 
-// applyOrUndo writes a changed group to the cluster. If that fails it undoes the change in the database and
-// writes the group again, and answers 502.
-func (s securityGroupRoutes) applyOrUndo(ctx context.Context, w http.ResponseWriter, group domain.SecurityGroupDetail, undo func(ctx context.Context) error) bool {
-	err := s.apply(ctx, group.ProjectID, group.ID)
+// change is what became of a changed group.
+type change int
+
+const (
+	changeFailed  change = iota // it is undone, and the request is answered
+	changePending               // it is saved, and the network does not have all of it yet
+	changeDone
+)
+
+// applyOrUndo writes a changed group to the cluster and waits until the network has it. If that fails it puts back the
+// rules it had before, first in the cluster and then in the database, and answers 502. The change stays when half of it
+// is in the cluster and cannot be taken back: what the network has is then at worst what the database says, and the sync
+// loop does the rest.
+func (s securityGroupRoutes) applyOrUndo(ctx context.Context, w http.ResponseWriter, before domain.SecurityGroupDetail, undo func(ctx context.Context) error) change {
+	group, err := s.store.GetSecurityGroup(ctx, before.ProjectID, before.ID)
 	if err == nil {
-		return true
+		err = s.provisioner.ChangeSecurityGroup(ctx, group)
 	}
-	log.Printf("apply security group %s: %v", group.ID, err)
+	if err == nil {
+		return changeDone
+	}
+	log.Printf("apply security group %s: %v", before.ID, err)
+	if errors.Is(err, domain.ErrSecurityGroupPending) {
+		return changePending
+	}
 	// The change may have used up its time.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), changeTimeout)
 	defer cancel()
+	half := errors.Is(err, domain.ErrSecurityGroupHalfWritten)
+	if err := s.provisioner.ApplySecurityGroup(ctx, before); err != nil {
+		log.Printf("put back the rules of security group %s: %v", before.ID, err)
+		if half {
+			return changePending
+		}
+	}
 	if err := undo(ctx); err != nil {
-		log.Printf("undo change to security group %s: %v", group.ID, err)
-	} else if err := s.apply(ctx, group.ProjectID, group.ID); err != nil {
-		log.Printf("apply security group %s after undoing a change: %v", group.ID, err)
+		log.Printf("undo change to security group %s: %v", before.ID, err)
+		return changePending
 	}
 	errSecurityGroupProvision.write(w)
-	return false
+	return changeFailed
 }
 
 func (s securityGroupRoutes) list(w http.ResponseWriter, r *http.Request) {
@@ -164,13 +189,25 @@ func (s securityGroupRoutes) get(w http.ResponseWriter, r *http.Request) {
 			vms[i].PrivateIP = ips[vms[i].ID]
 		}
 	}
+	applying := false
+	if !s.deps.VPCNetworkingUnavailable {
+		ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
+		defer cancel()
+		applied, err := s.provisioner.SecurityGroupApplied(ctx, group)
+		if err != nil { // the rest of the group is still useful
+			log.Printf("read security group %s in the cluster: %v", groupID, err)
+		}
+		applying = err == nil && !applied
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": struct {
 		domain.SecurityGroupDetail
 		VMs        []domain.SecurityGroupVM `json:"vms"`
 		Containers []domain.SecurityGroupVM `json:"containers"`
 		// AddressesUnread says that the addresses of VMs could not be read. One that is off has none either.
 		AddressesUnread bool `json:"addressesUnread,omitempty"`
-	}{group, vms, containers, unread}})
+		// Applying says that the network does not have the rules as they are here. One that was removed may still be open.
+		Applying bool `json:"applying,omitempty"`
+	}{group, vms, containers, unread, applying}})
 }
 
 func (s securityGroupRoutes) create(w http.ResponseWriter, r *http.Request) {
@@ -301,17 +338,17 @@ func (s securityGroupRoutes) addRules(w http.ResponseWriter, r *http.Request) {
 		securityGroupError("add security group rules", err).write(w)
 		return
 	}
-	if !s.applyOrUndo(ctx, w, group, func(ctx context.Context) error {
+	state := s.applyOrUndo(ctx, w, group, func(ctx context.Context) error {
 		var errs []error
 		for _, rule := range rules {
 			_, err := s.store.DeleteSecurityGroupRule(ctx, group.ProjectID, group.ID, rule.ID)
 			errs = append(errs, err)
 		}
 		return errors.Join(errs...)
-	}) {
-		return
+	})
+	if state != changeFailed {
+		writeJSON(w, http.StatusCreated, map[string]any{"data": rules, "applying": state == changePending})
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"data": rules})
 }
 
 func (s securityGroupRoutes) deleteRule(w http.ResponseWriter, r *http.Request) {
@@ -327,12 +364,15 @@ func (s securityGroupRoutes) deleteRule(w http.ResponseWriter, r *http.Request) 
 		securityGroupError("delete security group rule", err).write(w)
 		return
 	}
-	if !s.applyOrUndo(ctx, w, group, func(ctx context.Context) error {
+	state := s.applyOrUndo(ctx, w, group, func(ctx context.Context) error {
 		return s.store.RestoreSecurityGroupRule(ctx, group.ID, rule)
-	}) {
-		return
+	})
+	switch state {
+	case changePending: // the rule may still be open
+		writeJSON(w, http.StatusAccepted, map[string]any{"applying": true})
+	case changeDone:
+		w.WriteHeader(http.StatusNoContent)
 	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s securityGroupRoutes) setVirtualMachineGroups(w http.ResponseWriter, r *http.Request) {
@@ -386,7 +426,9 @@ func (s securityGroupRoutes) setVirtualMachineGroups(w http.ResponseWriter, r *h
 		securityGroupError("set VM security groups", err).write(w)
 		return
 	}
-	if err := s.provisioner.SetVirtualMachineSecurityGroups(ctx, vm, subnet, groups); err != nil {
+	if err := swapGroups(ctx, before, groups, func(groups []domain.SecurityGroupRef) error {
+		return s.provisioner.SetVirtualMachineSecurityGroups(ctx, vm, subnet, groups)
+	}); err != nil {
 		log.Printf("apply security groups of VM %s: %v", vmID, err)
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), changeTimeout)
 		defer cancel()
@@ -403,6 +445,30 @@ func (s securityGroupRoutes) setVirtualMachineGroups(w http.ResponseWriter, r *h
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": groups})
+}
+
+// swapPause is how long a port has both the groups it had and those it gets.
+var swapPause = 2 * time.Second
+
+// swapGroups replaces the groups of a port with set. When some go and others come it has all of them for a moment, as
+// the network puts a port into one group after the other.
+func swapGroups(ctx context.Context, before, after []domain.SecurityGroupRef, set func([]domain.SecurityGroupRef) error) error {
+	in := func(groups []domain.SecurityGroupRef) func(domain.SecurityGroupRef) bool {
+		return func(g domain.SecurityGroupRef) bool {
+			return slices.ContainsFunc(groups, func(x domain.SecurityGroupRef) bool { return x.OVNName == g.OVNName })
+		}
+	}
+	gone := slices.DeleteFunc(slices.Clone(before), in(after))
+	if come := slices.DeleteFunc(slices.Clone(after), in(before)); len(gone) > 0 && len(come) > 0 {
+		if err := set(append(slices.Clone(after), gone...)); err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(swapPause):
+		}
+	}
+	return set(after)
 }
 
 // vmForGroups reads the VM whose groups a request changes, and its subnet. When it reports false, it has answered.

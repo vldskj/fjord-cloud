@@ -175,6 +175,7 @@ func buildLoadBalancerDeployment(namespace, image string, lb domain.LoadBalancer
 	annotations["v1.multus-cni.io/default-network"] = namespace + "/" + subnet.NADName
 	annotations[prefix+"ip_address"] = lb.PrivateIP
 	annotations[prefix+"mac_address"] = fixedMAC(lb.OVNName)
+	annotations[prefix+"security_groups"] = lb.OVNName // the pod gets the others, see ApplyLoadBalancer
 
 	resource := loadBalancerRef("apps/v1", "Deployment", namespace, lb)
 	resource["metadata"].(map[string]any)["labels"] = loadBalancerLabels(lb)
@@ -236,12 +237,19 @@ func (p *NetworkProvisioner) ApplyLoadBalancer(ctx context.Context, lb domain.Lo
 		return err
 	}
 	// Every load balancer is written when the API starts. SecurityGroupSync moves their rules to another priority.
-	spec, _, err := p.applier.SecurityGroup(ctx, lb.OVNName)
-	if err != nil {
-		return fmt.Errorf("read security group: %w", err)
+	// It makes a twin that is not there, too.
+	group, same := lb.SecurityGroup(), true
+	for _, half := range []domain.SecurityGroupDetail{group, group.Twin()} {
+		spec, _, err := p.applier.SecurityGroup(ctx, half.OVNName)
+		if err != nil {
+			return fmt.Errorf("read security group: %w", err)
+		}
+		if spec != nil || half.OVNName == group.OVNName {
+			same = same && onlyPriorityDiffers(spec, BuildSecurityGroupResource(half))
+		}
 	}
-	if !onlyPriorityDiffers(spec, BuildSecurityGroupResource(lb.SecurityGroup())) {
-		if err := p.ApplySecurityGroup(ctx, lb.SecurityGroup()); err != nil {
+	if !same {
+		if err := p.ChangeSecurityGroup(ctx, group); err != nil {
 			return fmt.Errorf("apply security group: %w", err)
 		}
 	}
@@ -254,7 +262,8 @@ func (p *NetworkProvisioner) ApplyLoadBalancer(ctx context.Context, lb domain.Lo
 	}
 	// The kubelet updates a mounted ConfigMap about once a minute, but at once when the pod changes.
 	sum := sha256.Sum256([]byte(config))
-	// The network guard goes on the pod alone: in the deployment it would restart every load balancer once.
+	// The network guard and the group's twin go on the pod alone: in the deployment they would restart every load
+	// balancer once.
 	annotations := securityGroupAnnotations(p.namespace, subnet, []domain.SecurityGroupRef{{OVNName: lb.OVNName}}, p.networkGuardOn())["annotations"].(map[string]any)
 	annotations["fjord-cloud.io/config-hash"] = hex.EncodeToString(sum[:8])
 	if err := p.applier.PatchPods(ctx, p.namespace, loadBalancerIDLabel+"="+lb.ID, map[string]any{
@@ -277,7 +286,7 @@ func (p *NetworkProvisioner) DeleteLoadBalancer(ctx context.Context, lb domain.L
 	if err := p.applier.Delete(ctx, loadBalancerRef("v1", "ConfigMap", p.namespace, lb)); err != nil {
 		return fmt.Errorf("delete config: %w", err)
 	}
-	if err := p.applier.Delete(ctx, securityGroupReference(lb.OVNName)); err != nil {
+	if err := p.DeleteSecurityGroup(ctx, domain.SecurityGroup{OVNName: lb.OVNName}); err != nil {
 		return fmt.Errorf("delete security group: %w", err)
 	}
 	return p.ReleaseSubnetIP(ctx, ovnVPCName, subnet, lb.PrivateIP)

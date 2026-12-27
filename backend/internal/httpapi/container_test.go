@@ -270,7 +270,7 @@ func (f *fakeContainerCluster) CreatePod(_ context.Context, c domain.Container, 
 		return err
 	}
 	f.vpcDNS = vpcDNS
-	f.pods[c.ID] = &domain.ContainerPod{Generation: c.Generation, Running: true, Guarded: true, SecurityGroups: ovnNames(c.SecurityGroups)}
+	f.pods[c.ID] = &domain.ContainerPod{Generation: c.Generation, Running: true, Guarded: true, SecurityGroups: domain.GroupsInCluster(c.SecurityGroups)}
 	return nil
 }
 
@@ -297,16 +297,9 @@ func (f *fakeContainerCluster) SetSecurityGroups(_ context.Context, id string, _
 		return err
 	}
 	if f.pods[id] != nil {
-		f.pods[id].SecurityGroups = ovnNames(groups)
+		f.pods[id].SecurityGroups = domain.GroupsInCluster(groups)
 	}
 	return nil
-}
-
-func ovnNames(groups []domain.SecurityGroupRef) (names []string) {
-	for _, g := range groups {
-		names = append(names, g.OVNName)
-	}
-	return names
 }
 
 func (f *fakeContainerCluster) Logs(_ context.Context, _ string, follow bool) (io.ReadCloser, error) {
@@ -615,13 +608,14 @@ func TestContainerAsTarget(t *testing.T) {
 func (f lbFixture) takeLBCalls() { f.provisioner.loadBalancerCalls = nil }
 
 func TestContainerSecurityGroups(t *testing.T) {
+	swapPause = time.Millisecond
 	f := newContainerFixture(t).withAPI()
 	const path = apiPath + "/security-groups"
 	c := f.expect("PUT", path, `{"securityGroupIds":["sg-web"]}`, 200, "").(map[string]any)
 	if groups := c["securityGroups"].([]any); len(groups) != 1 || groups[0].(map[string]any)["id"] != "sg-web" || c["status"] != "Running" {
 		t.Errorf("container %v", c)
 	}
-	f.wantPodCalls("groups ctr-api web")
+	f.wantPodCalls("groups ctr-api web,default", "groups ctr-api web")
 	detail := f.expect("GET", "/security-groups/sg-web", "", 200, "").(map[string]any)
 	if list := detail["containers"].([]any); len(list) != 1 || list[0].(map[string]any)["id"] != "ctr-api" {
 		t.Errorf("group %v", detail["containers"])

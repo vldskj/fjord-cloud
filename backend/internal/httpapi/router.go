@@ -359,10 +359,16 @@ type NetworkProvisioner interface {
 	// SyncSubnetGuards writes what the subnets of a VPC may reach, as the database has the VPC's subnets now. The
 	// caller holds the VPC lock.
 	SyncSubnetGuards(ctx context.Context, ovnVPCName string) error
-	// ApplySecurityGroup writes a group with all of its rules, replacing what is there.
+	// ApplySecurityGroup writes a group and its twin with all of their rules at once, replacing what is there.
 	ApplySecurityGroup(ctx context.Context, group domain.SecurityGroupDetail) error
-	// ReplaceSecurityGroup is ApplySecurityGroup that also gives a way to ask whether the network is done with it, nil
-	// for a group that was not there.
+	// ChangeSecurityGroup writes a group that VMs may have, its twin first, and returns when the network is done with
+	// both. It returns domain.ErrSecurityGroupPending when the network takes longer than ctx, and
+	// domain.ErrSecurityGroupHalfWritten when only the twin was written.
+	ChangeSecurityGroup(ctx context.Context, group domain.SecurityGroupDetail) error
+	// SecurityGroupApplied says whether the network has a group and its twin as given.
+	SecurityGroupApplied(ctx context.Context, group domain.SecurityGroupDetail) (bool, error)
+	// ReplaceSecurityGroup writes only the group given, which may be a twin, and gives a way to ask whether the network
+	// is done with it, nil for a group that was not there.
 	ReplaceSecurityGroup(ctx context.Context, group domain.SecurityGroupDetail) (handled func(context.Context) (bool, error), err error)
 	// GuardLoadBalancerPods closes the cluster's ranges to load balancers' pods that were started again.
 	GuardLoadBalancerPods(ctx context.Context, lbs []domain.LoadBalancer) error
@@ -403,6 +409,12 @@ func (noopNetworkProvisioner) ReleaseSubnetIP(context.Context, string, domain.Su
 
 func (noopNetworkProvisioner) CreateNetwork(context.Context, domain.Network) error { return nil }
 func (noopNetworkProvisioner) DeleteNetwork(context.Context, domain.Network) error { return nil }
+func (noopNetworkProvisioner) ChangeSecurityGroup(context.Context, domain.SecurityGroupDetail) error {
+	return nil
+}
+func (noopNetworkProvisioner) SecurityGroupApplied(context.Context, domain.SecurityGroupDetail) (bool, error) {
+	return true, nil
+}
 func (noopNetworkProvisioner) ApplySecurityGroup(context.Context, domain.SecurityGroupDetail) error {
 	return nil
 }

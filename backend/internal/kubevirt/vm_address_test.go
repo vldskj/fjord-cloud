@@ -43,7 +43,7 @@ func TestChosenAddressInVMTemplate(t *testing.T) {
 		return a
 	}
 	prefix := nadProvider("vms", subnet) + ".kubernetes.io/"
-	if a := annotations(); a[prefix+"ip_address"] != "10.0.0.7" || a[prefix+"security_groups"] != "sg-1" {
+	if a := annotations(); a[prefix+"ip_address"] != "10.0.0.7" || a[prefix+"security_groups"] != "sg-1,sg-1-b" {
 		t.Errorf("annotations %v", a)
 	}
 	plan.PrivateIP = ""

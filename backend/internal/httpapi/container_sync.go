@@ -220,7 +220,8 @@ func (s *ContainerSync) next(c domain.Container, pod *domain.ContainerPod) conta
 }
 
 func sameGroups(refs []domain.SecurityGroupRef, ovnNames []string) bool {
-	return len(refs) == len(ovnNames) && !slices.ContainsFunc(refs, func(g domain.SecurityGroupRef) bool { return !slices.Contains(ovnNames, g.OVNName) })
+	want := domain.GroupsInCluster(refs)
+	return len(want) == len(ovnNames) && !slices.ContainsFunc(want, func(name string) bool { return !slices.Contains(ovnNames, name) })
 }
 
 // due says whether a lost pod may be replaced now. The first time it is asked it starts the wait.

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/md5"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -155,10 +156,41 @@ func (c *fakeCluster) put(path string, object map[string]any) {
 	case "IptablesEIP", "IptablesFIPRule":
 		object["status"] = map[string]any{"ready": true}
 	}
+	if object["kind"] == "SecurityGroup" { // as kube-ovn does, see rulesHash
+		spec, _ := object["spec"].(map[string]any)
+		object["status"] = map[string]any{"portGroup": "group", "ingressLastSyncSuccess": true, "egressLastSyncSuccess": true,
+			"ingressMd5": rulesHash(spec["ingressRules"]), "egressMd5": rulesHash(spec["egressRules"])}
+	}
 	raw, _ := json.Marshal(object) // a copy
 	var kept map[string]any
 	_ = json.Unmarshal(raw, &kept)
 	c.objects[path] = kept
+}
+
+// rulesHash is what kube-ovn puts in a group's status for its rules, see internal/kubevirt.
+func rulesHash(rules any) string {
+	list, _ := rules.([]any)
+	out := make([]string, len(list))
+	for i, rule := range list {
+		r, _ := rule.(map[string]any)
+		for n, key := range []string{"ipVersion", "localAddress", "policy", "portRangeMax", "portRangeMin", "priority", "protocol", "remoteAddress",
+			"remoteSecurityGroup", "remoteType", "sourcePortRangeMax", "sourcePortRangeMin"} {
+			name := []string{"IPVersion", "LocalAddress", "Policy", "PortRangeMax", "PortRangeMin", "Priority", "Protocol", "RemoteAddress",
+				"RemoteSecurityGroup", "RemoteType", "SourcePortRangeMax", "SourcePortRangeMin"}[n]
+			value := `"` + fmt.Sprint(r[key]) + `"`
+			if r[key] == nil {
+				value = `""`
+			}
+			if strings.Contains(name, "PortRange") || name == "Priority" {
+				if value = strings.Trim(value, `"`); value == "" {
+					value = "0"
+				}
+			}
+			out[i] += "," + name + ":" + value
+		}
+		out[i] = "{" + out[i][1:] + "}"
+	}
+	return fmt.Sprintf("%x", md5.Sum([]byte("["+strings.Join(out, ",")+"]")))
 }
 
 func mergePatch(object, patch map[string]any) map[string]any {

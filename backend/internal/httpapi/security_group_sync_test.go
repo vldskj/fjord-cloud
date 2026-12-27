@@ -158,7 +158,46 @@ func TestSecurityGroupSync(t *testing.T) {
 			t.Errorf("drift %v %v, wrote %v", drift, err, np.appliedGroups)
 		}
 		loop.round(context.Background())
-		if len(np.appliedGroups) != 1 || !reflect.DeepEqual(np.appliedGroups[0], store.loadBalancers[0].SecurityGroup()) {
+		if len(np.appliedGroups) != 2 || !reflect.DeepEqual(np.appliedGroups[0], np.appliedGroups[1].Twin()) || !reflect.DeepEqual(np.appliedGroups[1], store.loadBalancers[0].SecurityGroup()) {
+			t.Errorf("wrote %+v", np.appliedGroups)
+		}
+	})
+
+	t.Run("writes twins, then ports, then the groups themselves", func(t *testing.T) {
+		_, np, loop := newLoop()
+		loop.pause, loop.wait = time.Millisecond, time.Millisecond
+		np.onDrift = func([]domain.SecurityGroupDetail, []domain.VMSecurityGroups) (domain.SecurityGroupDrift, error) {
+			return domain.SecurityGroupDrift{Groups: map[string]bool{"fjord-sg-web": true, "fjord-sg-web-b": true}, VMs: map[string]bool{"vm-1": true}}, nil
+		}
+		vmsThen := -1
+		np.handled = func(context.Context) (bool, error) { vmsThen = len(np.vmGroups); return true, nil }
+		loop.round(context.Background())
+		if len(np.appliedGroups) != 2 || np.appliedGroups[0].OVNName != "fjord-sg-web-b" || np.appliedGroups[1].OVNName != "fjord-sg-web" || vmsThen != 1 {
+			t.Errorf("wrote %+v, the second after %d vms", np.appliedGroups, vmsThen)
+		}
+	})
+
+	t.Run("leaves a group alone while its twin is not whole, for a round", func(t *testing.T) {
+		_, np, loop := newLoop()
+		np.onDrift = func([]domain.SecurityGroupDetail, []domain.VMSecurityGroups) (domain.SecurityGroupDrift, error) {
+			return domain.SecurityGroupDrift{Groups: map[string]bool{"fjord-sg-web": true}, Pending: []string{"fjord-sg-web-b"}}, nil
+		}
+		loop.round(context.Background())
+		if len(np.appliedGroups) != 0 {
+			t.Errorf("wrote %+v", np.appliedGroups)
+		}
+		loop.round(context.Background())
+		if len(np.appliedGroups) != 1 {
+			t.Errorf("a removed rule stays open: wrote %+v", np.appliedGroups)
+		}
+
+		_, np, loop = newLoop()
+		np.groupErr = errors.New("down") // the twin's write
+		np.onDrift = func([]domain.SecurityGroupDetail, []domain.VMSecurityGroups) (domain.SecurityGroupDrift, error) {
+			return domain.SecurityGroupDrift{Groups: map[string]bool{"fjord-sg-web": true, "fjord-sg-web-b": true}}, nil
+		}
+		loop.round(context.Background())
+		if len(np.appliedGroups) != 1 || np.appliedGroups[0].OVNName != "fjord-sg-web-b" {
 			t.Errorf("wrote %+v", np.appliedGroups)
 		}
 	})
@@ -389,7 +428,11 @@ func TestSyncedSecurityGroupsHoldLoadBalancers(t *testing.T) {
 		}
 	}
 	got, err := SecurityGroupsToSync(groups(nil), lbs(nil))(context.Background())
-	if err != nil || len(got) != 2 || got[0].OVNName != "fjord-sg-1" || got[1].OVNName != "fjord-lb-1" || len(got[1].Rules) != 2 {
+	names := []string{}
+	for _, g := range got {
+		names = append(names, g.OVNName)
+	}
+	if want := []string{"fjord-sg-1-b", "fjord-lb-1-b", "fjord-sg-1", "fjord-lb-1"}; err != nil || !reflect.DeepEqual(names, want) || len(got[1].Rules) != 2 || len(got[3].Rules) != 2 {
 		t.Errorf("groups %+v, %v", got, err)
 	}
 	down := errors.New("database down")

@@ -76,12 +76,9 @@ func networkGuardGroup(name string, ingress, egress []any) map[string]any {
 	return group
 }
 
-// attachedGroups names the groups on a port: its user's, and with the guard on also the guard's.
+// attachedGroups names the groups on a port: its user's with their twins, and with the guard on also the guard's.
 func attachedGroups(subnet domain.Subnet, groups []domain.SecurityGroupRef, guard bool) []string {
-	names := make([]string, len(groups), len(groups)+2)
-	for i, g := range groups {
-		names[i] = g.OVNName
-	}
+	names := domain.GroupsInCluster(groups)
 	if guard {
 		if len(groups) == 0 {
 			names = append(names, networkGuardOpenGroup)
@@ -111,10 +108,10 @@ func (p *NetworkProvisioner) networkGuards(ctx context.Context) ([]map[string]an
 	return groups, nil
 }
 
-// GuardLoadBalancerPods puts the guard's group on the pods of load balancers that do not have it, which the cluster
-// started again by itself.
+// GuardLoadBalancerPods puts the twin of their group and the guard's on the pods of load balancers that do not have them,
+// which the cluster started again by itself.
 func (p *NetworkProvisioner) GuardLoadBalancerPods(ctx context.Context, lbs []domain.LoadBalancer) error {
-	if p == nil || p.applier == nil || !p.networkGuardOn() || len(lbs) == 0 {
+	if p == nil || p.applier == nil || len(lbs) == 0 {
 		return nil
 	}
 	pods, err := p.applier.PodAnnotations(ctx, p.namespace, loadBalancerIDLabel)
@@ -123,11 +120,11 @@ func (p *NetworkProvisioner) GuardLoadBalancerPods(ctx context.Context, lbs []do
 	}
 	var errs []error
 	for _, lb := range lbs {
-		guard, changes := networkGuardPrefix+lb.NetworkID, map[string]any{}
+		wanted, changes := attachedGroups(domain.Subnet{NetworkID: lb.NetworkID}, []domain.SecurityGroupRef{{OVNName: lb.OVNName}}, p.networkGuardOn()), map[string]any{}
 		for _, annotations := range pods[lb.ID] {
 			for key, value := range annotations {
-				if groups := strings.Split(value, ","); strings.HasSuffix(key, ".kubernetes.io/security_groups") && slices.Contains(groups, lb.OVNName) && !slices.Contains(groups, guard) {
-					changes[key] = value + "," + guard
+				if groups := strings.Split(value, ","); strings.HasSuffix(key, ".kubernetes.io/security_groups") && slices.Contains(groups, lb.OVNName) && !sameNames(groups, wanted) {
+					changes[key] = strings.Join(wanted, ",")
 				}
 			}
 		}
