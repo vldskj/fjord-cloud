@@ -28,7 +28,7 @@ func (s *fakeCatalogStore) CreateImage(_ context.Context, projectID string, inpu
 	return image, nil
 }
 
-func (s *fakeCatalogStore) DeleteImage(_ context.Context, projectID string, imageID string, createdAt time.Time) error {
+func (s *fakeCatalogStore) DeleteImage(_ context.Context, projectID string, imageID string, createdAt time.Time, deleteCache func()) error {
 	if s.deleteImageErr != nil {
 		return s.deleteImageErr
 	}
@@ -37,6 +37,7 @@ func (s *fakeCatalogStore) DeleteImage(_ context.Context, projectID string, imag
 			if !createdAt.IsZero() && !createdAt.Equal(image.CreatedAt) {
 				return storepkg.ErrRecreated
 			}
+			deleteCache()
 			s.images = append(s.images[:i], s.images[i+1:]...)
 			return nil
 		}
@@ -208,7 +209,7 @@ func (s *fakeCatalogStore) CreatePublicImage(_ context.Context, input domain.Cre
 	return image, nil
 }
 
-func (s *fakeCatalogStore) DeletePublicImage(_ context.Context, imageID string, createdAt time.Time) error {
+func (s *fakeCatalogStore) DeletePublicImage(_ context.Context, imageID string, createdAt time.Time, deleteCache func()) error {
 	if s.deleteImageErr != nil {
 		return s.deleteImageErr
 	}
@@ -217,6 +218,7 @@ func (s *fakeCatalogStore) DeletePublicImage(_ context.Context, imageID string, 
 			if !createdAt.IsZero() && !createdAt.Equal(image.CreatedAt) {
 				return storepkg.ErrRecreated
 			}
+			deleteCache()
 			s.images = append(s.images[:i], s.images[i+1:]...)
 			return nil
 		}

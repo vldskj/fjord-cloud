@@ -140,6 +140,7 @@ func writeImageDeleteResult(w http.ResponseWriter, imageID string, err error) {
 	switch {
 	case err == nil:
 		w.WriteHeader(http.StatusNoContent)
+	case writeClusterBusy(w, err):
 	case errors.Is(err, storepkg.ErrImageNotFound):
 		writeError(w, http.StatusNotFound, "IMAGE_NOT_FOUND", "image was not found")
 	case errors.Is(err, storepkg.ErrRecreated):
@@ -152,15 +153,15 @@ func writeImageDeleteResult(w http.ResponseWriter, imageID string, err error) {
 	}
 }
 
-// deleteImageCache removes a deleted image's cache. A failure is logged: the image record is already gone,
-// and the cache volume only takes space.
-func deleteImageCache(ctx context.Context, cache ImageCache, imageID string, deleteErr error) {
-	if deleteErr != nil || cache == nil {
+// deleteImageCache removes the cache of an image that failed or is being deleted. A failure is only logged: the
+// cache volume takes space until the reconciler sweeps it.
+func deleteImageCache(ctx context.Context, cache ImageCache, imageID string) {
+	if cache == nil {
 		return
 	}
 	// Not tied to the request: a client hanging up must not leave the cache behind. The reconciler also
 	// sweeps caches whose image is gone.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	if err := cache.Delete(ctx, imageID); err != nil {
 		log.Printf("delete cache of image %s: %v", imageID, err)
@@ -243,10 +244,7 @@ func createImageFromSnapshot(w http.ResponseWriter, r *http.Request, store Store
 		if !fresh {
 			return
 		}
-		cleanup := context.WithoutCancel(ctx)
-		if derr := store.DeleteSnapshot(cleanup, projectID, snapshot.ID, func(s domain.Snapshot) error { return provisioner.DeleteSnapshot(cleanup, s) }); derr != nil {
-			log.Printf("roll back snapshot %s: %v", snapshot.ID, derr)
-		}
+		removeFailedSnapshot(ctx, store, provisioner, snapshot)
 	}
 	osType, firmware, err := store.ImageFirmwareOfVM(ctx, projectID, snapshot.VMID)
 	switch {

@@ -307,7 +307,7 @@ func TestQuotaOfImages(t *testing.T) {
 		t.Fatal(err)
 	}
 	used(total + 6<<30)
-	if ok, err := db.FailImageUpload(ctx, broken.ID, "cut off"); err != nil || !ok {
+	if ok, err := db.FailImageUpload(ctx, broken.ID, broken.CreatedAt, "cut off"); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	used(total)
@@ -354,10 +354,10 @@ func TestPendingUploads(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	var made []string
+	var made []domain.Image
 	for i, err := range errs {
 		if err == nil {
-			made = append(made, images[i].ID)
+			made = append(made, images[i])
 		} else if !errors.Is(err, ErrTooManyPendingUploads) {
 			t.Error(err)
 		}
@@ -369,7 +369,7 @@ func TestPendingUploads(t *testing.T) {
 	if _, err := db.CreateImage(ctx, web, domain.CreateImageInput{Name: "link", OSType: "linux", SourceURL: "https://example.com/a.img"}); err != nil {
 		t.Error(err)
 	}
-	if ok, err := db.FinishImageUpload(ctx, made[0]); err != nil || !ok {
+	if ok, err := db.FinishImageUpload(ctx, made[0].ID, made[0].CreatedAt); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	if _, err := db.CreateUploadImage(ctx, &web, domain.CreateUploadImageInput{Name: "next", OSType: "linux", FileName: "a", VirtualSizeBytes: 1}); err != nil {

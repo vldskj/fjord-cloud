@@ -139,13 +139,13 @@ func TestSetImageProgress(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := 42
-	if err := db.SetImageProgress(ctx, image.ID, &p); err != nil {
+	if err := db.SetImageProgress(ctx, image.ID, image.CreatedAt, &p); err != nil {
 		t.Fatal(err)
 	}
 	if got := findImage(t, db, ctx, "platform", image.ID); got.Progress == nil || *got.Progress != 42 {
 		t.Fatalf("progress %v", got.Progress)
 	}
-	if err := db.SetImageProgress(ctx, image.ID, nil); err != nil {
+	if err := db.SetImageProgress(ctx, image.ID, image.CreatedAt, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := findImage(t, db, ctx, "platform", image.ID); got.Progress != nil {
@@ -209,7 +209,7 @@ func TestCreateUploadImageIsUploading(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.DeletePublicImage(context.Background(), public.ID, time.Time{}) })
+	t.Cleanup(func() { _ = db.DeletePublicImage(context.Background(), public.ID, time.Time{}, nil) })
 	if public.Scope != "public" || public.Format != domain.ImageFormatDisk {
 		t.Fatalf("public %+v", public)
 	}
@@ -224,19 +224,19 @@ func TestFinishAndFailImageUpload(t *testing.T) {
 		t.Fatal(err)
 	}
 	pct := 40
-	if err := db.SetImageProgress(ctx, done.ID, &pct); err != nil {
+	if err := db.SetImageProgress(ctx, done.ID, done.CreatedAt, &pct); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := db.FinishImageUpload(ctx, done.ID); err != nil || !ok {
+	if ok, err := db.FinishImageUpload(ctx, done.ID, done.CreatedAt); err != nil || !ok {
 		t.Fatalf("finish: %v %v", ok, err)
 	}
 	if got := findImage(t, db, ctx, project, done.ID); got.Status != "Importing" || got.Progress != nil {
 		t.Fatalf("after finish %s %v", got.Status, got.Progress)
 	}
-	if ok, _ := db.FinishImageUpload(ctx, done.ID); ok {
+	if ok, _ := db.FinishImageUpload(ctx, done.ID, done.CreatedAt); ok {
 		t.Fatal("finished twice")
 	}
-	if ok, _ := db.FailImageUpload(ctx, done.ID, "업로드가 끊겼습니다"); ok {
+	if ok, _ := db.FailImageUpload(ctx, done.ID, done.CreatedAt, "업로드가 끊겼습니다"); ok {
 		t.Fatal("failed an upload that had finished")
 	}
 
@@ -244,7 +244,7 @@ func TestFinishAndFailImageUpload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := db.FailImageUpload(ctx, broken.ID, "업로드가 끊겼습니다"); err != nil || !ok {
+	if ok, err := db.FailImageUpload(ctx, broken.ID, broken.CreatedAt, "업로드가 끊겼습니다"); err != nil || !ok {
 		t.Fatalf("fail: %v %v", ok, err)
 	}
 	got := findImage(t, db, ctx, project, broken.ID)

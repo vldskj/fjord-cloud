@@ -57,15 +57,15 @@ func (s *fakeCatalogStore) setImageStatus(id, from, to, message string) bool {
 	return false
 }
 
-func (s *fakeCatalogStore) FinishImageUpload(_ context.Context, id string) (bool, error) {
+func (s *fakeCatalogStore) FinishImageUpload(_ context.Context, id string, _ time.Time) (bool, error) {
 	return s.setImageStatus(id, "Uploading", "Importing", ""), nil
 }
 
-func (s *fakeCatalogStore) FailImageUpload(_ context.Context, id, message string) (bool, error) {
+func (s *fakeCatalogStore) FailImageUpload(_ context.Context, id string, _ time.Time, message string) (bool, error) {
 	return s.setImageStatus(id, "Uploading", "Failed", message), nil
 }
 
-func (s *fakeCatalogStore) SetImageProgress(_ context.Context, id string, progress *int) error {
+func (s *fakeCatalogStore) SetImageProgress(_ context.Context, id string, _ time.Time, progress *int) error {
 	fakeImageMu.Lock()
 	defer fakeImageMu.Unlock()
 	if progress != nil {
@@ -82,16 +82,21 @@ type fakeUploader struct {
 	notReady bool
 	// during runs while the body is being sent, for checks in the middle of an upload.
 	during func()
+	// waiting runs while the upload waits for the cluster.
+	waiting func()
 }
 
-func (u *fakeUploader) WaitUploadReady(context.Context, string) error {
+func (u *fakeUploader) WaitUploadReady(ctx context.Context, _ domain.Image) error {
+	if u.waiting != nil {
+		u.waiting()
+	}
 	if u.notReady {
 		return errors.New("upload server not ready")
 	}
-	return nil
+	return ctx.Err()
 }
 
-func (u *fakeUploader) Send(_ context.Context, _ string, body io.Reader, _ int64) error {
+func (u *fakeUploader) Send(_ context.Context, _ domain.Image, body io.Reader, _ int64) error {
 	data, err := io.ReadAll(body)
 	u.mu.Lock()
 	u.received = data
@@ -358,22 +363,22 @@ func TestUploadWithoutRegistrationInThisProcessFails(t *testing.T) {
 
 func TestUploadTableReportsActiveStreams(t *testing.T) {
 	table := NewUploadTable()
-	table.Expect("a", []byte("head"), 10)
+	table.Expect("a", time.Time{}, []byte("head"), 10)
 	if table.Active("a") {
 		t.Fatal("registered but not streaming")
 	}
-	began, ok, busy := table.Begin("a")
+	began, ok, busy := table.Begin("a", time.Time{}, func() {})
 	if !ok || busy || !table.Active("a") {
 		t.Fatalf("begin: %v %v", ok, busy)
 	}
-	if _, _, busy := table.Begin("a"); !busy {
+	if _, _, busy := table.Begin("a", time.Time{}, func() {}); !busy {
 		t.Fatal("began twice")
 	}
 	table.End("a", began)
 	if table.Active("a") {
 		t.Fatal("still active after the end")
 	}
-	if _, ok, _ := table.Begin("a"); ok {
+	if _, ok, _ := table.Begin("a", time.Time{}, func() {}); ok {
 		t.Fatal("an ended upload began again")
 	}
 }
@@ -381,7 +386,7 @@ func TestUploadTableReportsActiveStreams(t *testing.T) {
 // finishedMeanwhileStore is a store where the upload finished between reading the image and failing it.
 type finishedMeanwhileStore struct{ *fakeCatalogStore }
 
-func (finishedMeanwhileStore) FailImageUpload(context.Context, string, string) (bool, error) {
+func (finishedMeanwhileStore) FailImageUpload(context.Context, string, time.Time, string) (bool, error) {
 	return false, nil
 }
 
@@ -400,12 +405,12 @@ func TestUploadKeepsTheCacheOfAnUploadThatFinishedMeanwhile(t *testing.T) {
 
 func TestUploadTableEndKeepsANewerRegistration(t *testing.T) {
 	table := NewUploadTable()
-	table.Expect("a", []byte("old"), 10)
-	old, _, _ := table.Begin("a")
+	table.Expect("a", time.Time{}, []byte("old"), 10)
+	old, _, _ := table.Begin("a", time.Time{}, func() {})
 	// The image is deleted and registered again under the same name while the old stream still runs.
-	table.Expect("a", []byte("new"), 20)
+	table.Expect("a", time.Time{}, []byte("new"), 20)
 	table.End("a", old)
-	want, ok, busy := table.Begin("a")
+	want, ok, busy := table.Begin("a", time.Time{}, func() {})
 	if !ok || busy || string(want.header) != "new" {
 		t.Fatalf("the new registration was lost: %v %v %q", ok, busy, want.header)
 	}
@@ -417,20 +422,20 @@ func TestUploadTableForgetsRegistrationsPastTheStartWindow(t *testing.T) {
 	table := NewUploadTable()
 	now := time.Now()
 	table.now = func() time.Time { return now }
-	table.Expect("never-sent", []byte("head"), 10)
-	table.Expect("streaming", []byte("head"), 10)
-	if _, ok, _ := table.Begin("streaming"); !ok {
+	table.Expect("never-sent", time.Time{}, []byte("head"), 10)
+	table.Expect("streaming", time.Time{}, []byte("head"), 10)
+	if _, ok, _ := table.Begin("streaming", time.Time{}, func() {}); !ok {
 		t.Fatal("begin")
 	}
 	now = now.Add(kubevirt.UploadStartWindow + time.Second)
-	table.Expect("fresh", []byte("head"), 10)
+	table.Expect("fresh", time.Time{}, []byte("head"), 10)
 	if _, left := table.expected["never-sent"]; left {
 		t.Fatal("a registration past the start window is still kept")
 	}
 	if _, kept := table.expected["streaming"]; !kept {
 		t.Fatal("the registration of a running stream was dropped")
 	}
-	if _, ok, _ := table.Begin("fresh"); !ok {
+	if _, ok, _ := table.Begin("fresh", time.Time{}, func() {}); !ok {
 		t.Fatal("the new registration was dropped")
 	}
 }

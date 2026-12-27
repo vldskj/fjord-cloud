@@ -104,14 +104,28 @@ func removeFailed(ctx context.Context, what string, remove func(ctx context.Cont
 }
 
 func removeFailedVolume(ctx context.Context, store Store, provisioner Provisioner, v domain.Volume) {
-	removeFailed(ctx, "volume "+v.ID, func(ctx context.Context) error {
-		return store.DeleteVolume(ctx, v.ProjectID, v.ID, func(v domain.Volume) error { return provisioner.DeleteVolume(ctx, v) })
-	})
+	removeFailed(ctx, "volume "+v.ID, func(ctx context.Context) error { return deleteVolume(ctx, store, provisioner, v.ProjectID, v.ID) })
 }
 
 func removeFailedSnapshot(ctx context.Context, store Store, provisioner Provisioner, s domain.Snapshot) {
-	removeFailed(ctx, "snapshot "+s.ID, func(ctx context.Context) error {
-		return store.DeleteSnapshot(ctx, s.ProjectID, s.ID, func(s domain.Snapshot) error { return provisioner.DeleteSnapshot(ctx, s) })
+	removeFailed(ctx, "snapshot "+s.ID, func(ctx context.Context) error { return deleteSnapshot(ctx, store, provisioner, s.ProjectID, s.ID) })
+}
+
+// deleteVolume and deleteSnapshot give the cluster changeTimeout. It only takes the requests in that time; the disks go
+// later. When it does not, the record stays, and the deletion can be asked for again.
+func deleteVolume(ctx context.Context, store Store, provisioner Provisioner, projectID, id string) error {
+	return store.DeleteVolume(ctx, projectID, id, func(v domain.Volume) error {
+		ctx, cancel := context.WithTimeout(ctx, changeTimeout)
+		defer cancel()
+		return provisioner.DeleteVolume(ctx, v)
+	})
+}
+
+func deleteSnapshot(ctx context.Context, store Store, provisioner Provisioner, projectID, id string) error {
+	return store.DeleteSnapshot(ctx, projectID, id, func(s domain.Snapshot) error {
+		ctx, cancel := context.WithTimeout(ctx, changeTimeout)
+		defer cancel()
+		return provisioner.DeleteSnapshot(ctx, s)
 	})
 }
 
@@ -151,17 +165,30 @@ func createVolumes(ctx context.Context, store Store, provisioner Provisioner, lo
 	return made, 0, nil
 }
 
-// removeVolumes undoes volumes made for a request that failed: detached, then deleted from the cluster and
-// the store.
+// removeVolumes undoes the new volumes of a VM that is not made, in changeTimeout for all: the VM and its VPC are locked
+// meanwhile. One the cluster did not delete in time stays, detached.
 func removeVolumes(ctx context.Context, store Store, provisioner Provisioner, volumes []domain.Volume) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), changeTimeout)
+	defer cancel()
 	for _, v := range volumes {
 		if err := store.DetachVolume(ctx, v.ProjectID, v.ID); err != nil {
 			log.Printf("roll back volume %s: detach: %v", v.ID, err)
 		}
-		if err := store.DeleteVolume(ctx, v.ProjectID, v.ID, func(v domain.Volume) error { return provisioner.DeleteVolume(ctx, v) }); err != nil {
+	}
+	for _, v := range volumes {
+		if err := deleteVolume(ctx, store, provisioner, v.ProjectID, v.ID); err != nil {
 			log.Printf("roll back volume %s: %v", v.ID, err)
 		}
 	}
+}
+
+// writeClusterBusy answers a deletion that found no room beside the others, and tells whether err was that.
+func writeClusterBusy(w http.ResponseWriter, err error) bool {
+	if !errors.Is(err, storepkg.ErrClusterBusy) {
+		return false
+	}
+	writeError(w, http.StatusServiceUnavailable, "CLUSTER_BUSY", "too many deletions wait for the cluster; try again shortly")
+	return true
 }
 
 // writeVolumeError answers a volume store error, or err with status code when code is set.
@@ -390,10 +417,10 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 			return
 		}
 		provisioner.VolumeDisksUnknown(r.Context(), v)
-		err = store.DeleteVolume(r.Context(), v.ProjectID, v.ID, func(v domain.Volume) error {
-			return provisioner.DeleteVolume(r.Context(), v)
-		})
-		if err != nil {
+		if err := deleteVolume(r.Context(), store, provisioner, v.ProjectID, v.ID); err != nil {
+			if writeClusterBusy(w, err) {
+				return
+			}
 			if !isStoreVolumeError(err) {
 				log.Printf("delete volume %s: %v", chi.URLParam(r, "volumeID"), err)
 				writeError(w, http.StatusBadGateway, "VOLUME_DELETE_FAILED", "failed to delete the volume in the cluster")
