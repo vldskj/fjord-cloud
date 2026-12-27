@@ -64,6 +64,21 @@ type imageWorld struct {
 	db      *storepkg.Postgres
 	cluster *diskCluster
 	images  *kubevirt.ImageCache
+	listed  func() // runs once, after the next list of images was read
+}
+
+type listingStore struct {
+	*storepkg.Postgres
+	listed *func()
+}
+
+func (s listingStore) ListImages(ctx context.Context, projectID string) ([]domain.Image, error) {
+	images, err := s.Postgres.ListImages(ctx, projectID)
+	if listed := *s.listed; listed != nil {
+		*s.listed = nil
+		listed()
+	}
+	return images, err
 }
 
 func newImageWorld(t *testing.T) *imageWorld {
@@ -89,7 +104,7 @@ func newImageWorld(t *testing.T) *imageWorld {
 	uploads := NewUploadTable()
 	w.images = kubevirt.NewImageCache("fjord-vms", "kv", "", w.cluster, kubevirt.NewStatusReader("fjord-vms", "kv", client), db, nil).
 		WithUploads(uploads, time.Now().Add(-time.Hour))
-	w.router = NewRouterWithDependencies(Dependencies{Version: "test", Store: db, ImageCache: w.images,
+	w.router = NewRouterWithDependencies(Dependencies{Version: "test", Store: listingStore{db, &w.listed}, ImageCache: w.images,
 		ImageUploader: w.uploader, ImageUploads: uploads, ImageUploadMaxBytes: 1 << 40})
 	return w
 }
@@ -217,5 +232,30 @@ func TestUploadWaitsWhileItsNameIsRegisteredAgain(t *testing.T) {
 	}
 	if !bytes.Equal(w.uploader.received, newFile) {
 		t.Errorf("the image got %d bytes, want the %d of its own file", len(w.uploader.received), len(newFile))
+	}
+}
+
+// A request that read its image before the name was registered again does not take the new image's turn to upload.
+func TestUploadBeginsAfterItsNameWasRegisteredAgain(t *testing.T) {
+	w := newImageWorld(t)
+	file := qcow2File(1<<30, 1000)
+	old, err := w.registerAgain(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/projects/web/images/" + old.ID + "/upload"
+	var image domain.Image
+	w.listed = func() {
+		w.delete(old.ID)
+		if image, err = w.registerAgain(file); err != nil {
+			t.Error(err)
+		}
+	}
+	if rec := w.put(path, bytes.NewReader(file), int64(len(file))); rec.Code != http.StatusConflict || errorCode(t, rec) != "IMAGE_NOT_UPLOADING" {
+		t.Errorf("the old request: %d %s", rec.Code, rec.Body.String())
+	}
+	w.wantUploading(image)
+	if rec := w.put(path, bytes.NewReader(file), int64(len(file))); rec.Code != http.StatusNoContent {
+		t.Errorf("the new image's file: %d %s", rec.Code, rec.Body.String())
 	}
 }

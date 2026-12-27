@@ -36,10 +36,11 @@ const (
 
 // expectedUpload is what a registration told about the file that follows: its first bytes and its size.
 type expectedUpload struct {
-	header []byte
-	size   int64
-	seq    uint64 // which registration, when an image is registered again under the same ID
-	at     time.Time
+	createdAt time.Time // of the image; one registered later under the same ID has another
+	header    []byte
+	size      int64
+	seq       uint64 // which registration, when an image is registered again under the same ID
+	at        time.Time
 }
 
 // activeUpload is a stream that runs: of which registration, and how to stop it.
@@ -64,7 +65,7 @@ func NewUploadTable() *UploadTable {
 
 // Expect records a registered upload's file. A stream of an earlier registration under the same ID is stopped: its image
 // is gone.
-func (t *UploadTable) Expect(imageID string, header []byte, size int64) {
+func (t *UploadTable) Expect(imageID string, createdAt time.Time, header []byte, size int64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := t.now()
@@ -80,18 +81,19 @@ func (t *UploadTable) Expect(imageID string, header []byte, size int64) {
 		delete(t.active, imageID)
 	}
 	t.seq++
-	t.expected[imageID] = expectedUpload{header: header, size: size, seq: t.seq, at: now}
+	t.expected[imageID] = expectedUpload{createdAt: createdAt, header: header, size: size, seq: t.seq, at: now}
 }
 
-// Begin starts streaming an upload. ok is false when this process did not register it, busy when it is
-// already being streamed. stop is called when the ID is registered again meanwhile.
-func (t *UploadTable) Begin(imageID string, stop func()) (want expectedUpload, ok bool, busy bool) {
+// Begin starts streaming the upload of the image registered at createdAt. ok is false when this process did not register
+// it, or its ID is another image's by now; busy when it is already being streamed. stop is called when the ID is registered again meanwhile.
+func (t *UploadTable) Begin(imageID string, createdAt time.Time, stop func()) (want expectedUpload, ok bool, busy bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if _, active := t.active[imageID]; active {
 		return expectedUpload{}, false, true
 	}
 	want, ok = t.expected[imageID]
+	ok = ok && want.createdAt.Equal(createdAt)
 	if ok {
 		t.active[imageID] = activeUpload{want.seq, stop}
 	}
@@ -181,7 +183,7 @@ func registerUpload(w http.ResponseWriter, r *http.Request, deps Dependencies, s
 		writeError(w, http.StatusInternalServerError, "IMAGE_CREATE_FAILED", "failed to create image")
 		return
 	}
-	deps.ImageUploads.Expect(image.ID, header, request.FileBytes)
+	deps.ImageUploads.Expect(image.ID, image.CreatedAt, header, request.FileBytes)
 	writeJSON(w, http.StatusCreated, map[string]any{"data": image})
 }
 
@@ -213,7 +215,7 @@ func receiveUpload(w http.ResponseWriter, r *http.Request, deps Dependencies, st
 	}
 	stream, stop := context.WithCancel(r.Context())
 	defer stop()
-	want, ok, busy := deps.ImageUploads.Begin(imageID, stop)
+	want, ok, busy := deps.ImageUploads.Begin(imageID, image.CreatedAt, stop)
 	if busy {
 		writeError(w, http.StatusConflict, "IMAGE_UPLOAD_BUSY", "this image is already being uploaded")
 		return

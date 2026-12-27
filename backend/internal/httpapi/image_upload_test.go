@@ -363,22 +363,22 @@ func TestUploadWithoutRegistrationInThisProcessFails(t *testing.T) {
 
 func TestUploadTableReportsActiveStreams(t *testing.T) {
 	table := NewUploadTable()
-	table.Expect("a", []byte("head"), 10)
+	table.Expect("a", time.Time{}, []byte("head"), 10)
 	if table.Active("a") {
 		t.Fatal("registered but not streaming")
 	}
-	began, ok, busy := table.Begin("a", func() {})
+	began, ok, busy := table.Begin("a", time.Time{}, func() {})
 	if !ok || busy || !table.Active("a") {
 		t.Fatalf("begin: %v %v", ok, busy)
 	}
-	if _, _, busy := table.Begin("a", func() {}); !busy {
+	if _, _, busy := table.Begin("a", time.Time{}, func() {}); !busy {
 		t.Fatal("began twice")
 	}
 	table.End("a", began)
 	if table.Active("a") {
 		t.Fatal("still active after the end")
 	}
-	if _, ok, _ := table.Begin("a", func() {}); ok {
+	if _, ok, _ := table.Begin("a", time.Time{}, func() {}); ok {
 		t.Fatal("an ended upload began again")
 	}
 }
@@ -405,12 +405,12 @@ func TestUploadKeepsTheCacheOfAnUploadThatFinishedMeanwhile(t *testing.T) {
 
 func TestUploadTableEndKeepsANewerRegistration(t *testing.T) {
 	table := NewUploadTable()
-	table.Expect("a", []byte("old"), 10)
-	old, _, _ := table.Begin("a", func() {})
+	table.Expect("a", time.Time{}, []byte("old"), 10)
+	old, _, _ := table.Begin("a", time.Time{}, func() {})
 	// The image is deleted and registered again under the same name while the old stream still runs.
-	table.Expect("a", []byte("new"), 20)
+	table.Expect("a", time.Time{}, []byte("new"), 20)
 	table.End("a", old)
-	want, ok, busy := table.Begin("a", func() {})
+	want, ok, busy := table.Begin("a", time.Time{}, func() {})
 	if !ok || busy || string(want.header) != "new" {
 		t.Fatalf("the new registration was lost: %v %v %q", ok, busy, want.header)
 	}
@@ -422,20 +422,20 @@ func TestUploadTableForgetsRegistrationsPastTheStartWindow(t *testing.T) {
 	table := NewUploadTable()
 	now := time.Now()
 	table.now = func() time.Time { return now }
-	table.Expect("never-sent", []byte("head"), 10)
-	table.Expect("streaming", []byte("head"), 10)
-	if _, ok, _ := table.Begin("streaming", func() {}); !ok {
+	table.Expect("never-sent", time.Time{}, []byte("head"), 10)
+	table.Expect("streaming", time.Time{}, []byte("head"), 10)
+	if _, ok, _ := table.Begin("streaming", time.Time{}, func() {}); !ok {
 		t.Fatal("begin")
 	}
 	now = now.Add(kubevirt.UploadStartWindow + time.Second)
-	table.Expect("fresh", []byte("head"), 10)
+	table.Expect("fresh", time.Time{}, []byte("head"), 10)
 	if _, left := table.expected["never-sent"]; left {
 		t.Fatal("a registration past the start window is still kept")
 	}
 	if _, kept := table.expected["streaming"]; !kept {
 		t.Fatal("the registration of a running stream was dropped")
 	}
-	if _, ok, _ := table.Begin("fresh", func() {}); !ok {
+	if _, ok, _ := table.Begin("fresh", time.Time{}, func() {}); !ok {
 		t.Fatal("the new registration was dropped")
 	}
 }
