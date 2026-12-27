@@ -5,10 +5,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
@@ -32,16 +35,36 @@ func firstBootUserData(t *testing.T, prov *recordingProvisioner) string {
 // fields left empty gets user data that leaves the image's accounts alone, and a Windows image, which has no
 // cloud-init, gets none. A request with no cloudInit at all gets none either, unless it mounts new volumes.
 func TestEmptyLoginFieldsReachTheFirstBoot(t *testing.T) {
-	databaseURL := os.Getenv("FJORD_STORE_TEST_DATABASE_URL")
-	if databaseURL == "" {
+	admin := os.Getenv("FJORD_STORE_TEST_DATABASE_URL")
+	if admin == "" {
 		t.Skip("FJORD_STORE_TEST_DATABASE_URL is required")
 	}
-	db, err := storepkg.NewPostgres(databaseURL)
+	// A database of its own, so that it neither needs nor touches what other tests leave in the shared one.
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close(context.Background()) })
+	name := fmt.Sprintf("first_boot_test_%d", time.Now().UnixNano())
+	if _, err := conn.Exec(ctx, "CREATE DATABASE "+name); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := conn.Exec(context.Background(), "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)"); err != nil {
+			t.Error(err)
+		}
+	})
+	at, _ := url.Parse(admin)
+	at.Path = "/" + name
+	db, err := storepkg.NewPostgres(at.String())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(db.Close)
-	ctx := context.Background()
+	if err := db.ApplySchema(ctx); err != nil {
+		t.Fatal(err)
+	}
 	size := int64(1 << 30)
 	win, err := db.CreateImage(ctx, "platform", domain.CreateImageInput{Name: fmt.Sprintf("win-%d", time.Now().UnixNano()%1e6), OSType: "windows",
 		SourceURL: "https://example.com/win.qcow2", Format: domain.ImageFormatDisk, VirtualSizeBytes: &size})
