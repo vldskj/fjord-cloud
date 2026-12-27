@@ -83,7 +83,10 @@ func TestVMFromAnImageKeepsItsLoginAndMounts(t *testing.T) {
 	}
 	e.mustCall(t, http.MethodPost, "/projects/"+project+"/vms/"+sourceID+"/stop", nil, http.StatusAccepted, nil)
 	var image struct {
-		Data  struct{ ID, Status string }    `json:"data"`
+		Data struct {
+			ID, Status       string
+			SourceSnapshotID string `json:"sourceSnapshotId"`
+		} `json:"data"`
 		Error struct{ Code, Message string } `json:"error"`
 	}
 	imageName := fmt.Sprintf("e2e-img-%d", n)
@@ -100,10 +103,26 @@ func TestVMFromAnImageKeepsItsLoginAndMounts(t *testing.T) {
 			t.Fatalf("image of %s: %d %s %s", sourceID, code, image.Error.Code, image.Error.Message)
 		}
 	}
+	// The snapshot an image of a VM is made from stays as the person's own; it goes after the image (cleanups run
+	// last first), as it cannot while the image fills from it.
+	if image.Data.SourceSnapshotID == "" {
+		t.Fatalf("image %s names no snapshot", image.Data.ID)
+	}
+	t.Cleanup(func() { e.deleteUntilGone(t, "/projects/"+project+"/snapshots/"+image.Data.SourceSnapshotID) })
 	t.Cleanup(func() { e.deleteUntilGone(t, "/projects/"+project+"/images/"+image.Data.ID) })
+	// There is no route for one image: it is found by ID in the project's list.
 	eventually(t, 20*time.Minute, "the image to be ready", func() (bool, string) {
-		e.call(t, http.MethodGet, "/projects/"+project+"/images/"+image.Data.ID, nil, &image)
-		return image.Data.Status == "Ready", image.Data.Status
+		var list struct {
+			Data []struct{ ID, Status string } `json:"data"`
+		}
+		e.mustCall(t, http.MethodGet, "/projects/"+project+"/images", nil, http.StatusOK, &list)
+		for _, i := range list.Data {
+			if i.ID == image.Data.ID {
+				return i.Status == "Ready", i.Status
+			}
+		}
+		t.Fatalf("image %s is not in the list", image.Data.ID)
+		return false, ""
 	})
 	e.deleteVM(t, project, sourceID) // at most two VMs at once
 
