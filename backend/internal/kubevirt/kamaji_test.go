@@ -223,7 +223,8 @@ func TestKubernetesLink(t *testing.T) {
 		t.Errorf("applied %v", got)
 	}
 	config := kubernetesLinkConfig(l)
-	for _, want := range []string{"bind 10.0.0.250:6443\n  server control-plane 10.96.3.4:6443", "bind 10.0.0.250:8132\n  server control-plane 10.96.3.4:8132"} {
+	for _, want := range []string{"bind 10.0.0.250:6443\n  server control-plane 10.96.3.4:6443", "bind 10.0.0.250:8132\n  server control-plane 10.96.3.4:8132",
+		"global\n  maxconn 4000\n  hard-stop-after 1s\n"} {
 		if !strings.Contains(config, want) {
 			t.Errorf("config lacks %q:\n%s", want, config)
 		}
