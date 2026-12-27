@@ -1,13 +1,10 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"net/http/httptest"
-	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -946,9 +943,7 @@ func TestReconcileWaitsForRequests(t *testing.T) {
 }
 
 func TestReconcileGoesOnAfterAFailure(t *testing.T) {
-	var logged bytes.Buffer
-	log.SetOutput(&logged)
-	defer log.SetOutput(os.Stderr)
+	logged := collectLog(t)
 	f := newLBFixture(t, nil).withWeb()
 	f.expect("POST", "/load-balancers", strings.Replace(webBody, "web", "api", 1), 201, "")
 	f.provisioner.loadBalancerCalls = nil

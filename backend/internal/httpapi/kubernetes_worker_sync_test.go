@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -284,7 +283,7 @@ func TestKubernetesBrokenClusterDoesNotHoldUpARestore(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, f.k.nodesErr = client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "nodes"}).Get(context.Background(), "w1", metav1.GetOptions{})
-			var out bytes.Buffer
+			var out logBuffer
 			log.SetOutput(&out)
 			f.loop.round(context.Background())
 			readonly.Summarize()

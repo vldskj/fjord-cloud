@@ -1,14 +1,11 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"net/http/httptest"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -615,9 +612,7 @@ func TestSubnetWithKubernetesCluster(t *testing.T) {
 
 func TestKubeconfigIsNotLogged(t *testing.T) {
 	f := newKubernetesFixture(t).up()
-	var logged bytes.Buffer
-	log.SetOutput(&logged)
-	defer log.SetOutput(os.Stderr)
+	logged := collectLog(t)
 	w := httptest.NewRecorder()
 	f.router.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/projects/platform"+clusterPath+"/kubeconfig", nil))
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "hush") || w.Header().Get("Cache-Control") != "no-store" {

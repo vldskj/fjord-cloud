@@ -1,12 +1,9 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"log"
 	"net/netip"
-	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -197,9 +194,7 @@ func TestSecurityGroupSync(t *testing.T) {
 			}
 			return domain.SecurityGroupDrift{Groups: left}, nil
 		}
-		var logged bytes.Buffer
-		log.SetOutput(&logged)
-		defer log.SetOutput(os.Stderr)
+		logged := collectLog(t)
 		const all = "all 2 security groups are in the cluster"
 
 		done := false
@@ -247,15 +242,13 @@ func TestSecurityGroupSync(t *testing.T) {
 
 	t.Run("does not say that all are there while the network is behind", func(t *testing.T) {
 		_, np, loop := newLoop()
-		var logged bytes.Buffer
-		log.SetOutput(&logged)
-		defer log.SetOutput(os.Stderr)
+		logged := collectLog(t)
 		pending := []string{"fjord-guard-open", "the port of w-1"}
 		np.onDrift = func([]domain.SecurityGroupDetail, []domain.VMSecurityGroups) (domain.SecurityGroupDrift, error) {
 			return domain.SecurityGroupDrift{Pending: pending}, nil
 		}
 		loop.round(context.Background())
-		if logged.Len() != 0 {
+		if logged.String() != "" {
 			t.Errorf("at once: %s", logged.String())
 		}
 		loop.round(context.Background())
@@ -317,9 +310,7 @@ func TestSecurityGroupSync(t *testing.T) {
 		_, np, loop := newLoop()
 		readonly.Enable("security group sync")
 		defer readonly.Disable()
-		var logged bytes.Buffer
-		log.SetOutput(&logged)
-		defer log.SetOutput(os.Stderr)
+		logged := collectLog(t)
 		np.handled = func(context.Context) (bool, error) {
 			t.Error("waits")
 			return true, nil
@@ -351,9 +342,7 @@ func TestSecurityGroupSync(t *testing.T) {
 	t.Run("names a vm without groups once", func(t *testing.T) {
 		store, np, loop := newLoop()
 		store.vmGroups["vm-1"] = nil
-		var logged bytes.Buffer
-		log.SetOutput(&logged)
-		defer log.SetOutput(os.Stderr)
+		logged := collectLog(t)
 		loop.round(context.Background())
 		loop.round(context.Background())
 		if n := strings.Count(logged.String(), "vm-1"); n != 1 || strings.Contains(logged.String(), "vm-2") || len(np.vmGroups) != 0 {

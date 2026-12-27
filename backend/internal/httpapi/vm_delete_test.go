@@ -1,13 +1,10 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -441,9 +438,7 @@ func TestVMDeleteSyncTellsHowItWentOnceEveryVMWasTried(t *testing.T) {
 // A VM whose try failed is logged at the next round, however many VMs have not been tried yet; and it is said to fail
 // no longer only once a try at it went well or it is gone, never because the cluster could not be listed.
 func TestVMDeleteSyncLogsAFailureAtOnce(t *testing.T) {
-	var logged bytes.Buffer
-	log.SetOutput(&logged)
-	defer log.SetOutput(os.Stderr)
+	logged := collectLog(t)
 	stuck := []string{"platform-a", "platform-b", "platform-c", "platform-d", "platform-e", "platform-f", "platform-g", "platform-h"}
 	loop, store, provisioner := newStuckDeleteLoop(stuck...)
 	loop.timeout = 50 * time.Millisecond

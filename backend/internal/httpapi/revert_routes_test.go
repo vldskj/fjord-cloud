@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -359,7 +358,7 @@ func TestRevertIsFinishedOnceByReadsAtTheSameTime(t *testing.T) {
 		vol, snap := e.readySnapshot(t, "data-01")
 		e.revert(t, vol, snap)
 		read, _ := e.store.GetVolume(context.Background(), "platform", vol)
-		var out bytes.Buffer
+		var out logBuffer
 		log.SetOutput(&out)
 		for range 2 {
 			if !settleRevert(context.Background(), e.store, e.prov, &vpcLocks{}, "platform", read, kubevirt.VolumeState{Revert: state}) {
@@ -367,7 +366,7 @@ func TestRevertIsFinishedOnceByReadsAtTheSameTime(t *testing.T) {
 			}
 		}
 		log.SetOutput(os.Stderr)
-		if n := len(e.prov.reverts.disksDeleted) + len(e.prov.reverts.deleted); n != 1 || out.Len() > 0 {
+		if n := len(e.prov.reverts.disksDeleted) + len(e.prov.reverts.deleted); n != 1 || out.String() != "" {
 			t.Errorf("%s: %d disks removed, and logged %q", state, n, &out)
 		}
 	}
