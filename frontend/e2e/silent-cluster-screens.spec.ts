@@ -203,8 +203,10 @@ test("rules are deleted together, and all stay when that fails", async ({ page }
     await expect(dialog).toBeHidden();
   };
   await deleteAll();
-  await expect(page.getByRole("alert")).toContainText("8069");
   await expect(page.getByRole("alert")).toHaveCount(1);
+  await expect(page.getByRole("alert")).toContainText(/^규칙 70개를 삭제하지 못했습니다: /);
+  await expect(page.getByRole("alert")).not.toContainText("80");
+  await shot(page, "rules-failed");
   await expect(page.getByRole("row")).toHaveCount(71);
   await deleteAll();
   await expect(page.getByText("8069")).toHaveCount(0);

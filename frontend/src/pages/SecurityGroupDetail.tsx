@@ -167,7 +167,7 @@ function Rules({ projectId, group, direction }: { projectId: string; group: Grou
   const { t } = useI18n();
   const networking = useVPCNetworking();
   const queryClient = useQueryClient();
-  const failureText = useDeleteFailureText();
+  const failureText = useDeleteFailureText(undefined, t.sgRulesDeleteFailed);
   const navigate = useNavigateHere();
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");

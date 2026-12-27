@@ -150,7 +150,8 @@ export function BulkDeleteDialog({
         )
       : await removeEach(remove);
     setRunning(false);
-    tell({ noun, verb: act, name: failures.map(({ pick }) => pick.name).join(", ") }, ...failures.map(({ error }) => error));
+    const name = removeAll ? counted(failures.length) : failures.map(({ pick }) => pick.name).join(", ");
+    tell({ noun, verb: act, name }, ...failures.map(({ error }) => error));
     onDone(failures);
   }
 
@@ -197,6 +198,7 @@ export function BulkDeleteDialog({
             {skipBody}
           </Alert>
         )}
+        {removeAll && <SlowNote pending={running} />}
       </div>
     </Modal>
   );
