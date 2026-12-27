@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/readonly"
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
@@ -42,7 +43,7 @@ func (s *LoadBalancerSync) Run(ctx context.Context, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
-		s.round(ctx)
+		s.failures.round(func() { s.round(ctx) })
 		select {
 		case <-ctx.Done():
 			return
@@ -55,7 +56,12 @@ func (s *LoadBalancerSync) Run(ctx context.Context, every time.Duration) {
 // others, and is tried again in a later round.
 func (s *LoadBalancerSync) round(ctx context.Context) {
 	round := s.retries.begin(time.Now())
-	defer func() { s.failures.log(round.end()) }()
+	s.look(ctx, round)
+	s.failures.log(round.end()) // not after a panic, which leaves unsaid what still fails
+}
+
+// look brings every load balancer up to date and notes in round what fails.
+func (s *LoadBalancerSync) look(ctx context.Context, round *syncRound) {
 	lbs, err := withTimeout(ctx, s.routes.store.ListAllLoadBalancers)
 	if err != nil {
 		round.fail("list load balancers", err)
@@ -70,34 +76,37 @@ func (s *LoadBalancerSync) round(ctx context.Context) {
 		}
 	}
 	inGroups(lbs, func(lb domain.LoadBalancer) string { return lb.NetworkID }, func(lb domain.LoadBalancer) {
-		if lb.Status == domain.LoadBalancerDeleting {
-			_ = round.try("delete load balancer "+lb.ID, func() error { return s.update(ctx, lb) })
-			return
-		}
-		if unknown != nil {
-			return
-		}
-		s.routes.setTargetAddresses(lb, addresses)
-		if s.routes.lastApplied(lb.ID).form == appliedForm(lb) {
-			return
-		}
-		_ = round.try("apply load balancer "+lb.ID, func() error {
-			err := s.update(ctx, lb)
-			s.waitedMu.Lock()
-			defer s.waitedMu.Unlock()
-			if errors.Is(err, errTargetAddressUnknown) {
-				s.waited[lb.ID]++
-				return nil
+		round.guard("look at load balancer "+lb.ID, func() {
+			if lb.Status == domain.LoadBalancerDeleting {
+				_ = round.try("delete load balancer "+lb.ID, func() error { return s.update(ctx, lb) })
+				return
 			}
-			delete(s.waited, lb.ID)
-			return err
+			if unknown != nil {
+				return
+			}
+			s.routes.setTargetAddresses(lb, addresses)
+			if s.routes.lastApplied(lb.ID).form == appliedForm(lb) {
+				return
+			}
+			_ = round.try("apply load balancer "+lb.ID, func() error {
+				err := s.update(ctx, lb)
+				s.waitedMu.Lock()
+				defer s.waitedMu.Unlock()
+				if errors.Is(err, errTargetAddressUnknown) {
+					s.waited[lb.ID]++
+					return nil
+				}
+				delete(s.waited, lb.ID)
+				return err
+			})
 		})
 	})
 }
 
 // update writes or deletes a load balancer under the lock of its VPC, reading it again first: a request may have
 // changed or deleted it since the round began.
-func (s *LoadBalancerSync) update(ctx context.Context, listed domain.LoadBalancer) error {
+func (s *LoadBalancerSync) update(ctx context.Context, listed domain.LoadBalancer) (err error) {
+	defer crash.Into(&err, "load balancer "+listed.ID)
 	waitCtx, cancelWait := context.WithTimeout(ctx, changeTimeout)
 	defer cancelWait()
 	unlock, err := s.routes.locks.lock(waitCtx, vpcLock(listed.NetworkID))
@@ -143,9 +152,22 @@ func (l failureLog) log(failures map[string]error) {
 		}
 	}
 	for what, err := range failures {
-		if last, ok := l.logged[what]; !ok || time.Since(last) >= syncLogInterval {
-			log.Printf("%s: %s: %v", l.loop, what, err)
-			l.logged[what] = time.Now()
-		}
+		l.tell(what, err)
+	}
+}
+
+func (l failureLog) tell(what string, err error) {
+	if last, ok := l.logged[what]; !ok || time.Since(last) >= syncLogInterval {
+		log.Printf("%s: %s: %v", l.loop, what, err)
+		l.logged[what] = time.Now()
+	}
+}
+
+// round runs one round of the loop. One that panics has failed, whatever it had done by then, and the next comes at its
+// time. The failures it did not get to say anything of are neither over nor new.
+func (l failureLog) round(run func()) {
+	if err := crash.Call(l.loop, func() error { run(); return nil }); err != nil {
+		readonly.Round(l.loop, err)
+		l.tell("round", err)
 	}
 }

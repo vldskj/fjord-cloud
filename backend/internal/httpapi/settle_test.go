@@ -91,6 +91,10 @@ func TestAVolumeLookDoesNotWaitForADeletion(t *testing.T) {
 	if err := WaitSettled(ctx); err == nil || !strings.Contains(err.Error(), vol) {
 		t.Errorf("WaitSettled while it hangs: %v", err)
 	}
+	// Nor has a look at everything ended by then, though all its lists were answered.
+	if err := LookAndSettle(ctx, func() error { return nil }); err == nil || !strings.Contains(err.Error(), vol) {
+		t.Errorf("LookAndSettle while it hangs: %v", err)
+	}
 	h.letGo <- errors.New("no connection")
 	settled(t)
 	v, _ := e.store.GetVolume(context.Background(), "platform", vol)
@@ -273,5 +277,14 @@ func TestAVMMadeAnewIsNotSettledByWhatWasReadBefore(t *testing.T) {
 		if vm := e.vm(); vm.RevertingTo != snap || len(e.prov.roots.used)+len(e.prov.roots.deleted) != 0 {
 			t.Errorf("%s: %+v %+v", state, vm, e.prov.roots)
 		}
+	}
+}
+
+func TestALookAtEverythingThatPanicsHasFailed(t *testing.T) {
+	if err := LookAndSettle(t.Context(), func() error { panic("broken look") }); err == nil || !strings.Contains(err.Error(), "broken look") {
+		t.Errorf("a panic: %v", err)
+	}
+	if err := LookAndSettle(t.Context(), func() error { return nil }); err != nil {
+		t.Errorf("nothing to settle: %v", err)
 	}
 }

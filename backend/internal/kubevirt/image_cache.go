@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/readonly"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -168,7 +169,7 @@ func (c *ImageCache) Run(ctx context.Context, interval time.Duration) {
 	defer ticker.Stop()
 	for {
 		passCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		err := c.ReconcileOnce(passCtx)
+		err := crash.Call("image cache", func() error { return c.ReconcileOnce(passCtx) })
 		readonly.Round("image cache", err)
 		if err != nil && ctx.Err() == nil {
 			log.Printf("image cache: %v", err)
@@ -200,7 +201,8 @@ func (c *ImageCache) ReconcileOnce(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-func (c *ImageCache) reconcileImage(ctx context.Context, image domain.Image) error {
+func (c *ImageCache) reconcileImage(ctx context.Context, image domain.Image) (err error) {
+	defer crash.Into(&err, "image cache "+image.ID)
 	uploading := image.Status == "Uploading"
 	if uploading && c.uploadAbandoned(image) {
 		failed, err := c.store.FailImageUpload(ctx, image.ID, image.CreatedAt, imageUploadBroken)

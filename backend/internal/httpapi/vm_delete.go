@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 )
@@ -68,7 +69,7 @@ func (s *VMDeleteSync) Run(ctx context.Context, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
-		s.round(ctx)
+		s.failures.round(func() { s.round(ctx) })
 		select {
 		case <-ctx.Done():
 			s.settle()
@@ -262,7 +263,8 @@ func (s *VMDeleteSync) settle() {
 	s.running.Wait()
 }
 
-func (s *VMDeleteSync) finish(ctx context.Context, vm domain.VirtualMachine) error {
+func (s *VMDeleteSync) finish(ctx context.Context, vm domain.VirtualMachine) (err error) {
+	defer crash.Into(&err, "vm delete "+vm.ID)
 	timeout := s.timeout
 	if timeout == 0 {
 		timeout = changeTimeout

@@ -5,6 +5,8 @@ import (
 	"log"
 	"slices"
 	"sync"
+
+	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 )
 
 // clusterFeatures remembers what the cluster last said it can do, for when it does not answer.
@@ -17,7 +19,7 @@ type clusterFeatures struct {
 // known is true and in unread: false would say that the cluster lacks it.
 func (f *clusterFeatures) read(ctx context.Context, asks map[string]func(context.Context) (bool, error)) (has map[string]bool, unread []string) {
 	has, unread = make(map[string]bool, len(asks)), []string{}
-	var wg sync.WaitGroup
+	var wg crash.Group
 	for name, ask := range asks {
 		wg.Go(func() {
 			ok, err := ask(ctx)

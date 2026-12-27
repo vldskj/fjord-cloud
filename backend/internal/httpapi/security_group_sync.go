@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/readonly"
 )
@@ -73,7 +74,7 @@ func (s *SecurityGroupSync) Run(ctx context.Context, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
-		s.round(ctx)
+		s.failures.round(func() { s.round(ctx) })
 		select {
 		case <-ctx.Done():
 			return
@@ -89,12 +90,16 @@ func (s *SecurityGroupSync) Drift(ctx context.Context) (domain.SecurityGroupDrif
 }
 
 func (s *SecurityGroupSync) round(ctx context.Context) {
+	s.failures.log(s.look(ctx)) // not after a panic, which leaves unsaid what still fails
+}
+
+// look writes what differs and returns what failed, by what it is about.
+func (s *SecurityGroupSync) look(ctx context.Context) map[string]error {
 	failures := map[string]error{}
-	defer func() { s.failures.log(failures) }()
 	groups, vms, drift, err := s.compare(ctx, "", "")
 	if err != nil {
 		failures["compare with the cluster"] = err
-		return
+		return failures
 	}
 	bare := map[string]bool{}
 	for _, vm := range vms {
@@ -186,10 +191,12 @@ func (s *SecurityGroupSync) round(ctx context.Context) {
 		log.Printf("security group sync: all %d security groups are in the cluster as they should be, and set on all VMs", len(groups))
 	}
 	s.complete = complete
+	return failures
 }
 
 // awaitUnhandled waits until the network is done with the group written last, and then pauses.
-func (s *SecurityGroupSync) awaitUnhandled(ctx context.Context) error {
+func (s *SecurityGroupSync) awaitUnhandled(ctx context.Context) (err error) {
+	defer crash.Into(&err, "security group "+s.unhandled.id)
 	ctx, cancel := context.WithTimeout(ctx, s.wait+s.pause)
 	defer cancel()
 	sleep := func(d time.Duration) {
@@ -215,7 +222,8 @@ func (s *SecurityGroupSync) awaitUnhandled(ctx context.Context) error {
 	}
 }
 
-func (s *SecurityGroupSync) guardLoadBalancers(ctx context.Context) error {
+func (s *SecurityGroupSync) guardLoadBalancers(ctx context.Context) (err error) {
+	defer crash.Into(&err, "guard the load balancers' pods")
 	ctx, cancel := context.WithTimeout(ctx, changeTimeout)
 	defer cancel()
 	lbs, err := s.store.ListAllLoadBalancers(ctx)
@@ -262,7 +270,8 @@ func (s *SecurityGroupSync) compare(ctx context.Context, group, vm string) ([]do
 
 // sync writes a group or a VM's groups if they still differ under the lock of their VPC: a request may have been
 // changing them when they were compared.
-func (s *SecurityGroupSync) sync(ctx context.Context, networkID, group, vm string) error {
+func (s *SecurityGroupSync) sync(ctx context.Context, networkID, group, vm string) (err error) {
+	defer crash.Into(&err, "security group sync "+group+vm)
 	waitCtx, cancelWait := context.WithTimeout(ctx, changeTimeout)
 	defer cancelWait()
 	unlock, err := s.locks.lock(waitCtx, vpcLock(networkID))

@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -18,6 +17,7 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/readonly"
 )
@@ -65,7 +65,7 @@ var (
 
 // together reads several things at the same time: one after the other they add up on a slow cluster.
 func together(reads ...func()) {
-	var wg sync.WaitGroup
+	var wg crash.Group
 	for _, read := range reads {
 		wg.Go(read)
 	}

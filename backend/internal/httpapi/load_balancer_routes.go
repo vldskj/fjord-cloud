@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
@@ -258,7 +259,7 @@ func (s loadBalancerRoutes) addState(ctx context.Context, projectID string, lbs 
 	vmIDs := targetIDs(lbs)
 	var groups map[string][]domain.SecurityGroupDetail
 	var groupErr error
-	var wg sync.WaitGroup
+	var wg crash.Group
 	wg.Go(func() { groups, groupErr = s.store.ListTargetSecurityGroups(ctx, projectID, vmIDs) })
 	wg.Go(func() { addresses, addressErr = s.vmAddresses(ctx, projectID) })
 	slots := make(chan struct{}, loadBalancerReads)
@@ -516,10 +517,12 @@ func (s loadBalancerRoutes) lock(r *http.Request) (domain.LoadBalancer, func(), 
 	if err != nil {
 		return lb, nil, errNetworkBusy
 	}
+	handedOver := false
+	defer unlockUnless(&handedOver, unlock)
 	if lb, err = s.store.GetLoadBalancer(r.Context(), projectID, id); err != nil {
-		unlock()
 		return lb, nil, loadBalancerError("read load balancer", err)
 	}
+	handedOver = true
 	return lb, unlock, nil
 }
 

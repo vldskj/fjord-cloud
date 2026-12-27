@@ -8,9 +8,9 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
-	"sync"
 	"time"
 
+	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 )
@@ -269,7 +269,7 @@ func showStatuses[T any](ctx context.Context, deps Dependencies, items []T, live
 
 // readTogether calls read for each item, for statusReads of them at the same time.
 func readTogether[T any](items []T, read func(item *T)) {
-	var wg sync.WaitGroup
+	var wg crash.Group
 	slots := make(chan struct{}, statusReads)
 	for i := range items {
 		wg.Go(func() {

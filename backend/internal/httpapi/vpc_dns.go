@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
@@ -228,7 +229,7 @@ func (s *VPCDNSSync) Run(ctx context.Context, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
-		s.round(ctx)
+		s.failures.round(func() { s.round(ctx) })
 		select {
 		case <-ctx.Done():
 			return
@@ -239,8 +240,12 @@ func (s *VPCDNSSync) Run(ctx context.Context, every time.Duration) {
 
 func (s *VPCDNSSync) round(ctx context.Context) {
 	round := s.retries.begin(time.Now())
-	defer func() { s.failures.log(round.end()) }()
+	s.look(ctx, round)
+	s.failures.log(round.end()) // not after a panic, which leaves unsaid what still fails
+}
 
+// look brings every VPC's server up to date and notes in round what fails.
+func (s *VPCDNSSync) look(ctx context.Context, round *syncRound) {
 	if s.dns.deps.VPCDNS {
 		without, err := withTimeout(ctx, s.dns.store.ListNetworksWithoutDNS)
 		if err != nil {
@@ -275,26 +280,37 @@ func (s *VPCDNSSync) round(ctx context.Context) {
 	}
 	var mu sync.Mutex // of asking
 	asking := map[string]bool{}
+	asks := func(vm domain.VirtualMachine) {
+		mu.Lock()
+		defer mu.Unlock()
+		asking[vm.ID] = true
+	}
 	inGroups(servers, dnsNetworkID, func(d domain.VPCDNS) {
-		applied := s.syncServer(ctx, round, d, addresses)
-		for _, vm := range d.VMs {
-			asks := s.asking[vm.ID]
-			if !asks && applied {
+		round.guard("dns server of vpc "+d.Network.ID, func() {
+			for _, vm := range d.VMs {
+				if s.asking[vm.ID] {
+					asks(vm)
+				}
+			}
+			if !s.syncServer(ctx, round, d, addresses) {
+				return
+			}
+			for _, vm := range d.VMs {
+				if s.asking[vm.ID] {
+					continue
+				}
 				_ = round.try("set dns server of vm "+vm.ID, func() error {
 					err := s.setVMDNS(ctx, vm, true)
-					asks = err == nil
+					if err == nil {
+						asks(vm)
+					}
 					if errors.Is(err, kubevirt.ErrVirtualMachineNotFound) { // it is being created or deleted
 						return nil
 					}
 					return err
 				})
 			}
-			if asks {
-				mu.Lock()
-				asking[vm.ID] = true
-				mu.Unlock()
-			}
-		}
+		})
 	})
 	s.asking = asking
 }
@@ -347,14 +363,16 @@ func (s *VPCDNSSync) remove(ctx context.Context, networkID string) error {
 	return s.dns.forget(ctx, d)
 }
 
-func (s *VPCDNSSync) setVMDNS(ctx context.Context, vm domain.VirtualMachine, vpcDNS bool) error {
+func (s *VPCDNSSync) setVMDNS(ctx context.Context, vm domain.VirtualMachine, vpcDNS bool) (err error) {
+	defer crash.Into(&err, "dns of vm "+vm.ID)
 	ctx, cancel := context.WithTimeout(ctx, changeTimeout)
 	defer cancel()
 	return s.vms.SetVirtualMachineDNS(ctx, vm, vpcDNS)
 }
 
 // locked runs change with the VPC's lock.
-func (s *VPCDNSSync) locked(ctx context.Context, networkID string, change func(context.Context) error) error {
+func (s *VPCDNSSync) locked(ctx context.Context, networkID string, change func(context.Context) error) (err error) {
+	defer crash.Into(&err, "vpc dns "+networkID)
 	waitCtx, cancelWait := context.WithTimeout(ctx, changeTimeout)
 	defer cancelWait()
 	unlock, err := s.dns.locks.lock(waitCtx, vpcLock(networkID))

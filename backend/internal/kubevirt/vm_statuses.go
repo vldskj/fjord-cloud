@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
 
@@ -64,6 +65,7 @@ func (r *StatusReader) list(ctx context.Context, key sharedListKey) (*sharedList
 		})
 		go func() {
 			defer close(l.done)
+			defer crash.Into(&l.err, "list "+key.resource.Resource) // before the others are told that it is done
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sharedListTimeout)
 			defer cancel()
 			found, err := r.client.Resource(key.resource).Namespace(r.namespace).List(ctx, v1.ListOptions{LabelSelector: key.labels, FieldSelector: key.fields})

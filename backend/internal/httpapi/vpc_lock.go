@@ -46,6 +46,14 @@ func newSnapshotLock(projectID, name string) lockName {
 	return lockName{"new snapshot", projectID, strings.TrimSpace(name)}
 }
 
+// unlockUnless is deferred by what takes a lock for its caller: it lets the lock go when it was not handed over, also
+// after a panic, which ends only the request.
+func unlockUnless(handedOver *bool, unlock func()) {
+	if !*handedOver {
+		unlock()
+	}
+}
+
 // lock waits for a lock and returns the function that releases it. It gives up when ctx ends, so a
 // request whose client has gone does not queue behind a slow one.
 func (v *vpcLocks) lock(ctx context.Context, name lockName) (func(), error) {

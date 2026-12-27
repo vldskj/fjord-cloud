@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 )
@@ -63,7 +64,7 @@ func (s *ContainerSync) Run(ctx context.Context, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
-		s.round(ctx)
+		s.failures.round(func() { s.round(ctx) })
 		select {
 		case <-ctx.Done():
 			return
@@ -81,14 +82,21 @@ func (s *ContainerSync) round(ctx context.Context) {
 	}
 	s.forget(containers, err)
 	for _, c := range containers {
-		if next := s.next(c, pods[c.ID]); next == stepNone || next == stepWait {
-			continue
-		}
-		if _, err := s.step(ctx, c); err != nil {
+		if err := s.look(ctx, c, pods[c.ID]); err != nil {
 			failures["container "+c.ID] = err
 		}
 	}
 	s.failures.log(failures)
+}
+
+// look takes a step for a container if its pod, as read for the round, says that it needs one.
+func (s *ContainerSync) look(ctx context.Context, c domain.Container, pod *domain.ContainerPod) (err error) {
+	defer crash.Into(&err, "container "+c.ID)
+	if next := s.next(c, pod); next == stepNone || next == stepWait {
+		return nil
+	}
+	_, err = s.step(ctx, c)
+	return err
 }
 
 func (s *ContainerSync) read(ctx context.Context) ([]domain.Container, map[string]*domain.ContainerPod, error) {
@@ -247,6 +255,7 @@ func (s *ContainerSync) replaced(c domain.Container) {
 // step takes the lock of a container's VPC and does what the container needs next, reading it again first.
 // settled is false when there is more to come.
 func (s *ContainerSync) step(ctx context.Context, listed domain.Container) (settled bool, err error) {
+	defer crash.Into(&err, "container "+listed.ID)
 	waitCtx, cancelWait := context.WithTimeout(ctx, changeTimeout)
 	defer cancelWait()
 	unlock, err := s.locks.lock(waitCtx, vpcLock(listed.NetworkID))

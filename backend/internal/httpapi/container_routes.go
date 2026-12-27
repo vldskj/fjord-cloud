@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/imageprobe"
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
@@ -376,10 +377,12 @@ func (s containerRoutes) lock(r *http.Request) (domain.Container, func(), *apiEr
 	if err != nil {
 		return c, nil, errNetworkBusy
 	}
+	handedOver := false
+	defer unlockUnless(&handedOver, unlock)
 	if c, apiErr = s.read(r); apiErr != nil {
-		unlock()
 		return c, nil, apiErr
 	}
+	handedOver = true
 	return c, unlock, nil
 }
 
@@ -531,8 +534,10 @@ func (s containerRoutes) openLogs(ctx context.Context, id string, follow bool) (
 	}
 	opened := make(chan answer, 1)
 	go func() {
-		stream, err := s.deps.Containers.Logs(ctx, id, follow)
-		opened <- answer{stream, err}
+		var a answer
+		defer func() { opened <- a }() // also after a panic: somebody waits for it
+		defer crash.Into(&a.err, "open the logs of container "+id)
+		a.stream, a.err = s.deps.Containers.Logs(ctx, id, follow)
 	}()
 	select {
 	case a := <-opened:
@@ -543,7 +548,10 @@ func (s containerRoutes) openLogs(ctx context.Context, id string, follow bool) (
 	if follow {
 		return later, nil
 	}
-	go later.Close() // the caller ends ctx
+	go func() {
+		defer crash.Log("close the logs of container " + id)
+		_ = later.Close() // the caller ends ctx
+	}()
 	return nil, start.Err()
 }
 

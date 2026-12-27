@@ -2,11 +2,14 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"runtime/debug"
 	"sync"
 	"time"
+
+	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 )
 
 // settleWait is how long a look waits for all that it settles.
@@ -56,6 +59,13 @@ func settle(wait context.Context, locks *vpcLocks, name lockName, change func(ct
 	case <-wait.Done():
 		return false
 	}
+}
+
+// LookAndSettle runs look and waits for all that it began to settle, as a look itself does not wait for long. It fails
+// when look does, a panic included, and when something still goes on as ctx ends.
+func LookAndSettle(ctx context.Context, look func() error) error {
+	err := crash.Call("look at everything", look)
+	return errors.Join(err, WaitSettled(ctx))
 }
 
 // WaitSettled waits for what looks have begun to settle until now, and fails when some of it still goes on as ctx ends.
