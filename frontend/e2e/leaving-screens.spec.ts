@@ -60,6 +60,8 @@ const notices = (page: Page) => page.locator(".notices .alert");
 const elsewhere = async (page: Page) => {
   await page.getByRole("link", { name: "볼륨", exact: true }).click();
   await expect(page).toHaveURL(/\/volumes$/);
+  // The address changes first. Until the page that was left has gone it shows a failure itself.
+  await expect(page.getByRole("heading", { name: "볼륨", exact: true, level: 1 })).toBeVisible();
 };
 const refuse = (route: Route, code: string, message = "no") => route.fulfill({ status: 409, json: { error: { code, message } } });
 
