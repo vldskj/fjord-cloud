@@ -15,7 +15,13 @@ import (
 // in-process lock is enough.
 type vpcLocks struct {
 	mu    sync.Mutex
-	locks map[lockName]chan struct{}
+	locks map[lockName]*usedLock
+}
+
+// usedLock is a lock that somebody holds or waits for; users counts them all, and the last one takes it out of the table.
+type usedLock struct {
+	sem   chan struct{}
+	users int
 }
 
 // lockName says what a lock is for. Make one only with the functions below, so that everything that changes the same
@@ -45,18 +51,31 @@ func newSnapshotLock(projectID, name string) lockName {
 func (v *vpcLocks) lock(ctx context.Context, name lockName) (func(), error) {
 	v.mu.Lock()
 	if v.locks == nil {
-		v.locks = map[lockName]chan struct{}{}
+		v.locks = map[lockName]*usedLock{}
 	}
-	sem, ok := v.locks[name]
+	l, ok := v.locks[name]
 	if !ok {
-		sem = make(chan struct{}, 1)
-		v.locks[name] = sem
+		l = &usedLock{sem: make(chan struct{}, 1)}
+		v.locks[name] = l
 	}
+	l.users++
 	v.mu.Unlock()
 	select {
-	case sem <- struct{}{}:
-		return func() { <-sem }, nil
+	case l.sem <- struct{}{}:
+		return func() {
+			<-l.sem
+			v.leave(name, l)
+		}, nil
 	case <-ctx.Done():
+		v.leave(name, l)
 		return nil, ctx.Err()
+	}
+}
+
+func (v *vpcLocks) leave(name lockName, l *usedLock) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if l.users--; l.users == 0 {
+		delete(v.locks, name)
 	}
 }

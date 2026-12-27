@@ -188,15 +188,16 @@ func (s securityGroupRoutes) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Before the lock and under it: the VPC may have been deleted meanwhile.
-	missing := func() bool {
+	unread := func() bool {
 		_, err := s.store.GetNetwork(r.Context(), projectID, request.NetworkID)
 		if errors.Is(err, storepkg.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "NETWORK_NOT_FOUND", "network was not found")
-			return true
+		} else if err != nil {
+			securityGroupError("read the vpc of a new security group", err).write(w)
 		}
-		return false
+		return err != nil
 	}
-	if missing() {
+	if unread() {
 		return
 	}
 	unlock := s.lock(w, r, request.NetworkID)
@@ -204,7 +205,7 @@ func (s securityGroupRoutes) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer unlock()
-	if missing() {
+	if unread() {
 		return
 	}
 	ctx, cancel := changeContext(r)
