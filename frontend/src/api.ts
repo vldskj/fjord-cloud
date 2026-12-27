@@ -385,7 +385,7 @@ export type KubernetesCluster = KubernetesClusterInput & {
   privateIp: string; // of the API, on port 6443
   workerSize: { cpu: number; memoryBytes: number; rootDiskBytes: number };
   maintenance?: Maintenance; // upgrades and deletions wait for its end
-  certificates?: { endsAt: string | null }; // for admins: some that nobody renews end soon, or at a time that is not known
+  certificates?: { renewBy: string | null }; // for admins: some that nobody renews have to be soon, or at a time that is not known
   storage: "" | "HIGH" | "FULL"; // of what is kept in the API; a full one takes only deletions
   workersWait: "" | "IMAGE" | "IMAGE_FAILED"; // why no worker is made
   workerCountChange: "any" | "fewer" | "none"; // how the count can change now

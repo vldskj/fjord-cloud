@@ -15,9 +15,13 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 )
 
-// CertificatesEnd says when the first of a cluster's certificates that nobody renews ends: those of its etcd and its CA.
-// It fails with ErrNoKubeconfig for a cluster that is still being made.
-func (c *ControlPlanes) CertificatesEnd(ctx context.Context, id string) (time.Time, error) {
+// kamajiRenewsBefore is certificate-expiration-deadline in deploy/dev/kamaji/values.yaml. Kamaji does not leave a
+// cluster's CA to its end: that long before it, it makes a new one unasked, and all workers drop off.
+const kamajiRenewsBefore = 720 * time.Hour
+
+// CertificatesDue says by when the first of a cluster's certificates that nobody renews has to be renewed: those of its
+// etcd and its CA. It fails with ErrNoKubeconfig for a cluster that is still being made.
+func (c *ControlPlanes) CertificatesDue(ctx context.Context, id string) (time.Time, error) {
 	none := time.Time{}
 	kubeconfig, err := c.kubeconfig(ctx, id, "super-admin.svc")
 	if err != nil {
@@ -31,9 +35,17 @@ func (c *ControlPlanes) CertificatesEnd(ctx context.Context, id string) (time.Ti
 	if err != nil {
 		return none, fmt.Errorf("the cluster's ca: %w", err)
 	}
+	first = first.Add(-kamajiRenewsBefore)
 	secret, err := c.client.Resource(secrets).Namespace(c.namespace).Get(ctx, etcdName(id), metav1.GetOptions{})
-	if apierrors.IsNotFound(err) { // a cluster in the shared etcd
-		return first, nil
+	if apierrors.IsNotFound(err) {
+		plane, err := c.resources().Get(ctx, id, metav1.GetOptions{})
+		if err != nil {
+			return none, fmt.Errorf("read control plane: %w", err)
+		}
+		if store, _, _ := unstructured.NestedString(plane.Object, "spec", "dataStore"); store == id {
+			return none, errors.New("etcd's certificate is gone")
+		}
+		return first, nil // it is in the shared etcd
 	}
 	if err != nil {
 		return none, fmt.Errorf("read etcd's certificate: %w", err)

@@ -17,20 +17,20 @@ const (
 	// kubernetesCertificatesRetry is the interval after a look that failed.
 	kubernetesCertificatesRetry   = time.Minute
 	kubernetesCertificatesTimeout = 5 * time.Second
-	// kubernetesCertificatesKept is how long the end that was read counts when it cannot be read again.
+	// kubernetesCertificatesKept is how long what was read counts when it cannot be read again.
 	kubernetesCertificatesKept = time.Hour
-	// kubernetesCertificatesLog is how often the log tells of certificates that end soon.
+	// kubernetesCertificatesLog is how often the log tells of certificates that are due soon.
 	kubernetesCertificatesLog = 24 * time.Hour
 )
 
-type certificatesEnd struct{ read, end time.Time }
+type certificatesDue struct{ read, due time.Time }
 
 type certificatesLook struct {
 	next, logged time.Time
 	err          error
 }
 
-// lookAtCertificates reads when the certificates of a cluster end that nobody renews, and tells the log when that is soon.
+// lookAtCertificates reads by when the certificates of a cluster that nobody renews have to be, and tells the log when that is soon.
 func (s *KubernetesSync) lookAtCertificates(ctx context.Context, k domain.KubernetesCluster) error {
 	if k.Deleting || readonly.On() { // it changes nothing, so it must not keep a list from being complete
 		return nil
@@ -41,7 +41,7 @@ func (s *KubernetesSync) lookAtCertificates(ctx context.Context, k domain.Kubern
 	}
 	ctx, cancel := context.WithTimeout(ctx, kubernetesCertificatesTimeout)
 	defer cancel()
-	end, err := s.k.ControlPlanes.CertificatesEnd(ctx, k.ID)
+	due, err := s.k.ControlPlanes.CertificatesDue(ctx, k.ID)
 	look.next, look.err = now.Add(kubernetesCertificatesInterval), nil
 	if err != nil {
 		look.next = now.Add(kubernetesCertificatesRetry)
@@ -50,10 +50,10 @@ func (s *KubernetesSync) lookAtCertificates(ctx context.Context, k domain.Kubern
 		}
 	} else {
 		s.mu.Lock()
-		s.certificates[k.ID] = certificatesEnd{read: now, end: end}
+		s.certificates[k.ID] = certificatesDue{read: now, due: due}
 		s.mu.Unlock()
-		if end.Sub(now) < domain.KubernetesCertificateNotice && now.Sub(look.logged) >= kubernetesCertificatesLog {
-			log.Printf("kubernetes cluster %s: a certificate that nobody renews ends at %s", k.ID, end.UTC().Format(time.RFC3339))
+		if due.Sub(now) < domain.KubernetesCertificateNotice && now.Sub(look.logged) >= kubernetesCertificatesLog {
+			log.Printf("kubernetes cluster %s: a certificate that nobody renews has to be renewed by %s", k.ID, due.UTC().Format(time.RFC3339))
 			look.logged = now
 		}
 	}
@@ -61,7 +61,7 @@ func (s *KubernetesSync) lookAtCertificates(ctx context.Context, k domain.Kubern
 	return look.err
 }
 
-// certificatesOf is nil when there is nothing to tell. That the end is not known must not look like that.
+// certificatesOf is nil when there is nothing to tell. That the time is not known must not look like that.
 func (s *KubernetesSync) certificatesOf(k *domain.KubernetesCluster) *domain.KubernetesCertificates {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -71,8 +71,8 @@ func (s *KubernetesSync) certificatesOf(k *domain.KubernetesCluster) *domain.Kub
 		return nil
 	case !ok || time.Since(known.read) > kubernetesCertificatesKept:
 		return &domain.KubernetesCertificates{}
-	case time.Until(known.end) < domain.KubernetesCertificateNotice:
-		return &domain.KubernetesCertificates{EndsAt: &known.end}
+	case time.Until(known.due) < domain.KubernetesCertificateNotice:
+		return &domain.KubernetesCertificates{RenewBy: &known.due}
 	}
 	return nil
 }

@@ -174,7 +174,7 @@ func (f *fakeKubernetes) KeepStorage(context.Context, string) (string, error) {
 	f.storageAsked++
 	return f.storage, nil
 }
-func (f *fakeKubernetes) CertificatesEnd(context.Context, string) (time.Time, error) {
+func (f *fakeKubernetes) CertificatesDue(context.Context, string) (time.Time, error) {
 	if f.certificatesErr == nil && f.certificatesEnd.IsZero() {
 		return time.Now().AddDate(10, 0, 0), nil
 	}

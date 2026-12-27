@@ -10,6 +10,7 @@ resources:
     cpu: 500m
     memory: 512Mi
 # Certificates last a year. The default renews them a day before, so a day without Kamaji would stop clusters.
+# kamajiRenewsBefore in backend/internal/kubevirt/kubernetes_certificates.go is the same.
 extraArgs:
   - --certificate-expiration-deadline=720h
 kamaji-etcd:

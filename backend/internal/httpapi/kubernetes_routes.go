@@ -33,9 +33,9 @@ type KubernetesControlPlanes interface {
 	Maintenance(ctx context.Context, id string) (*domain.KubernetesMaintenance, error)
 	// KeepStorage says how full a cluster's storage is, and lets a full one that has room again take changes.
 	KeepStorage(ctx context.Context, id string) (string, error)
-	// CertificatesEnd says when the first of a cluster's certificates that nobody renews ends. It fails with
-	// kubevirt.ErrNoKubeconfig for a cluster that is still being made.
-	CertificatesEnd(ctx context.Context, id string) (time.Time, error)
+	// CertificatesDue says by when the first of a cluster's certificates that nobody renews has to be renewed. It fails
+	// with kubevirt.ErrNoKubeconfig for a cluster that is still being made.
+	CertificatesDue(ctx context.Context, id string) (time.Time, error)
 	// IssueKubeconfig returns a secret. It keeps the member's account if its UID is keep, and otherwise makes a new one.
 	IssueKubeconfig(ctx context.Context, id, userID, keep string) (domain.KubernetesKubeconfig, error)
 	// KeepAccess takes away the accounts of members with "" in known and those it does not know. Its answer counts also
@@ -661,8 +661,8 @@ type KubernetesSync struct {
 	storageAsked map[string]time.Time
 	// storageErr is what came of it. It counts until it is asked again. Only the loop uses it.
 	storageErr map[string]error
-	// certificates has when those that nobody renews end.
-	certificates map[string]certificatesEnd
+	// certificates has by when those that nobody renews have to be.
+	certificates map[string]certificatesDue
 	// certificatesLook is what came of the last look at them. Only the loop uses it.
 	certificatesLook map[string]certificatesLook
 	// held has the scripts that work on clusters.
@@ -681,7 +681,7 @@ func newKubernetesSync(store Store, k *Kubernetes, locks *vpcLocks) *KubernetesS
 	return &KubernetesSync{store: store, k: k, locks: locks, failures: failureLog{"kubernetes sync", map[string]time.Time{}},
 		woken: make(chan struct{}, 1), linked: map[string]string{}, refused: map[string]bool{},
 		storage: map[string]string{}, storageAsked: map[string]time.Time{}, storageErr: map[string]error{}, held: map[string]domain.KubernetesMaintenance{},
-		certificates: map[string]certificatesEnd{}, certificatesLook: map[string]certificatesLook{},
+		certificates: map[string]certificatesDue{}, certificatesLook: map[string]certificatesLook{},
 		stuck: map[string]stuckDelete{}, stuckPause: kubernetesStuckPause, access: newKubernetesAccess(k, locks)}
 }
 

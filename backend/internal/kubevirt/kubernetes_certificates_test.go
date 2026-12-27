@@ -4,6 +4,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,9 +15,9 @@ import (
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
 
-func TestCertificatesEnd(t *testing.T) {
+func TestCertificatesDue(t *testing.T) {
 	c := testControlPlanes()
-	if _, err := c.CertificatesEnd(t.Context(), "k8s-1"); !errors.Is(err, ErrNoKubeconfig) {
+	if _, err := c.CertificatesDue(t.Context(), "k8s-1"); !errors.Is(err, ErrNoKubeconfig) {
 		t.Fatalf("while it is made: %v", err)
 	}
 	// Certificates that are made at a time end etcdCertificateLife after it.
@@ -49,16 +51,32 @@ current-context: a
 	}
 	ends := func(what string, at time.Time) {
 		t.Helper()
-		if got, err := c.CertificatesEnd(t.Context(), "k8s-1"); err != nil || !got.Equal(at.Add(etcdCertificateLife)) {
+		if got, err := c.CertificatesDue(t.Context(), "k8s-1"); err != nil || !got.Equal(at.Add(etcdCertificateLife)) {
 			t.Errorf("%s: %s, %v; want %s", what, got, err, at.Add(etcdCertificateLife))
 		}
 	}
+	plane := func(store string) {
+		t.Helper()
+		_ = c.resources().Delete(t.Context(), "k8s-1", metav1.DeleteOptions{})
+		if _, err := c.resources().Create(t.Context(), &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "kamaji.clastix.io/v1alpha1", "kind": "TenantControlPlane",
+			"metadata": map[string]any{"name": "k8s-1", "namespace": c.namespace}, "spec": map[string]any{"dataStore": store},
+		}}, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	ca(made)
-	ends("in the shared etcd", made)
+	plane("default")
+	ends("in the shared etcd, the ca before Kamaji makes a new one", made.Add(-kamajiRenewsBefore))
+	plane("k8s-1")
+	if due, err := c.CertificatesDue(t.Context(), "k8s-1"); err == nil {
+		t.Errorf("without the certificate of its own etcd: %s", due)
+	}
 	if _, err := c.applyStorage(t.Context(), domain.KubernetesControlPlane{ID: "k8s-1", ProjectID: "platform"}); err != nil {
 		t.Fatal(err)
 	}
-	ends("its own etcd is younger", made)
+	ends("its own etcd is younger", made.Add(-kamajiRenewsBefore))
+	ca(made.Add(2 * kamajiRenewsBefore)) // from here on etcd's are first
 
 	later, sooner := certificates(made.Add(time.Hour)), certificates(made.Add(-time.Hour))
 	put(etcdName("k8s-1"), map[string]any{"ca.crt": sooner["ca.crt"], "tls.crt": later["tls.crt"]})
@@ -71,8 +89,18 @@ current-context: a
 
 	for what, value := range map[string]any{"none": "", "no certificate": base64.StdEncoding.EncodeToString([]byte("x")), "not decodable": "%"} {
 		put(etcdName("k8s-1"), map[string]any{"ca.crt": later["ca.crt"], "tls.crt": value})
-		if end, err := c.CertificatesEnd(t.Context(), "k8s-1"); err == nil {
+		if end, err := c.CertificatesDue(t.Context(), "k8s-1"); err == nil {
 			t.Errorf("%s: %s", what, end)
 		}
+	}
+}
+
+func TestKamajiRenewsWhenWeSay(t *testing.T) {
+	values, err := os.ReadFile("../../../deploy/dev/kamaji/values.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("--certificate-expiration-deadline=%dh\n", kamajiRenewsBefore/time.Hour); !strings.Contains(string(values), want) {
+		t.Errorf("no %q in the values", want)
 	}
 }

@@ -395,23 +395,23 @@ test("a full cluster says so", async ({ page }) => {
 
 test("an admin is told of certificates that nobody renews", async ({ page }) => {
   await page.clock.setFixedTime(new Date("2036-06-01T00:00:00Z"));
-  const prod = cluster("prod", { certificates: { endsAt: "2036-12-20T03:00:00Z" } });
+  const prod = cluster("prod", { certificates: { renewBy: "2036-12-20T03:00:00Z" } });
   const state = await serve(page, [prod]);
   state.role = "admin";
   await page.goto("/projects/p/kubernetes/k8s-prod");
-  await expect(page.getByText("클러스터 인증서가 2036. 12. 20.에 끝납니다")).toBeVisible();
-  await expect(page.getByText("갱신하지 않으면 클러스터가 멈춥니다.")).toBeVisible();
+  await expect(page.getByText("클러스터 인증서를 2036. 12. 20.까지 갱신해야 합니다")).toBeVisible();
+  await expect(page.getByText("갱신하지 않으면 클러스터가 멈추거나 워커가 모두 떨어집니다.")).toBeVisible();
   await shot(page, "k8s-certificates");
   await page.goto("/projects/p/kubernetes");
-  await expect(page.getByText("클러스터 인증서가 2036. 12. 20.에 끝납니다")).toBeVisible();
+  await expect(page.getByText("클러스터 인증서를 2036. 12. 20.까지 갱신해야 합니다")).toBeVisible();
   await shot(page, "k8s-certificates-list");
-  prod.certificates = { endsAt: null };
+  prod.certificates = { renewBy: null };
   await page.goto("/projects/p/kubernetes/k8s-prod");
-  await expect(page.getByText("클러스터 인증서가 언제 끝나는지 확인하지 못했습니다")).toBeVisible();
-  await expect(page.getByText("갱신하지 않으면 클러스터가 멈춥니다.")).toHaveCount(0);
-  prod.certificates = { endsAt: "2036-05-20T03:00:00Z" };
+  await expect(page.getByText("클러스터 인증서를 언제까지 갱신해야 하는지 확인하지 못했습니다")).toBeVisible();
+  await expect(page.getByText("갱신하지 않으면 클러스터가 멈추거나 워커가 모두 떨어집니다.")).toHaveCount(0);
+  prod.certificates = { renewBy: "2036-05-20T03:00:00Z" };
   await page.reload();
-  await expect(page.getByText("클러스터 인증서가 2036. 05. 20.에 끝났습니다")).toBeVisible();
+  await expect(page.getByText("클러스터 인증서를 갱신할 날이 지났습니다(2036. 05. 20.)")).toBeVisible();
 });
 
 test("clusters stay to be seen where no more can be made", async ({ page }) => {

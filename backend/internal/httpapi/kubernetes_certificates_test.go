@@ -34,7 +34,7 @@ func TestKubernetesCertificatesThatEnd(t *testing.T) {
 			}
 		}
 	}
-	const unknown = `"certificates":{"endsAt":null}`
+	const unknown = `"certificates":{"renewBy":null}`
 
 	look()
 	sees("in ten years", "root", "")
@@ -46,7 +46,7 @@ func TestKubernetesCertificatesThatEnd(t *testing.T) {
 	}
 
 	f.k.certificatesEnd = time.Now().UTC().Truncate(time.Second).Add(364 * 24 * time.Hour)
-	soon := `"certificates":{"endsAt":"` + f.k.certificatesEnd.Format(time.RFC3339) + `"}`
+	soon := `"certificates":{"renewBy":"` + f.k.certificatesEnd.Format(time.RFC3339) + `"}`
 	look()
 	sees("within a year", "root", soon)
 	sees("within a year", "minji", "")
@@ -56,7 +56,7 @@ func TestKubernetesCertificatesThatEnd(t *testing.T) {
 		f.loop.certificatesLook["k8s-prod"] = last
 		f.loop.round(t.Context())
 	}
-	if got := strings.Count(out.String(), "k8s-prod: a certificate that nobody renews ends at "+f.k.certificatesEnd.Format(time.RFC3339)); got != 1 {
+	if got := strings.Count(out.String(), "k8s-prod: a certificate that nobody renews has to be renewed by "+f.k.certificatesEnd.Format(time.RFC3339)); got != 1 {
 		t.Errorf("told the log %d times:\n%s", got, &out)
 	}
 

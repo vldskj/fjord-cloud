@@ -123,7 +123,7 @@ function ClusterPage({ id }: { id: string }) {
       {!deleting && <StuckAccess clusters={[k]} />}
       {k.certificates && (
         <Alert tone="warning" title={certificatesText(t, language, k.certificates)}>
-          {k.certificates.endsAt && t.k8sCertificatesBody}
+          {k.certificates.renewBy && t.k8sCertificatesBody}
         </Alert>
       )}
       {k.storage !== "" && (

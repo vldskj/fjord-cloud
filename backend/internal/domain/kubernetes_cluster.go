@@ -159,13 +159,13 @@ func parseKubernetesVersion(v string) (minor, patch int, ok bool) {
 	return minor, patch, true
 }
 
-// KubernetesCertificateNotice is how long before their end the certificates that nobody renews are told of.
+// KubernetesCertificateNotice is how long before they have to be renewed the certificates that nobody renews are told of.
 const KubernetesCertificateNotice = 365 * 24 * time.Hour
 
-// KubernetesCertificates says when the first of a cluster's certificates that nobody renews ends: soon, or, when it is
-// null, at a time that is not known.
+// KubernetesCertificates says by when the first of a cluster's certificates that nobody renews has to be renewed: soon,
+// or, when it is null, at a time that is not known.
 type KubernetesCertificates struct {
-	EndsAt *time.Time `json:"endsAt"`
+	RenewBy *time.Time `json:"renewBy"`
 }
 
 // KubernetesCluster is a user's cluster. It keeps the address of its API until it is deleted.

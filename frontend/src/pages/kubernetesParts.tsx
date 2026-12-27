@@ -60,11 +60,11 @@ export function WorkerStatus({ status, unknown }: { status: string; unknown: boo
   );
 }
 
-export function certificatesText(t: Messages, language: Language, { endsAt }: { endsAt: string | null }): string {
-  if (!endsAt) {
+export function certificatesText(t: Messages, language: Language, { renewBy }: { renewBy: string | null }): string {
+  if (!renewBy) {
     return t.k8sCertificatesUnknown;
   }
-  return fill(Date.parse(endsAt) < Date.now() ? t.k8sCertificatesOver : t.k8sCertificates, { date: formatDate(endsAt, language) });
+  return fill(Date.parse(renewBy) < Date.now() ? t.k8sCertificatesOver : t.k8sCertificates, { date: formatDate(renewBy, language) });
 }
 
 export const waitsForRoom = (k: KubernetesCluster) => k.workers.some((w) => w.reason === "NO_CAPACITY");
