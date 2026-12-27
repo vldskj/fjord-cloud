@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -131,6 +132,12 @@ func (t transport) RoundTrip(r *http.Request) (*http.Response, error) {
 		key += "/" + target.name
 	}
 	now, found, failed, err := t.now(r, key, target)
+	unread := ""
+	if err == nil && failed != nil && failed.StatusCode == http.StatusForbidden && r.Method == http.MethodPost {
+		// The API may make Secrets and neither get nor list them.
+		failed.Body.Close()
+		failed, unread = nil, ", unless there is one, which the API may not see"
+	}
 	if err != nil || failed != nil {
 		return failed, err
 	}
@@ -142,7 +149,7 @@ func (t transport) RoundTrip(r *http.Request) (*http.Response, error) {
 		metadata := sent["metadata"].(map[string]any)
 		metadata["uid"], metadata["resourceVersion"] = "read-only-"+target.name, "1"
 		metadata["creationTimestamp"] = time.Now().UTC().Format(time.RFC3339)
-		t.mode.note("create", "%s", t.name(target, sent))
+		t.mode.note("create", "%s%s", t.name(target, sent), unread)
 		t.pretend(key, target, sent)
 		return answer(r, http.StatusCreated, sent)
 	case http.MethodDelete:
@@ -205,8 +212,42 @@ func (t transport) now(r *http.Request, key string, target target) (object map[s
 	case http.StatusNotFound:
 		response.Body.Close()
 		return nil, false, nil, nil
+	case http.StatusForbidden:
+		// The API may list and patch some kinds that it may not get.
+		response.Body.Close()
+		return t.listed(get, target)
 	}
 	return nil, false, response, nil
+}
+
+// listed finds the object that get asks for in a list. What it returns is as for now.
+func (t transport) listed(get *http.Request, target target) (object map[string]any, found bool, failed *http.Response, err error) {
+	list := get.Clone(get.Context())
+	list.URL.Path, list.URL.RawPath = strings.TrimSuffix(get.URL.Path, "/"+target.name), ""
+	list.URL.RawQuery = url.Values{"fieldSelector": {"metadata.name=" + target.name}}.Encode()
+	response, err := t.next.RoundTrip(list)
+	if err != nil {
+		return nil, false, nil, err
+	}
+	if response.StatusCode != http.StatusOK {
+		return nil, false, response, nil
+	}
+	defer response.Body.Close()
+	var answer struct {
+		APIVersion, Kind string
+		Items            []map[string]any
+	}
+	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
+		return nil, false, nil, err
+	}
+	for _, item := range answer.Items {
+		if (&unstructured.Unstructured{Object: item}).GetName() == target.name {
+			// Only the list says what its items are.
+			item["apiVersion"], item["kind"] = answer.APIVersion, strings.TrimSuffix(answer.Kind, "List")
+			return item, true, nil, nil
+		}
+	}
+	return nil, false, nil, nil
 }
 
 // pretended is an object as it would be by now: nil when it would be gone.
