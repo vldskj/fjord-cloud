@@ -14,6 +14,44 @@ type readyFloatingIPs map[string]bool
 
 func (r readyFloatingIPs) ReadyFloatingIPs(context.Context) (map[string]bool, error) { return r, nil }
 
+func (r readyFloatingIPs) FloatingIPsToRoute(context.Context) (map[string]bool, error) {
+	return map[string]bool{}, nil
+}
+
+// routableFloatingIPs has none that work, and some that only lack their route.
+type routableFloatingIPs struct {
+	readyFloatingIPs
+	toRoute map[string]bool
+}
+
+func (r routableFloatingIPs) FloatingIPsToRoute(context.Context) (map[string]bool, error) {
+	return r.toRoute, nil
+}
+
+// Between the rounds for all that do not work, the loop only routes those whose gateway is ready now.
+func TestFloatingIPSyncRoutesWhatIsReady(t *testing.T) {
+	fip := func(id, ip string) domain.FloatingIP {
+		return domain.FloatingIP{ID: id, Target: &domain.FloatingIPTarget{OVNName: "fjord-" + id, PrivateIP: ip, NetworkID: "app"}}
+	}
+	lists := 0
+	list := func(context.Context) ([]domain.FloatingIPNetwork, error) {
+		lists++
+		return []domain.FloatingIPNetwork{{Network: domain.Network{ID: "app", OVNVPCName: "vpc-app"}, PublicSubnets: []domain.Subnet{{ID: "app-a"}},
+			FloatingIPs: []domain.FloatingIP{fip("fip-1", "10.0.0.1"), fip("fip-2", "10.0.0.2")}}}, nil
+	}
+	np := &recordingNetworkProvisioner{}
+	s := &FloatingIPSync{list: list, ready: routableFloatingIPs{toRoute: map[string]bool{}}, network: np, locks: &vpcLocks{}}
+	s.route(context.Background())
+	if lists != 0 || len(np.floatingIPCalls) != 0 {
+		t.Fatalf("nothing to route: listed %d times, calls %v", lists, np.floatingIPCalls)
+	}
+	s.ready = routableFloatingIPs{toRoute: map[string]bool{"fjord-fip-2": true}}
+	s.route(context.Background())
+	if want := []string{"attach 10.0.0.2 vpc-app app-a"}; !reflect.DeepEqual(np.floatingIPCalls, want) {
+		t.Fatalf("calls %v, want %v", np.floatingIPCalls, want)
+	}
+}
+
 // An attach the API did not finish, as when it stopped meanwhile, is finished by the loop, under the lock of its
 // VPC so that it never makes again what a detach just took away. What works is left alone.
 func TestFloatingIPSyncFinishesAttachesThatDoNotWork(t *testing.T) {

@@ -15,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
@@ -88,7 +89,7 @@ func BuildFloatingIPResources(gateway, externalNetwork string, f domain.Floating
 }
 
 // AttachFloatingIP routes a floating IP to its target. In the node egress mode the VPC's first one also makes
-// the gateway; until that runs, its target has no way out.
+// the gateway. Its target leaves as before until the rule is in place there; attaching again then routes it.
 func (p *NetworkProvisioner) AttachFloatingIP(ctx context.Context, ovnVPCName string, f domain.FloatingIP, publicSubnets []domain.Subnet) error {
 	if p == nil || p.applier == nil {
 		return errors.New("network applier is not configured")
@@ -206,6 +207,8 @@ func (p *NetworkProvisioner) lookUpFloatingIPs(ctx context.Context, ovnVPCName s
 	return p.floatingIPs(ctx, ovnVPCName)
 }
 
+func floatingIPMatch(privateIP string) string { return "ip4.src == " + privateIP }
+
 // addFloatingIPRoutes adds a reroute to the floating IP gateway for each target to a VPC's egress route patch.
 func addFloatingIPRoutes(patch map[string]any, anchor domain.Subnet, attached []domain.FloatingIP) error {
 	if len(attached) == 0 {
@@ -220,7 +223,7 @@ func addFloatingIPRoutes(patch map[string]any, anchor domain.Subnet, attached []
 	for _, f := range attached {
 		policies = append(policies, map[string]any{
 			"priority":  floatingIPPolicyPriority,
-			"match":     "ip4.src == " + f.Target.PrivateIP,
+			"match":     floatingIPMatch(f.Target.PrivateIP),
 			"action":    "reroute",
 			"nextHopIP": lanIP,
 		})
@@ -292,20 +295,87 @@ func (p *NetworkProvisioner) DeleteLeftoverFloatingIPs(ctx context.Context, list
 	return errors.Join(errs...)
 }
 
-// ReadyFloatingIPs returns the cluster names of the attachments whose NAT rule is in place.
+// floatingIPState is how far an attachment is: whether its NAT rule is in place, and whether its target leaves through
+// its gateway. In the EIP mode the target's subnet does so anyway.
+type floatingIPState struct{ ready, routed bool }
+
+// floatingIPStates reads the state of every attachment that has a rule, by its cluster name.
+func floatingIPStates(ctx context.Context, client dynamic.Interface) (map[string]floatingIPState, error) {
+	rules, err := client.Resource(ovnIptablesFIPRules).List(ctx, metav1.ListOptions{})
+	if err != nil || len(rules.Items) == 0 {
+		return nil, err
+	}
+	eips, err := client.Resource(ovnIptablesEIPs).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	vpcs, err := client.Resource(ovnVPCs).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	gateways := map[string]string{} // by EIP
+	for i := range eips.Items {
+		gateways[eips.Items[i].GetName()], _, _ = unstructured.NestedString(eips.Items[i].Object, "spec", "natGwDp")
+	}
+	routed := map[string]map[any]bool{} // the matches of a VPC's routes, by its gateway for floating IPs
+	for i := range vpcs.Items {
+		matches := map[any]bool{}
+		routes, _, _ := unstructured.NestedSlice(vpcs.Items[i].Object, "spec", "policyRoutes")
+		for _, route := range routes {
+			if r, _ := route.(map[string]any); r["priority"] == int64(floatingIPPolicyPriority) {
+				matches[r["match"]] = true
+			}
+		}
+		routed[floatingIPGatewayName(vpcs.Items[i].GetName())] = matches
+	}
+	states := map[string]floatingIPState{}
+	for i := range rules.Items {
+		rule := rules.Items[i].Object
+		ready, _, _ := unstructured.NestedBool(rule, "status", "ready")
+		eip, _, _ := unstructured.NestedString(rule, "spec", "eip")
+		ip, _, _ := unstructured.NestedString(rule, "spec", "internalIp")
+		matches, ownGateway := routed[gateways[eip]]
+		states[rules.Items[i].GetName()] = floatingIPState{ready: ready, routed: !ownGateway || matches[floatingIPMatch(ip)]}
+	}
+	return states, nil
+}
+
+func floatingIPsThat(states map[string]floatingIPState, err error, is func(floatingIPState) bool) (map[string]bool, error) {
+	if err != nil {
+		return nil, err
+	}
+	names := map[string]bool{}
+	for name, state := range states {
+		if is(state) {
+			names[name] = true
+		}
+	}
+	return names, nil
+}
+
+// ReadyFloatingIPs returns the cluster names of the attachments that work: their NAT rule is in place, and their target
+// leaves through their gateway.
 func (r *StatusReader) ReadyFloatingIPs(ctx context.Context) (map[string]bool, error) {
 	if r == nil || r.client == nil {
 		return nil, nil
 	}
-	list, err := r.client.Resource(ovnIptablesFIPRules).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return nil, err
+	states, err := floatingIPStates(ctx, r.client)
+	return floatingIPsThat(states, err, func(s floatingIPState) bool { return s.ready && s.routed })
+}
+
+// FloatingIPsToRoute returns those that lack only the route.
+func (r *StatusReader) FloatingIPsToRoute(ctx context.Context) (map[string]bool, error) {
+	if r == nil || r.client == nil {
+		return nil, nil
 	}
-	ready := map[string]bool{}
-	for i := range list.Items {
-		if ok, _, _ := unstructured.NestedBool(list.Items[i].Object, "status", "ready"); ok {
-			ready[list.Items[i].GetName()] = true
-		}
+	states, err := floatingIPStates(ctx, r.client)
+	return floatingIPsThat(states, err, func(s floatingIPState) bool { return s.ready && !s.routed })
+}
+
+func (a *DynamicApplier) UsableFloatingIPs(ctx context.Context) (map[string]bool, error) {
+	if a == nil || a.client == nil {
+		return nil, fmt.Errorf("dynamic client is not configured")
 	}
-	return ready, nil
+	states, err := floatingIPStates(ctx, a.client)
+	return floatingIPsThat(states, err, func(s floatingIPState) bool { return s.ready || s.routed })
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"sync"
 	"time"
 
@@ -272,6 +273,13 @@ func (p *NetworkProvisioner) patchRoutes(ctx context.Context, ovnVPCName string,
 			cidrs = append(cidrs, s.CIDR)
 		}
 		patch = BuildVPCEgressRoutePatch(ovnVPCName, lanIP, cidrs)
+		if len(attached) > 0 {
+			usable, err := p.applier.UsableFloatingIPs(ctx)
+			if err != nil {
+				return fmt.Errorf("read floating ips: %w", err)
+			}
+			attached = slices.DeleteFunc(slices.Clone(attached), func(f domain.FloatingIP) bool { return !usable[f.Target.OVNName] })
+		}
 		if err := addFloatingIPRoutes(patch, anchor, attached); err != nil {
 			return err
 		}
