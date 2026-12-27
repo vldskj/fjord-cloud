@@ -12,6 +12,7 @@ kind: Kustomization
 resources:
   - ../dev
   - backup.yaml
+  - backup-store.yaml
   - containers.yaml
   - storageprofile.yaml
 images:
@@ -24,3 +25,15 @@ images:
 patches:
   - path: api.yaml
   - path: web.yaml
+# The backup line's pods run /fjord-mover from the API's own image, whatever tag it has.
+replacements:
+  - source:
+      kind: Deployment
+      name: fjord-api
+      fieldPath: spec.template.spec.containers.[name=api].image
+    targets:
+      - select:
+          kind: Deployment
+          name: fjord-api
+        fieldPaths:
+          - spec.template.spec.containers.[name=api].env.[name=FJORD_MOVER_IMAGE].value
