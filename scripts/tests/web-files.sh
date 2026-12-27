@@ -34,6 +34,11 @@ check "the page" / ' 200 ' 'Cache-Control: no-cache' 'Content-Type: text/html'
 check "a page's address" /projects/p/vms ' 200 ' 'Cache-Control: no-cache' 'Content-Type: text/html'
 check "a file that is gone" /assets/index-gone.js ' 404 ' '!Cache-Control'
 check "the API" /api/v1/health ' 502 ' '!Content-Encoding' '!Cache-Control' # there is none here
+# What a request calls the host must not get before the policy's own directives.
+if ! curl -sS -D - -o /dev/null -H 'Host: x;frame-ancestors' "$at/" | grep -qi "^Content-Security-Policy: [^;]*; script-src 'self'; .*frame-ancestors 'none'; .*x;frame-ancestors"; then
+  echo "FAIL  the host comes before the policy's own directives"
+  failed=1
+fi
 # The policy lets no script in the page run.
 if curl -sS "$at/" | grep -iE '<script[^>]*>[^<]|<script>| on[a-z]+=|javascript:'; then
   echo "FAIL  the page has a script in it"
