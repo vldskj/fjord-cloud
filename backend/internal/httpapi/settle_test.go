@@ -53,15 +53,11 @@ func (e *snapEnv) quick(t *testing.T, path string) map[string]any {
 // settled waits until nothing is being settled.
 func settled(t *testing.T) {
 	t.Helper()
-	for range 500 {
-		busy := false
-		settling.Range(func(any, any) bool { busy = true; return false })
-		if !busy {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := WaitSettled(ctx); err != nil {
+		t.Fatal(err)
 	}
-	t.Fatal("still settling")
 }
 
 func shortSettle(t *testing.T) {
@@ -89,6 +85,11 @@ func TestAVolumeLookDoesNotWaitForADeletion(t *testing.T) {
 	}
 	if len(h.begun) != 0 {
 		t.Error("asked for again while it is under way")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if err := WaitSettled(ctx); err == nil || !strings.Contains(err.Error(), vol) {
+		t.Errorf("WaitSettled while it hangs: %v", err)
 	}
 	h.letGo <- errors.New("no connection")
 	settled(t)
@@ -249,5 +250,28 @@ func TestAPanicWhileSettlingEndsThere(t *testing.T) {
 	e.quick(t, "/volumes")
 	if got := strings.Join(e.prov.reverts.disksDeleted, ","); got != vol+"@0" || time.Since(start) > settleWait {
 		t.Errorf("deleted %q after %v", got, time.Since(start))
+	}
+}
+
+// A VM made anew under the same name has the same ID. What was read of the one before says nothing about its disks,
+// not even when both are being reverted onto a disk of the same number.
+func TestAVMMadeAnewIsNotSettledByWhatWasReadBefore(t *testing.T) {
+	for _, state := range []string{kubevirt.RevertSucceeded, kubevirt.RevertFailed} {
+		e := newSnapEnv()
+		e.stoppedVM()
+		snap := e.rootSnapshot(t, "root-1")
+		e.ready(snap)
+		e.vmRevert(t, snap)
+		read := e.vm()
+		e.store.vms[e.store.findVM("platform", testVM)].CreatedAt = read.CreatedAt.Add(time.Second)
+		locks := &vpcLocks{}
+		if settleVMRevert(t.Context(), e.store, e.prov, locks, "platform", read, kubevirt.RootDiskState{Revert: state}) {
+			t.Errorf("%s: settled", state)
+		}
+		e.store.vms[e.store.findVM("platform", testVM)].RootDiskGeneration = 2
+		removeStaleRootDisks(t.Context(), e.store, e.prov, locks, "platform", read, []int{0})
+		if vm := e.vm(); vm.RevertingTo != snap || len(e.prov.roots.used)+len(e.prov.roots.deleted) != 0 {
+			t.Errorf("%s: %+v %+v", state, vm, e.prov.roots)
+		}
 	}
 }

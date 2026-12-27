@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"runtime/debug"
 	"sync"
@@ -55,4 +56,21 @@ func settle(wait context.Context, locks *vpcLocks, name string, change func(ctx 
 	case <-wait.Done():
 		return false
 	}
+}
+
+// WaitSettled waits for what looks have begun to settle until now, and fails when some of it still goes on as ctx ends.
+func WaitSettled(ctx context.Context) error {
+	begun := map[string]<-chan struct{}{}
+	settling.Range(func(key, s any) bool {
+		begun[key.(settlingKey).name] = s.(*settlement).done
+		return true
+	})
+	for name, done := range begun {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return fmt.Errorf("still settling %s: %w", name, ctx.Err())
+		}
+	}
+	return nil
 }

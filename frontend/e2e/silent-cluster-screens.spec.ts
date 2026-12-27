@@ -179,6 +179,37 @@ test("containers are shown without their state, and one that was read keeps it",
   await expect(page.locator(".dl-row").filter({ hasText: "다시 시작" })).toContainText("4");
 });
 
+test("a container read as stopped can be started while the cluster does not answer", async ({ page }) => {
+  const stopped = { ...container, status: "Stopped", restartCount: 0, startedAt: null };
+  const stopping = { ...stopped, status: "Stopping", stateUnread: true };
+  const answers: Record<string, unknown> = { "/health": { containers: true }, "/projects/p/containers": [stopped], "/projects/p/containers/x": stopped };
+  const unread = () => Object.assign(answers, { "/projects/p/containers": [stopping], "/projects/p/containers/x": stopping });
+  await serve(page, answers);
+  const row = page.getByRole("row").filter({ hasText: "nginx:1.27" });
+  const start = page.getByRole("button", { name: "시작", exact: true });
+  await page.goto("/projects/p/containers");
+  await expect(row).toContainText("중지됨");
+  await page.goto("/projects/p/containers/x");
+  await expect(start).toBeEnabled();
+  unread();
+  await again(page);
+  await expect(page.getByText(stale)).toBeVisible();
+  await expect(start).toBeEnabled();
+  // Not read as stopped before: it may still be stopping.
+  await page.reload();
+  await expect(page.getByText(stale)).toBeVisible();
+  await expect(start).toBeDisabled();
+  await page.goto("/projects/p/containers");
+  await expect(row).toContainText("중지하는 중");
+  answers["/projects/p/containers"] = [stopped];
+  await again(page);
+  await expect(row).toContainText("중지됨");
+  unread();
+  await again(page);
+  await expect(page.getByText(stale)).toBeVisible();
+  await expect(row).toContainText("중지됨");
+});
+
 test("clusters are shown without their state, and nothing that depends on it is offered", async ({ page }) => {
   const worker = { id: "k-a", version: "v1.36.8", status: "Ready", reason: "", createdAt };
   const cluster = { id: "x", projectId: "p", networkId: "n", networkName: "vpc-one", subnetId: "s", subnetName: "app", name: "prod", version: "v1.36.8", runningVersion: "",

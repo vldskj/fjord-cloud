@@ -336,7 +336,7 @@ func TestStaleDisksPastWhatTheDatabaseKnowsStay(t *testing.T) {
 	}
 	p := &recordingProvisioner{}
 	removeStaleDisks(context.Background(), store, p, &vpcLocks{}, "platform", "platform-v", []int{0, 2})
-	removeStaleRootDisks(context.Background(), store, p, &vpcLocks{}, "platform", "platform-web", []int{0, 3})
+	removeStaleRootDisks(context.Background(), store, p, &vpcLocks{}, "platform", store.vms[0], []int{0, 3})
 	if want := []string{diskRef(store.volumes[0], 0)}; !reflect.DeepEqual(p.reverts.disksDeleted, want) {
 		t.Errorf("volume disks deleted %v, want %v", p.reverts.disksDeleted, want)
 	}

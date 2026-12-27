@@ -183,7 +183,8 @@ func settleReverts(ctx context.Context, store Store, provisioner Provisioner, re
 
 // removeStaleDisks removes disks the volume neither uses nor is making. It reads the volume again under its
 // lock, since every disk is made under that lock: a disk a revert made after the states were read is then
-// the volume's reverting disk and is kept.
+// the volume's reverting disk and is kept. Unlike a VM's, a volume's ID is not given to another one made under
+// its name (store.newVolumeID), so what was read is of this volume.
 func removeStaleDisks(ctx context.Context, store Store, provisioner Provisioner, locks *vpcLocks, projectID string, volumeID string, stale []int) {
 	unlock, err := locks.lock(ctx, "volume/"+volumeID)
 	if err != nil {

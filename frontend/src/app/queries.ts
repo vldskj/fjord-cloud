@@ -1,7 +1,7 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
 import { api, ApiError } from "../api";
-import type { MachineType, Image, KubernetesCluster, Network, Subnet, Snapshot, VirtualMachine, VirtualMachineDetail, Volume } from "../api";
+import type { Container, MachineType, Image, KubernetesCluster, Network, Subnet, Snapshot, VirtualMachine, VirtualMachineDetail, Volume } from "../api";
 
 // How often lists that reflect cluster state are refreshed.
 export const LIST_REFRESH_MS = 15000;
@@ -246,11 +246,24 @@ export function useContainersOn() {
 
 const changingContainerStatuses = new Set(["Creating", "Restarting", "Stopping", "Deleting"]);
 
+// stillStopped keeps a container that was read as stopped so while the cluster does not answer. The API then says of
+// every one told to stop that it is stopping, which cannot be started.
+function stillStopped(now: Container, before: Container | undefined): Container {
+  const stopped = now.stateUnread && now.status === "Stopping" && before?.status === "Stopped" && before.createdAt === now.createdAt;
+  return stopped ? { ...now, status: "Stopped" } : now;
+}
+
 export function useContainers(projectId: string) {
+  const client = useQueryClient();
+  const queryKey = keys.containers(projectId);
   const on = useContainersOn() === true;
   return useQuery({
-    queryKey: keys.containers(projectId),
-    queryFn: () => api.containers(projectId),
+    queryKey,
+    queryFn: async () => {
+      const now = await api.containers(projectId);
+      const before = client.getQueryData<Container[]>(queryKey);
+      return now.map((c) => stillStopped(c, before?.find((b) => b.id === c.id)));
+    },
     enabled: projectId !== "" && on,
     refetchInterval: (query) => ((query.state.data ?? []).some((c) => changingContainerStatuses.has(c.status)) ? BUSY_REFRESH_MS : LIST_REFRESH_MS),
   });
@@ -271,8 +284,10 @@ export function useContainer(projectId: string, id: string) {
   const queryKey = keys.container(projectId, id);
   return useQuery({
     queryKey,
-    queryFn: () =>
-      keepRead(client, queryKey, api.container(projectId, id), ["status", "reason", "message", "exitCode", "restartCount", "startedAt", "finishedAt"]),
+    queryFn: () => {
+      const read = api.container(projectId, id).then((now) => stillStopped(now, client.getQueryData<Container>(queryKey)));
+      return keepRead(client, queryKey, read, ["status", "reason", "message", "exitCode", "restartCount", "startedAt", "finishedAt"]);
+    },
     refetchInterval: untilLost(BUSY_REFRESH_MS),
   });
 }

@@ -295,7 +295,7 @@ func settleVMReverts(ctx context.Context, store Store, provisioner Provisioner, 
 			// The revert first: a stale disk that does not go must not hold it up.
 			done := reverted && settleVMRevert(ctx, store, provisioner, locks, projectID, vm, st)
 			if len(st.StaleDisks) > 0 {
-				removeStaleRootDisks(ctx, store, provisioner, locks, projectID, vm.ID, st.StaleDisks)
+				removeStaleRootDisks(ctx, store, provisioner, locks, projectID, vm, st.StaleDisks)
 			}
 			return done
 		}) {
@@ -309,15 +309,16 @@ func settleVMReverts(ctx context.Context, store Store, provisioner Provisioner, 
 }
 
 // removeStaleRootDisks removes root disks the VM neither uses nor is making, reading the VM again under its
-// lock as every root disk is made under it.
-func removeStaleRootDisks(ctx context.Context, store Store, provisioner Provisioner, locks *vpcLocks, projectID string, vmID string, stale []int) {
-	unlock, err := locks.lock(ctx, "vm/"+vmID)
+// lock as every root disk is made under it. One made anew under the same name has the ID of the VM that was read, but
+// not its disks.
+func removeStaleRootDisks(ctx context.Context, store Store, provisioner Provisioner, locks *vpcLocks, projectID string, read domain.VirtualMachine, stale []int) {
+	unlock, err := locks.lock(ctx, "vm/"+read.ID)
 	if err != nil {
 		return
 	}
 	defer unlock()
-	vm, err := store.GetVirtualMachine(ctx, projectID, vmID)
-	if err != nil {
+	vm, err := store.GetVirtualMachine(ctx, projectID, read.ID)
+	if err != nil || !vm.CreatedAt.Equal(read.CreatedAt) {
 		return
 	}
 	for _, generation := range stale {
@@ -326,7 +327,7 @@ func removeStaleRootDisks(ctx context.Context, store Store, provisioner Provisio
 			continue
 		}
 		if err := provisioner.DeleteRootDisk(ctx, vm, generation); err != nil {
-			log.Printf("remove VM %s's stale root disk %d: %v", vmID, generation, err)
+			log.Printf("remove VM %s's stale root disk %d: %v", vm.ID, generation, err)
 		}
 	}
 }
@@ -337,9 +338,10 @@ func settleVMRevert(ctx context.Context, store Store, provisioner Provisioner, l
 		return false
 	}
 	defer unlock()
-	// The state was read for this attempt; a cancel or another read may have ended it meanwhile.
+	// The state was read for this attempt; a cancel or another read may have ended it meanwhile, or the VM may have
+	// been made anew under the same name, which gives it the same ID.
 	vm, err := store.GetVirtualMachine(ctx, projectID, read.ID)
-	if err != nil || vm.RevertingTo == "" || vm.RevertDisk != read.RevertDisk {
+	if err != nil || !vm.CreatedAt.Equal(read.CreatedAt) || vm.RevertingTo == "" || vm.RevertDisk != read.RevertDisk {
 		return false
 	}
 	if st.Revert == kubevirt.RevertSucceeded {
