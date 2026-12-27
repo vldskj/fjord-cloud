@@ -57,5 +57,49 @@ export async function makeSSHKey(): Promise<NewSSHKey> {
   };
 }
 
-// isPrivateKey says whether somebody pasted a private key where a public one goes. It must not be sent.
-export const isPrivateKey = (typed: string) => /PRIVATE KEY/i.test(typed);
+// As the API finds a key in a line: options may come before it, and a comment after.
+const keyInLine = /(?:^|\s)((?:ssh-|ecdsa-|sk-)\S+)\s+(AAAA[A-Za-z0-9+/]*={0,2})(?:\s+(.*))?$/;
+
+// isPublicKey says whether a line is a public key and nothing that could be more than that.
+function isPublicKey(line: string): boolean {
+  const [, type, blob, comment = ""] = keyInLine.exec(line) ?? [];
+  if (!type || /[A-Za-z0-9+/=]{40}/.test(comment)) {
+    return false;
+  }
+  let bytes: string;
+  try {
+    bytes = atob(blob);
+  } catch {
+    return false;
+  }
+  // The key is strings of the SSH protocol, of which the first is its type. Only a certificate has more than strings.
+  const fields: string[] = [];
+  for (let at = 0; at < bytes.length; ) {
+    const [a, b, c, d] = [0, 1, 2, 3].map((i) => bytes.charCodeAt(at + i));
+    const end = at + 4 + a * 2 ** 24 + b * 2 ** 16 + c * 2 ** 8 + d;
+    if (!(end <= bytes.length)) {
+      return false;
+    }
+    fields.push(bytes.slice(at + 4, end));
+    if (type.includes("-cert-")) {
+      break;
+    }
+    at = end;
+  }
+  return fields[0] === type;
+}
+
+// publicKeyProblem says why what was typed must not be sent: only public keys may leave the browser, and a private one
+// does not always say that it is one. It takes what the API takes: a key a line, or one key that a terminal wrapped.
+export function publicKeyProblem(typed: string): { private: boolean; line: number } | undefined {
+  const lines = typed.replace(/^\ufeff/, "").split(/\r\n|\r|\n/).map((line) => line.trim());
+  const used = lines.filter((line) => line !== "" && !line.startsWith("#"));
+  const wrapped = used.filter((line) => /(^|\s)(ssh-|ecdsa-|sk-)\S+\s+AAAA/.test(line)).length === 1 && isPublicKey(used.join(""));
+  if (wrapped || used.every(isPublicKey)) {
+    return undefined;
+  }
+  return {
+    private: /PRIVATE KEY|PuTTY-User-Key|Private-Lines|b3BlbnNzaC1rZXktdjE/i.test(typed),
+    line: lines.findIndex((line) => line !== "" && !line.startsWith("#") && !isPublicKey(line)) + 1,
+  };
+}

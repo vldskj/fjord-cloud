@@ -1,11 +1,12 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { api } from "../api";
 import type { KeyPair } from "../api";
 import { keys } from "../app/queries";
-import { isPrivateKey, makeSSHKey } from "../app/sshKey";
+import { makeSSHKey, publicKeyProblem } from "../app/sshKey";
 import type { NewSSHKey } from "../app/sshKey";
+import { fill } from "../format";
 import { useI18n } from "../i18n";
 import { Alert, Button, DescriptionList, Field, Input, Modal, Segmented, Textarea } from "../ui";
 
@@ -24,7 +25,14 @@ export function CreateKeyPairDialog({ onMade, onClose }: { onMade?: (key: KeyPai
   const [privateFile, setPrivateFile] = useState("");
   const [step, setStep] = useState<"form" | "save" | "unsaved">("form");
   const [saved, setSaved] = useState(false);
+  useEffect(
+    () => () => {
+      fresh.current = undefined;
+    },
+    [],
+  );
   const create = useMutation({
+    gcTime: 0, // a finished one would keep the key for minutes
     mutationFn: async () => {
       if (mode === "new") {
         fresh.current ??= await makeSSHKey();
@@ -45,8 +53,8 @@ export function CreateKeyPairDialog({ onMade, onClose }: { onMade?: (key: KeyPai
   });
 
   const nameWrong = name.trim() !== "" && !keyPairName.test(name.trim());
-  const privatePasted = mode === "register" && isPrivateKey(typed);
-  const ready = keyPairName.test(name.trim()) && (mode === "new" || (typed.trim() !== "" && !privatePasted));
+  const problem = mode === "register" ? publicKeyProblem(typed) : undefined;
+  const ready = keyPairName.test(name.trim()) && (mode === "new" || (typed.trim() !== "" && !problem));
   const file = `${create.data?.name}.pem`;
 
   function submit(event: FormEvent) {
@@ -160,7 +168,7 @@ export function CreateKeyPairDialog({ onMade, onClose }: { onMade?: (key: KeyPai
             {(id) => <Input id={id} value={name} onChange={(event) => setName(event.target.value)} autoComplete="off" />}
           </Field>
           {mode === "register" && (
-            <Field label={t.keyPublic} hint={t.keyPublicHint} error={privatePasted && t.errorPRIVATE_KEY_SENT}>
+            <Field label={t.keyPublic} hint={t.keyPublicHint} error={problem && (problem.private ? t.errorPRIVATE_KEY_SENT : fill(t.errorINVALID_SSH_KEY, { line: problem.line }))}>
               {(id) => (
                 <Textarea id={id} rows={3} value={typed} onChange={(event) => setTyped(event.target.value)} placeholder="ssh-ed25519 AAAA..." />
               )}

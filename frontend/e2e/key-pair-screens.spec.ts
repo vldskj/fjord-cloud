@@ -66,6 +66,30 @@ async function serve(page: Page, { pairs = [] as Pair[], keyPairs = true, answer
   return sent;
 }
 
+// realKey is a key pair of ssh-keygen: its public half and the lines of its private file.
+function realKey(...options: string[]) {
+  const file = join(mkdtempSync(join(tmpdir(), "fjord-key-")), "key");
+  execFileSync("ssh-keygen", ["-q", "-N", "", "-C", "minji@laptop", "-f", file, ...(options.length ? options : ["-t", "ed25519"])]);
+  const body = readFileSync(file, "utf8").trim().split("\n").slice(1, -1).join("\n");
+  return { publicKey: readFileSync(`${file}.pub`, "utf8").trim(), body };
+}
+
+// What people paste that is not a public key. All of it must stay in the browser.
+function notPublic() {
+  const { publicKey, body } = realKey();
+  return [
+    `-----BEGIN OPENSSH PRIVATE KEY-----\n${body}\n-----END OPENSSH PRIVATE KEY-----`,
+    body,
+    body.replace(/\n/g, ""),
+    `${publicKey}\n${body}`,
+    `${publicKey} ${body.replace(/\n/g, "")}`,
+    `PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\nComment: a\nPublic-Lines: 1\n${publicKey.split(" ")[1]}\nPrivate-Lines: 1\nAAAAIHNlY3JldA==\nPrivate-MAC: 00`,
+    publicKey.split(" ")[1],
+    publicKey.slice(0, 60),
+    "hello",
+  ];
+}
+
 const shot = (page: Page, name: string) => (process.env.SHOTS ? page.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true }) : undefined);
 const dialog = (page: Page) => page.getByRole("dialog");
 const button = (page: Page, name: string) => dialog(page).getByRole("button", { name, exact: true });
@@ -171,12 +195,20 @@ test("a public key is registered, and a private one is not sent", async ({ page 
   await dialog(page).getByLabel("이름").press("Enter");
   expect(sent).toEqual([]);
 
-  await field.fill("ssh-ed25519 AAAA minji@laptop");
+  for (const typed of notPublic()) {
+    await field.fill(typed);
+    await expect(button(page, "등록")).toBeDisabled();
+    await dialog(page).getByLabel("이름").press("Enter");
+  }
+  expect(sent).toEqual([]);
+
+  const { publicKey } = realKey("-t", "rsa", "-b", "2048");
+  await field.fill(publicKey);
   await button(page, "등록").click();
   await expect(dialog(page).getByRole("alert")).toHaveText("같은 키가 이미 있습니다: old");
   await button(page, "등록").click();
   await expect(dialog(page)).toHaveCount(0);
-  expect(JSON.parse(sent[1].body)).toEqual({ name: "office", publicKey: "ssh-ed25519 AAAA minji@laptop" });
+  expect(JSON.parse(sent[1].body)).toEqual({ name: "office", publicKey });
   await expect(page.getByRole("button", { name: "office" })).toBeVisible();
 
   await page.getByRole("button", { name: "키 페어 만들기" }).click();
@@ -238,10 +270,21 @@ test("a VM gets a saved key, a typed one or none", async ({ page }) => {
 
   await page.getByText("직접 붙여 넣기").click();
   const typed = page.getByLabel("SSH 공개 키 (선택)");
-  await typed.fill("-----BEGIN RSA PRIVATE KEY-----");
-  await expect(submit).toBeDisabled();
-  await typed.fill("ssh-ed25519 AAAA a");
-  expect(await cloudInit()).toEqual({ sshPublicKey: "ssh-ed25519 AAAA a" });
+  for (const bad of notPublic()) {
+    await typed.fill(bad);
+    await expect(submit).toBeDisabled();
+  }
+  // All that the API takes: options, comments, several keys, every type, and one key that a terminal wrapped.
+  const [first, rsa, ecdsa] = [realKey(), realKey("-t", "rsa", "-b", "3072"), realKey("-t", "ecdsa", "-b", "384")].map((key) => key.publicKey);
+  for (const good of [
+    first,
+    `# mine\n\nfrom="10.0.0.0/8",command="echo hi" ${first}\n${rsa}\n${ecdsa}`,
+    first.split(" ").slice(0, 2).join(" "),
+    (rsa.match(/.{1,80}/g) ?? []).join("\n"),
+  ]) {
+    await typed.fill(good);
+    expect(await cloudInit()).toEqual({ sshPublicKey: good });
+  }
 
   await page.locator(".choice").filter({ hasText: "Windows Server" }).click();
   await expect(page.getByText("Windows 이미지에는 SSH 키를 넣을 수 없습니다")).toBeVisible();
@@ -269,6 +312,32 @@ test("a key made while creating a VM is picked, and the form stays", async ({ pa
   await page.getByRole("button", { name: "가상 머신 만들기" }).click();
   await expect.poll(() => sent.length).toBe(2);
   expect(JSON.parse(sent[1].body)).toMatchObject({ name: "web", cloudInit: { keyPairId: "key-fresh" } });
+});
+
+test("a VM does not lose its key because the key pairs did not load", async ({ page }) => {
+  const sent = await serve(page, { pairs: [saved("macbook")] });
+  let answer: "none" | "error" = "none";
+  let release = () => {};
+  await page.route("**/api/v1/key-pairs", async (route) => {
+    if (answer === "none") {
+      await new Promise<void>((resolve) => (release = resolve));
+    }
+    return route.fulfill({ status: 500, json: { error: { code: "KEY_PAIRS_UNAVAILABLE", message: "" } } });
+  });
+  await page.goto("/projects/platform/vms/new");
+  await page.getByLabel("가상 머신 이름").fill("web");
+  const submit = page.getByRole("button", { name: "가상 머신 만들기" });
+  await expect(page.getByRole("radio", { name: "없음" })).toBeEnabled();
+  await expect(page.getByRole("radiogroup", { name: "SSH 키" }).getByRole("radio", { checked: true })).toHaveCount(0);
+  await expect(submit).toBeDisabled();
+  answer = "error";
+  release();
+  await expect(page.getByText("키 페어를 불러오지 못했습니다. SSH 키를 어떻게 넣을지 고르세요")).toBeVisible();
+  await shot(page, "key-vm-not-loaded");
+  await expect(submit).toBeDisabled();
+  await page.getByRole("radiogroup", { name: "SSH 키" }).getByText("없음").click();
+  await submit.click();
+  await expect.poll(() => sent.length).toBe(1);
 });
 
 // Browsers leave crypto.subtle out of pages without HTTPS, and localhost counts as with it.

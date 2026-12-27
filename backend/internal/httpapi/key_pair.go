@@ -66,6 +66,8 @@ func (a *accounts) createKeyPair(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": map[string]any{"code": "KEY_PAIR_EXISTS", "message": err.Error(), "name": same.Name}})
 	case errors.Is(err, storepkg.ErrTooManyKeyPairs):
 		writeError(w, http.StatusConflict, "TOO_MANY_KEY_PAIRS", err.Error())
+	case errors.Is(err, storepkg.ErrNotFound): // the user was deleted since the request came
+		writeError(w, http.StatusUnauthorized, "LOGIN_REQUIRED", "log in first")
 	default:
 		accountsUnavailable(w, "create key pair", err)
 	}

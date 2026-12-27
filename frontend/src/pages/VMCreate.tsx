@@ -7,8 +7,8 @@ import { api, ApiError } from "../api";
 import type { Image, KeyPair, MachineSize, MachineType } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { isHostOf, parseCidr } from "../cidr";
-import { keys, useAllSubnets, useCustomMachineType, useImages, useKeyPairs, useKeyPairsOn, useMachineTypes, useNetworks, useVPCNetworking, useSecurityGroups } from "../app/queries";
-import { isPrivateKey } from "../app/sshKey";
+import { keys, useAllSubnets, useCustomMachineType, useHealth, useImages, useKeyPairs, useKeyPairsOn, useMachineTypes, useNetworks, useVPCNetworking, useSecurityGroups } from "../app/queries";
+import { publicKeyProblem } from "../app/sshKey";
 import { bytesToGib, fill, formatBytes, gibToBytes } from "../format";
 import { statusTone, useI18n } from "../i18n";
 import { Alert, Badge, Button, Card, DescriptionList, Empty, Field, IconButton, Input, PageHeader, Segmented, Select, Spinner, Switch, Tabs, Textarea } from "../ui";
@@ -33,6 +33,7 @@ export function VMCreate() {
   const subnets = useAllSubnets(projectId, networks.data);
   const securityGroups = useSecurityGroups(projectId);
   const keyPairsOn = useKeyPairsOn();
+  const health = useHealth();
   const keyPairs = useKeyPairs();
   const loadError = [images, machineTypes, customQuery, networks, securityGroups, keyPairs].find((query) => query.isError)?.error ?? subnets.error;
 
@@ -150,7 +151,9 @@ export function VMCreate() {
   }, [minDisk, maxDisk, customDiskEdited]);
 
   const windows = image?.osType === "windows";
-  const sshMode = fromIso || windows ? "none" : !keyPairsOn ? "typed" : sshPick ?? (keyPairs.data?.length ? "saved" : "none");
+  // Undefined until it is known whether there are saved keys: a VM must not end up without one because they did not load.
+  const sshUnpicked = keyPairs.data && (keyPairs.data.length ? "saved" : "none");
+  const sshMode = fromIso || windows ? "none" : health.isLoading ? undefined : !keyPairsOn ? "typed" : sshPick ?? sshUnpicked;
   const keyPair = keyPairs.data?.find((pair) => pair.id === keyPairId);
   const newestKeyPair = keyPairs.data?.[0]?.id;
   useEffect(() => {
@@ -158,7 +161,7 @@ export function VMCreate() {
       setKeyPairId(newestKeyPair);
     }
   }, [keyPairId, newestKeyPair]);
-  const privatePasted = sshMode === "typed" && isPrivateKey(sshKey);
+  const sshProblem = sshMode === "typed" ? publicKeyProblem(sshKey) : undefined;
 
   const create = useMutation({
     mutationFn: () =>
@@ -212,7 +215,7 @@ export function VMCreate() {
     (v, i) => v.name.trim() !== "" && !volumeNameError(t, v.name) && !volumeSizeError(t, v.size) && volumeNames.indexOf(v.name.trim()) === i,
   );
   const volumeGiB = newVolumes.reduce((sum, v) => sum + (Number(v.size) || 0), 0);
-  const canCreate = name.trim() !== "" && Boolean(fromIso ? iso : image) && Boolean(size) && !subnetMissing && !privateIpInvalid && !groupsMissing && volumesValid && !privatePasted && (sshMode !== "saved" || Boolean(keyPair));
+  const canCreate = name.trim() !== "" && Boolean(fromIso ? iso : image) && Boolean(size) && !subnetMissing && !privateIpInvalid && !groupsMissing && volumesValid && !sshProblem && sshMode !== undefined && (sshMode !== "saved" || Boolean(keyPair));
   const setVolume = (key: number, change: Partial<{ name: string; size: string }>) =>
     setNewVolumes(newVolumes.map((v) => (v.key === key ? { ...v, ...change } : v)));
 
@@ -603,6 +606,7 @@ export function VMCreate() {
                   ]}
                 />
                 {windows && <span className="field-hint">{t.createSshWindows}</span>}
+                {sshMode === undefined && <span className={keyPairs.isError ? "field-error" : "field-hint"}>{keyPairs.isError ? t.createSshPick : t.loading}</span>}
               </div>
             )}
             {sshMode === "saved" && (
@@ -627,7 +631,7 @@ export function VMCreate() {
             )}
             {sshMode === "typed" && (
               <div style={{ marginTop: 14 }} ref={sshKeyField}>
-                <Field label={t.createSshKey} hint={t.createSshLines} error={privatePasted ? t.errorPRIVATE_KEY_SENT : sshKeyRefused && errorText(create.error)}>
+                <Field label={t.createSshKey} hint={t.createSshLines} error={sshProblem ? (sshProblem.private ? t.errorPRIVATE_KEY_SENT : fill(t.errorINVALID_SSH_KEY, { line: sshProblem.line })) : sshKeyRefused && errorText(create.error)}>
                   {(id) => (
                     <Textarea
                       id={id}
@@ -683,7 +687,7 @@ export function VMCreate() {
                     : [
                         {
                           label: t.createSshHow,
-                          value: sshMode === "saved" ? keyPair?.name ?? t.createNotChosen : sshMode === "typed" ? (sshKey.trim() ? t.createSshTyped : "—") : t.none,
+                          value: sshMode === "saved" ? keyPair?.name ?? t.createNotChosen : sshMode === "typed" ? (sshKey.trim() ? t.createSshTyped : "—") : sshMode ? t.none : t.createNotChosen,
                         },
                       ]),
                 ]}

@@ -83,6 +83,10 @@ func TestKeyPairIsRefused(t *testing.T) {
 			t.Errorf("%v: %d %s", err, w.Code, w.Body)
 		}
 	}
+	a.store.keyPairErr = storepkg.ErrNotFound
+	if w := a.send("member", "POST", "/api/v1/key-pairs", `{"name":"a","publicKey":"`+testPublicKey+`"}`); w.Code != 401 || !strings.Contains(w.Body.String(), "LOGIN_REQUIRED") {
+		t.Errorf("a user deleted meanwhile: %d %s", w.Code, w.Body)
+	}
 	a.store.keyPairErr = errors.New("away")
 	if w := a.send("member", "GET", "/api/v1/key-pairs", ""); w.Code != 500 || strings.Contains(w.Body.String(), "away") {
 		t.Errorf("%d %s", w.Code, w.Body)
