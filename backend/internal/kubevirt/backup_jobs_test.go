@@ -296,6 +296,15 @@ func TestJobStateTellsRefusals(t *testing.T) {
 	if s, _ := m.State(ctx, name); !s.Failed || s.Refused != RefusedHasData || !strings.Contains(s.Message, "already holds data") {
 		t.Fatalf("has data %+v", s)
 	}
+	if s, _ := m.State(ctx, name); s.Blank {
+		t.Fatal("blank without its line")
+	}
+	m.logs = func(context.Context, string) (string, error) {
+		return "progress 1048576\nblank\nprogress 2097152\nerror the volume read back is not the backup's disk\n", nil
+	}
+	if s, _ := m.State(ctx, name); !s.Blank || !s.Failed {
+		t.Fatalf("written to %+v", s)
+	}
 }
 
 // A pod whose log cannot be read does not hold the line: a failed Job ends without it, and a running one is read as

@@ -254,11 +254,36 @@ func TestRestoreRefusesADiskWithData(t *testing.T) {
 	f.WriteAt([]byte{1}, 4*mib-1) // one byte, at the very end
 	f.Close()
 	before, _ := os.ReadFile(target)
-	if err := Restore(context.Background(), store, target, Options{Progress: &bytes.Buffer{}}); !errors.Is(err, ErrTargetHasData) {
+	var progress bytes.Buffer
+	if err := Restore(context.Background(), store, target, Options{Progress: &progress}); !errors.Is(err, ErrTargetHasData) {
 		t.Fatalf("restore: %v", err)
 	}
 	if after, _ := os.ReadFile(target); !bytes.Equal(after, before) {
 		t.Fatal("the target was written to")
+	}
+	if strings.Contains(progress.String(), "blank\n") {
+		t.Fatal("told blank")
+	}
+}
+
+// A restore tells, on a line of its own, that it found the disk blank, before it writes the first byte: until then a
+// cancel must not delete what may be someone's data.
+func TestRestoreTellsBlankBeforeWriting(t *testing.T) {
+	src, _ := disk(t, t.TempDir(), 4*mib)
+	store := t.TempDir()
+	if _, err := Backup(context.Background(), src, store, backupOpts(&bytes.Buffer{})); err != nil {
+		t.Fatal(err)
+	}
+	target := blank(t, 4*mib)
+	var progress bytes.Buffer
+	defer func() { beforeWrite = func() {} }()
+	beforeWrite = func() {
+		if strings.Count(progress.String(), "blank\n") != 1 {
+			t.Errorf("writing without telling blank: %q", progress.String())
+		}
+	}
+	if err := Restore(context.Background(), store, target, Options{Progress: &progress}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -270,7 +295,7 @@ func TestRestoreReadsBackWhatItWrote(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := blank(t, 4*mib)
-	defer func() { afterWrite = func(*os.File) error { return nil } }()
+	defer func() { afterWrite = dropCache }()
 	afterWrite = func(f *os.File) error {
 		_, err := f.WriteAt([]byte("lost"), mib)
 		return err
