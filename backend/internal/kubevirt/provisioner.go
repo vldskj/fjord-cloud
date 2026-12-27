@@ -58,6 +58,9 @@ type Applier interface {
 	VMAnnotations(ctx context.Context, namespace string) (map[string][]map[string]string, error)
 	// ListFloatingIPs names the floating IP attachments that have an EIP or a rule in the cluster.
 	ListFloatingIPs(ctx context.Context) ([]string, error)
+	// UsableFloatingIPs names those whose gateway may take their target's traffic: their rule is in place, or it takes
+	// it already.
+	UsableFloatingIPs(ctx context.Context) (map[string]bool, error)
 	SetVirtualMachineRunStrategy(ctx context.Context, namespace string, name string, runStrategy string) error
 	// RestartVirtualMachine reboots a running VM through KubeVirt's restart subresource.
 	RestartVirtualMachine(ctx context.Context, namespace string, name string) error

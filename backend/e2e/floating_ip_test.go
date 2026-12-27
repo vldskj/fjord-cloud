@@ -9,7 +9,9 @@ import (
 	"math/rand"
 	"net/http"
 	"os"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -241,15 +243,33 @@ func TestFloatingIPs(t *testing.T) {
 		})
 		t.Logf("%s on %s ready after %s", f.Address, vm, time.Since(start).Round(time.Second))
 	}
+	guest := e.openConsole(t, "platform", client.vm)
+	guest.login()
+	guest.waitForDefaultRoute()
+	// The VM goes on reaching the internet while its VPC's first gateway is made: new connections, and a ping from before.
+	guest.run(`(while [ ! -f /tmp/stop ]; do nc -w 1 1.1.1.1 443 </dev/null >/dev/null 2>&1 && cut -d' ' -f1 /proc/uptime; usleep 200000; done >/tmp/new 2>/dev/null &) ; (ping -i 0.2 8.8.8.8 | while read -r l; do case $l in *seq=*) cut -d' ' -f1 /proc/uptime;; esac; done >/tmp/going 2>/dev/null &)`, 10*time.Second)
+	time.Sleep(5 * time.Second)
 	attach(clientIP, client.vm)
+	time.Sleep(10 * time.Second)
+	for _, file := range []string{"new", "going"} {
+		_, out := guest.run("touch /tmp/stop; (cat /tmp/"+file+"; cut -d' ' -f1 /proc/uptime) | awk 'NR > 1 && $1 - l > m { m = $1 - l } { l = $1 } END { printf \"LONGEST=%d.\\n\", m * 1000 }'", 15*time.Second)
+		found := regexp.MustCompile(`LONGEST=(\d+)\.`).FindStringSubmatch(out)
+		if found == nil {
+			t.Errorf("no times of %s: %s", file, out)
+			continue
+		}
+		longest, _ := strconv.Atoi(found[1])
+		if longest > 3000 {
+			t.Errorf("attaching the vpc's first floating ip: nothing of %s for %d ms", file, longest)
+		}
+		t.Logf("while the vpc's first floating ip was attached: nothing of %s for %d ms at most", file, longest)
+	}
+	guest.run("killall ping", 10*time.Second)
 	// Detached while kube-ovn is still making the VPC's first gateway: the address must stay usable.
 	e.mustCall(t, http.MethodPut, base+"/floating-ips/"+serverIP.ID+"/target", map[string]string{"type": "vm", "id": server.vm}, http.StatusOK, nil)
 	e.mustCall(t, http.MethodDelete, base+"/floating-ips/"+serverIP.ID+"/target", nil, http.StatusOK, nil)
 	attach(serverIP, server.vm)
 
-	guest := e.openConsole(t, "platform", client.vm)
-	guest.login()
-	guest.waitForDefaultRoute()
 	expectSSH := func(timeout time.Duration, when string, want bool) {
 		t.Helper()
 		open := !want

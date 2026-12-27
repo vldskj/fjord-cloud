@@ -233,6 +233,8 @@ type NetworkStatusReader interface {
 	SecurityGroupsInUse(ctx context.Context, projectID string, groups []domain.SecurityGroup) (bool, error)
 	// ReadyFloatingIPs returns the cluster names of the floating IP attachments that work.
 	ReadyFloatingIPs(ctx context.Context) (map[string]bool, error)
+	// FloatingIPsToRoute returns those that will work once they are attached again, as their gateway is ready.
+	FloatingIPsToRoute(ctx context.Context) (map[string]bool, error)
 	// SubnetAddresses returns the addresses in use in a subnet, each with the name of the pod or VM that has it.
 	SubnetAddresses(ctx context.Context, subnet domain.Subnet) (map[string]string, error)
 	// LoadBalancerState says whether a load balancer runs, and gives each target's state by "<port>/<target ID>".

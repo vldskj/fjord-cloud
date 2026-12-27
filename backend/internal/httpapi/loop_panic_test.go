@@ -65,6 +65,19 @@ type noneReady struct{}
 
 func (noneReady) ReadyFloatingIPs(context.Context) (map[string]bool, error) { return nil, nil }
 
+func (noneReady) FloatingIPsToRoute(context.Context) (map[string]bool, error) { return nil, nil }
+
+// brokenRoutes panics when asked what lacks its route.
+type brokenRoutes struct {
+	noneReady
+	reads *atomic.Int32
+}
+
+func (b brokenRoutes) FloatingIPsToRoute(context.Context) (map[string]bool, error) {
+	b.reads.Add(1)
+	panic("broken routes")
+}
+
 // A round that panics ends there. The loop goes on, and not any sooner than it would have.
 func TestALoopOutlivesAPanic(t *testing.T) {
 	log.SetOutput(&bytes.Buffer{})
@@ -120,7 +133,12 @@ func TestALoopOutlivesAPanic(t *testing.T) {
 				reads.Add(1)
 				panic("broken list")
 			}}
-			loop.Run(ctx, every)
+			loop.Run(ctx, every, time.Hour)
+		},
+		"floating ip routes": func(ctx context.Context, reads *atomic.Int32) {
+			(&FloatingIPSync{ready: brokenRoutes{reads: reads}, locks: &vpcLocks{}, list: func(context.Context) ([]domain.FloatingIPNetwork, error) {
+				return nil, nil
+			}}).Run(ctx, time.Hour, every)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -501,7 +519,7 @@ func TestARoundThatPanickedLeavesTheReadOnlyListIncomplete(t *testing.T) {
 					panic("broken list")
 				}
 				return nil, nil
-			}}).Run(ctx, 10*time.Millisecond)
+			}}).Run(ctx, 10*time.Millisecond, time.Hour)
 			l := failureLog{loop: "loop", logged: map[string]time.Time{}}
 			l.round(func() {
 				if broken {

@@ -277,7 +277,7 @@ func main() {
 			go groups.Run(context.Background(), time.Minute)
 		}
 		go vmDeletes.Run(context.Background(), 5*time.Second)
-		go fipSync.Run(context.Background(), time.Minute)
+		go fipSync.Run(context.Background(), time.Minute, 3*time.Second)
 		if readOnly {
 			go lookAtEverything(db, statusReader, handler)
 		}

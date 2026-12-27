@@ -91,6 +91,10 @@ func (p *recordingNetworkProvisioner) failOnce() error {
 	return err
 }
 
+func (fakeNetworkStatusReader) FloatingIPsToRoute(context.Context) (map[string]bool, error) {
+	return nil, nil
+}
+
 func (fakeNetworkStatusReader) ReadyFloatingIPs(context.Context) (map[string]bool, error) {
 	return map[string]bool{"fjord-fip-1": true}, nil
 }
