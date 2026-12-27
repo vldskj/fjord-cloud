@@ -89,6 +89,21 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
+  name: fjord-api-backup-status
+  namespace: fjord-system
+rules:
+- apiGroups:
+  - batch
+  resourceNames:
+  - fjord-postgres-backup
+  resources:
+  - cronjobs
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
   name: fjord-api-egress
   namespace: fjord-vms
 rules:
@@ -329,6 +344,20 @@ subjects:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
+  name: fjord-api-backup-status
+  namespace: fjord-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: fjord-api-backup-status
+subjects:
+- kind: ServiceAccount
+  name: fjord-api
+  namespace: fjord-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
   name: fjord-api-egress
   namespace: fjord-vms
 roleRef:
@@ -362,8 +391,8 @@ data:
     # Make room first: on a full volume the write below fails, and the API would stay down.
     trap 'rm -f "$file.part"' EXIT
     find /backup -name '*.part' -mmin +60 -exec rm -f {} +
-    ls -1 /backup | grep "^$1-.*\.sql\.gz\$" | sort -r | tail -n +30 | sed 's|^|/backup/|' | xargs -r rm -f --
-    # The audit log grows without end and an API start does not change what is in it. The daily backup has it.
+    ls -1 /backup | grep "^$1-.*\.sql\.gz\$" | sort -r | tail -n "+$2" | sed 's|^|/backup/|' | xargs -r rm -f --
+    # The audit log grows without end and an API start does not change what is in it. The scheduled backups have it.
     without=
     [ "$1" != before-start ] || without=--exclude-table-data=audit_logs
     pg_dump --no-password $without > /tmp/dump.sql
@@ -447,6 +476,8 @@ spec:
             weight: 100
       containers:
       - env:
+        - name: FJORD_BACKUP_CRONJOB
+          value: fjord-system/fjord-postgres-backup
         - name: FJORD_KUBEVIRT_STORAGE_CLASS
           value: kvirt
         - name: FJORD_FLOATING_IP_RANGE
@@ -490,7 +521,7 @@ spec:
           value: "true"
         - name: FJORD_OVN_EXTERNAL_NETWORK
           value: ovn-vpc-external-network
-        image: ghcr.io/vldskj/fjord-api:01de592679184f523551e871ab81933a623fe475
+        image: ghcr.io/vldskj/fjord-api:1d3af4d24da445021d1963c420ea4cd3d6a9e6ae
         imagePullPolicy: IfNotPresent
         name: api
         ports:
@@ -510,6 +541,7 @@ spec:
         - sh
         - /scripts/backup.sh
         - before-start
+        - "30"
         env:
         - name: PGHOST
           value: fjord-postgres
@@ -563,7 +595,7 @@ spec:
                 operator: DoesNotExist
             weight: 100
       containers:
-      - image: ghcr.io/vldskj/fjord-web:01de592679184f523551e871ab81933a623fe475
+      - image: ghcr.io/vldskj/fjord-web:1d3af4d24da445021d1963c420ea4cd3d6a9e6ae
         imagePullPolicy: IfNotPresent
         name: web
         ports:
@@ -599,6 +631,7 @@ spec:
   concurrencyPolicy: Forbid
   jobTemplate:
     spec:
+      activeDeadlineSeconds: 1800
       backoffLimit: 2
       template:
         metadata:
@@ -610,6 +643,7 @@ spec:
             - sh
             - /scripts/backup.sh
             - daily
+            - "120"
             env:
             - name: PGHOST
               value: fjord-postgres
@@ -637,7 +671,7 @@ spec:
           - configMap:
               name: fjord-postgres-backup
             name: scripts
-  schedule: 0 18 * * *
+  schedule: 0 */6 * * *
 ---
 apiVersion: cdi.kubevirt.io/v1beta1
 kind: StorageProfile
