@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"context"
+	"log"
+	"runtime/debug"
 	"sync"
 	"time"
 )
@@ -35,9 +37,15 @@ func settle(wait context.Context, locks *vpcLocks, name string, change func(ctx 
 		go func() {
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(wait), changeTimeout)
 			defer cancel()
+			defer func() {
+				// This is outside the request, whose panics net/http catches: here one would end the API.
+				if p := recover(); p != nil {
+					log.Printf("settle %s: panic: %v\n%s", name, p, debug.Stack())
+				}
+				settling.Delete(key)
+				close(mine.done)
+			}()
 			mine.changed = change(ctx)
-			settling.Delete(key)
-			close(mine.done)
 		}()
 	}
 	s := found.(*settlement)

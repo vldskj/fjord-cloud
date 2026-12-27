@@ -233,3 +233,21 @@ func TestAnUnreadVMSettlesNothing(t *testing.T) {
 		t.Errorf("VM %+v %+v", vm, e.prov.roots)
 	}
 }
+
+// A panic in what goes on without the look neither ends the API nor keeps the look, the next one or the lock waiting.
+func TestAPanicWhileSettlingEndsThere(t *testing.T) {
+	e := newSnapEnv()
+	vol, snap := e.readySnapshot(t, "data-01")
+	e.revert(t, vol, snap)
+	e.states[vol] = kubevirt.VolumeState{Revert: kubevirt.RevertSucceeded}
+	e.prov.reverts.hang = func(context.Context, string) error { panic("broken") }
+	start := time.Now()
+	e.quick(t, "/volumes")
+	settled(t)
+	e.prov.reverts.hang = nil
+	e.states[vol] = kubevirt.VolumeState{Status: kubevirt.VolumeAvailable, StaleDisks: []int{0}}
+	e.quick(t, "/volumes")
+	if got := strings.Join(e.prov.reverts.disksDeleted, ","); got != vol+"@0" || time.Since(start) > settleWait {
+		t.Errorf("deleted %q after %v", got, time.Since(start))
+	}
+}
