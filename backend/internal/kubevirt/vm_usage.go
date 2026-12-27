@@ -251,7 +251,7 @@ func readUsage(metrics io.Reader, namespace string, vms map[string]*domain.VMUsa
 		if *count == nil {
 			*count = new(int64)
 		}
-		**count += int64(value * scale)
+		**count = min(**count+int64(value*scale), usageMax) // two of up to usageMax still fit
 	}
 	if limited.N <= 0 {
 		return fmt.Errorf("the metrics are over %d bytes", nodeUsageMaxBytes)

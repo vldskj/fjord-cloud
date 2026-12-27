@@ -192,6 +192,11 @@ func TestReadUsage(t *testing.T) {
 			}
 		}
 	}
+	vms := vm()
+	most := `kubevirt_vmi_network_receive_bytes_total{name="v",namespace="n",interface="%d"} 4.6e18` + "\n"
+	if err := readUsage(strings.NewReader(fmt.Sprintf(most+most+most, 1, 2, 3)), "n", vms); err != nil || vms["v"].NetReceived == nil || *vms["v"].NetReceived != usageMax {
+		t.Errorf("a sum over the most: %s, %v", shown(*vms["v"]), err)
+	}
 	endless := io.MultiReader(strings.NewReader(good), zeroes{})
 	if err := readUsage(endless, "n", vm()); err == nil {
 		t.Error("read without end")
