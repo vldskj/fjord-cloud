@@ -371,7 +371,7 @@ export type KubernetesWorker = {
   id: string;
   version: string;
   status: string; // Creating | Ready | NotReady | Deleting
-  reason: string; // why it is still Creating: NO_CAPACITY, or empty
+  reason: string; // why it is still Creating, NO_CAPACITY, or broken and not replaced, ALONE; or empty
   createdAt: string;
 };
 

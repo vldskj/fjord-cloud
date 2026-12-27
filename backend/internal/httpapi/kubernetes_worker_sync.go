@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"time"
 
@@ -15,6 +17,67 @@ import (
 // kubernetesWorkersTimeout is how long one round may spend on the workers of a cluster. The loop goes from one
 // cluster to the next, so a user's cluster that answers slowly must not hold it up for long.
 const kubernetesWorkersTimeout = 20 * time.Second
+
+// kubernetesUnseen is how long the loop may go without a look at a worker before it knows nothing of the time before.
+// A round over all clusters stays below it, unless their API servers are down.
+const kubernetesUnseen = 2 * time.Minute
+
+// workerSeen is how a worker's node was when the loop looked last, and since when it has been so.
+type workerSeen struct {
+	ready       bool
+	since, last time.Time
+}
+
+// see puts on a worker since when it has been as it was just seen. That is not in the database: the time the API was
+// down, or a cluster could not be asked, would count, and so would all that passed before a database was restored.
+func (s *KubernetesSync) see(w *domain.KubernetesWorker, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	seen, ok := s.seen[w.ID]
+	if !ok || seen.ready != w.Ready || now.Sub(seen.last) > kubernetesUnseen {
+		seen = workerSeen{ready: w.Ready, since: now}
+	}
+	seen.last = now
+	s.seen[w.ID] = seen
+	setSeen(w, seen)
+}
+
+func setSeen(w *domain.KubernetesWorker, seen workerSeen) {
+	w.ReadySince, w.NotReadySince = time.Time{}, time.Time{}
+	if seen.ready {
+		w.ReadySince = seen.since
+	} else {
+		w.NotReadySince = seen.since
+	}
+}
+
+// forgetWorkers drops what was seen of workers that are gone.
+func (s *KubernetesSync) forgetWorkers(clusters []domain.KubernetesCluster) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	maps.DeleteFunc(s.seen, func(id string, _ workerSeen) bool {
+		return !slices.ContainsFunc(clusters, func(k domain.KubernetesCluster) bool {
+			return slices.ContainsFunc(k.Workers, func(w domain.KubernetesWorker) bool { return w.ID == id })
+		})
+	})
+}
+
+// explainAlone says of a cluster's only worker that it is broken and that nothing takes its place.
+func (s *KubernetesSync) explainAlone(k *domain.KubernetesCluster) {
+	if k.WorkerCount != 1 || len(k.Workers) != 1 || !k.Workers[0].DeletingAt.IsZero() {
+		return
+	}
+	s.mu.Lock()
+	seen, ok := s.seen[k.Workers[0].ID]
+	s.mu.Unlock()
+	w := k.Workers[0]
+	if !ok || seen.ready != w.Ready || time.Since(seen.last) > kubernetesUnseen {
+		return
+	}
+	if setSeen(&w, seen); w.Broken(time.Now()) {
+		k.Workers[0].Reason = domain.KubernetesWorkerAlone
+	}
+}
 
 // tenantError is an error from inside a user's cluster. Its users decide what it says, so in the log it is quoted,
 // which leaves it on one line, and cut. Nobody may conclude from it that something of ours is not there.
@@ -69,7 +132,7 @@ func (s *KubernetesSync) removeLateWorkers(ctx context.Context, k domain.Kuberne
 				silent = true // the others would only cost time in this round
 				errs = append(errs, tenantError(err))
 			}
-			if silent && time.Since(w.DeletingAt) < 2*domain.KubernetesDrainTimeout {
+			if silent && time.Since(w.DeletingAt) < domain.KubernetesLeaveTimeout {
 				continue
 			}
 		}
@@ -125,6 +188,9 @@ func (s *KubernetesSync) workers(ctx context.Context, k domain.KubernetesCluster
 			}
 			w.Joined, w.Ready = w.Joined || joined, ready
 		}
+		if w.Joined { // one that has yet to join is not broken
+			s.see(w, time.Now())
+		}
 		if !w.DeletingAt.IsZero() {
 			if err := s.removeWorker(ctx, k, *w, joined); err != nil {
 				errs = append(errs, err)
@@ -143,7 +209,15 @@ func (s *KubernetesSync) workers(ctx context.Context, k domain.KubernetesCluster
 // removeWorker takes a worker's pods off it and then the worker away, over as many rounds as that needs. The
 // cluster's users can refuse this; removeLateWorkers does not ask them.
 func (s *KubernetesSync) removeWorker(ctx context.Context, k domain.KubernetesCluster, w domain.KubernetesWorker, joined bool) error {
-	if joined {
+	// Nothing on a broken worker says when its pods have left, so they get no time to. They may still run, and start
+	// elsewhere once the node is gone, so the VM goes first.
+	broken := w.Broken(time.Now())
+	if broken {
+		if gone, err := s.deleteWorkerVM(ctx, w.ID); err != nil || !gone {
+			return err
+		}
+	}
+	if joined && !broken {
 		if left, err := s.k.Tenants.Drain(ctx, k.ID, w.ID); err != nil || left > 0 {
 			return tenantError(err)
 		}
@@ -156,8 +230,10 @@ func (s *KubernetesSync) removeWorker(ctx context.Context, k domain.KubernetesCl
 			return tenantError(err)
 		}
 	}
-	if gone, err := s.deleteWorkerVM(ctx, w.ID); err != nil || !gone {
-		return err
+	if !broken {
+		if gone, err := s.deleteWorkerVM(ctx, w.ID); err != nil || !gone {
+			return err
+		}
 	}
 	return s.k.Store.DeleteKubernetesWorker(ctx, w.ID)
 }

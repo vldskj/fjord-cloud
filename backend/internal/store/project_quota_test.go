@@ -242,6 +242,8 @@ func TestQuotaOfUpgrade(t *testing.T) {
 	workers(3)
 	exec(t, db, `UPDATE kubernetes_workers SET deleting_at = now() WHERE id = (SELECT min(id) FROM kubernetes_workers WHERE version = 'v1.35.0')`)
 	workers(3) // it leaves before the next one comes
+	exec(t, db, `UPDATE kubernetes_workers SET deleting_at = now() - interval '10 minutes' WHERE deleting_at IS NOT NULL`)
+	workers(4) // it still has not left, and the next one comes beside it
 	exec(t, db, `DELETE FROM kubernetes_workers WHERE version = 'v1.35.0'`)
 	workers(2)
 }

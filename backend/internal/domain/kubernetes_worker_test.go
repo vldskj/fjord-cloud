@@ -10,11 +10,12 @@ import (
 func TestPlanKubernetesWorkers(t *testing.T) {
 	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
 	// o and n are ready workers of the old and the new version, O and N ones that are not, c one that has yet to
-	// join, x one that never did, b one of the new version that broke, and d one that goes. Later ones are newer.
+	// join, x one that never did, b one of the new version that broke, r one that is ready since just now, d one that goes, and D
+	// one that should have gone long ago. Later ones are newer.
 	cluster := func(count int, workers string) KubernetesCluster {
 		c := KubernetesCluster{Version: "v2", WorkerCount: count}
 		for i, kind := range workers {
-			w := KubernetesWorker{ID: fmt.Sprintf("%c%d", kind, i), Version: "v2", Joined: true, Ready: true, CreatedAt: now.Add(time.Duration(i-20) * time.Minute)}
+			w := KubernetesWorker{ID: fmt.Sprintf("%c%d", kind, i), Version: "v2", Joined: true, Ready: true, ReadySince: now.Add(-time.Hour), CreatedAt: now.Add(time.Duration(i-20) * time.Minute)}
 			switch kind {
 			case 'o':
 				w.Version = "v1"
@@ -28,8 +29,12 @@ func TestPlanKubernetesWorkers(t *testing.T) {
 				w.Joined, w.Ready = false, false
 			case 'x':
 				w.Joined, w.Ready, w.CreatedAt = false, false, now.Add(-time.Hour)
+			case 'r':
+				w.ReadySince = now.Add(-KubernetesRepairTimeout)
 			case 'd':
-				w.DeletingAt = now
+				w.DeletingAt = now.Add(time.Second - KubernetesLeaveTimeout)
+			case 'D':
+				w.DeletingAt = now.Add(-KubernetesLeaveTimeout)
 			}
 			c.Workers = append(c.Workers, w)
 		}
@@ -67,6 +72,13 @@ func TestPlanKubernetesWorkers(t *testing.T) {
 		{"one broke", "nb", 2, 1, []string{"b1"}},
 		{"one broke while another goes", "nbd", 2, 0, nil},
 		{"all broke", "bb", 2, 0, nil},
+		{"the only one broke", "b", 1, 0, nil},
+		{"one more was asked for in its place", "bn", 2, 1, []string{"b0"}},
+		{"all were away and one is back", "rb", 2, 0, nil},
+		{"one broke while another cannot go", "nnbD", 3, 1, []string{"b2"}},
+		{"upgrade: one cannot go", "onD", 2, 1, nil},
+		{"upgrade: one cannot go, the new one is there", "oonD", 2, 0, []string{"o1"}},
+		{"one that cannot go is not replaced twice", "nnD", 2, 0, nil},
 		{"no more than half too many with those that go", "dddddddddddd", 10, 4, nil},
 		{"nor for a small cluster", "ddddddddddd", 2, 0, nil},
 		{"others that cannot go do not keep it short", "ddd", 2, 2, nil},

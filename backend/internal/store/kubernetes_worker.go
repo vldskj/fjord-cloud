@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS kubernetes_workers (
   version text NOT NULL,
   joined boolean NOT NULL DEFAULT false,
   ready boolean NOT NULL DEFAULT false,
+  -- Only versions before the loop kept this itself read it.
   not_ready_since timestamptz,
   deleting_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now()
@@ -31,11 +32,8 @@ type kubernetesWorkerRow struct {
 func scanKubernetesWorker(row pgx.CollectableRow) (kubernetesWorkerRow, error) {
 	var r kubernetesWorkerRow
 	w := &r.worker
-	var notReadySince, deletingAt *time.Time
-	err := row.Scan(&r.clusterID, &w.ID, &w.Version, &w.Joined, &w.Ready, &notReadySince, &deletingAt, &w.CreatedAt)
-	if notReadySince != nil {
-		w.NotReadySince = *notReadySince
-	}
+	var deletingAt *time.Time
+	err := row.Scan(&r.clusterID, &w.ID, &w.Version, &w.Joined, &w.Ready, &deletingAt, &w.CreatedAt)
 	if deletingAt != nil {
 		w.DeletingAt = *deletingAt
 	}
@@ -52,7 +50,7 @@ func addKubernetesWorkers(ctx context.Context, q querier, clusters []domain.Kube
 		ids[i], byID[clusters[i].ID] = clusters[i].ID, &clusters[i]
 	}
 	rows, err := queryAll(ctx, q, scanKubernetesWorker, `
-SELECT cluster_id, id, version, joined, ready, not_ready_since, deleting_at, created_at
+SELECT cluster_id, id, version, joined, ready, deleting_at, created_at
 FROM kubernetes_workers WHERE cluster_id = ANY($1) ORDER BY created_at, id`, ids)
 	if err != nil {
 		return err

@@ -275,6 +275,7 @@ func (s kubernetesRoutes) setKept(r *http.Request, k *domain.KubernetesCluster) 
 	k.Maintenance = forReader(r, s.sync.heldBy(k.ID))
 	if !k.Deleting {
 		k.Storage = s.sync.storageOf(k.ID)
+		s.sync.explainAlone(k)
 		if byAdmin(r) {
 			k.Certificates = s.sync.certificatesOf(k)
 		}
@@ -661,6 +662,8 @@ type KubernetesSync struct {
 	storageAsked map[string]time.Time
 	// storageErr is what came of it. It counts until it is asked again. Only the loop uses it.
 	storageErr map[string]error
+	// seen has how the workers' nodes were.
+	seen map[string]workerSeen
 	// certificates has by when those that nobody renews have to be.
 	certificates map[string]certificatesDue
 	// certificatesLook is what came of the last look at them. Only the loop uses it.
@@ -681,7 +684,7 @@ func newKubernetesSync(store Store, k *Kubernetes, locks *vpcLocks) *KubernetesS
 	return &KubernetesSync{store: store, k: k, locks: locks, failures: failureLog{"kubernetes sync", map[string]time.Time{}},
 		woken: make(chan struct{}, 1), linked: map[string]string{}, refused: map[string]bool{},
 		storage: map[string]string{}, storageAsked: map[string]time.Time{}, storageErr: map[string]error{}, held: map[string]domain.KubernetesMaintenance{},
-		certificates: map[string]certificatesDue{}, certificatesLook: map[string]certificatesLook{},
+		seen: map[string]workerSeen{}, certificates: map[string]certificatesDue{}, certificatesLook: map[string]certificatesLook{},
 		stuck: map[string]stuckDelete{}, stuckPause: kubernetesStuckPause, access: newKubernetesAccess(k, locks)}
 }
 
@@ -725,6 +728,8 @@ func (s *KubernetesSync) round(ctx context.Context) {
 	cancel()
 	if err != nil {
 		failures["read clusters"] = err
+	} else {
+		s.forgetWorkers(clusters)
 	}
 	for _, k := range clusters {
 		if err := s.step(ctx, k); err != nil {

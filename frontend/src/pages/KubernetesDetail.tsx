@@ -146,6 +146,11 @@ function ClusterPage({ id }: { id: string }) {
           {t.k8sNoCapacityBody}
         </Alert>
       )}
+      {k.workerCountChange === "any" && k.workers.some((w) => w.reason === "ALONE") && (
+        <Alert tone="warning" title={t.k8sWorkerAlone}>
+          {t.k8sWorkerAloneBody}
+        </Alert>
+      )}
       <Card title={t.vpcCreateBasics}>
         <DescriptionList
           items={[

@@ -380,6 +380,23 @@ test("the page says why there are no workers yet", async ({ page }) => {
   await expect(page.getByText("워커에 쓸 이미지를 받지 못하고 있습니다")).toBeVisible();
 });
 
+test("the page says what to do when the only worker is broken", async ({ page }) => {
+  const broken = { ...worker("prod-a", "NotReady"), reason: "ALONE" };
+  const prod = cluster("prod", { workerCount: 1, workers: [broken] });
+  const state = await serve(page, [prod]);
+  await page.goto("/projects/p/kubernetes/k8s-prod");
+  const notice = page.getByText("워커 수를 2로 늘리면 새 워커가 준비된 뒤 이 워커가 교체됩니다.");
+  await expect(notice).toBeVisible();
+  await shot(page, "worker-alone");
+  // Not while the count cannot change, nor for one that may come back.
+  for (const other of [cluster("prod", { ...prod, workerCountChange: "none" }), cluster("prod", { ...prod, workers: [worker("prod-a", "NotReady")] })]) {
+    state.clusters = [other];
+    await page.reload();
+    await expect(page.getByText("준비 안 됨", { exact: true })).toBeVisible();
+    await expect(notice).toBeHidden();
+  }
+});
+
 test("a full cluster says so", async ({ page }) => {
   const prod = cluster("prod", { storage: "HIGH" });
   await serve(page, [prod]);

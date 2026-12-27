@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -384,4 +385,154 @@ func TestASlowClusterIsTheOnlyFailure(t *testing.T) {
 	if err := f.loop.workers(ctx, k, k.Version); err == nil || err.Error() != `"slow"` || drains != 1 {
 		t.Errorf("%d drains, %v", drains, err)
 	}
+}
+
+// longAgo makes the loop think that it has seen the workers as they are for longer than a broken one is waited for.
+func (f kubernetesFixture) longAgo(ids ...string) {
+	f.t.Helper()
+	for _, id := range ids {
+		seen, ok := f.loop.seen[id]
+		if !ok {
+			f.t.Fatalf("%s was not seen", id)
+		}
+		seen.since = seen.since.Add(-domain.KubernetesRepairTimeout - time.Second)
+		f.loop.seen[id] = seen
+	}
+}
+
+// withTwoWorkers adds two workers that have been ready for long.
+func (f kubernetesFixture) withTwoWorkers() kubernetesFixture {
+	f.t.Helper()
+	f.withWorker()
+	f.expect("PUT", clusterPath+"/worker-count", `{"workerCount":2}`, 202, "")
+	f.loop.round(context.Background())
+	f.k.nodes["w2"] = true
+	f.loop.round(context.Background())
+	f.longAgo("w1", "w2")
+	f.k.calls = nil
+	return f
+}
+
+func TestKubernetesBrokenWorkerIsReplaced(t *testing.T) {
+	f := newKubernetesFixture(t).up().withTwoWorkers()
+	f.k.nodes["w2"] = false
+	f.wantWorkerCalls("it may come back", []string{}...)
+	f.longAgo("w2")
+	f.k.podsLeft = 3 // its kubelet does not say that they have gone
+	f.wantWorkerCalls("another comes at once", "token w3", "vm w3 v1.36.0")
+	f.wantWorkerCalls("its vm goes before its node", "unvm w2", "untoken w2", "unnode w2", "forget w2")
+	f.k.nodes["w3"] = true
+	f.wantWorkerCalls("the other joins", "untoken w3")
+	f.wantWorkerCalls("settled", []string{}...)
+	if _, ok := f.loop.seen["w2"]; ok {
+		t.Error("a worker that is gone is remembered")
+	}
+}
+
+// What the loop could not see does not count, as broken or as fine.
+func TestKubernetesWorkersAreNotReplacedForTimeNobodyLooked(t *testing.T) {
+	for name, away := range map[string]func(f *kubernetesFixture){
+		"the API was down, or its database was restored": func(f *kubernetesFixture) { _, _, _, _, f.loop, _, _, _, _ = NewRouterWithSyncs(f.deps) },
+		"the cluster could not be asked": func(f *kubernetesFixture) {
+			for id, seen := range f.loop.seen {
+				seen.last = seen.last.Add(-kubernetesUnseen - time.Second)
+				f.loop.seen[id] = seen
+			}
+		},
+	} {
+		f := newKubernetesFixture(t).up().withTwoWorkers()
+		f.k.nodes["w2"] = false
+		f.loop.round(t.Context())
+		away(&f)
+		f.k.calls = nil
+		f.wantWorkerCalls(name, []string{}...)
+		f.longAgo("w2")
+		f.wantWorkerCalls(name+": the other is only just known to be fine", []string{}...)
+		f.longAgo("w1")
+		f.wantWorkerCalls(name+": now it is known", "token w3", "vm w3 v1.36.0")
+	}
+}
+
+func TestKubernetesWorkersThatAreOnTheirWayBackStay(t *testing.T) {
+	f := newKubernetesFixture(t).up().withTwoWorkers()
+	f.k.nodes["w1"], f.k.nodes["w2"] = false, false
+	f.loop.round(t.Context())
+	f.longAgo("w1", "w2")
+	f.wantWorkerCalls("all are away", []string{}...)
+	f.k.nodes["w1"] = true
+	f.wantWorkerCalls("one is back first", []string{}...)
+	f.k.nodes["w2"] = true
+	f.wantWorkerCalls("and the other", []string{}...)
+}
+
+// A worker takes its time to join, which does not make it a broken one when it does.
+func TestKubernetesWorkerThatJoinedLateIsNotBroken(t *testing.T) {
+	f := newKubernetesFixture(t).up().withWorker()
+	f.longAgo("w1")
+	f.expect("PUT", clusterPath+"/worker-count", `{"workerCount":2}`, 202, "")
+	f.loop.round(t.Context())
+	f.loop.round(t.Context())
+	if _, ok := f.loop.seen["w2"]; ok {
+		t.Error("a worker that has yet to join was seen")
+	}
+	f.k.calls = nil
+	f.k.nodes["w2"] = false
+	f.wantWorkerCalls("joined", "untoken w2")
+	f.wantWorkerCalls("not ready yet", []string{}...)
+}
+
+// The VM of a worker on a dead host does not go. It is asked to for as long as it is there, and others do not wait.
+func TestKubernetesWorkerThatCannotGoHoldsUpNoOther(t *testing.T) {
+	f := newKubernetesFixture(t).up().withTwoWorkers()
+	f.k.nodes["w2"] = false
+	f.loop.round(t.Context())
+	f.longAgo("w2")
+	f.loop.round(t.Context())
+	f.k.nodes["w3"] = true
+	f.k.diskStays = true
+	f.loop.round(t.Context())
+	f.k.calls = nil
+	f.wantWorkerCalls("it does not go", "unvm w2")
+	f.longAgo("w3")
+	f.k.nodes["w1"] = false
+	f.loop.round(t.Context())
+	f.longAgo("w1")
+	f.k.calls = nil
+	f.wantWorkerCalls("another broke, and waits", "unvm w2")
+	f.k.worker("w2").DeletingAt = time.Now().Add(-domain.KubernetesLeaveTimeout)
+	f.loop.round(t.Context())
+	if f.k.worker("w1").DeletingAt.IsZero() || f.k.worker("w4").ID == "" {
+		t.Errorf("not replaced: %+v", f.k.clusters[0].Workers)
+	}
+	f.k.calls = nil
+	f.loop.round(t.Context())
+	if !slices.Contains(f.k.calls, "unvm w2") || f.k.worker("w2").ID == "" {
+		t.Errorf("the one that cannot go was given up: %q", f.k.calls)
+	}
+	f.k.diskStays = false
+	f.loop.round(t.Context())
+	if f.k.worker("w2").ID != "" {
+		t.Error("it stays once its vm is gone")
+	}
+}
+
+func TestKubernetesOnlyWorkerThatBrokeIsTold(t *testing.T) {
+	f := newKubernetesFixture(t).up().withWorker()
+	const told = `"reason":"ALONE"`
+	silent := func(what string) {
+		t.Helper()
+		if got, _ := json.Marshal(f.expect("GET", clusterPath, "", 200, "")); strings.Contains(string(got), told) {
+			t.Errorf("%s: %s", what, got)
+		}
+	}
+	f.longAgo("w1")
+	silent("it is fine")
+	f.k.nodes["w1"] = false
+	f.loop.round(t.Context())
+	silent("it may come back")
+	f.longAgo("w1")
+	f.answers("GET", clusterPath, "", 200, told)
+	f.expect("PUT", clusterPath+"/worker-count", `{"workerCount":2}`, 202, "")
+	f.k.worker("w1").Reason = "" // which only the fake store keeps
+	silent("one more is asked for")
 }

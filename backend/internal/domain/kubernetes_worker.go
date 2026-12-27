@@ -13,6 +13,8 @@ const (
 
 	// KubernetesWorkerNoCapacity is why a worker is still being made: no host has room for its VM.
 	KubernetesWorkerNoCapacity = "NO_CAPACITY"
+	// KubernetesWorkerAlone is why a broken worker is not replaced: there is no other that is fine.
+	KubernetesWorkerAlone = "ALONE"
 )
 
 // Why no worker is made.
@@ -40,7 +42,11 @@ const (
 	KubernetesJoinTimeout = 30 * time.Minute
 	// KubernetesDrainTimeout is how long pods get to leave a worker that goes.
 	KubernetesDrainTimeout = 5 * time.Minute
-	// KubernetesRepairTimeout is how long a worker may be not ready before another takes its place.
+	// KubernetesLeaveTimeout is how long what comes next waits for a worker that goes. The VM of one on a dead host may
+	// not go for days.
+	KubernetesLeaveTimeout = 2 * KubernetesDrainTimeout
+	// KubernetesRepairTimeout is how long a worker may be not ready before another takes its place, and how long
+	// another must have been ready by then.
 	KubernetesRepairTimeout = 10 * time.Minute
 
 	// kubernetesUpgradeStuck is how long an upgrade may go without a new worker that is ready before it counts as
@@ -57,13 +63,15 @@ type KubernetesWorker struct {
 	ID        string    `json:"id"`
 	Version   string    `json:"version"`
 	Status    string    `json:"status"`
-	Reason    string    `json:"reason"` // why it is still in status Creating, when that is known
+	Reason    string    `json:"reason"` // why it is still in status Creating or not replaced, when that is known
 	CreatedAt time.Time `json:"createdAt"`
 
 	// Joined says that its node has been in the cluster, Ready that it was fine when last seen.
 	Joined bool `json:"-"`
 	Ready  bool `json:"-"`
-	// NotReadySince is when it was first seen not ready; zero for one that is.
+	// ReadySince and NotReadySince say since when it has been seen so without a gap. Only the loop knows, and it does
+	// not take time in which it could not look for either. Zero for one that is not so, or not known to be.
+	ReadySince    time.Time `json:"-"`
 	NotReadySince time.Time `json:"-"`
 	// DeletingAt is when it was asked to go; zero for one that stays.
 	DeletingAt time.Time `json:"-"`
@@ -85,6 +93,17 @@ func (w *KubernetesWorker) SetStatus() {
 
 // healthy says whether a worker runs pods, as far as is known.
 func (w KubernetesWorker) healthy() bool { return w.Joined && w.Ready }
+
+// Broken says whether a worker has been not ready for so long that it is not expected back.
+func (w KubernetesWorker) Broken(now time.Time) bool {
+	return w.Joined && !w.Ready && !w.NotReadySince.IsZero() && now.Sub(w.NotReadySince) > KubernetesRepairTimeout
+}
+
+// steady says whether a worker has been fine for long enough to tell that others which are not are broken, and not
+// just on their way back after something kept all of them away.
+func (w KubernetesWorker) steady(now time.Time) bool {
+	return w.healthy() && !w.ReadySince.IsZero() && now.Sub(w.ReadySince) > KubernetesRepairTimeout
+}
 
 // AddressesToCome says how many more addresses the cluster's workers will take in its subnet, also the one that an
 // upgrade adds for a while. A worker has its address only some time after its record, and one that goes keeps its own
@@ -111,7 +130,7 @@ func PlanKubernetesWorkers(c KubernetesCluster, now time.Time) (add int, remove 
 	for _, w := range c.Workers {
 		switch {
 		case !w.DeletingAt.IsZero():
-			leaving = true
+			leaving = leaving || now.Sub(w.DeletingAt) < KubernetesLeaveTimeout
 		case !w.Joined && now.Sub(w.CreatedAt) > KubernetesJoinTimeout:
 			remove = append(remove, w.ID)
 		default:
@@ -120,10 +139,8 @@ func PlanKubernetesWorkers(c KubernetesCluster, now time.Time) (add int, remove 
 	}
 	// One that broke is replaced, one at a time, and only while another is fine: when all are lost the way to the
 	// API is the likelier reason, and new workers would not help.
-	if !leaving && len(remove) == 0 && slices.ContainsFunc(stay, KubernetesWorker.healthy) {
-		if i := slices.IndexFunc(stay, func(w KubernetesWorker) bool {
-			return w.Joined && !w.Ready && !w.NotReadySince.IsZero() && now.Sub(w.NotReadySince) > KubernetesRepairTimeout
-		}); i >= 0 {
+	if !leaving && len(remove) == 0 && slices.ContainsFunc(stay, func(w KubernetesWorker) bool { return w.steady(now) }) {
+		if i := slices.IndexFunc(stay, func(w KubernetesWorker) bool { return w.Broken(now) }); i >= 0 {
 			remove = append(remove, stay[i].ID)
 			stay = slices.Delete(stay, i, i+1)
 		}
