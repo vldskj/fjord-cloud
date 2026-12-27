@@ -3,6 +3,7 @@ import { Camera, History, ImagePlus, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { api } from "../api";
+import type { Snapshot } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { BUSY_REFRESH_MS, keys, LIST_REFRESH_MS, untilLost, useVMs, useVolumes } from "../app/queries";
 import { fill, formatBytes, formatDateTime } from "../format";
@@ -38,8 +39,8 @@ export function SnapshotDetail() {
   const [makingImage, setMakingImage] = useState(false);
   const detail = useQuery({
     queryKey: [...keys.snapshots(projectId), snapshotId],
-    queryFn: () => api.snapshot(projectId, snapshotId),
-    refetchInterval: untilLost((query) => (query.state.data?.status === "Creating" ? BUSY_REFRESH_MS : LIST_REFRESH_MS)),
+    queryFn: ({ signal }) => api.snapshot(projectId, snapshotId, signal),
+    refetchInterval: untilLost<Snapshot>((query) => (query.state.data?.status === "Creating" ? BUSY_REFRESH_MS : LIST_REFRESH_MS)),
   });
   const remove = useMutation({
     mutationFn: () => api.deleteSnapshot(projectId, snapshotId),

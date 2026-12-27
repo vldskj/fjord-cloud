@@ -28,8 +28,8 @@ function GroupPage({ groupId }: { groupId: string }) {
   const [tab, setTab] = useState<RuleDirection | "vms" | "containers">(useSearchParams()[0].get("tab") === "outbound" ? "outbound" : "inbound");
   const detail = useQuery({
     queryKey: keys.securityGroup(projectId, groupId),
-    queryFn: () => api.securityGroup(projectId, groupId),
-    refetchInterval: untilLost(LIST_REFRESH_MS),
+    queryFn: ({ signal }) => api.securityGroup(projectId, groupId, signal),
+    refetchInterval: untilLost<Group>(LIST_REFRESH_MS),
   });
   const remove = useMutation({
     mutationFn: () => api.deleteSecurityGroup(projectId, groupId),

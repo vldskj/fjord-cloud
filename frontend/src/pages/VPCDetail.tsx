@@ -28,7 +28,7 @@ export function VPCDetail() {
   const allContainers = useContainers(projectId);
   const subnets = useQuery({
     queryKey: keys.subnets(projectId, networkId),
-    queryFn: () => api.subnets(projectId, networkId),
+    queryFn: ({ signal }) => api.subnets(projectId, networkId, signal),
     refetchInterval: whileSettingUp,
   });
   const [creating, setCreating] = useState(false);

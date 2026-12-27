@@ -18,7 +18,7 @@ export function Projects() {
   const queryClient = useQueryClient();
   const failureText = useDeleteFailureText();
   const contentsText = useContentsText();
-  const projects = useQuery({ queryKey: keys.adminProjects, queryFn: api.admin.projects, refetchInterval: 10000 });
+  const projects = useQuery({ queryKey: keys.adminProjects, queryFn: ({ signal }) => api.admin.projects(signal), refetchInterval: 10000 });
   const [search, setSearch] = useState("");
   const [creating, setCreating] = useState(false);
   const [deleting, setDeleting] = useState(false);

@@ -26,11 +26,11 @@ export function AuditLog() {
     return () => window.clearTimeout(timer);
   }, [search]);
 
-  const projects = useQuery({ queryKey: keys.adminProjects, queryFn: api.admin.projects });
+  const projects = useQuery({ queryKey: keys.adminProjects, queryFn: ({ signal }) => api.admin.projects(signal) });
   const log = useInfiniteQuery({
     queryKey: keys.adminAudit({ q, projectId, result, days }),
-    queryFn: ({ pageParam }) =>
-      api.admin.audit({ q, projectId, result, before: pageParam, since: days ? new Date(Date.now() - days * DAY).toISOString() : undefined }),
+    queryFn: ({ pageParam, signal }) =>
+      api.admin.audit({ q, projectId, result, before: pageParam, since: days ? new Date(Date.now() - days * DAY).toISOString() : undefined }, signal),
     initialPageParam: 0,
     getNextPageParam: (page) => (page.more ? page.entries[page.entries.length - 1].id : undefined),
     placeholderData: keepPreviousData,

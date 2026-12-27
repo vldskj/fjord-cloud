@@ -14,7 +14,7 @@ import { BulkDeleteDialog, useDeleteFailureText, StaleAlert } from "../listParts
 export function MachineTypes() {
   const { t, errorText } = useI18n();
   const queryClient = useQueryClient();
-  const machineTypes = useQuery({ queryKey: keys.adminMachineTypes, queryFn: api.admin.machineTypes });
+  const machineTypes = useQuery({ queryKey: keys.adminMachineTypes, queryFn: ({ signal }) => api.admin.machineTypes(signal) });
   const [editing, setEditing] = useState<MachineType | "new" | null>(null);
 
   const invalidateMachineTypes = () =>
