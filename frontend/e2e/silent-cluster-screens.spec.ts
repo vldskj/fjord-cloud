@@ -147,8 +147,38 @@ test("a group says while its rules are being applied", async ({ page }) => {
   await shot(page, "group-applying");
   await page.reload(); // it is not only said to the one who made the change
   await expect(applying).toBeVisible();
+  const unread = page.getByText("규칙이 적용되었는지 확인하지 못했습니다");
+  answers["/projects/p/security-groups/g"] = { ...group, rulesUnread: true };
+  await expect(unread).toBeVisible({ timeout: 10_000 }); // asked for again by itself, and soon
+  await expect(applying).toBeHidden();
+  await shot(page, "group-rules-unread");
   answers["/projects/p/security-groups/g"] = group;
-  await expect(applying).toBeHidden({ timeout: 10_000 }); // asked for again by itself, and soon
+  await again(page);
+  await expect(unread).toBeHidden();
+});
+
+test("deleting many rules shows how far it is", async ({ page }) => {
+  const rules = Array.from({ length: 20 }, (_, i) => ({ id: `r${i}`, direction: "inbound", protocol: "tcp", portMin: 8000 + i, portMax: 8000 + i, remoteCidr: "10.0.0.0/16", description: "", createdAt }));
+  const group = { id: "g", projectId: "p", networkId: "n", networkName: "vpc-one", name: "group-one", createdAt, rules, vms: [], containers: [] };
+  await serve(page, { "/projects/p/security-groups/g": group });
+  // As the API does it: one after the other, each when the network has it.
+  let turn = Promise.resolve();
+  let deleted = 0;
+  await page.route("**/security-groups/g/rules/*", async (route) => {
+    turn = turn.then(() => page.waitForTimeout(250));
+    await turn;
+    deleted++;
+    await route.fulfill({ status: 204 });
+  });
+  await page.goto("/projects/p/security-groups/g");
+  await page.getByRole("checkbox", { name: "모두 선택" }).check();
+  await page.getByRole("button", { name: "삭제", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: /20개/ }).click();
+  await expect(dialog.getByRole("status")).toHaveText(/^([1-9]|1\d)\/20 완료$/);
+  await shot(page, "rules-progress");
+  await expect(dialog).toBeHidden({ timeout: 15_000 });
+  expect(deleted).toBe(20);
 });
 
 test("snapshots say what is not known", async ({ page }) => {

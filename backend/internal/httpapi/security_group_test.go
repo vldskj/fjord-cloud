@@ -401,14 +401,43 @@ func TestSecurityGroupChangeTheNetworkIsNotDoneWith(t *testing.T) {
 
 	f := newSGFixture(t, nil)
 	for _, x := range []struct {
-		behind bool
-		err    error
-		want   any
-	}{{false, nil, nil}, {true, nil, true}, {false, down, nil}} {
+		behind           bool
+		err              error
+		applying, unread any
+	}{{false, nil, nil, nil}, {true, nil, true, nil}, {false, down, nil, true}, {true, down, nil, true}} {
 		f.provisioner.behind, f.provisioner.appliedErr = x.behind, x.err
-		if got := f.expect("GET", "/security-groups/sg-web", "", 200, "").(map[string]any)["applying"]; got != x.want {
-			t.Errorf("behind %v, %v: applying is %v", x.behind, x.err, got)
+		got := f.expect("GET", "/security-groups/sg-web", "", 200, "").(map[string]any)
+		if got["applying"] != x.applying || got["rulesUnread"] != x.unread {
+			t.Errorf("behind %v, %v: applying %v, unread %v", x.behind, x.err, got["applying"], got["rulesUnread"])
 		}
+	}
+}
+
+// slowCluster takes as long as it may.
+type slowCluster struct {
+	NetworkStatusReader
+	*recordingNetworkProvisioner
+}
+
+func (slowCluster) VirtualMachineIPs(ctx context.Context, _ string) (map[string]string, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (slowCluster) SecurityGroupApplied(ctx context.Context, _ domain.SecurityGroupDetail) (bool, error) {
+	<-ctx.Done()
+	return false, ctx.Err()
+}
+
+func TestSecurityGroupPageWaitsOnceForTheCluster(t *testing.T) {
+	f := newSGFixture(t, func(d *Dependencies) {
+		slow := slowCluster{d.NetworkStatusReader, d.NetworkProvisioner.(*recordingNetworkProvisioner)}
+		d.NetworkStatusReader, d.NetworkProvisioner = slow, slow
+	})
+	start := time.Now()
+	got := f.expect("GET", "/security-groups/sg-web", "", 200, "").(map[string]any)
+	if took := time.Since(start); took > statusReadTimeout+time.Second || got["addressesUnread"] != true || got["rulesUnread"] != true {
+		t.Errorf("after %s: %v", took, got)
 	}
 }
 

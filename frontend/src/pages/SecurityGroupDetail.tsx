@@ -101,6 +101,7 @@ function GroupPage({ groupId }: { groupId: string }) {
       />
       <StaleAlert query={detail} />
       {group.applying && <Alert tone="warning">{t.sgApplying}</Alert>}
+      {group.rulesUnread && <Alert tone="warning">{t.sgRulesUnread}</Alert>}
       {remove.isError && <Alert tone="error">{errorText(remove.error)}</Alert>}
       <Tabs
         label={group.name}

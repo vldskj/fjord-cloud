@@ -192,6 +192,17 @@ func TestSecurityGroupSync(t *testing.T) {
 		if len(np.appliedGroups) != 1 || np.appliedGroups[0].OVNName != "fjord-sg-web-b" {
 			t.Errorf("wrote %+v", np.appliedGroups)
 		}
+
+		_, np, loop = newLoop()
+		np.restoreErr = errors.New("refused") // every write
+		np.onDrift = func([]domain.SecurityGroupDetail, []domain.VMSecurityGroups) (domain.SecurityGroupDrift, error) {
+			return domain.SecurityGroupDrift{Groups: map[string]bool{"fjord-sg-web": true, "fjord-sg-web-b": true}}, nil
+		}
+		loop.round(context.Background())
+		loop.round(context.Background())
+		if last := np.appliedGroups[len(np.appliedGroups)-1]; len(np.appliedGroups) != 3 || last.OVNName != "fjord-sg-web" {
+			t.Errorf("a twin that is never written keeps a removed rule open: wrote %+v", np.appliedGroups)
+		}
 	})
 
 	t.Run("a failure does not stop the others", func(t *testing.T) {

@@ -176,10 +176,11 @@ func (s securityGroupRoutes) get(w http.ResponseWriter, r *http.Request) {
 		securityGroupError("list security group containers", err).write(w)
 		return
 	}
+	// One limit for all that is read in the cluster: the page waits for it.
+	ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
+	defer cancel()
 	unread := false
 	if len(vms) > 0 && s.deps.NetworkStatusReader != nil {
-		ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
-		defer cancel()
 		ips, err := s.deps.NetworkStatusReader.VirtualMachineIPs(ctx, projectID)
 		if err != nil { // the rest of the group is still useful
 			log.Printf("read VM addresses of %s: %v", projectID, err)
@@ -189,13 +190,12 @@ func (s securityGroupRoutes) get(w http.ResponseWriter, r *http.Request) {
 			vms[i].PrivateIP = ips[vms[i].ID]
 		}
 	}
-	applying := false
+	applying, rulesUnread := false, false
 	if !s.deps.VPCNetworkingUnavailable {
-		ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
-		defer cancel()
 		applied, err := s.provisioner.SecurityGroupApplied(ctx, group)
 		if err != nil { // the rest of the group is still useful
 			log.Printf("read security group %s in the cluster: %v", groupID, err)
+			rulesUnread = true
 		}
 		applying = err == nil && !applied
 	}
@@ -207,7 +207,9 @@ func (s securityGroupRoutes) get(w http.ResponseWriter, r *http.Request) {
 		AddressesUnread bool `json:"addressesUnread,omitempty"`
 		// Applying says that the network does not have the rules as they are here. One that was removed may still be open.
 		Applying bool `json:"applying,omitempty"`
-	}{group, vms, containers, unread, applying}})
+		// RulesUnread says that this could not be read.
+		RulesUnread bool `json:"rulesUnread,omitempty"`
+	}{group, vms, containers, unread, applying, rulesUnread}})
 }
 
 func (s securityGroupRoutes) create(w http.ResponseWriter, r *http.Request) {

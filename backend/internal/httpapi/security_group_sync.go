@@ -30,6 +30,7 @@ type SecurityGroupSync struct {
 	givenUp     map[string]string // the IDs of groups that are no longer waited for, by OVN name, until the network has them
 	pending     []string          // what the network was behind with in the last round
 	late        []string          // what of it was logged in read-only mode
+	failed      map[string]bool   // the OVN names of the groups that could not be written in the last round
 	complete    bool              // the last round found nothing left to do
 }
 
@@ -157,10 +158,10 @@ func (s *SecurityGroupSync) look(ctx context.Context) map[string]error {
 			if s.unhandled != nil {
 				break
 			}
-			// While its twin is not whole a group is all its ports have. After a round of that it is written anyway: a rule
-			// that was removed is open until then.
+			// While its twin is not whole, or could not be written, a group is all its ports have. After a round of that it
+			// is written anyway: a rule that was removed is open until then.
 			twin := domain.TwinGroup(group.OVNName)
-			if failed[twin] || slices.Contains(drift.Pending, twin) && !slices.Contains(s.pending, twin) {
+			if failed[twin] && !s.failed[twin] || slices.Contains(drift.Pending, twin) && !slices.Contains(s.pending, twin) {
 				continue
 			}
 			if drift.Groups[group.OVNName] {
@@ -186,6 +187,7 @@ func (s *SecurityGroupSync) look(ctx context.Context) map[string]error {
 		failures["load balancers' pods"] = err
 	}
 	write(originals)
+	s.failed = failed
 	// A group that was just made is behind for a moment.
 	var late []string
 	for _, what := range drift.Pending {
