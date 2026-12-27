@@ -25,6 +25,16 @@ import (
 	"github.com/vldskj/fjord-cloud/backend/internal/store"
 )
 
+// readOnlyLoops is what the list of what would be done waits for: everything that says how its round went.
+func readOnlyLoops(networks bool) []string {
+	loops := []string{"image cache", "disks", "vm delete sync", "floating ip sync"}
+	if networks {
+		loops = append(loops, "security groups", "network guards", "floating ips", "leftover floating ips", "container sync",
+			"kubernetes sync", "load balancer sync", "dns sync", "subnet guard sync", "security group sync")
+	}
+	return loops
+}
+
 func main() {
 	cfg := config.Load()
 	readOnly, err := cfg.ReadOnly()
@@ -32,12 +42,7 @@ func main() {
 		log.Fatalf("config: %v", err)
 	}
 	if readOnly {
-		loops := []string{"image cache", "disks", "vm delete sync", "floating ip sync"}
-		if cfg.NetworkProvisioningEnabled {
-			loops = append(loops, "security groups", "floating ips", "leftover floating ips", "container sync", "kubernetes sync",
-				"load balancer sync", "dns sync", "subnet guard sync", "security group sync")
-		}
-		readonly.Enable(loops...)
+		readonly.Enable(readOnlyLoops(cfg.NetworkProvisioningEnabled)...)
 		log.Printf("read only: nothing is changed in the cluster; what would be is only logged")
 		copyCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		cfg.DatabaseURL, err = store.CopyForLooking(copyCtx, cfg.DatabaseURL)

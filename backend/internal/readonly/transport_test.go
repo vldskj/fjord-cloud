@@ -163,6 +163,83 @@ func TestWritesStopAtTheClient(t *testing.T) {
 	wantLines(t, out, "would change Secret login: data.password\n")
 }
 
+func TestWhatMayOnlyBeListedIsStillCompared(t *testing.T) {
+	out := enabled(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method != http.MethodGet:
+			t.Errorf("%s %s reached the cluster", r.Method, r.URL)
+		case r.URL.Path == "/api/v1/namespaces/vms/pods" && r.URL.Query().Get("fieldSelector") == "metadata.name=dns":
+			fmt.Fprint(w, `{"kind":"PodList","apiVersion":"v1","metadata":{},"items":[{"metadata":{"name":"dns","namespace":"vms","annotations":{"config":"old"}}}]}`)
+		case r.URL.Path == "/api/v1/namespaces/vms/pods":
+			fmt.Fprint(w, `{"kind":"PodList","apiVersion":"v1","metadata":{},"items":[]}`)
+		case strings.HasSuffix(r.URL.Path, "/configmaps/slow"):
+			w.WriteHeader(500)
+			_ = json.NewEncoder(w).Encode(apierrors.NewInternalError(errors.New("slow")).Status())
+		case r.URL.Path == "/api/v1/namespaces/vms/services":
+			w.WriteHeader(500)
+			_ = json.NewEncoder(w).Encode(apierrors.NewInternalError(errors.New("slow")).Status())
+		case strings.Contains(r.URL.Path, "/configmaps"):
+			t.Errorf("%s was asked for after an error that is no refusal", r.URL)
+		default:
+			w.WriteHeader(403)
+			_ = json.NewEncoder(w).Encode(apierrors.NewForbidden(schema.GroupResource{Resource: "x"}, "x", errors.New("no get")).Status())
+		}
+	}))
+	defer server.Close()
+	client, err := dynamic.NewForConfig(Wrap(&rest.Config{Host: server.URL}, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch := func(resource, name, config string) (*unstructured.Unstructured, error) {
+		return client.Resource(schema.GroupVersionResource{Version: "v1", Resource: resource}).Namespace("vms").Patch(context.Background(), name,
+			types.MergePatchType, []byte(`{"metadata":{"annotations":{"config":"`+config+`"}}}`), metav1.PatchOptions{})
+	}
+	if _, err := patch("pods", "dns", "old"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "would") {
+		t.Errorf("a patch that changes nothing is in the list:\n%s", out)
+	}
+	if pod, err := patch("pods", "dns", "new"); err != nil || pod.GetKind() != "Pod" || pod.GetAnnotations()["config"] != "new" {
+		t.Errorf("patched: %v %v", pod, err)
+	}
+	wantLines(t, out, "would change Pod dns: metadata.annotations.config")
+	if _, err := patch("pods", "gone", "new"); !apierrors.IsNotFound(err) {
+		t.Errorf("a pod that is not there: %v", err)
+	}
+	if _, err := patch("secrets", "hidden", "new"); !apierrors.IsForbidden(err) {
+		t.Errorf("what may not be listed either: %v", err)
+	}
+	if _, err := patch("configmaps", "slow", "new"); !apierrors.IsInternalError(err) {
+		t.Errorf("a cluster that fails: %v", err)
+	}
+	if _, err := patch("services", "slow", "new"); !apierrors.IsInternalError(err) {
+		t.Errorf("a list that fails: %v", err)
+	}
+	service := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Service", "metadata": map[string]any{"name": "slow"}}}
+	if _, err := client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "services"}).Namespace("vms").Create(context.Background(), service, metav1.CreateOptions{}); !apierrors.IsInternalError(err) {
+		t.Errorf("making what a failing cluster may have: %v", err)
+	}
+	secret := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Secret",
+		"metadata": map[string]any{"name": "first-boot"}, "stringData": map[string]any{"userdata": "hunter2"}, "data": map[string]any{"token": "aHVudGVyMg=="}}}
+	if _, err := client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "secrets"}).Namespace("vms").Create(context.Background(), secret, metav1.CreateOptions{}); err != nil {
+		t.Errorf("making what may not be read: %v", err)
+	}
+	wantLines(t, out, "would create Secret first-boot, unless there is one, which the API may not see")
+	group := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "kubeovn.io/v1", "kind": "SecurityGroup", "metadata": map[string]any{"name": "web"}}}
+	if _, err := client.Resource(schema.GroupVersionResource{Group: "kubeovn.io", Version: "v1", Resource: "security-groups"}).Create(context.Background(), group, metav1.CreateOptions{}); !apierrors.IsForbidden(err) {
+		t.Errorf("making something else that may not be read: %v", err)
+	}
+	if strings.Contains(out.String(), "would create SecurityGroup") {
+		t.Errorf("what may be there already is in the list as new:\n%s", out)
+	}
+	if strings.Contains(out.String(), "hunter2") || strings.Contains(out.String(), "aHVudGVyMg") {
+		t.Error("the list has what is in a Secret")
+	}
+}
+
 func TestTheListIsCompleteOnceEveryLoopLooked(t *testing.T) {
 	out := enabled(t, "a", "b")
 	Summarize()
