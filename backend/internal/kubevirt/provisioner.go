@@ -73,12 +73,12 @@ type Provisioner struct {
 	// toldLarger holds the claims, with what they asked for, logged as larger than the database says.
 	toldLarger sync.Map
 	// growTurn moves the claim a round of growClaims begins with on by one each round, so that claims the cluster does
-	// conflicts counts, by claim name and uid, the rounds in a row whose grow of the claim the cluster refused because
-	// the claim had changed since it was read.
-	conflicts   map[string]int
-	conflictsMu sync.Mutex
 	// not answer for do not keep the same place in front.
 	growTurn atomic.Uint64
+	// conflicts counts, for volumes and root disks apart and by claim name and uid, the rounds in a row whose grow of
+	// the claim the cluster refused because the claim had changed since it was read.
+	conflicts   map[growSide]map[string]int
+	conflictsMu sync.Mutex
 }
 
 // SetDiskAccessMode sets the access mode of VM root disks. ReadWriteMany lets KubeVirt live-migrate a VM

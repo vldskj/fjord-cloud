@@ -8,7 +8,6 @@ import (
 	"math"
 	"sort"
 	"strconv"
-	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -123,6 +122,7 @@ func rowRead(err error) (int64, bool, error) {
 // another, is left.
 func (p *Provisioner) GrowVolumeDisks(ctx context.Context, volumes []domain.Volume, current func(context.Context, domain.Volume) (domain.Volume, error)) error {
 	if len(volumes) == 0 {
+		p.forgetConflicts(volumeSide, nil)
 		return nil
 	}
 	configs, err := p.applier.List(ctx, "cdi.kubevirt.io/v1beta1", "CDIConfig", "", "")
@@ -154,7 +154,7 @@ func (p *Provisioner) GrowVolumeDisks(ctx context.Context, volumes []domain.Volu
 			},
 		}
 	}
-	return p.growClaims(ctx, wants)
+	return p.growClaims(ctx, volumeSide, wants)
 }
 
 // GrowRootDisks asks the cluster to grow each VM's current root disk to the VM's root disk size, as GrowVolumeDisks
@@ -178,14 +178,23 @@ func (p *Provisioner) GrowRootDisks(ctx context.Context, vms []domain.VirtualMac
 			},
 		}
 	}
-	return p.growClaims(ctx, wants)
+	return p.growClaims(ctx, rootDiskSide, wants)
 }
+
+// growSide is what a round of growClaims grows: volumes or root disks.
+type growSide string
+
+const (
+	volumeSide   growSide = "volumes"
+	rootDiskSide growSide = "root disks"
+)
 
 // growClaims patches each named claim that asks for less than wants says to ask for that, one at a time with a time
 // limit of its own. A claim that is not there is left: its disk is not made yet, or has gone. A claim that asks for
 // more than the database says is logged once, and left.
-func (p *Provisioner) growClaims(ctx context.Context, wants map[string]claimWant) error {
+func (p *Provisioner) growClaims(ctx context.Context, side growSide, wants map[string]claimWant) error {
 	if len(wants) == 0 {
+		p.forgetConflicts(side, nil)
 		return nil
 	}
 	claims, err := p.applier.List(ctx, "v1", "PersistentVolumeClaim", p.namespace, "")
@@ -227,7 +236,7 @@ func (p *Provisioner) growClaims(ctx context.Context, wants map[string]claimWant
 	for _, g := range grows {
 		asked[conflictKey(g.name, g.uid)] = true
 	}
-	p.forgetConflicts(wants, asked)
+	p.forgetConflicts(side, asked)
 	if len(grows) == 0 {
 		return nil
 	}
@@ -237,14 +246,14 @@ func (p *Provisioner) growClaims(ctx context.Context, wants map[string]claimWant
 	grows = append(grows[turn:], grows[:turn]...)
 	var errs []error
 	for _, g := range grows {
-		if err := p.growClaim(ctx, g.name, g.uid, g.version, g.has, g.w); err != nil {
+		if err := p.growClaim(ctx, side, g.name, g.uid, g.version, g.has, g.w); err != nil {
 			errs = append(errs, fmt.Errorf("grow %s: %w", g.w.what, err))
 		}
 	}
 	return errors.Join(errs...)
 }
 
-func (p *Provisioner) growClaim(ctx context.Context, name string, uid types.UID, version string, has int64, w claimWant) error {
+func (p *Provisioner) growClaim(ctx context.Context, side growSide, name string, uid types.UID, version string, has int64, w claimWant) error {
 	ctx, cancel := context.WithTimeout(ctx, claimPatchTimeout)
 	defer cancel()
 	want, ok, err := w.again(ctx)
@@ -265,13 +274,13 @@ func (p *Provisioner) growClaim(ctx context.Context, name string, uid types.UID,
 	})
 	if apierrors.IsConflict(err) {
 		// Changed since it was read: the next round reads it again, unless that keeps happening.
-		if n := p.countConflict(name, uid); n >= conflictsToFail {
+		if n := p.countConflict(side, name, uid); n >= conflictsToFail {
 			return fmt.Errorf("the claim changed before each of the last %d grows: %w", n, err)
 		}
 		return nil
 	}
 	if err == nil {
-		p.forgetConflict(name, uid)
+		p.forgetConflict(side, name, uid)
 	}
 	return err
 }
@@ -281,31 +290,33 @@ const conflictsToFail = 3
 
 func conflictKey(name string, uid types.UID) string { return name + "/" + string(uid) }
 
-func (p *Provisioner) countConflict(name string, uid types.UID) int {
+func (p *Provisioner) countConflict(side growSide, name string, uid types.UID) int {
 	p.conflictsMu.Lock()
 	defer p.conflictsMu.Unlock()
 	if p.conflicts == nil {
-		p.conflicts = map[string]int{}
+		p.conflicts = map[growSide]map[string]int{}
 	}
-	p.conflicts[conflictKey(name, uid)]++
-	return p.conflicts[conflictKey(name, uid)]
+	if p.conflicts[side] == nil {
+		p.conflicts[side] = map[string]int{}
+	}
+	p.conflicts[side][conflictKey(name, uid)]++
+	return p.conflicts[side][conflictKey(name, uid)]
 }
 
-func (p *Provisioner) forgetConflict(name string, uid types.UID) {
+func (p *Provisioner) forgetConflict(side growSide, name string, uid types.UID) {
 	p.conflictsMu.Lock()
 	defer p.conflictsMu.Unlock()
-	delete(p.conflicts, conflictKey(name, uid))
+	delete(p.conflicts[side], conflictKey(name, uid))
 }
 
-// forgetConflicts counts again from nothing for each claim of wants that this round does not ask to grow: it is gone,
-// made again, or needs no more.
-func (p *Provisioner) forgetConflicts(wants map[string]claimWant, asked map[string]bool) {
+// forgetConflicts counts again from nothing for each claim of side that this round does not ask to grow: its row or
+// its claim is gone, it was made again, or it needs no more.
+func (p *Provisioner) forgetConflicts(side growSide, asked map[string]bool) {
 	p.conflictsMu.Lock()
 	defer p.conflictsMu.Unlock()
-	for key := range p.conflicts {
-		name, _, _ := strings.Cut(key, "/")
-		if _, ours := wants[name]; ours && !asked[key] {
-			delete(p.conflicts, key)
+	for key := range p.conflicts[side] {
+		if !asked[key] {
+			delete(p.conflicts[side], key)
 		}
 	}
 }
