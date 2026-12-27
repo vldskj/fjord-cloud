@@ -39,6 +39,7 @@ const vmUsageWait = `SET LOCAL statement_timeout = '10s'`
 
 // SaveVMUsage writes what a round at at found, in one short transaction on one connection. samples are those of the VMs
 // that run; what is not a VM of ours is left out, and so is one that was started before our VM of that name was made.
+// The guest itself tells how much memory it uses, so more than it was given is taken as not told.
 func (p *Postgres) SaveVMUsage(ctx context.Context, at time.Time, samples []domain.VMUsageSample) error {
 	n := len(samples)
 	ids, started, vcpus := make([]string, n), make([]time.Time, n), make([]int, n)
@@ -60,7 +61,7 @@ func (p *Postgres) SaveVMUsage(ctx context.Context, at time.Time, samples []doma
 		batch.Queue(`INSERT INTO vm_usage_rounds (at) VALUES ($1)`, at)
 		batch.Queue(`
 INSERT INTO vm_usage (vm_id, at, started_at, vcpus, cpu_ns, memory_used, disk_read, disk_written, net_received, net_sent)
-SELECT u.vm_id, $1, u.started_at, u.vcpus, u.cpu_ns, u.memory_used, u.disk_read, u.disk_written, u.net_received, u.net_sent
+SELECT u.vm_id, $1, u.started_at, u.vcpus, u.cpu_ns, CASE WHEN u.memory_used <= v.memory_bytes THEN u.memory_used END, u.disk_read, u.disk_written, u.net_received, u.net_sent
 FROM unnest($2::text[], $3::timestamptz[], $4::int[], $5::bigint[], $6::bigint[], $7::bigint[], $8::bigint[], $9::bigint[], $10::bigint[])
   AS u (vm_id, started_at, vcpus, cpu_ns, memory_used, disk_read, disk_written, net_received, net_sent)
 JOIN virtual_machines v ON v.id = u.vm_id AND u.started_at > v.created_at - interval '1 minute' -- their clocks may differ`,

@@ -2,6 +2,7 @@ package kubevirt
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -32,8 +33,12 @@ const (
 	// nodeUsageWait bounds reading one node. KubeVirt itself waits 10 seconds for a VM that does not answer, and then
 	// leaves it out.
 	nodeUsageWait = 15 * time.Second
-	// nodeUsageMaxBytes bounds the answer of one node. Without a VM it was under 200 KB.
-	nodeUsageMaxBytes = 16 << 20
+	// nodeUsageMaxBytes bounds the answer of one node, which is read a line at a time. Without a VM it was under 200 KB.
+	nodeUsageMaxBytes = 256 << 20
+	// usageLineMaxBytes is longer than any line that is read here; longer ones are skipped.
+	usageLineMaxBytes = 64 << 10
+	// usageMax is more than any count can be, and fits an int64.
+	usageMax = 1 << 62
 )
 
 var podsGVR = schema.GroupVersionResource{Version: "v1", Resource: "pods"}
@@ -186,17 +191,28 @@ func (r *UsageReader) readNode(ctx context.Context, client *http.Client, address
 }
 
 // readUsage fills in the samples of vms, by name, from metrics in the text format of Prometheus. What the metrics do
-// not have stays nil. Disks and network interfaces are added up.
+// not have stays nil. Disks and network interfaces are added up. A line that cannot be read is left out by itself: it
+// may be of one VM, and the others are not to miss theirs for it. Only an answer that breaks off counts as none.
 func readUsage(metrics io.Reader, namespace string, vms map[string]*domain.VMUsageSample) error {
 	limited := &io.LimitedReader{R: metrics, N: nodeUsageMaxBytes + 1}
-	lines := bufio.NewScanner(limited)
-	lines.Buffer(nil, 1<<20)
+	lines := bufio.NewReaderSize(limited, usageLineMaxBytes)
 	available, usable := map[string]float64{}, map[string]float64{}
-	for lines.Scan() {
-		line := lines.Text()
-		if !strings.HasPrefix(line, "kubevirt_vmi_") {
+	for end := false; !end; {
+		read, err := lines.ReadSlice('\n')
+		if errors.Is(err, bufio.ErrBufferFull) {
+			for errors.Is(err, bufio.ErrBufferFull) {
+				_, err = lines.ReadSlice('\n')
+			}
+			read = nil
+		}
+		if err != nil && err != io.EOF {
+			return err
+		}
+		end = err == io.EOF
+		if !bytes.HasPrefix(read, []byte("kubevirt_vmi_")) {
 			continue
 		}
+		line := string(read)
 		name, rest, _ := strings.Cut(line, "{")
 		scale := 1.0
 		var into func(*domain.VMUsageSample) **int64
@@ -220,8 +236,8 @@ func readUsage(metrics io.Reader, namespace string, vms map[string]*domain.VMUsa
 			continue
 		}
 		labels, value, err := metricLine(rest)
-		if err != nil {
-			return fmt.Errorf("%s: %w", name, err)
+		if err != nil || value*scale >= usageMax {
+			continue
 		}
 		vm := vms[labels["name"]]
 		if vm == nil || labels["namespace"] != namespace {
@@ -236,9 +252,6 @@ func readUsage(metrics io.Reader, namespace string, vms map[string]*domain.VMUsa
 			*count = new(int64)
 		}
 		**count += int64(value * scale)
-	}
-	if err := lines.Err(); err != nil {
-		return err
 	}
 	if limited.N <= 0 {
 		return fmt.Errorf("the metrics are over %d bytes", nodeUsageMaxBytes)

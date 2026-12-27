@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -172,13 +173,31 @@ func TestReadUsage(t *testing.T) {
 			t.Errorf("%s: %s %v", c.name, shown(*vms["v"]), err)
 		}
 	}
+	// What cannot be read of one VM leaves the others theirs, and is never a number.
+	good := `kubevirt_vmi_cpu_usage_seconds_total{name="w",namespace="n"} 1` + "\n"
+	long := strings.Repeat("x", 1<<20)
 	for _, metrics := range []string{
 		`kubevirt_vmi_cpu_usage_seconds_total{name="v`, `kubevirt_vmi_cpu_usage_seconds_total{name="v"}`,
 		"kubevirt_vmi_cpu_usage_seconds_total" + at + " NaN", "kubevirt_vmi_cpu_usage_seconds_total" + at + " -1",
-		strings.Repeat("a_long_line_of_something_else 1\n", nodeUsageMaxBytes/32+1),
+		"kubevirt_vmi_cpu_usage_seconds_total" + at + " 1e19", "kubevirt_vmi_network_receive_bytes_total" + at + " 1.8e+19",
+		"kubevirt_vmi_memory_available_bytes" + at + " 1.8e+19\nkubevirt_vmi_memory_usable_bytes" + at + " 1",
+		`kubevirt_vmi_other{path="` + long + `"} 1`, `kubevirt_vmi_cpu_usage_seconds_total{name="v",namespace="n",path="` + long + `"} 1`,
+		strings.Repeat("kubevirt_vmi_other_of_something 1\n", 20<<20/34),
 	} {
-		if err := readUsage(strings.NewReader(metrics), "n", vm()); err == nil {
-			t.Errorf("read %.60q", metrics)
+		for _, all := range []string{metrics + "\n" + good, good + metrics} {
+			vms := vm()
+			vms["w"] = &domain.VMUsageSample{VMID: "w"}
+			if err := readUsage(strings.NewReader(all), "n", vms); err != nil || shown(*vms["w"]) != "w 0 1000000000 - - - - -" || shown(*vms["v"]) != "v 0 - - - - - -" {
+				t.Errorf("%.60q: %s, %s, %v", metrics, shown(*vms["v"]), shown(*vms["w"]), err)
+			}
 		}
 	}
+	endless := io.MultiReader(strings.NewReader(good), zeroes{})
+	if err := readUsage(endless, "n", vm()); err == nil {
+		t.Error("read without end")
+	}
 }
+
+type zeroes struct{}
+
+func (zeroes) Read(p []byte) (int, error) { return len(p), nil }

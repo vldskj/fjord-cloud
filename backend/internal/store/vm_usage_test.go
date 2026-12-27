@@ -58,8 +58,8 @@ func TestVMUsage(t *testing.T) {
 	minute := func(n int) time.Time { return at.Add(time.Duration(n) * time.Minute) }
 	usageVM(t, db, "platform", "platform-web", minute(-1))
 	usageVM(t, db, "data", "data-web", minute(-1))
-	whole := domain.VMUsageSample{VMID: "platform-web", StartedAt: at, VCPUs: 2, CPUNanos: count(1), MemoryUsed: count(2), DiskRead: count(3), DiskWritten: count(4), NetReceived: count(5), NetSent: count(6)}
-	saveUsage(t, db, minute(0), whole, domain.VMUsageSample{VMID: "data-web", StartedAt: at, VCPUs: 1, CPUNanos: count(70)},
+	whole := domain.VMUsageSample{VMID: "platform-web", StartedAt: at, VCPUs: 2, CPUNanos: count(1), MemoryUsed: count(100), DiskRead: count(3), DiskWritten: count(4), NetReceived: count(5), NetSent: count(6)}
+	saveUsage(t, db, minute(0), whole, domain.VMUsageSample{VMID: "data-web", StartedAt: at, VCPUs: 1, CPUNanos: count(70), MemoryUsed: count(101)},
 		domain.VMUsageSample{VMID: "not-ours", StartedAt: at, VCPUs: 1, CPUNanos: count(1)})
 	saveUsage(t, db, minute(1))
 	saveUsage(t, db, minute(2), domain.VMUsageSample{VMID: "platform-web", StartedAt: minute(2), VCPUs: 2})
@@ -81,8 +81,11 @@ func TestVMUsage(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := readings[0].Sample
-	if !readings[0].At.Equal(at) || !s.StartedAt.Equal(at) || s.VCPUs != 2 || *s.MemoryUsed != 2 || *s.DiskRead != 3 || *s.DiskWritten != 4 || *s.NetReceived != 5 || *s.NetSent != 6 {
+	if !readings[0].At.Equal(at) || !s.StartedAt.Equal(at) || s.VCPUs != 2 || *s.MemoryUsed != 100 || *s.DiskRead != 3 || *s.DiskWritten != 4 || *s.NetReceived != 5 || *s.NetSent != 6 {
 		t.Errorf("%+v %+v", readings[0], s)
+	}
+	if others, err := db.ListVMUsage(ctx, "data", "data-web", minute(0)); err != nil || others[0].Sample.MemoryUsed != nil || others[0].Sample.CPUNanos == nil {
+		t.Errorf("more memory than the VM has: %+v %v", others[0].Sample, err)
 	}
 
 	if err := db.DeleteOldVMUsage(ctx, minute(1)); err != nil {
