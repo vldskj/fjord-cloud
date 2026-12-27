@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
 	"io"
 	"log"
@@ -65,9 +64,22 @@ type noneReady struct{}
 
 func (noneReady) ReadyFloatingIPs(context.Context) (map[string]bool, error) { return nil, nil }
 
+func (noneReady) FloatingIPsToRoute(context.Context) (map[string]bool, error) { return nil, nil }
+
+// brokenRoutes panics when asked what lacks its route.
+type brokenRoutes struct {
+	noneReady
+	reads *atomic.Int32
+}
+
+func (b brokenRoutes) FloatingIPsToRoute(context.Context) (map[string]bool, error) {
+	b.reads.Add(1)
+	panic("broken routes")
+}
+
 // A round that panics ends there. The loop goes on, and not any sooner than it would have.
 func TestALoopOutlivesAPanic(t *testing.T) {
-	log.SetOutput(&bytes.Buffer{})
+	log.SetOutput(io.Discard)
 	defer log.SetOutput(os.Stderr)
 	f := newContainerFixture(t)
 	const every = 100 * time.Millisecond
@@ -120,7 +132,12 @@ func TestALoopOutlivesAPanic(t *testing.T) {
 				reads.Add(1)
 				panic("broken list")
 			}}
-			loop.Run(ctx, every)
+			loop.Run(ctx, every, time.Hour)
+		},
+		"floating ip routes": func(ctx context.Context, reads *atomic.Int32) {
+			(&FloatingIPSync{ready: brokenRoutes{reads: reads}, locks: &vpcLocks{}, list: func(context.Context) ([]domain.FloatingIPNetwork, error) {
+				return nil, nil
+			}}).Run(ctx, time.Hour, every)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -150,7 +167,7 @@ func (p brokenFor) DeleteVirtualMachine(ctx context.Context, vm domain.VirtualMa
 
 // One VM that panics is a failure of its own: the others get their turn, and its locks are let go.
 func TestOnePanicDoesNotHoldTheOthersUp(t *testing.T) {
-	var out bytes.Buffer
+	var out logBuffer
 	log.SetOutput(&out)
 	defer log.SetOutput(os.Stderr)
 	f := newDNSFixture("a")
@@ -170,7 +187,7 @@ func TestOnePanicDoesNotHoldTheOthersUp(t *testing.T) {
 	if len(f.store.vms) != 1 || f.store.vms[0].ID != "one" {
 		t.Errorf("left: %+v", f.store.vms)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), patience)
 	defer cancel()
 	for locks, name := range map[*vpcLocks]lockName{loop.vmLocks: vmLock("platform", "one"), loop.locks: vpcLock("platform-app")} {
 		unlock, err := locks.lock(ctx, name)
@@ -195,7 +212,7 @@ func TestOnePanicDoesNotHoldTheOthersUp(t *testing.T) {
 
 // What a panicking round did not get to is neither over nor forgotten.
 func TestAPanickedRoundEndsNoFailure(t *testing.T) {
-	var out bytes.Buffer
+	var out logBuffer
 	log.SetOutput(&out)
 	defer log.SetOutput(os.Stderr)
 	l := failureLog{loop: "loop", logged: map[string]time.Time{}}
@@ -212,7 +229,7 @@ func TestAPanickedRoundEndsNoFailure(t *testing.T) {
 
 // A followed container whose step panics is tried again, and given up like one that fails.
 func TestAFollowedContainerOutlivesAPanic(t *testing.T) {
-	log.SetOutput(&bytes.Buffer{})
+	log.SetOutput(io.Discard)
 	defer log.SetOutput(os.Stderr)
 	f := newContainerFixture(t)
 	deps := f.deps
@@ -221,28 +238,16 @@ func TestAFollowedContainerOutlivesAPanic(t *testing.T) {
 	_, _, _, loop, _, _, _, _, _ := NewRouterWithSyncs(deps)
 	loop.interval = time.Millisecond
 	loop.follow(domain.Container{ID: "one", ProjectID: "platform", NetworkID: "n"})
-	for range 200 {
-		if reads.Load() > 2 {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if reads.Load() <= 2 {
-		t.Errorf("tried %d times", reads.Load())
-	}
+	waitFor(t, "tried more than twice", func() bool { return reads.Load() > 2 })
 	loop.mu.Lock()
 	loop.followed["one"] = time.Time{}
 	loop.mu.Unlock()
-	for range 200 {
+	waitFor(t, "no longer followed", func() bool {
 		loop.mu.Lock()
+		defer loop.mu.Unlock()
 		_, going := loop.followed["one"]
-		loop.mu.Unlock()
-		if !going {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Error("still followed")
+		return !going
+	})
 }
 
 type brokenContainers struct {
@@ -315,7 +320,7 @@ func (s brokenVPC) GetLoadBalancer(ctx context.Context, projectID, id string) (d
 
 // A VM or VPC that panics keeps no other from its DNS server.
 func TestOnePanicDoesNotHoldTheOthersDNSUp(t *testing.T) {
-	var out bytes.Buffer
+	var out logBuffer
 	log.SetOutput(&out)
 	defer log.SetOutput(os.Stderr)
 	f := newDNSFixture("a")
@@ -344,7 +349,7 @@ func TestOnePanicDoesNotHoldTheOthersDNSUp(t *testing.T) {
 
 // A load balancer that panics keeps no other from being written.
 func TestOnePanicDoesNotHoldTheOtherLoadBalancersUp(t *testing.T) {
-	log.SetOutput(&bytes.Buffer{})
+	log.SetOutput(io.Discard)
 	defer log.SetOutput(os.Stderr)
 	f := newLBFixture(t, func(*Dependencies) {}).withWeb()
 	f.store.loadBalancers = append([]domain.LoadBalancer{{ID: "lb-broken", ProjectID: "broken", NetworkID: "broken-app"}}, f.store.loadBalancers...)
@@ -359,7 +364,7 @@ func TestOnePanicDoesNotHoldTheOtherLoadBalancersUp(t *testing.T) {
 
 // A container that panics as its next step is chosen keeps no other from its own.
 func TestOnePanicDoesNotHoldTheOtherContainersUp(t *testing.T) {
-	log.SetOutput(&bytes.Buffer{})
+	log.SetOutput(io.Discard)
 	defer log.SetOutput(os.Stderr)
 	f := newContainerFixture(t)
 	for _, id := range []string{"one", "two"} { // whose pods are lost
@@ -381,7 +386,7 @@ func TestOnePanicDoesNotHoldTheOtherContainersUp(t *testing.T) {
 
 // The transport reads an upload's body in a goroutine of its own. A panic there is the failure of that upload.
 func TestAPanicInAnUploadsBodyFailsTheUpload(t *testing.T) {
-	log.SetOutput(&bytes.Buffer{})
+	log.SetOutput(io.Discard)
 	defer log.SetOutput(os.Stderr)
 	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { _, _ = io.Copy(io.Discard, r.Body) }))
 	defer server.Close()
@@ -415,7 +420,7 @@ func TestAPanicWhileTakingALockLetsItGo(t *testing.T) {
 		}()
 		_, _, _ = routes.lockForDelete(t.Context(), vm, loadBalancerRoutes{store: f.store})
 	}()
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), patience)
 	defer cancel()
 	unlock, err := locks.lock(ctx, vpcLock(f.store.subnets[0].NetworkID))
 	if err != nil {
@@ -466,7 +471,7 @@ func TestAPanicWhileReadingAgainLetsTheLockGo(t *testing.T) {
 			}()
 			take(brokenSecondRead{&fakeCatalogStore{}, &reads}, locks)
 		}()
-		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), patience)
 		if unlock, err := locks.lock(ctx, vpcLock("vpc")); err != nil {
 			t.Errorf("%s: the vpc is still locked", name)
 		} else {
@@ -479,7 +484,7 @@ func TestAPanicWhileReadingAgainLetsTheLockGo(t *testing.T) {
 // readOnlySummary says what the read-only list of loops says.
 func readOnlySummary(t *testing.T, loops []string, run func()) string {
 	t.Helper()
-	var out bytes.Buffer
+	var out logBuffer
 	log.SetOutput(&out)
 	defer log.SetOutput(os.Stderr)
 	readonly.Enable(loops...)
@@ -494,14 +499,18 @@ func readOnlySummary(t *testing.T, loops []string, run func()) string {
 func TestARoundThatPanickedLeavesTheReadOnlyListIncomplete(t *testing.T) {
 	for _, broken := range []bool{true, false} {
 		got := readOnlySummary(t, []string{"floating ip sync", "loop"}, func() {
-			ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+			ctx, cancel := context.WithTimeout(t.Context(), patience)
 			defer cancel()
+			rounds := 0
 			(&FloatingIPSync{ready: noneReady{}, locks: &vpcLocks{}, list: func(context.Context) ([]domain.FloatingIPNetwork, error) {
+				if rounds++; rounds == 3 {
+					cancel()
+				}
 				if broken {
 					panic("broken list")
 				}
 				return nil, nil
-			}}).Run(ctx, 10*time.Millisecond)
+			}}).Run(ctx, 10*time.Millisecond, time.Hour)
 			l := failureLog{loop: "loop", logged: map[string]time.Time{}}
 			l.round(func() {
 				if broken {
@@ -545,7 +554,7 @@ func (s brokenLists) ListAllVMSecurityGroups(ctx context.Context) ([]domain.VMSe
 
 // What failed before a round that panics is not said to be over by it, in any loop that keeps its failures.
 func TestAPanickedRoundOfALoopEndsNoFailure(t *testing.T) {
-	log.SetOutput(&bytes.Buffer{})
+	log.SetOutput(io.Discard)
 	defer log.SetOutput(os.Stderr)
 	f := newDNSFixture("a")
 	f.deps.Store = brokenLists{f.store, true}
@@ -566,7 +575,7 @@ func TestAPanickedRoundOfALoopEndsNoFailure(t *testing.T) {
 
 // A panic anywhere in the work on one item is that item's failure, and is tried again as late as any other.
 func TestAPanicInOneItemOfARound(t *testing.T) {
-	log.SetOutput(&bytes.Buffer{})
+	log.SetOutput(io.Discard)
 	defer log.SetOutput(os.Stderr)
 	var retries syncRetries
 	now := time.Now()
@@ -610,7 +619,7 @@ func (p *brokenGuards) SyncSubnetGuards(_ context.Context, name string) error {
 }
 
 func TestAPanicInTheVPCsGuardsDoesNotHoldTheSubnetsUp(t *testing.T) {
-	log.SetOutput(&bytes.Buffer{})
+	log.SetOutput(io.Discard)
 	defer log.SetOutput(os.Stderr)
 	f := newDNSFixture("a")
 	p := &brokenGuards{NetworkProvisioner: f.deps.NetworkProvisioner}
@@ -628,14 +637,14 @@ type brokenLogs struct{ ContainerCluster }
 func (brokenLogs) Logs(context.Context, string, bool) (io.ReadCloser, error) { panic("broken logs") }
 
 func TestAPanicWhileOpeningLogsIsTheirFailure(t *testing.T) {
-	log.SetOutput(&bytes.Buffer{})
+	log.SetOutput(io.Discard)
 	defer log.SetOutput(os.Stderr)
 	f := newContainerFixture(t)
 	deps := f.deps
 	deps.Containers = brokenLogs{f.deps.Containers}
 	start := time.Now()
 	stream, err := containerRoutes{store: f.store, deps: deps}.openLogs(t.Context(), "one", false)
-	if stream != nil || err == nil || !strings.Contains(err.Error(), "broken logs") || time.Since(start) > time.Second {
+	if stream != nil || err == nil || !strings.Contains(err.Error(), "broken logs") || time.Since(start) > patience {
 		t.Errorf("%v %v after %v", stream, err, time.Since(start))
 	}
 }

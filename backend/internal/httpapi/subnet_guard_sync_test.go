@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
@@ -64,10 +63,7 @@ func TestSubnetGuardSync(t *testing.T) {
 	np.onSubnetGuards = func(vpc string) error {
 		synced = append(synced, vpc)
 		// No request may change the VPC between reading its subnets and writing them.
-		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
-		defer cancel()
-		if unlock, err := loop.locks.lock(ctx, vpcLock(vpc[len("ovn-"):])); err == nil {
-			unlock()
+		if !loop.locks.holds(vpcLock(vpc[len("ovn-"):])) {
 			t.Errorf("%s is not locked", vpc)
 		}
 		return errors.New("down")

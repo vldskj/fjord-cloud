@@ -181,7 +181,7 @@ func TestVPCRollbackSteps(t *testing.T) {
 
 // A client that stops in the middle of its body does not keep the project busy, and one that sent it all is not cut off.
 func TestChangeWithAnUnfinishedBody(t *testing.T) {
-	const wait = 100 * time.Millisecond
+	const wait = 300 * time.Millisecond
 	ended := make(chan error, 1)
 	a := newAccountTest(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, err := io.ReadAll(r.Body); err != nil {
@@ -209,7 +209,7 @@ func TestChangeWithAnUnfinishedBody(t *testing.T) {
 			if (err == nil) != complete {
 				t.Errorf("body %q: %v", body, err)
 			}
-		case <-time.After(5 * time.Second):
+		case <-time.After(patience):
 			t.Errorf("body %q: still running", body)
 		}
 	}
@@ -232,7 +232,7 @@ func TestVPCDeletedBeforeItIsMade(t *testing.T) {
 
 // An upload is a change of its project from its first byte to its last, also through the audit log.
 func TestUploadKeepsItsProject(t *testing.T) {
-	const wait = 300 * time.Millisecond
+	const wait = time.Second
 	f := newUploadFixture(1 << 40)
 	audit := &fakeAudit{}
 	a := newAccountTest(t, f.router, AccountOptions{BodyWait: wait, Audit: audit})
@@ -246,7 +246,7 @@ func TestUploadKeepsItsProject(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer conn.Close()
-		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+		_ = conn.SetDeadline(time.Now().Add(patience))
 		upload := "/api/v1/projects/mine/images/" + image.ID + "/upload"
 		fmt.Fprintf(conn, "PUT %s HTTP/1.1\r\nHost: x\r\nCookie: %s=token-member\r\nContent-Length: %d\r\n\r\n", upload, sessionCookie, len(file))
 		// It takes longer than wait as a whole, but goes on.
@@ -256,7 +256,7 @@ func TestUploadKeepsItsProject(t *testing.T) {
 				t.Fatal(err)
 			}
 			rest = rest[50000:]
-			time.Sleep(wait / 2)
+			time.Sleep(2 * wait / 5)
 		}
 		a.want(a.send("root", "DELETE", "/api/v1/admin/projects/mine", ""), 409, "PROJECT_BUSY")
 		status := http.StatusBadGateway
@@ -274,21 +274,13 @@ func TestUploadKeepsItsProject(t *testing.T) {
 			t.Errorf("%s: %s, want %d", name, answer.Status, status)
 		}
 		// The answer may come before the request's end is written.
-		found := false
-		for range 100 {
+		waitFor(t, name+" in the audit log", func() bool {
 			audit.mu.Lock()
-			found = slices.ContainsFunc(audit.entries, func(e domain.AuditEntry) bool {
+			defer audit.mu.Unlock()
+			return slices.ContainsFunc(audit.entries, func(e domain.AuditEntry) bool {
 				return e.TargetID == image.ID && e.ProjectID == "mine" && e.UserID == "member" && e.Status == status
 			})
-			audit.mu.Unlock()
-			if found {
-				break
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		if !found {
-			t.Errorf("%s: not in the audit log: %+v", name, audit.entries)
-		}
+		})
 	}
 }
 
@@ -313,7 +305,7 @@ func TestChangeOfAGoneClientKeepsItsProject(t *testing.T) {
 		t.Helper()
 		select {
 		case <-c:
-		case <-time.After(5 * time.Second):
+		case <-time.After(patience):
 			t.Fatal(what)
 		}
 	}
@@ -323,11 +315,7 @@ func TestChangeOfAGoneClientKeepsItsProject(t *testing.T) {
 	const project = "/api/v1/admin/projects/mine"
 	a.want(a.send("root", "DELETE", project, ""), 409, "PROJECT_BUSY")
 	close(release)
-	for range 200 {
-		if w := a.send("root", "DELETE", project, ""); !strings.Contains(w.Body.String(), "PROJECT_BUSY") {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Error("the project stays busy after the change")
+	waitFor(t, "the project is no longer busy after the change", func() bool {
+		return !strings.Contains(a.send("root", "DELETE", project, "").Body.String(), "PROJECT_BUSY")
+	})
 }

@@ -320,7 +320,7 @@ export type SecurityGroupVM = {
   securityGroups: SecurityGroupRef[];
 };
 
-export type SecurityGroupDetail = SecurityGroup & { rules: SecurityGroupRule[]; vms: SecurityGroupVM[]; containers: SecurityGroupVM[]; addressesUnread?: boolean };
+export type SecurityGroupDetail = SecurityGroup & { rules: SecurityGroupRule[]; vms: SecurityGroupVM[]; containers: SecurityGroupVM[]; addressesUnread?: boolean; applying?: boolean; rulesUnread?: boolean };
 
 export type FloatingIP = {
   id: string;

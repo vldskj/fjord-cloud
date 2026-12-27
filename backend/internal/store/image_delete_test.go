@@ -33,7 +33,9 @@ func TestImageCacheIsDeletedBeforeItsImage(t *testing.T) {
 		for i := range many {
 			go func() { made <- vm(fmt.Sprint("vm", i)) }()
 		}
-		time.Sleep(200 * time.Millisecond)
+		for deadline := time.Now().Add(10 * time.Second); len(made) != many && time.Now().Before(deadline); {
+			time.Sleep(5 * time.Millisecond)
+		}
 		soon, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		if _, err := db.ListImages(soon, "web"); err != nil {

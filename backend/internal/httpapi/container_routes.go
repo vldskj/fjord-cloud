@@ -453,7 +453,9 @@ func (s containerRoutes) setGroupsLocked(r *http.Request, groupIDs []string) (do
 	if err != nil {
 		return before, containerError("set security groups of container "+before.ID, err)
 	}
-	if err := s.deps.Containers.SetSecurityGroups(ctx, c.ID, subnet, c.SecurityGroups); err != nil {
+	if err := swapGroups(ctx, before.SecurityGroups, c.SecurityGroups, func(groups []domain.SecurityGroupRef) error {
+		return s.deps.Containers.SetSecurityGroups(ctx, c.ID, subnet, groups)
+	}); err != nil {
 		log.Printf("apply security groups of container %s: %v", c.ID, err)
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), changeTimeout)
 		defer cancel()

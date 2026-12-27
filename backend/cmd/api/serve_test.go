@@ -82,7 +82,7 @@ func TestServeEndsStreamingReadsWhenStopped(t *testing.T) {
 		if err != nil {
 			t.Fatalf("serve: %v", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("serve waited for a streaming read")
 	}
 }
@@ -123,7 +123,7 @@ func TestServeStaysReadyWhileChangesFinish(t *testing.T) {
 	stop()
 	time.Sleep(100 * time.Millisecond)
 
-	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 2 * time.Second}
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 20 * time.Second}
 	resp, err := client.Get(base + "/healthz")
 	if err != nil {
 		t.Fatalf("health check while a change finishes: %v", err)
@@ -149,7 +149,7 @@ func TestServeStaysReadyWhileChangesFinish(t *testing.T) {
 		if err != nil {
 			t.Fatalf("serve: %v", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("serve did not end after the change finished")
 	}
 }

@@ -189,7 +189,7 @@ func TestGuardAndConfigShareLoadBalancerPods(t *testing.T) {
 	}
 	config := func() error { return guarded.ApplyLoadBalancer(ctx, lb, subnet, "vpc") }
 	guard := func() error { return guarded.GuardLoadBalancerPods(ctx, []domain.LoadBalancer{lb}) }
-	both := lb.OVNName + ",fjord-guard-platform-web"
+	both := lb.OVNName + "," + lb.OVNName + "-b,fjord-guard-platform-web"
 
 	if err := plain.ApplyLoadBalancer(ctx, lb, subnet, "vpc"); err != nil {
 		t.Fatal(err)
@@ -199,7 +199,7 @@ func TestGuardAndConfigShareLoadBalancerPods(t *testing.T) {
 	if err := plain.ApplyLoadBalancer(ctx, lb, subnet, "vpc"); err != nil {
 		t.Fatal(err)
 	}
-	if got := annotations("old"); got[groups] != lb.OVNName || got[hash] == "" {
+	if got := annotations("old"); got[groups] != lb.OVNName+","+lb.OVNName+"-b" || got[hash] == "" {
 		t.Fatalf("before the guard: %v", got)
 	}
 	if n := patches(guard); n != 1 || annotations("old")[groups] != both || annotations("old")[hash] == "" {

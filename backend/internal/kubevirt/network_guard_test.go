@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -117,9 +118,9 @@ func TestAttachedGroups(t *testing.T) {
 		want   any
 		secure any
 	}{
-		"groups":              {web, true, "fjord-sg-web,fjord-guard-platform-web", "true"},
+		"groups":              {web, true, "fjord-sg-web,fjord-sg-web-b,fjord-guard-platform-web", "true"},
 		"no groups":           {nil, true, "fjord-guard-open,fjord-guard-platform-web", nil}, // what opens the port first
-		"groups, no guard":    {web, false, "fjord-sg-web", "true"},
+		"groups, no guard":    {web, false, "fjord-sg-web,fjord-sg-web-b", "true"},
 		"no groups, no guard": {nil, false, nil, nil},
 	} {
 		got := securityGroupAnnotations("ns", subnet, x.groups, x.guard)["annotations"].(map[string]any)
@@ -190,7 +191,7 @@ func TestDriftOfTheNetworkGuard(t *testing.T) {
 		groupStatus: map[string]map[string]any{"fjord-guard-open": {"portGroup": "ovn.sg.open", "ingressLastSyncSuccess": true, "egressLastSyncSuccess": true}},
 		groupSpecs:  map[string]map[string]any{"fjord-guard-open": {}},
 		vmAnnotations: map[string][]map[string]string{
-			"guarded": on("web,fjord-guard-platform-web", "true"), "from-before": on("web", "true"),
+			"guarded": on("web,web-b,fjord-guard-platform-web", "true"), "from-before": on("web,web-b", "true"),
 			"worker": on("fjord-guard-open,fjord-guard-platform-web", ""), "bare-worker": {nil},
 			"closed-worker": on("fjord-guard-platform-web", ""),
 		},
@@ -338,7 +339,7 @@ func TestLoadBalancerPodsAreGuardedInPlace(t *testing.T) {
 		t.Error("the guard changes the load balancer's objects")
 	}
 	annotations := guarded.patchedPods[0].patch["metadata"].(map[string]any)["annotations"].(map[string]any)
-	if got := annotations[nadProvider(lbProvisioner(plain).namespace, subnet)+".kubernetes.io/security_groups"]; got != lb.OVNName+",fjord-guard-platform-web" {
+	if got := annotations[nadProvider(lbProvisioner(plain).namespace, subnet)+".kubernetes.io/security_groups"]; got != lb.OVNName+","+lb.OVNName+"-b,fjord-guard-platform-web" {
 		t.Errorf("pod annotations %v", annotations)
 	}
 }
@@ -359,10 +360,10 @@ func TestGuardOnNewPortsAndReadBack(t *testing.T) {
 
 	cluster := newContainerCluster(ContainerConfig{Namespace: "ctr", NetworkNamespace: "ns", NetworkGuard: true}, nil)
 	pod := cluster.buildPod(domain.Container{SecurityGroups: []domain.SecurityGroupRef{{OVNName: "web"}}}, subnet, false)
-	if pod.Annotations[key] != "web,fjord-guard-platform-web" {
+	if pod.Annotations[key] != "web,web-b,fjord-guard-platform-web" {
 		t.Errorf("container %v", pod.Annotations)
 	}
-	if got := cluster.containerPod(pod); !got.Guarded || !slices.Equal(got.SecurityGroups, []string{"web"}) {
+	if got := cluster.containerPod(pod); !got.Guarded || !slices.Equal(got.SecurityGroups, []string{"web", "web-b"}) {
 		t.Errorf("read back %+v", got)
 	}
 	pod.Annotations[key] = "web"
@@ -441,20 +442,22 @@ func TestReplaceSecurityGroupTellsWhenItIsHandled(t *testing.T) {
 // Every load balancer is written when the API starts. That must not move all of their groups at once.
 func TestLoadBalancerLeavesItsGroupsMoveToTheLoop(t *testing.T) {
 	lb, subnet := testLoadBalancer(), lbSubnet("private")
-	spec := BuildSecurityGroupResource(lb.SecurityGroup())["spec"].(map[string]any)
+	cluster := newGroupCluster(lb.SecurityGroup())
+	spec := cluster.groupSpecs[lb.OVNName]
 	for _, side := range []string{"ingressRules", "egressRules"} {
 		for _, r := range spec[side].([]any) {
 			r.(map[string]any)["priority"] = int64(1)
 		}
 	}
-	applier := &recordingApplier{groupSpecs: map[string]map[string]any{lb.OVNName: spec}}
 	wrote := func() bool {
 		t.Helper()
-		applier.calls = nil
-		if err := lbProvisioner(applier).ApplyLoadBalancer(context.Background(), lb, subnet, "vpc"); err != nil {
+		cluster.calls = nil
+		p := lbProvisioner(cluster)
+		p.groupPause, p.groupPoll = time.Millisecond, time.Millisecond
+		if err := p.ApplyLoadBalancer(context.Background(), lb, subnet, "vpc"); err != nil {
 			t.Fatal(err)
 		}
-		return slices.Contains(applier.calls, "apply SecurityGroup/"+lb.OVNName)
+		return slices.Contains(cluster.calls, "apply SecurityGroup/"+lb.OVNName)
 	}
 	if wrote() {
 		t.Error("moved the group")
@@ -469,15 +472,17 @@ func TestGuardLoadBalancerPods(t *testing.T) {
 	const key = "net.vms.ovn.kubernetes.io/security_groups"
 	lbs := []domain.LoadBalancer{{ID: "a", NetworkID: "platform-web", OVNName: "lb-a"}, {ID: "b", NetworkID: "platform-web", OVNName: "lb-b"}, {ID: "off", NetworkID: "x", OVNName: "lb-off"}}
 	applier := &recordingApplier{podAnnotations: map[string][]map[string]string{
-		"a": {{key: "lb-a,fjord-guard-platform-web"}, {key: "lb-a", "other": "x"}}, "b": {{key: "lb-b,fjord-guard-platform-web"}}, "gone": {{key: "lb-gone"}},
+		"a": {{key: "lb-a,lb-a-b,fjord-guard-platform-web"}, {key: "lb-a", "other": "x"}}, "b": {{key: "lb-b,lb-b-b,fjord-guard-platform-web"}}, "gone": {{key: "lb-gone"}},
 	}}
-	if err := NewNetworkProvisioner("ns", "", applier).GuardLoadBalancerPods(context.Background(), lbs); err != nil || len(applier.patchedPods) != 0 {
-		t.Errorf("without a guard: %v, patched %v", err, applier.patchedPods)
+	alone := &recordingApplier{podAnnotations: map[string][]map[string]string{"a": {{key: "lb-a"}}, "b": {{key: "lb-b,lb-b-b"}}}}
+	if err := NewNetworkProvisioner("ns", "", alone).GuardLoadBalancerPods(context.Background(), lbs); err != nil || len(alone.patchedPods) != 1 ||
+		alone.patchedPods[0].patch["metadata"].(map[string]any)["annotations"].(map[string]any)[key] != "lb-a,lb-a-b" {
+		t.Errorf("without a guard: %v, patched %v", err, alone.patchedPods)
 	}
 	if err := withNetworkGuard(guardedProvisioner(applier)).GuardLoadBalancerPods(context.Background(), lbs); err != nil {
 		t.Fatal(err)
 	}
-	want := []podPatch{{loadBalancerIDLabel + "=a", map[string]any{"metadata": map[string]any{"annotations": map[string]any{key: "lb-a,fjord-guard-platform-web"}}}}}
+	want := []podPatch{{loadBalancerIDLabel + "=a", map[string]any{"metadata": map[string]any{"annotations": map[string]any{key: "lb-a,lb-a-b,fjord-guard-platform-web"}}}}}
 	if !reflect.DeepEqual(applier.patchedPods, want) {
 		t.Errorf("patched %v", applier.patchedPods)
 	}

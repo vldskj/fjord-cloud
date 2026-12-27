@@ -12,6 +12,9 @@ const subnet = { id: "p-front", networkId: "p-net", name: "front", cidr: "10.0.1
 const image = { id: "i", name: "cirros", osType: "linux", scope: "public", status: "Ready", format: "qcow2", virtualSizeBytes: 2 ** 30, createdAt };
 const size = { id: "small", name: "small", cpu: 1, memoryBytes: 2 ** 30, rootDiskBytes: 2 ** 31, enabled: true };
 
+const rule = (n: number) => ({ id: `r${n}`, direction: "inbound", protocol: "tcp", portMin: 8000 + n, portMax: 8000 + n, remoteCidr: "10.0.0.0/16", description: "", createdAt });
+const group = { id: "g", projectId: "p", networkId: "p-net", networkName: "net", name: "web-in", description: "", isDefault: false, createdAt, rules: [rule(1), rule(2), rule(3)], vms: [], containers: [] };
+
 // open serves the console and holds the change that method and path name.
 async function open(page: Page, path: string, method: string, held: string, user = () => "jun") {
   const waiting: Route[] = [];
@@ -32,6 +35,7 @@ async function open(page: Page, path: string, method: string, held: string, user
       "/projects/p/networks": [network],
       "/projects/p/networks/p-net/subnets": [subnet],
       "/projects/p/images": [image],
+      "/projects/p/security-groups/g": group,
       "/machine-types": [size],
       "/machine-types/custom": { enabled: false, maxCpu: 1, maxMemoryBytes: 2 ** 30, maxRootDiskBytes: 2 ** 31 },
     };
@@ -150,6 +154,48 @@ test("a delete from a list that was left with Back is told too", async ({ page }
   await expect(notices(page)).toHaveCount(1);
   await expect(notices(page)).toContainText("가상 머신 삭제 실패: web");
 });
+
+test("a rule that could not be added is told of elsewhere", async ({ page }) => {
+  const waiting = await open(page, "/projects/p/security-groups/g/rules/new?direction=inbound", "POST", "/projects/p/security-groups/g/rules");
+  await page.getByLabel("1번째 규칙 출발지").fill("10.0.0.0/16");
+  await page.locator('button[type="submit"]').click();
+  await expect.poll(() => waiting.length).toBe(1);
+  await elsewhere(page);
+  await refuse(waiting[0], "SOMETHING_NEW");
+  await expect(notices(page)).toContainText("규칙 추가 실패: web-in");
+});
+
+for (const [what, refused] of [["failed", true], ["is still being applied", false]] as const) {
+  test(`of rules deleted on a page that was left, only one that failed is told: one ${what}`, async ({ page }) => {
+    const waiting = await open(page, "/projects/p/volumes", "DELETE", "/projects/p/security-groups/g/rules/r2");
+    await page.evaluate(() => {
+      window.history.pushState(null, "", "/projects/p/security-groups/g");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    await page.getByRole("checkbox", { name: "모두 선택" }).check();
+    await page.getByRole("button", { name: "삭제", exact: true }).click();
+    await page.getByRole("dialog").getByRole("button", { name: /3개/ }).click();
+    await expect(page.getByRole("dialog").getByRole("status")).toHaveText("2/3 완료");
+    await page.goBack();
+    await expect(page.getByRole("checkbox", { name: "모두 선택" })).toHaveCount(0);
+    if (refused) {
+      await refuse(waiting[0], "SOMETHING_NEW");
+      await expect.poll(() => waiting.length).toBe(2); // tried again, as others went
+      await expect(notices(page)).toHaveCount(0);
+      await refuse(waiting[1], "SOMETHING_NEW");
+      await expect(notices(page)).toHaveCount(1);
+      await expect(notices(page)).toContainText("규칙 삭제 실패");
+      await expect(notices(page)).toContainText("8002");
+      await expect(notices(page)).not.toContainText("8001");
+    } else {
+      const answered = page.waitForResponse((response) => response.request().method() === "DELETE");
+      await waiting[0].fulfill({ status: 202, json: { applying: true } });
+      await answered;
+      await page.waitForTimeout(300);
+      await expect(notices(page)).toHaveCount(0);
+    }
+  });
+}
 
 test("a failure is for the one who was logged in", async ({ page }) => {
   let user = "jun";

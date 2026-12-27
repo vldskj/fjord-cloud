@@ -118,6 +118,7 @@ export function BulkDeleteDialog({
   const act = verb ?? t.delete;
   const counted = (n: number) => fill(count ?? t.countThings, { n });
   const [running, setRunning] = useState(false);
+  const [done, setDone] = useState(0);
   const [picks] = useState(initialPicks);
   const { tell } = useTellElsewhere();
   const deletable = picks.filter((pick) => !pick.skip);
@@ -130,7 +131,7 @@ export function BulkDeleteDialog({
     // failed again as long as some succeed.
     for (let before = left.length + 1; left.length > 0 && left.length < before; ) {
       before = left.length;
-      const results = await Promise.allSettled(left.map((pick) => remove(pick)));
+      const results = await Promise.allSettled(left.map((pick) => remove(pick).then(() => setDone((n) => n + 1))));
       failures = results.flatMap((result, index) => (result.status === "rejected" ? [{ pick: left[index], error: result.reason }] : []));
       left = failures.map((failure) => failure.pick);
     }
@@ -149,6 +150,11 @@ export function BulkDeleteDialog({
       }}
       footer={
         <>
+          {running && deletable.length > 1 && (
+            <span className="muted small" role="status" style={{ alignSelf: "center" }}>
+              {fill(t.bulkDeleteProgress, { done, all: deletable.length })}
+            </span>
+          )}
           <Button onClick={onClose} disabled={running}>
             {t.cancel}
           </Button>

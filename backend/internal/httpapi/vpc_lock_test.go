@@ -94,7 +94,7 @@ func TestCreateSecurityGroupWhenTheVPCCannotBeRead(t *testing.T) {
 	defer unlock()
 	router := chi.NewRouter()
 	securityGroupRoutes{store: unreadableNetworks{store}, provisioner: &recordingNetworkProvisioner{}, locks: locks}.register(router)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), patience)
 	defer cancel()
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/projects/web/security-groups",

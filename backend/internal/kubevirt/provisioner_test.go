@@ -25,11 +25,12 @@ type recordingApplier struct {
 	reservedIPs      []string         // of ReserveSubnetIPs, as "subnet address"
 	patchedPods      []podPatch
 	ensured          []map[string]any
-	deleteErr        error    // fails DeleteAndWait
-	subnetInUse      bool     // makes WaitSubnetUnused wait until its context ends
-	unusedWaitCtxErr error    // the state of WaitSubnetUnused's context when it was called
-	floatingIPs      []string // what ListFloatingIPs returns
-	securityGroups   []string // what ListSecurityGroups returns
+	deleteErr        error           // fails DeleteAndWait
+	subnetInUse      bool            // makes WaitSubnetUnused wait until its context ends
+	unusedWaitCtxErr error           // the state of WaitSubnetUnused's context when it was called
+	floatingIPs      []string        // what ListFloatingIPs returns
+	usableIPs        map[string]bool // what UsableFloatingIPs returns
+	securityGroups   []string        // what ListSecurityGroups returns
 	runStrategies    []string
 	restarted        []string
 	stoppedNow       []string
@@ -167,6 +168,10 @@ func (a *recordingApplier) SetSubnetACLs(_ context.Context, name string, acls []
 	}
 	a.subnetACLs[name] = acls
 	return a.subnetProblem, a.subnetACLErr
+}
+
+func (a *recordingApplier) UsableFloatingIPs(context.Context) (map[string]bool, error) {
+	return a.usableIPs, nil
 }
 
 func (a *recordingApplier) ListFloatingIPs(context.Context) ([]string, error) {

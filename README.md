@@ -151,6 +151,18 @@ that must not overlap `FJORD_RESERVED_CIDRS`; its subnets must fall inside it.
 
 Subnets can be `private` (isolated) or `public` (outbound SNAT egress via a kube-ovn VPC NAT gateway). Public subnets require kube-ovn's VPC NAT gateway feature and an external provider network configured at the infra layer.
 
+What is on a subnet reaches nothing in `FJORD_EGRESS_BLOCKED_CIDRS` (by default the private ranges) but its own VPC,
+floating IPs, and port 53 of the DNS servers for VMs. Two layers of rules see to that, each on its own: the subnets' own
+(`spec.acls` of kube-ovn's Subnet), and the security groups `fjord-guard-<VPC ID>` and `fjord-guard-open`, which the API
+makes and puts on every port. The second is in place once the API's log says
+`security group sync: all N security groups are in the cluster as they should be, and set on all VMs`. Limits:
+
+- Only the subnets' rules hold until a new port is in its group, for up to a minute after a load balancer's pod was made
+  again, and while a group is being written.
+- To a DNS server in the blocked ranges, protocols other than TCP, UDP and ICMP are held by the subnets' rules only.
+- Both layers are rules in OVN and would be lost together with it. Nodes and storage servers need limits of their own.
+- How long the connections of a running Kubernetes worker stop when the second layer first reaches it was not measured.
+
 The default seeded `small` flavor is sized for the current VM-based test cluster:
 `1 vCPU`, `512Mi` memory, and `2Gi` root disk.
 
@@ -220,6 +232,9 @@ A version from before the subnets' own rules (`spec.acls` of kube-ovn's Subnet) 
 back to one, a subnet added to a VPC can be missing from the rules of the VPC's older subnets, and connections from
 those to it are refused. Deploy a newer version again, which corrects the rules within a minute, or empty `spec.acls`
 of the older subnets, which also takes away what the rules block.
+
+A version from before the `fjord-guard` security groups leaves them in the cluster. They do no harm there: what it makes
+new is held by the subnets' rules only. A newer version puts the groups right again.
 
 Flux reverts what is changed by hand. To try a branch on this cluster, merge `main` into it, push, wait for CI, and:
 

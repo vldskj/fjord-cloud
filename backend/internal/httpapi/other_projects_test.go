@@ -675,7 +675,7 @@ type slowNetworks struct {
 	free chan struct{}
 }
 
-func (p slowNetworks) ApplySecurityGroup(context.Context, domain.SecurityGroupDetail) error {
+func (p slowNetworks) ChangeSecurityGroup(context.Context, domain.SecurityGroupDetail) error {
 	p.busy <- "group"
 	<-p.free
 	return nil
@@ -713,7 +713,7 @@ func TestLocksGoByProject(t *testing.T) {
 		changes.Go(func() { w.ask(c.method, "theirs", c.path, c.body) })
 		select {
 		case <-c.busy:
-		case <-time.After(10 * time.Second):
+		case <-time.After(patience):
 			t.Fatalf("%s %s never got to the cluster", c.method, c.path)
 		}
 	}
@@ -740,7 +740,7 @@ func TestLocksGoByProject(t *testing.T) {
 					})
 					select {
 					case code = <-answered:
-					case <-time.After(3 * time.Second): // code stays 0
+					case <-time.After(patience): // code stays 0
 					}
 					return code
 				}

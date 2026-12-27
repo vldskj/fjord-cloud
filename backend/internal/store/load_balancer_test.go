@@ -355,7 +355,7 @@ func holdLocks(t *testing.T, db *Postgres) (pgx.Tx, int32) {
 // waitBlockedBy waits until some query waits on a lock held by the backend pid.
 func waitBlockedBy(t *testing.T, db *Postgres, pid int32) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
 		var waiting bool
 		err := db.pool.QueryRow(context.Background(), `

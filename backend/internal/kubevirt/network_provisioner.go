@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"sync"
 	"time"
 
@@ -35,6 +36,8 @@ type NetworkProvisioner struct {
 	guard *subnetGuard
 	// vpcRanges lists the VPCs for the network guard; nil without one.
 	vpcRanges VPCRangesLookup
+	// groupPause is how long the nodes get to follow the first half of a security group before the second is written.
+	groupPause, groupPoll time.Duration
 }
 
 type nodeEgress struct {
@@ -44,7 +47,7 @@ type nodeEgress struct {
 }
 
 func NewNetworkProvisioner(namespace string, externalNetwork string, applier Applier) *NetworkProvisioner {
-	return &NetworkProvisioner{namespace: namespace, externalNetwork: externalNetwork, applier: applier}
+	return &NetworkProvisioner{namespace: namespace, externalNetwork: externalNetwork, applier: applier, groupPause: 2 * time.Second, groupPoll: 200 * time.Millisecond}
 }
 
 // UseNodeEgress switches public subnets to the node egress mode: a gateway pod running image masquerades them
@@ -272,6 +275,13 @@ func (p *NetworkProvisioner) patchRoutes(ctx context.Context, ovnVPCName string,
 			cidrs = append(cidrs, s.CIDR)
 		}
 		patch = BuildVPCEgressRoutePatch(ovnVPCName, lanIP, cidrs)
+		if len(attached) > 0 {
+			usable, err := p.applier.UsableFloatingIPs(ctx)
+			if err != nil {
+				return fmt.Errorf("read floating ips: %w", err)
+			}
+			attached = slices.DeleteFunc(slices.Clone(attached), func(f domain.FloatingIP) bool { return !usable[f.Target.OVNName] })
+		}
 		if err := addFloatingIPRoutes(patch, anchor, attached); err != nil {
 			return err
 		}

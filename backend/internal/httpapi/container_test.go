@@ -270,7 +270,7 @@ func (f *fakeContainerCluster) CreatePod(_ context.Context, c domain.Container, 
 		return err
 	}
 	f.vpcDNS = vpcDNS
-	f.pods[c.ID] = &domain.ContainerPod{Generation: c.Generation, Running: true, Guarded: true, SecurityGroups: ovnNames(c.SecurityGroups)}
+	f.pods[c.ID] = &domain.ContainerPod{Generation: c.Generation, Running: true, Guarded: true, SecurityGroups: domain.GroupsInCluster(c.SecurityGroups)}
 	return nil
 }
 
@@ -297,16 +297,9 @@ func (f *fakeContainerCluster) SetSecurityGroups(_ context.Context, id string, _
 		return err
 	}
 	if f.pods[id] != nil {
-		f.pods[id].SecurityGroups = ovnNames(groups)
+		f.pods[id].SecurityGroups = domain.GroupsInCluster(groups)
 	}
 	return nil
-}
-
-func ovnNames(groups []domain.SecurityGroupRef) (names []string) {
-	for _, g := range groups {
-		names = append(names, g.OVNName)
-	}
-	return names
 }
 
 func (f *fakeContainerCluster) Logs(_ context.Context, _ string, follow bool) (io.ReadCloser, error) {
@@ -392,11 +385,10 @@ func (f containerFixture) takeCalls() []string {
 func (f containerFixture) wantPodCalls(want ...string) {
 	f.t.Helper()
 	var got []string
-	for range 1000 {
-		if got = append(got, f.takeCalls()...); len(got) >= len(want) {
+	for deadline := time.Now().Add(patience); ; time.Sleep(2 * time.Millisecond) {
+		if got = append(got, f.takeCalls()...); len(got) >= len(want) || time.Now().After(deadline) {
 			break
 		}
-		time.Sleep(2 * time.Millisecond)
 	}
 	if !slices.Equal(got, want) {
 		f.t.Fatalf("pod calls\n got %q\nwant %q", got, want)
@@ -406,16 +398,11 @@ func (f containerFixture) wantPodCalls(want ...string) {
 // settle waits until no change is followed any more.
 func (f containerFixture) settle() {
 	f.t.Helper()
-	for range 1000 {
+	waitFor(f.t, "no change is followed any more", func() bool {
 		f.loop.mu.Lock()
-		n := len(f.loop.followed)
-		f.loop.mu.Unlock()
-		if n == 0 {
-			return
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
-	f.t.Fatal("a change is still followed")
+		defer f.loop.mu.Unlock()
+		return len(f.loop.followed) == 0
+	})
 }
 
 func (f containerFixture) wantStatus(status, reason string) map[string]any {
@@ -615,13 +602,14 @@ func TestContainerAsTarget(t *testing.T) {
 func (f lbFixture) takeLBCalls() { f.provisioner.loadBalancerCalls = nil }
 
 func TestContainerSecurityGroups(t *testing.T) {
+	swapPause = time.Millisecond
 	f := newContainerFixture(t).withAPI()
 	const path = apiPath + "/security-groups"
 	c := f.expect("PUT", path, `{"securityGroupIds":["sg-web"]}`, 200, "").(map[string]any)
 	if groups := c["securityGroups"].([]any); len(groups) != 1 || groups[0].(map[string]any)["id"] != "sg-web" || c["status"] != "Running" {
 		t.Errorf("container %v", c)
 	}
-	f.wantPodCalls("groups ctr-api web")
+	f.wantPodCalls("groups ctr-api web,default", "groups ctr-api web")
 	detail := f.expect("GET", "/security-groups/sg-web", "", 200, "").(map[string]any)
 	if list := detail["containers"].([]any); len(list) != 1 || list[0].(map[string]any)["id"] != "ctr-api" {
 		t.Errorf("group %v", detail["containers"])
@@ -698,7 +686,7 @@ func TestStartGivesUpOnASilentCluster(t *testing.T) {
 	f.deps.Containers = silentPods{f.cluster}
 	w, start := httptest.NewRecorder(), time.Now()
 	NewRouterWithDependencies(f.deps).ServeHTTP(w, httptest.NewRequest("POST", "/api/v1/projects/platform"+apiPath+"/start", nil))
-	if w.Code != 502 || !strings.Contains(w.Body.String(), "CONTAINER_STATUS_UNAVAILABLE") || time.Since(start) > 2*time.Second {
+	if w.Code != 502 || !strings.Contains(w.Body.String(), "CONTAINER_STATUS_UNAVAILABLE") || time.Since(start) > patience {
 		t.Errorf("%d %s", w.Code, w.Body)
 	}
 }
@@ -709,7 +697,7 @@ func (silentPods) Pod(ctx context.Context, _ string) (*domain.ContainerPod, erro
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
-	case <-time.After(3 * time.Second):
+	case <-time.After(2 * patience):
 		return nil, errors.New("never answered")
 	}
 }

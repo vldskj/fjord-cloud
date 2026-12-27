@@ -39,7 +39,7 @@ var apiNeeds = map[string][]string{
 	"fjord-containers": {
 		"/pods: get list create patch delete",
 		"/pods/log: get",
-		"/pods/exec: get create",
+		"/pods/exec: create",
 	},
 	"fjord-kubernetes": {
 		"kamaji.clastix.io/tenantcontrolplanes: get list create update delete",

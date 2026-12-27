@@ -1,6 +1,9 @@
 package domain
 
-import "time"
+import (
+	"errors"
+	"time"
+)
 
 // SecurityGroup is a set of allow rules for VMs on the subnets of one VPC. It stays in that VPC: rules that
 // name a group match its VMs by IP address, and addresses repeat across VPCs.
@@ -27,6 +30,34 @@ type SecurityGroupDetail struct {
 	SecurityGroup
 	Rules []SecurityGroupRule `json:"rules"`
 }
+
+// TwinGroup names the twin of a group in the cluster. A port has both, with the same rules, and they are written one
+// after the other: the network takes a group's rules away for a moment when it is written, and the other half then
+// still allows what both the old and the new rules do.
+func TwinGroup(ovnName string) string { return ovnName + "-b" }
+
+// Twin is the group's other half in the cluster.
+func (g SecurityGroupDetail) Twin() SecurityGroupDetail {
+	g.OVNName = TwinGroup(g.OVNName)
+	return g
+}
+
+// GroupsInCluster names the groups that a port with groups has in the cluster.
+func GroupsInCluster(groups []SecurityGroupRef) []string {
+	names := make([]string, 0, 2*len(groups)+2)
+	for _, g := range groups {
+		names = append(names, g.OVNName, TwinGroup(g.OVNName))
+	}
+	return names
+}
+
+var (
+	// ErrSecurityGroupPending says that a group is written, or half of it, but the network is not done with it. The sync
+	// loop does what is left.
+	ErrSecurityGroupPending = errors.New("the network has not taken the rules over yet")
+	// ErrSecurityGroupHalfWritten says that a group's twin has the new rules and the group itself does not.
+	ErrSecurityGroupHalfWritten = errors.New("only half of the group is written")
+)
 
 // SecurityGroupRule allows traffic in one direction. Its peer is either a CIDR or a group in the same VPC.
 type SecurityGroupRule struct {

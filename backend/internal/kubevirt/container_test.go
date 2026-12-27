@@ -45,7 +45,7 @@ func TestContainerPodManifest(t *testing.T) {
 		"v1.multus-cni.io/default-network": "fjord-vms/fjord-net-s",
 		prefix + "ip_address":              "10.1.1.250",
 		prefix + "mac_address":             fixedMAC("fjord-ctr-1"),
-		prefix + "security_groups":         "fjord-sg-1,fjord-sg-2",
+		prefix + "security_groups":         "fjord-sg-1,fjord-sg-1-b,fjord-sg-2,fjord-sg-2-b",
 		prefix + "port_security":           "true",
 		"fjord-cloud.io/generation":        "3",
 	} {
@@ -164,7 +164,7 @@ func TestContainerPodCalls(t *testing.T) {
 		t.Fatal(err)
 	}
 	pod, _ := client.CoreV1().Pods("fjord-containers").Get(ctx, "fjord-ctr-1", metav1.GetOptions{})
-	if got := pod.Annotations["fjord-net-s.fjord-vms.ovn.kubernetes.io/security_groups"]; got != "fjord-sg-1" {
+	if got := pod.Annotations["fjord-net-s.fjord-vms.ovn.kubernetes.io/security_groups"]; got != "fjord-sg-1,fjord-sg-1-b" {
 		t.Errorf("groups %q", got)
 	}
 	if err := cluster.SetSecurityGroups(ctx, "ctr-1", subnet, nil); err == nil {

@@ -30,6 +30,7 @@ type SecurityGroupSync struct {
 	givenUp     map[string]string // the IDs of groups that are no longer waited for, by OVN name, until the network has them
 	pending     []string          // what the network was behind with in the last round
 	late        []string          // what of it was logged in read-only mode
+	failed      map[string]bool   // the OVN names of the groups that could not be written in the last round
 	complete    bool              // the last round found nothing left to do
 }
 
@@ -47,7 +48,7 @@ var errNotTakenOver = errors.New("the network has not taken it over yet")
 // need one of them.
 const syncUnhandledRounds = 3
 
-// SecurityGroupsToSync lists the users' groups and the load balancers' own. The sync at start
+// SecurityGroupsToSync lists the users' groups and the load balancers' own, the twins of all of them first. The sync at start
 // deletes every group it is not given, so an error in either list is one for both.
 func SecurityGroupsToSync(
 	groups func(context.Context) ([]domain.SecurityGroupDetail, error),
@@ -65,7 +66,11 @@ func SecurityGroupsToSync(
 		for _, lb := range lbs {
 			all = append(all, lb.SecurityGroup())
 		}
-		return all, nil
+		out := make([]domain.SecurityGroupDetail, 0, 2*len(all))
+		for _, g := range all {
+			out = append(out, g.Twin())
+		}
+		return append(out, all...), nil
 	}
 }
 
@@ -112,14 +117,16 @@ func (s *SecurityGroupSync) look(ctx context.Context) map[string]error {
 	}
 	s.bare = bare
 	// Groups first: a VM's port is open to all while it has only groups the cluster does not have.
+	// The first half of groups is the twins of the second.
+	twins, originals := groups[:len(groups)/2], groups[len(groups)/2:]
 	differ := 0
-	for _, group := range groups {
-		if drift.Groups[group.OVNName] {
+	for _, group := range originals {
+		if drift.Groups[group.OVNName] || drift.Groups[domain.TwinGroup(group.OVNName)] {
 			differ++
 		}
 	}
 	if differ > 0 {
-		log.Printf("security group sync: %d of %d security groups differ", differ, len(groups))
+		log.Printf("security group sync: %d of %d security groups differ", differ, len(originals))
 	}
 	await := func() {
 		if s.unhandled == nil {
@@ -145,18 +152,30 @@ func (s *SecurityGroupSync) look(ctx context.Context) map[string]error {
 		}
 	}
 	await()
-	for _, group := range groups {
-		if s.unhandled != nil {
-			break
-		}
-		if drift.Groups[group.OVNName] {
-			if err := s.sync(ctx, group.NetworkID, group.OVNName, ""); err != nil {
-				failures["security group "+group.ID] = err
+	failed := map[string]bool{}
+	write := func(groups []domain.SecurityGroupDetail) {
+		for _, group := range groups {
+			if s.unhandled != nil {
+				break
+			}
+			// While its twin is not whole, or could not be written, a group is all its ports have. After a round of that it
+			// is written anyway: a rule that was removed is open until then.
+			twin := domain.TwinGroup(group.OVNName)
+			if failed[twin] && !s.failed[twin] || slices.Contains(drift.Pending, twin) && !slices.Contains(s.pending, twin) {
 				continue
 			}
-			await()
+			if drift.Groups[group.OVNName] {
+				if err := s.sync(ctx, group.NetworkID, group.OVNName, ""); err != nil {
+					failures["security group "+group.ID] = err
+					failed[group.OVNName] = true
+					continue
+				}
+				await()
+			}
 		}
 	}
+	// The ports get the twins before the groups themselves are written.
+	write(twins)
 	for _, vm := range vms {
 		if drift.VMs[vm.VM.ID] {
 			if err := s.sync(ctx, vm.Subnet.NetworkID, "", vm.VM.ID); err != nil {
@@ -167,6 +186,8 @@ func (s *SecurityGroupSync) look(ctx context.Context) map[string]error {
 	if err := s.guardLoadBalancers(ctx); err != nil {
 		failures["load balancers' pods"] = err
 	}
+	write(originals)
+	s.failed = failed
 	// A group that was just made is behind for a moment.
 	var late []string
 	for _, what := range drift.Pending {
@@ -188,7 +209,7 @@ func (s *SecurityGroupSync) look(ctx context.Context) map[string]error {
 	// Said of the rules in OVN and of what the VMs ask for. Whether their ports have joined the groups, and what
 	// containers have, is not looked at. In read-only mode what was read has the changes that were not made.
 	if complete && !s.complete && !readonly.On() {
-		log.Printf("security group sync: all %d security groups are in the cluster as they should be, and set on all VMs", len(groups))
+		log.Printf("security group sync: all %d security groups are in the cluster as they should be, and set on all VMs", len(originals))
 	}
 	s.complete = complete
 	return failures

@@ -81,6 +81,15 @@ func TestFloatingIPInNodeEgressMode(t *testing.T) {
 	if want := []string{public[0].OVNSubnetName + " 10.0.0.254", public[0].OVNSubnetName + " 10.0.0.253"}; !reflect.DeepEqual(applier.reservedIPs, want) {
 		t.Errorf("reserved %v, want %v", applier.reservedIPs, want)
 	}
+	// Its target leaves as before until the gateway translates the address.
+	if got := routes(t, applier.patchedResources[0]); len(got) != 1 || got["ip4.src == 10.0.0.5"] != nil {
+		t.Errorf("routes before the rule is in place %v", got)
+	}
+	applier.usableIPs = map[string]bool{"fjord-fip-a": true, "fjord-fip-b": true}
+	applier.patchedResources = nil
+	if err := p.AttachFloatingIP(ctx, "fjord-vpc-x", f, public); err != nil {
+		t.Fatal(err)
+	}
 	if got := routes(t, applier.patchedResources[0]); !reflect.DeepEqual(got, both) {
 		t.Errorf("routes %v", got)
 	}
@@ -97,10 +106,18 @@ func TestFloatingIPInNodeEgressMode(t *testing.T) {
 	other := attachedIP("b", "172.31.50.244", "10.0.0.6")
 	inDB = []domain.FloatingIP{f, other} // the database still has the one being detached
 	applier.deleteErr = errors.New("still there")
-	if err := p.DetachFloatingIP(ctx, "fjord-vpc-x", f, public); err == nil || len(applier.patchedResources) != 2 {
-		t.Errorf("a rule that did not go must fail the detach: %v", err)
+	if err := p.DetachFloatingIP(ctx, "fjord-vpc-x", f, public); err == nil {
+		t.Error("a rule that did not go must fail the detach")
+	}
+	// Its target leaves with its subnet again before the rule goes, so also when the rule stays.
+	if len(applier.patchedResources) != 3 {
+		t.Fatalf("%d route changes before the rule goes, want 1", len(applier.patchedResources)-2)
+	}
+	if got := routes(t, applier.patchedResources[2]); got["ip4.src == 10.0.0.5"] != nil || got["ip4.src == 10.0.0.6"] == nil {
+		t.Errorf("routes while the rule is there %v", got)
 	}
 	applier.deleteErr = nil
+	applier.patchedResources = applier.patchedResources[:2]
 	if err := p.DetachFloatingIP(ctx, "fjord-vpc-x", f, public); err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +198,7 @@ func TestDynamicFloatingIPs(t *testing.T) {
 			"metadata": map[string]any{"name": name, "finalizers": []any{"kubeovn.io/kube-ovn-controller"}}, "status": map[string]any{"ready": ready}}}
 	}
 	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
-		ovnIptablesEIPs: "IptablesEIPList", ovnIptablesFIPRules: "IptablesFIPRuleList",
+		ovnIptablesEIPs: "IptablesEIPList", ovnIptablesFIPRules: "IptablesFIPRuleList", ovnVPCs: "VpcList",
 	})
 	ctx := context.Background()
 	add := func(gvr schema.GroupVersionResource, o *unstructured.Unstructured) {
@@ -248,6 +265,56 @@ func TestDynamicFloatingIPs(t *testing.T) {
 	got, err := client.Tracker().Get(ovnIptablesEIPs, "", "fjord-fip-a")
 	if err != nil || len(got.(*unstructured.Unstructured).GetFinalizers()) != 1 {
 		t.Errorf("finalizers gone: %v %v", got, err)
+	}
+}
+
+// A floating IP works once its rule is in place and its target leaves through its gateway. A target that already does
+// stays there while the gateway starts again.
+func TestFloatingIPsHaveARuleAndARoute(t *testing.T) {
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		ovnIptablesEIPs: "IptablesEIPList", ovnIptablesFIPRules: "IptablesFIPRuleList", ovnVPCs: "VpcList",
+	})
+	add := func(gvr schema.GroupVersionResource, kind, name string, spec, status map[string]any) {
+		t.Helper()
+		if err := client.Tracker().Create(gvr, &unstructured.Unstructured{Object: map[string]any{"apiVersion": "kubeovn.io/v1", "kind": kind,
+			"metadata": map[string]any{"name": name}, "spec": spec, "status": status}}, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Both VPCs have the same addresses. 10.0.0.9 has a route of another kind.
+	add(ovnVPCs, "Vpc", "vpc-x", map[string]any{"policyRoutes": []any{
+		policyRoute(floatingIPPolicyPriority, "ip4.src == 10.0.0.5"), policyRoute(floatingIPPolicyPriority, "ip4.src == 10.0.0.6"),
+		policyRoute(egressPolicyPriority, "ip4.src == 10.0.0.9")}}, nil)
+	add(ovnVPCs, "Vpc", "vpc-y", map[string]any{}, nil)
+	fip := func(name, gateway, ip string, ready bool) {
+		add(ovnIptablesEIPs, "IptablesEIP", name, map[string]any{"natGwDp": gateway}, nil)
+		add(ovnIptablesFIPRules, "IptablesFIPRule", name, map[string]any{"eip": name, "internalIp": ip}, map[string]any{"ready": ready, "natGwDp": gateway})
+	}
+	x, y := floatingIPGatewayName("vpc-x"), floatingIPGatewayName("vpc-y")
+	fip("works", x, "10.0.0.5", true)
+	fip("restarting", x, "10.0.0.6", false)
+	fip("unrouted", x, "10.0.0.9", true)
+	fip("elsewhere", y, "10.0.0.5", true)
+	fip("new", y, "10.0.0.6", false)
+	// The EIP was made again on this gateway, and the rule is still in place on the one before.
+	add(ovnIptablesEIPs, "IptablesEIP", "moved", map[string]any{"natGwDp": y}, nil)
+	add(ovnIptablesFIPRules, "IptablesFIPRule", "moved", map[string]any{"eip": "moved", "internalIp": "10.0.0.7"}, map[string]any{"ready": true, "natGwDp": x})
+	fip("shared-gateway", "vpc-z-natgw", "10.0.0.5", true) // the subnet's own route leads there
+
+	ctx, reader := context.Background(), &StatusReader{client: client}
+	if got, err := reader.ReadyFloatingIPs(ctx); err != nil || !reflect.DeepEqual(got, map[string]bool{"works": true, "shared-gateway": true}) {
+		t.Errorf("ready %v %v", got, err)
+	}
+	if got, err := reader.FloatingIPsToRoute(ctx); err != nil || !reflect.DeepEqual(got, map[string]bool{"unrouted": true, "elsewhere": true}) {
+		t.Errorf("to route %v %v", got, err)
+	}
+	want := map[string]bool{"works": true, "restarting": true, "unrouted": true, "elsewhere": true, "shared-gateway": true}
+	if got, err := (&DynamicApplier{client: client}).UsableFloatingIPs(ctx); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("usable %v %v", got, err)
+	}
+	client.PrependReactor("list", "vpcs", func(clienttesting.Action) (bool, runtime.Object, error) { return true, nil, errors.New("away") })
+	if _, err := reader.ReadyFloatingIPs(ctx); err == nil {
+		t.Error("ready without having read the routes")
 	}
 }
 

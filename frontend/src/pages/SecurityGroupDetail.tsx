@@ -6,7 +6,7 @@ import { api } from "../api";
 import type { RuleDirection, SecurityGroupDetail as Group, SecurityGroupVM } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { useNavigateHere, useTellElsewhere } from "../app/leaving";
-import { keys, LIST_REFRESH_MS, untilLost, useContainersOn, useVPCNetworking } from "../app/queries";
+import { BUSY_REFRESH_MS, keys, LIST_REFRESH_MS, untilLost, useContainersOn, useVPCNetworking } from "../app/queries";
 import { fill } from "../format";
 import { useI18n } from "../i18n";
 import { Alert, Badge, Button, Card, Empty, PageHeader, Spinner, Tabs, useConfirm, useSelection } from "../ui";
@@ -31,7 +31,7 @@ function GroupPage({ groupId }: { groupId: string }) {
   const detail = useQuery({
     queryKey: keys.securityGroup(projectId, groupId),
     queryFn: ({ signal }) => api.securityGroup(projectId, groupId, signal),
-    refetchInterval: untilLost<Group>(LIST_REFRESH_MS),
+    refetchInterval: untilLost<Group>((query) => (query.state.data?.applying ? BUSY_REFRESH_MS : LIST_REFRESH_MS)),
   });
   const remove = useMutation({
     mutationFn: () => orTell({ noun: t.nounSecurityGroup, verb: t.delete, name: detail.data?.name ?? groupId }, api.deleteSecurityGroup(projectId, groupId)),
@@ -102,6 +102,8 @@ function GroupPage({ groupId }: { groupId: string }) {
         }
       />
       <StaleAlert query={detail} />
+      {group.applying && <Alert tone="warning">{t.sgApplying}</Alert>}
+      {group.rulesUnread && <Alert tone="warning">{t.sgRulesUnread}</Alert>}
       {remove.isError && <Alert tone="error">{errorText(remove.error)}</Alert>}
       <Tabs
         label={group.name}

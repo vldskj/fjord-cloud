@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/md5"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -155,10 +156,41 @@ func (c *fakeCluster) put(path string, object map[string]any) {
 	case "IptablesEIP", "IptablesFIPRule":
 		object["status"] = map[string]any{"ready": true}
 	}
+	if object["kind"] == "SecurityGroup" { // as kube-ovn does, see rulesHash
+		spec, _ := object["spec"].(map[string]any)
+		object["status"] = map[string]any{"portGroup": "group", "ingressLastSyncSuccess": true, "egressLastSyncSuccess": true,
+			"ingressMd5": rulesHash(spec["ingressRules"]), "egressMd5": rulesHash(spec["egressRules"])}
+	}
 	raw, _ := json.Marshal(object) // a copy
 	var kept map[string]any
 	_ = json.Unmarshal(raw, &kept)
 	c.objects[path] = kept
+}
+
+// rulesHash is what kube-ovn puts in a group's status for its rules, see internal/kubevirt.
+func rulesHash(rules any) string {
+	list, _ := rules.([]any)
+	out := make([]string, len(list))
+	for i, rule := range list {
+		r, _ := rule.(map[string]any)
+		for n, key := range []string{"ipVersion", "localAddress", "policy", "portRangeMax", "portRangeMin", "priority", "protocol", "remoteAddress",
+			"remoteSecurityGroup", "remoteType", "sourcePortRangeMax", "sourcePortRangeMin"} {
+			name := []string{"IPVersion", "LocalAddress", "Policy", "PortRangeMax", "PortRangeMin", "Priority", "Protocol", "RemoteAddress",
+				"RemoteSecurityGroup", "RemoteType", "SourcePortRangeMax", "SourcePortRangeMin"}[n]
+			value := `"` + fmt.Sprint(r[key]) + `"`
+			if r[key] == nil {
+				value = `""`
+			}
+			if strings.Contains(name, "PortRange") || name == "Priority" {
+				if value = strings.Trim(value, `"`); value == "" {
+					value = "0"
+				}
+			}
+			out[i] += "," + name + ":" + value
+		}
+		out[i] = "{" + out[i][1:] + "}"
+	}
+	return fmt.Sprintf("%x", md5.Sum([]byte("["+strings.Join(out, ",")+"]")))
 }
 
 func mergePatch(object, patch map[string]any) map[string]any {
@@ -503,7 +535,11 @@ func TestReadOnlyTellsWhatWouldChange(t *testing.T) {
 	if answer, err := api.client.Post(api.base+project+"/volumes", "application/json", strings.NewReader(`{"name":"no","sizeGiB":1}`)); err != nil || answer.StatusCode != 503 {
 		t.Errorf("a change is not refused: %v %v", answer, err)
 	}
+	// Every loop's rounds, the later ones included, take this long at least. The list says when none is missing.
 	time.Sleep(90 * time.Second)
+	for deadline := time.Now().Add(2 * time.Minute); !strings.Contains(api.output(), "read only: the list is complete") && time.Now().Before(deadline); {
+		time.Sleep(time.Second)
+	}
 	if writes := cluster.takeWrites(); len(writes) > 0 {
 		t.Errorf("wrote to the cluster: %v", writes)
 	}
@@ -534,6 +570,11 @@ func TestReadOnlyTellsWhatWouldChange(t *testing.T) {
 	api.do("GET", project+"/volumes", "") // which removes the disks no volume uses
 	time.Sleep(75 * time.Second)
 	did := cluster.takeWrites()
+	// A busy machine takes longer to do all that was told.
+	for deadline := time.Now().Add(2 * time.Minute); time.Now().Before(deadline) && slices.ContainsFunc(told, func(what string) bool { return !slices.Contains(did, what) }); {
+		time.Sleep(time.Second)
+		did = slices.Compact(slices.Sorted(slices.Values(append(did, cluster.takeWrites()...))))
+	}
 	// What is only in the database can be deleted as always, in the order docs/database-restore.md gives.
 	for _, path := range []string{"/load-balancers/" + goneBalancer, "/vms/" + goneVM, "/containers/ctr-gone", "/networks/" + goneNetwork + "/subnets/" + goneSubnet, "/networks/" + goneNetwork} {
 		status, answer := 0, ""

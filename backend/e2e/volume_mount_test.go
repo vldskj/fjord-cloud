@@ -43,6 +43,8 @@ func TestVolumesMountedAtFirstBoot(t *testing.T) {
 		}
 		return ids
 	}
+	// The subnet first: cleanups run last first, and a subnet is deleted only once the VM on it is gone.
+	subnet := e.someSubnet(t, project, "public")
 	t.Cleanup(func() {
 		e.deleteVM(t, project, id)
 		for name, volumeID := range volumeIDs() {
@@ -52,7 +54,7 @@ func TestVolumesMountedAtFirstBoot(t *testing.T) {
 		}
 	})
 	e.mustCall(t, http.MethodPost, "/projects/"+project+"/vms", map[string]any{
-		"name": name, "imageId": image, "machineTypeId": "medium", "subnetId": e.someSubnet(t, project, "public"),
+		"name": name, "imageId": image, "machineTypeId": "medium", "subnetId": subnet,
 		"cloudInit": map[string]string{"username": "ops", "password": password},
 		"volumes":   []map[string]any{{"name": volume, "sizeGiB": 1}}, "mountVolumes": true,
 	}, http.StatusCreated, nil)

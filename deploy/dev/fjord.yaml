@@ -155,10 +155,10 @@ rules:
   - apiGroups: [""]
     resources: ["pods/log"]
     verbs: ["get"]
-  # The shell of a container. Over WebSocket Kubernetes asks for get, or create from 1.35 on.
+  # The shell of a container.
   - apiGroups: [""]
     resources: ["pods/exec"]
-    verbs: ["get", "create"]
+    verbs: ["create"]
 ---
 # The CA CDI signs its upload proxy's certificate with, to check whom uploaded image files go to.
 apiVersion: rbac.authorization.k8s.io/v1

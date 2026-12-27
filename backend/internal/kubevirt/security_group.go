@@ -12,10 +12,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	"github.com/vldskj/fjord-cloud/backend/internal/readonly"
 )
 
 const (
@@ -216,17 +218,104 @@ func sameNames(a, b []string) bool {
 	return slices.Equal(a, b)
 }
 
-// ApplySecurityGroup writes a group and all of its rules to the cluster.
+// ApplySecurityGroup writes both halves of a group at once, for one that no port has yet, or one that is to be closed.
 func (p *NetworkProvisioner) ApplySecurityGroup(ctx context.Context, group domain.SecurityGroupDetail) error {
 	if p == nil || p.applier == nil {
 		return errors.New("network applier is not configured")
 	}
-	return p.applier.Apply(ctx, BuildSecurityGroupResource(group))
+	return errors.Join(p.applier.Apply(ctx, BuildSecurityGroupResource(group.Twin())), p.applier.Apply(ctx, BuildSecurityGroupResource(group)))
 }
 
-// ReplaceSecurityGroup is ApplySecurityGroup for a group that ports may have. kube-ovn takes all of its rules away
-// before it makes the new ones, so groups should be replaced one by one: handled says whether kube-ovn is done with this
-// one. It is nil for a group that was not there.
+// ChangeSecurityGroup writes the halves of a group one after the other and returns when the network is done with both.
+// ErrSecurityGroupPending says that it is not, and that the second half may not be written. After
+// ErrSecurityGroupHalfWritten only the twin is, and after any other error neither.
+func (p *NetworkProvisioner) ChangeSecurityGroup(ctx context.Context, group domain.SecurityGroupDetail) error {
+	if p == nil || p.applier == nil {
+		return errors.New("network applier is not configured")
+	}
+	waited, err := p.changeHalf(ctx, group.Twin())
+	if err != nil {
+		return err
+	}
+	if waited && !sleep(ctx, p.groupPause) {
+		return domain.ErrSecurityGroupPending
+	}
+	if _, err := p.changeHalf(ctx, group); err != nil && !errors.Is(err, domain.ErrSecurityGroupPending) {
+		return fmt.Errorf("%w: %w", domain.ErrSecurityGroupHalfWritten, err)
+	} else if err != nil {
+		return err
+	}
+	return nil
+}
+
+// changeHalf writes one half unless it is there already, and waits until the network is done with it. waited is false
+// when there was nothing to wait for: a half that is new has no ports.
+func (p *NetworkProvisioner) changeHalf(ctx context.Context, half domain.SecurityGroupDetail) (waited bool, err error) {
+	spec, status, err := p.applier.SecurityGroup(ctx, half.OVNName)
+	if err != nil {
+		return false, fmt.Errorf("read: %w", err)
+	}
+	if applied(spec, status, half) {
+		return false, nil
+	}
+	handled := func(ctx context.Context) (bool, error) {
+		spec, status, err := p.applier.SecurityGroup(ctx, half.OVNName)
+		return err == nil && (spec == nil || applied(spec, status, half)), err
+	}
+	if !hasRules(spec, half) {
+		if handled, err = p.ReplaceSecurityGroup(ctx, half); err != nil {
+			return false, err
+		}
+	}
+	if handled == nil || readonly.On() { // in read-only mode nothing was written, so nothing would come
+		return false, nil
+	}
+	for {
+		if done, err := handled(ctx); err == nil && done {
+			return true, nil
+		}
+		if !sleep(ctx, p.groupPoll) {
+			return true, domain.ErrSecurityGroupPending
+		}
+	}
+}
+
+// sleep says whether d passed before ctx ended.
+func sleep(ctx context.Context, d time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(d):
+		return true
+	}
+}
+
+// SecurityGroupApplied says whether the network has both halves of a group as given.
+func (p *NetworkProvisioner) SecurityGroupApplied(ctx context.Context, group domain.SecurityGroupDetail) (bool, error) {
+	if p == nil || p.applier == nil {
+		return false, errors.New("network applier is not configured")
+	}
+	for _, half := range []domain.SecurityGroupDetail{group.Twin(), group} {
+		spec, status, err := p.applier.SecurityGroup(ctx, half.OVNName)
+		if err != nil || !applied(spec, status, half) {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+func hasRules(spec map[string]any, group domain.SecurityGroupDetail) bool {
+	want := BuildSecurityGroupResource(group)["spec"].(map[string]any)
+	return spec != nil && sameRules(spec["ingressRules"], want["ingressRules"]) && sameRules(spec["egressRules"], want["egressRules"])
+}
+
+func applied(spec, status map[string]any, group domain.SecurityGroupDetail) bool {
+	return hasRules(spec, group) && groupUpToDate(SecurityGroupState{Spec: spec, Status: status})
+}
+
+// ReplaceSecurityGroup writes one half of a group that ports may have. kube-ovn takes all of its rules away before it
+// makes the new ones, so groups should be replaced one by one: handled says whether kube-ovn is done with this one. It
+// is nil for a group that was not there.
 func (p *NetworkProvisioner) ReplaceSecurityGroup(ctx context.Context, group domain.SecurityGroupDetail) (handled func(context.Context) (bool, error), err error) {
 	if p == nil || p.applier == nil {
 		return nil, errors.New("network applier is not configured")
@@ -235,7 +324,7 @@ func (p *NetworkProvisioner) ReplaceSecurityGroup(ctx context.Context, group dom
 	if err != nil {
 		return nil, fmt.Errorf("read: %w", err)
 	}
-	if err := p.ApplySecurityGroup(ctx, group); err != nil || spec == nil {
+	if err := p.applier.Apply(ctx, BuildSecurityGroupResource(group)); err != nil || spec == nil {
 		return nil, err
 	}
 	// The hash of a side's rules, which kube-ovn writes when it is done with that side.
@@ -276,7 +365,7 @@ func (p *NetworkProvisioner) DeleteSecurityGroup(ctx context.Context, group doma
 	if p == nil || p.applier == nil {
 		return errors.New("network applier is not configured")
 	}
-	return p.applier.Delete(ctx, securityGroupReference(group.OVNName))
+	return errors.Join(p.applier.Delete(ctx, securityGroupReference(group.OVNName)), p.applier.Delete(ctx, securityGroupReference(domain.TwinGroup(group.OVNName))))
 }
 
 // SetVirtualMachineSecurityGroups replaces the groups of a VM without restarting it. KubeVirt copies
@@ -338,7 +427,7 @@ func (p *NetworkProvisioner) SyncSecurityGroups(ctx context.Context, list func(c
 		if slices.Contains(existing, group.OVNName) {
 			continue
 		}
-		if err := p.ApplySecurityGroup(ctx, group); err != nil {
+		if err := p.applier.Apply(ctx, BuildSecurityGroupResource(group)); err != nil {
 			errs = append(errs, fmt.Errorf("apply %s: %w", group.OVNName, err))
 		}
 	}
