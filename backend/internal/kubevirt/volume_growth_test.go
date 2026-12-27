@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"reflect"
@@ -217,7 +218,7 @@ func TestGrowingReadsTheRowAgainFirst(t *testing.T) {
 		return domain.VirtualMachine{ID: "platform-web", RootDiskBytes: 10 << 30, CreatedAt: time.Unix(2, 0)}, nil
 	}
 	gone := func(context.Context, domain.VirtualMachine) (domain.VirtualMachine, error) {
-		return domain.VirtualMachine{}, errors.New("not found")
+		return domain.VirtualMachine{}, fmt.Errorf("read: %w", ErrRowGone)
 	}
 	for name, current := range map[string]func(context.Context, domain.VirtualMachine) (domain.VirtualMachine, error){"made again": madeAgain, "gone": gone} {
 		if err := p.GrowRootDisks(context.Background(), []domain.VirtualMachine{read}, current); err != nil || len(applier.patchedResources) != 0 {
@@ -235,6 +236,66 @@ func TestGrowingReadsTheRowAgainFirst(t *testing.T) {
 	got := applier.patchedResources[0]["spec"].(map[string]any)["resources"].(map[string]any)["requests"].(map[string]any)["storage"]
 	if got != strconv.FormatInt(40<<30, 10) {
 		t.Fatalf("asked for %v, want the size read again", got)
+	}
+}
+
+// A row that cannot be read again, for another reason than that it went, is an error: the claim is not taken for done.
+func TestAnUnreadRowIsAnError(t *testing.T) {
+	applier := &recordingApplier{existing: []map[string]any{claim("platform-web-rootdisk", "10Gi", "10Gi")}}
+	p := NewProvisioner("fjord-vms", "fjord-sc", applier)
+	read := domain.VirtualMachine{ID: "platform-web", RootDiskBytes: 30 << 30}
+	unread := func(context.Context, domain.VirtualMachine) (domain.VirtualMachine, error) {
+		return domain.VirtualMachine{}, errors.New("database timeout")
+	}
+	err := p.GrowRootDisks(context.Background(), []domain.VirtualMachine{read}, unread)
+	if err == nil || !strings.Contains(err.Error(), "database timeout") || len(applier.patchedResources) != 0 {
+		t.Fatalf("err %v, patched %v", err, applier.patchedResources)
+	}
+}
+
+// Claims the cluster does not answer for take turns at the front: each round starts one further on, so three stuck
+// ones in front do not keep the rest from ever being asked within a round's time.
+func TestStuckClaimsTakeTurnsAtTheFront(t *testing.T) {
+	defer func(d time.Duration) { claimPatchTimeout = d }(claimPatchTimeout)
+	claimPatchTimeout = 50 * time.Millisecond
+	names := []string{"platform-a", "platform-b", "platform-c", "platform-d"}
+	var existing []map[string]any
+	for _, id := range names {
+		existing = append(existing, claim(id+"-rootdisk", "1Gi", "1Gi"))
+	}
+	applier := &stuckClaimApplier{stuck: "platform-a-rootdisk", recordingApplier: &recordingApplier{existing: existing}}
+	p := NewProvisioner("fjord-vms", "fjord-sc", applier)
+	var vms []domain.VirtualMachine
+	for _, id := range names {
+		vms = append(vms, domain.VirtualMachine{ID: id, RootDiskBytes: 2 << 30})
+	}
+	first := map[string]bool{}
+	for range len(names) {
+		before := len(applier.patchedResources)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond) // too short for more than one
+		_ = p.GrowRootDisks(ctx, vms, sameVM)
+		cancel()
+		if len(applier.patchedResources) > before {
+			first[(&unstructured.Unstructured{Object: applier.patchedResources[before]}).GetName()] = true
+		}
+	}
+	if len(first) < 2 {
+		t.Fatalf("every round began with the same claims: %v", first)
+	}
+}
+
+// A patch names the claim's resourceVersion, so that a late one cannot land on a claim asked for more since; a conflict
+// is left for the next round.
+func TestAGrowNamesTheClaimsVersion(t *testing.T) {
+	c := claim("platform-web-rootdisk", "10Gi", "10Gi")
+	c["metadata"].(map[string]any)["resourceVersion"] = "42"
+	applier := &recordingApplier{existing: []map[string]any{c}}
+	p := NewProvisioner("fjord-vms", "fjord-sc", applier)
+	if err := p.GrowRootDisks(context.Background(), []domain.VirtualMachine{{ID: "platform-web", RootDiskBytes: 20 << 30}}, sameVM); err != nil {
+		t.Fatal(err)
+	}
+	if len(applier.patchedResources) != 1 || (&unstructured.Unstructured{Object: applier.patchedResources[0]}).GetResourceVersion() != "42" {
+		t.Fatalf("patched %v", applier.patchedResources)
 	}
 }
 

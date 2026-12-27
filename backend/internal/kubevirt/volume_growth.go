@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"sort"
 	"strconv"
 	"time"
 
@@ -90,6 +91,9 @@ const (
 	growthFailureFor = 5 * time.Second
 )
 
+// ErrRowGone is what reading a disk's row again says when the row is gone: its claim is left, as nothing is to grow.
+var ErrRowGone = errors.New("the row is gone")
+
 // claimWant is what one claim is to be asked for.
 type claimWant struct {
 	what string // the disk, for logs
@@ -98,8 +102,17 @@ type claimWant struct {
 	// backup older than the disk.
 	over int64
 	// again reads, just before the claim is asked, what it is to ask for now; false leaves the claim, as the disk
-	// went, or is another than the one read before.
-	again func(ctx context.Context) (int64, bool)
+	// went, or is another than the one read before. An error is a row that could not be read.
+	again func(ctx context.Context) (int64, bool, error)
+}
+
+// rowRead is again's answer to a row that could not be read: one that is gone leaves its claim, any other failure is
+// an error, so that a round that read nothing is not taken for done.
+func rowRead(err error) (int64, bool, error) {
+	if errors.Is(err, ErrRowGone) {
+		return 0, false, nil
+	}
+	return 0, false, fmt.Errorf("read the row again: %w", err)
 }
 
 // GrowVolumeDisks asks the cluster to grow each volume's current disk to the size the database gives the volume,
@@ -128,12 +141,15 @@ func (p *Provisioner) GrowVolumeDisks(ctx context.Context, volumes []domain.Volu
 			what: "volume " + v.ID,
 			want: claimBytes(v.SizeBytes, overhead),
 			over: claimBytes(v.SizeBytes+mib, overhead),
-			again: func(ctx context.Context) (int64, bool) {
+			again: func(ctx context.Context) (int64, bool, error) {
 				now, err := current(ctx, v)
-				if err != nil || now.DiskGeneration != v.DiskGeneration || !now.CreatedAt.Equal(v.CreatedAt) {
-					return 0, false
+				if err != nil {
+					return rowRead(err)
 				}
-				return claimBytes(now.SizeBytes, overhead), true
+				if now.DiskGeneration != v.DiskGeneration || !now.CreatedAt.Equal(v.CreatedAt) {
+					return 0, false, nil
+				}
+				return claimBytes(now.SizeBytes, overhead), true, nil
 			},
 		}
 	}
@@ -149,12 +165,15 @@ func (p *Provisioner) GrowRootDisks(ctx context.Context, vms []domain.VirtualMac
 			what: "root disk of " + vm.ID,
 			want: claimBytes(vm.RootDiskBytes, 0),
 			over: claimBytes(vm.RootDiskBytes+mib, 0),
-			again: func(ctx context.Context) (int64, bool) {
+			again: func(ctx context.Context) (int64, bool, error) {
 				now, err := current(ctx, vm)
-				if err != nil || now.RootDiskGeneration != vm.RootDiskGeneration || !now.CreatedAt.Equal(vm.CreatedAt) {
-					return 0, false
+				if err != nil {
+					return rowRead(err)
 				}
-				return claimBytes(now.RootDiskBytes, 0), true
+				if now.RootDiskGeneration != vm.RootDiskGeneration || !now.CreatedAt.Equal(vm.CreatedAt) {
+					return 0, false, nil
+				}
+				return claimBytes(now.RootDiskBytes, 0), true, nil
 			},
 		}
 	}
@@ -172,7 +191,14 @@ func (p *Provisioner) growClaims(ctx context.Context, wants map[string]claimWant
 	if err != nil {
 		return err
 	}
-	var errs []error
+	type grow struct {
+		name    string
+		uid     types.UID
+		version string
+		has     int64
+		w       claimWant
+	}
+	var grows []grow
 	for _, pvc := range claims {
 		name := nameOf(pvc)
 		w, ok := wants[name]
@@ -193,27 +219,48 @@ func (p *Provisioner) growClaims(ctx context.Context, wants map[string]claimWant
 		if has >= w.want {
 			continue
 		}
-		if err := p.growClaim(ctx, name, (&unstructured.Unstructured{Object: pvc}).GetUID(), has, w); err != nil {
-			errs = append(errs, fmt.Errorf("grow %s: %w", w.what, err))
+		claim := &unstructured.Unstructured{Object: pvc}
+		grows = append(grows, grow{name, claim.GetUID(), claim.GetResourceVersion(), has, w})
+	}
+	if len(grows) == 0 {
+		return nil
+	}
+	// Each round begins one claim further on, so that claims the cluster does not answer for take turns in front.
+	sort.Slice(grows, func(i, j int) bool { return grows[i].name < grows[j].name })
+	turn := int(p.growTurn.Add(1) % uint64(len(grows)))
+	grows = append(grows[turn:], grows[:turn]...)
+	var errs []error
+	for _, g := range grows {
+		if err := p.growClaim(ctx, g.name, g.uid, g.version, g.has, g.w); err != nil {
+			errs = append(errs, fmt.Errorf("grow %s: %w", g.w.what, err))
 		}
 	}
 	return errors.Join(errs...)
 }
 
-func (p *Provisioner) growClaim(ctx context.Context, name string, uid types.UID, has int64, w claimWant) error {
+func (p *Provisioner) growClaim(ctx context.Context, name string, uid types.UID, version string, has int64, w claimWant) error {
 	ctx, cancel := context.WithTimeout(ctx, claimPatchTimeout)
 	defer cancel()
-	want, ok := w.again(ctx)
-	if !ok || has >= want {
-		return nil
+	want, ok, err := w.again(ctx)
+	if err != nil || !ok || has >= want {
+		return err
 	}
-	return p.applier.Patch(ctx, map[string]any{
+	metadata := map[string]any{"name": name, "namespace": p.namespace, "uid": string(uid)}
+	if version != "" {
+		// The claim as it was read: a patch that arrives late, after the claim was asked for more, is refused.
+		metadata["resourceVersion"] = version
+	}
+	err = p.applier.Patch(ctx, map[string]any{
 		"apiVersion": "v1",
 		"kind":       "PersistentVolumeClaim",
 		// The uid cannot change, so the cluster refuses this for another claim of the same name.
-		"metadata": map[string]any{"name": name, "namespace": p.namespace, "uid": string(uid)},
+		"metadata": metadata,
 		"spec":     map[string]any{"resources": map[string]any{"requests": map[string]any{"storage": strconv.FormatInt(want, 10)}}},
 	})
+	if apierrors.IsConflict(err) {
+		return nil // changed since it was read: the next round reads it again
+	}
+	return err
 }
 
 // diskBytes is the largest disk, in whole MiB, that a claim asking for request holds: the inverse of claimBytes.

@@ -2,6 +2,7 @@ package kubevirt
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
@@ -217,6 +219,24 @@ func TestVolumeStatesSayWhenADiskIsGrowing(t *testing.T) {
 		if st.Growing != growing || st.GrowMessage != message {
 			t.Errorf("where disks cannot grow, %s: %+v, want growing %v", id, st, growing)
 		}
+	}
+}
+
+// A storage class that cannot be read says nothing of whether disks grow: a volume whose claim asks for less than its
+// size is not said to be on storage that does not let disks grow.
+func TestAnUnreadStorageClassSaysNothingOfGrowth(t *testing.T) {
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), volumeLists,
+		&unstructured.Unstructured{Object: claim(VolumeClaimName("asked", 0), strconv.FormatInt(claimBytes(20<<30, 0.06), 10),
+			strconv.FormatInt(claimBytes(20<<30, 0.06), 10))})
+	client.PrependReactor("get", "storageclasses", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("the cluster did not answer")
+	})
+	states, err := NewStatusReader("fjord-vms", "kvirt", client).VolumeStates(context.Background(), []domain.Volume{{ID: "asked", SizeBytes: 40 << 30}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := states["asked"]; st.GrowMessage == notGrownMessage {
+		t.Errorf("an unread class is said not to let disks grow: %+v", st)
 	}
 }
 

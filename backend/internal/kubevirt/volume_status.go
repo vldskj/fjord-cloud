@@ -83,7 +83,7 @@ func (r *StatusReader) VolumeStates(ctx context.Context, volumes []domain.Volume
 	for i := range vmList.Items {
 		vms[i] = &vmList.Items[i]
 	}
-	claimByName, growable, overhead, overheadKnown := r.volumeGrowthReads(ctx)
+	claimByName, growable, growableKnown, overhead, overheadKnown := r.volumeGrowthReads(ctx)
 	states := make(map[string]VolumeState, len(volumes))
 	for _, v := range volumes {
 		var st VolumeState
@@ -100,7 +100,7 @@ func (r *StatusReader) VolumeStates(ctx context.Context, volumes []domain.Volume
 				// even without the room CDI adds, which a change of that room cannot make it do, or has not been
 				// given what it asks for.
 				st.Growing, st.GrowMessage = true, message
-				if message == "" {
+				if message == "" && growableKnown {
 					st.GrowMessage = notGrownMessage
 				}
 			}
@@ -253,8 +253,9 @@ func conditionMessage(obj *unstructured.Unstructured) string {
 // volumeGrowthReads reads what tells how volumes' disks grow, within a short time of its own: their claims, whether
 // disks can grow and the room CDI leaves for the file system. When the claims cannot be read none is returned, and
 // the volumes show as they would without growing.
-func (r *StatusReader) volumeGrowthReads(ctx context.Context) (claims map[string]map[string]any, growable bool, overhead float64, overheadKnown bool) {
+func (r *StatusReader) volumeGrowthReads(ctx context.Context) (claims map[string]map[string]any, growable, growableKnown bool, overhead float64, overheadKnown bool) {
 	growable, overhead, overheadErr, err := r.growthSettings(ctx)
+	growableKnown = err == nil
 	if err != nil {
 		log.Printf("volume states: %v; growing disks are not told", err)
 		growable = false
@@ -268,11 +269,11 @@ func (r *StatusReader) volumeGrowthReads(ctx context.Context) (claims map[string
 		Namespace(r.namespace).List(readCtx, v1.ListOptions{})
 	if err != nil {
 		log.Printf("volume states: read claims: %v; growing disks are not told", err)
-		return nil, false, 0, false
+		return nil, false, false, 0, false
 	}
 	claims = make(map[string]map[string]any, len(list.Items))
 	for i := range list.Items {
 		claims[list.Items[i].GetName()] = list.Items[i].Object
 	}
-	return claims, growable, overhead, overheadErr == nil
+	return claims, growable, growableKnown, overhead, overheadErr == nil
 }

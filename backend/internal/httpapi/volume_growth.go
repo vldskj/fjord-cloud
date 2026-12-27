@@ -24,28 +24,73 @@ type VolumeGrowthReader interface {
 	RootDiskBytes(ctx context.Context, vm domain.VirtualMachine) (int64, bool)
 }
 
-// currentVolume and currentVM read a row again, as the store has it now.
-func currentVolume(store Store) func(context.Context, domain.Volume) (domain.Volume, error) {
+// rowStore reads the rows of disks again.
+type rowStore interface {
+	GetVolume(context.Context, string, string) (domain.Volume, error)
+	GetVirtualMachine(context.Context, string, string) (domain.VirtualMachine, error)
+}
+
+// currentVolume and currentVM read a row again, as the store has it now. A row that is not there is
+// kubevirt.ErrRowGone: its disk is left. Any other failure stays an error.
+func currentVolume(store rowStore) func(context.Context, domain.Volume) (domain.Volume, error) {
 	return func(ctx context.Context, v domain.Volume) (domain.Volume, error) {
-		return store.GetVolume(ctx, v.ProjectID, v.ID)
+		now, err := store.GetVolume(ctx, v.ProjectID, v.ID)
+		return now, rowGone(err)
 	}
 }
 
-func currentVM(store Store) func(context.Context, domain.VirtualMachine) (domain.VirtualMachine, error) {
+func currentVM(store rowStore) func(context.Context, domain.VirtualMachine) (domain.VirtualMachine, error) {
 	return func(ctx context.Context, vm domain.VirtualMachine) (domain.VirtualMachine, error) {
-		return store.GetVirtualMachine(ctx, vm.ProjectID, vm.ID)
+		now, err := store.GetVirtualMachine(ctx, vm.ProjectID, vm.ID)
+		return now, rowGone(err)
 	}
+}
+
+func rowGone(err error) error {
+	if errors.Is(err, storepkg.ErrNotFound) || errors.Is(err, storepkg.ErrVolumeNotFound) {
+		return fmt.Errorf("%w: %w", kubevirt.ErrRowGone, err)
+	}
+	return err
 }
 
 func volumeGrowthAvailable(ctx context.Context, reader VolumeGrowthReader) bool {
+	ok, _ := volumeGrowth(ctx, reader)
+	return ok
+}
+
+// volumeGrowthWithin is volumeGrowthAvailable for /health: it waits no longer than for any other state of the cluster.
+func volumeGrowthWithin(ctx context.Context, reader VolumeGrowthReader) bool {
+	ctx, cancel := context.WithTimeout(ctx, statusReadTimeout)
+	defer cancel()
+	return volumeGrowthAvailable(ctx, reader)
+}
+
+// volumeGrowth says whether disks can grow, and whether that could be told: known is false when the cluster could
+// not be read.
+func volumeGrowth(ctx context.Context, reader VolumeGrowthReader) (ok, known bool) {
 	if reader == nil {
-		return false
+		return false, true
 	}
 	ok, err := reader.VolumeGrowthSupported(ctx)
 	if err != nil {
 		log.Printf("check volume growth: %v", err)
+		return false, false
 	}
-	return ok
+	return ok, true
+}
+
+// refuseUnlessDisksGrow answers a grow where disks cannot grow, or where that cannot be told now, and says whether it
+// did.
+func refuseUnlessDisksGrow(w http.ResponseWriter, r *http.Request, reader VolumeGrowthReader) bool {
+	switch ok, known := volumeGrowth(r.Context(), reader); {
+	case !known:
+		writeError(w, http.StatusServiceUnavailable, "VOLUME_GROWTH_UNKNOWN", "could not read whether the storage class lets disks grow; try again")
+		return true
+	case !ok:
+		writeError(w, http.StatusConflict, "VOLUME_GROWTH_UNAVAILABLE", "the storage class of this cluster does not let disks grow")
+		return true
+	}
+	return false
 }
 
 // registerVolumeGrowthRoute serves POST .../volumes/{id}/grow {"sizeGiB": n}. A volume grows while it is available
@@ -65,8 +110,7 @@ func registerVolumeGrowthRoute(router chi.Router, store Store, provisioner Provi
 			writeVolumeError(w, 0, storepkg.ErrVolumeSizeOutOfRange)
 			return
 		}
-		if !volumeGrowthAvailable(r.Context(), growth) {
-			writeError(w, http.StatusConflict, "VOLUME_GROWTH_UNAVAILABLE", "the storage class of this cluster does not let disks grow")
+		if refuseUnlessDisksGrow(w, r, growth) {
 			return
 		}
 		projectID, volumeID := chi.URLParam(r, "projectID"), chi.URLParam(r, "volumeID")
@@ -126,8 +170,7 @@ func registerRootDiskGrowthRoute(router chi.Router, store Store, provisioner Pro
 			writeError(w, http.StatusBadRequest, "ROOT_DISK_TOO_LARGE", storepkg.ErrRootDiskTooLarge.Error())
 			return
 		}
-		if !volumeGrowthAvailable(r.Context(), growth) {
-			writeError(w, http.StatusConflict, "VOLUME_GROWTH_UNAVAILABLE", "the storage class of this cluster does not let disks grow")
+		if refuseUnlessDisksGrow(w, r, growth) {
 			return
 		}
 		projectID, vmID := chi.URLParam(r, "projectID"), chi.URLParam(r, "vmID")
@@ -243,18 +286,14 @@ func (s *DiskGrowSync) round(ctx context.Context) {
 	}
 	volumes, err := s.store.ListAllVolumes(ctx)
 	if err == nil {
-		err = s.provisioner.GrowVolumeDisks(ctx, volumes, func(ctx context.Context, v domain.Volume) (domain.Volume, error) {
-			return s.store.GetVolume(ctx, v.ProjectID, v.ID)
-		})
+		err = s.provisioner.GrowVolumeDisks(ctx, volumes, currentVolume(s.store))
 	}
 	if err != nil {
 		failures["volumes"] = err
 	}
 	vms, err := s.store.ListAllVirtualMachines(ctx)
 	if err == nil {
-		err = s.provisioner.GrowRootDisks(ctx, vms, func(ctx context.Context, vm domain.VirtualMachine) (domain.VirtualMachine, error) {
-			return s.store.GetVirtualMachine(ctx, vm.ProjectID, vm.ID)
-		})
+		err = s.provisioner.GrowRootDisks(ctx, vms, currentVM(s.store))
 	}
 	if err != nil {
 		failures["root disks"] = err

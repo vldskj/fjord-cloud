@@ -10,6 +10,8 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 // These tests make a disk larger than the snapshot it comes from and check the size the guest sees. Neither the
@@ -17,7 +19,8 @@ import (
 // image file when the VM starts or while it runs. Each runs one CirrOS VM and one copy at a time and cleans up after
 // itself. They are skipped while the cluster does not let disks grow.
 
-// requireVolumeGrowth skips a test on a cluster whose storage class does not let disks grow.
+// requireVolumeGrowth skips a test on a cluster whose storage class does not let disks grow. It reads the class itself
+// too: the API says disks do not grow also when it could not read the class, and that must fail, not skip.
 func (e *env) requireVolumeGrowth(t *testing.T) {
 	t.Helper()
 	var health struct {
@@ -25,8 +28,45 @@ func (e *env) requireVolumeGrowth(t *testing.T) {
 		Snapshots    bool `json:"snapshots"`
 	}
 	e.mustCall(t, http.MethodGet, "/health", nil, http.StatusOK, &health)
+	if class, allowed := e.vmStorageClass(t); allowed && !health.VolumeGrowth {
+		t.Fatalf("storage class %s lets disks grow, but the API says they do not", class)
+	}
 	if !health.VolumeGrowth || !health.Snapshots {
 		t.Skipf("the cluster does not let disks grow (%v) or take snapshots (%v)", health.VolumeGrowth, health.Snapshots)
+	}
+}
+
+// vmStorageClass reads the storage class VM disks are made on, from a claim in the VM namespace, and whether it lets
+// disks grow. Without a claim to read it from, it says nothing.
+func (e *env) vmStorageClass(t *testing.T) (string, bool) {
+	t.Helper()
+	claims, err := e.kube.Resource(gvrPVC).Namespace(vmNamespace).List(t.Context(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatalf("list claims: %v", err)
+	}
+	for _, pvc := range claims.Items {
+		class, _, _ := unstructured.NestedString(pvc.Object, "spec", "storageClassName")
+		if class == "" {
+			continue
+		}
+		sc, err := e.kube.Resource(gvrStorageClass).Get(t.Context(), class, metav1.GetOptions{})
+		if err != nil {
+			t.Fatalf("read storage class %s: %v", class, err)
+		}
+		allowed, _, _ := unstructured.NestedBool(sc.Object, "allowVolumeExpansion")
+		return class, allowed
+	}
+	return "", false
+}
+
+var gvrStorageClass = schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "storageclasses"}
+
+// atLeastMostOf fails unless the guest sees at least 90% of want: the claim holds the size less some room for its
+// file system.
+func atLeastMostOf(t *testing.T, what string, got, want int64) {
+	t.Helper()
+	if got < want*9/10 {
+		t.Fatalf("%s: the guest sees %d bytes, want at least 90%% of %d", what, got, want)
 	}
 }
 
@@ -133,16 +173,28 @@ func TestVolumeRevertedAfterGrowingKeepsItsSize(t *testing.T) {
 	subnet := e.someSubnet(t, project, "public")
 	vmID := e.createVM(t, project, fmt.Sprintf("e2e-growvol-%d", n), subnet)
 
-	var volume struct {
-		Data struct {
-			ID, VMID, DevicePath, Status, RevertingTo, RevertError string
-			Growing                                                bool
-		} `json:"data"`
+	type volumeData struct {
+		ID, VMID, DevicePath, Status, RevertingTo, RevertError string
+		Growing                                                bool
+	}
+	var created struct {
+		Data volumeData `json:"data"`
 	}
 	e.mustCall(t, http.MethodPost, "/projects/"+project+"/volumes", map[string]any{
 		"name": fmt.Sprintf("e2e-growvol-%d-data", n), "sizeGiB": 1,
-	}, http.StatusCreated, &volume)
-	volumePath := "/projects/" + project + "/volumes/" + volume.Data.ID
+	}, http.StatusCreated, &created)
+	volumeID := created.Data.ID
+	volumePath := "/projects/" + project + "/volumes/" + volumeID
+	// readVolume reads the volume into a new value each time: fields left out of an answer, as revertingTo once a
+	// revert ends, must not keep what an earlier answer said.
+	readVolume := func() volumeData {
+		t.Helper()
+		var resp struct {
+			Data volumeData `json:"data"`
+		}
+		e.mustCall(t, http.MethodGet, volumePath, nil, http.StatusOK, &resp)
+		return resp.Data
+	}
 	// Registered after the VM's, so it runs first: the volume is detached before the VM goes.
 	t.Cleanup(func() {
 		e.request(http.MethodPost, volumePath+"/detach", map[string]any{}, nil)
@@ -157,14 +209,14 @@ func TestVolumeRevertedAfterGrowingKeepsItsSize(t *testing.T) {
 			code := e.call(t, http.MethodPost, volumePath+"/attach", map[string]any{"vmId": vmID}, nil)
 			return code == http.StatusNoContent, fmt.Sprint(code)
 		})
-		e.mustCall(t, http.MethodGet, volumePath, nil, http.StatusOK, &volume)
-		if volume.Data.DevicePath == "" {
+		path := readVolume().DevicePath
+		if path == "" {
 			t.Fatal("the attached volume has no device path")
 		}
-		if rc, out := c.run("for i in $(seq 60); do [ -e "+volume.Data.DevicePath+" ] && break; sleep 2; done; [ -e "+volume.Data.DevicePath+" ]", 3*time.Minute); rc != 0 {
-			t.Fatalf("%s did not show up in the guest:\n%s", volume.Data.DevicePath, out)
+		if rc, out := c.run("for i in $(seq 60); do [ -e "+path+" ] && break; sleep 2; done; [ -e "+path+" ]", 3*time.Minute); rc != 0 {
+			t.Fatalf("%s did not show up in the guest:\n%s", path, out)
 		}
-		return volume.Data.DevicePath
+		return path
 	}
 	detach := func() {
 		t.Helper()
@@ -187,30 +239,28 @@ func TestVolumeRevertedAfterGrowingKeepsItsSize(t *testing.T) {
 	snapshotMark := fmt.Sprintf("snap-%d", n)
 	mark(device, snapshotMark)
 	detach()
-	snapshot := e.snapshot(t, project, map[string]any{"name": fmt.Sprintf("e2e-growvol-%d-snap", n), "volumeId": volume.Data.ID})
+	snapshot := e.snapshot(t, project, map[string]any{"name": fmt.Sprintf("e2e-growvol-%d-snap", n), "volumeId": volumeID})
 
 	e.mustCall(t, http.MethodPost, volumePath+"/grow", map[string]any{"sizeGiB": 2}, http.StatusAccepted, nil)
 	eventually(t, 2*time.Minute, "the volume to grow", func() (bool, string) {
-		e.mustCall(t, http.MethodGet, volumePath, nil, http.StatusOK, &volume)
-		return !volume.Data.Growing, volume.Data.Status
+		v := readVolume()
+		return !v.Growing, v.Status
 	})
 	device = attach()
 	grown := guestBytes(t, c, device)
-	if grown <= before {
-		t.Fatalf("the guest sees %d bytes after growing, %d before", grown, before)
-	}
+	atLeastMostOf(t, fmt.Sprintf("grown from %d bytes", before), grown, 2<<30)
 	mark(device, fmt.Sprintf("late-%d", n))
 	detach()
 
 	e.mustCall(t, http.MethodPost, volumePath+"/revert", map[string]any{"snapshotId": snapshot}, http.StatusAccepted, nil)
 	eventually(t, 10*time.Minute, "the revert to finish", func() (bool, string) {
-		e.mustCall(t, http.MethodGet, volumePath, nil, http.StatusOK, &volume)
-		if volume.Data.RevertError != "" {
-			t.Fatalf("the revert failed: %s", volume.Data.RevertError)
+		v := readVolume()
+		if v.RevertError != "" {
+			t.Fatalf("the revert failed: %s", v.RevertError)
 		}
-		return volume.Data.RevertingTo == "", volume.Data.Status
+		return v.RevertingTo == "", v.Status
 	})
-	e.logCloneTypes(t, volume.Data.ID)
+	e.logCloneTypes(t, volumeID)
 	device = attach()
 	if got := guestBytes(t, c, device); got != grown {
 		t.Errorf("after the revert the guest sees %d bytes, %d before it (%d at the snapshot)", got, grown, before)
@@ -248,9 +298,7 @@ func TestRootDiskRevertedAfterGrowingKeepsItsSize(t *testing.T) {
 	c = e.openConsole(t, project, id)
 	c.login()
 	grown := guestBytes(t, c, "/dev/vda")
-	if grown <= before {
-		t.Fatalf("the guest sees %d bytes after growing, %d before", grown, before)
-	}
+	atLeastMostOf(t, fmt.Sprintf("root disk grown from %d bytes", before), grown, int64(sizeGiB)<<30)
 	e.stopVM(t, project, id)
 
 	e.mustCall(t, http.MethodPost, vmPath+"/revert", map[string]any{"snapshotId": snapshot}, http.StatusAccepted, nil)
@@ -268,6 +316,35 @@ func TestRootDiskRevertedAfterGrowingKeepsItsSize(t *testing.T) {
 	if got := guestBytes(t, c, "/dev/vda"); got != grown {
 		t.Errorf("after the revert the guest sees %d bytes, %d before it (%d at the snapshot)", got, grown, before)
 	}
+}
+
+// TestRootDiskGrowsWhileTheVMRuns: a running VM's root disk grown is seen larger by the guest without a restart, as
+// KubeVirt grows the disk image of a running VM.
+func TestRootDiskGrowsWhileTheVMRuns(t *testing.T) {
+	e := newEnv(t)
+	e.requireVolumeGrowth(t)
+	const project = "data"
+	n := time.Now().Unix() % 100000
+	id := e.createVM(t, project, fmt.Sprintf("e2e-growlive-%d", n), e.someSubnet(t, project, "public"))
+	e.waitRunning(t, project, id)
+	c := e.openConsole(t, project, id)
+	c.login()
+	before := guestBytes(t, c, "/dev/vda")
+	sizeGiB := int(e.vm(t, project, id).RootDiskBytes>>30) + 1
+	e.mustCall(t, http.MethodPost, "/projects/"+project+"/vms/"+id+"/grow-root-disk", map[string]any{"sizeGiB": sizeGiB}, http.StatusAccepted, nil)
+	eventually(t, 2*time.Minute, "the root disk to grow", func() (bool, string) {
+		vm := e.vm(t, project, id)
+		return !vm.RootDiskGrowing, vm.RuntimeStatus
+	})
+	if s := e.vm(t, project, id).RuntimeStatus; s != "Running" {
+		t.Fatalf("the VM is %s after its root disk grew", s)
+	}
+	var seen int64
+	eventually(t, 3*time.Minute, "the guest to see the larger disk", func() (bool, string) {
+		seen = guestBytes(t, c, "/dev/vda")
+		return seen >= (int64(sizeGiB)<<30)*9/10, fmt.Sprint(seen)
+	})
+	t.Logf("the guest saw %d bytes before, %d after, without a restart", before, seen)
 }
 
 // TestLargerRootDiskFromASnapshotImage: a VM made from an image of a small VM, with a larger machine type, sees the

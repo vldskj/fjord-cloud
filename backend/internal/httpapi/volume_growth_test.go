@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
@@ -129,6 +130,61 @@ func TestGrowVolumeRefusals(t *testing.T) {
 	e.store.quotaErr = &storepkg.QuotaError{Exceeded: []domain.QuotaExcess{{Resource: "diskBytes", Requested: 20 << 30, Limit: 30 << 30}}}
 	if code, body := e.do(t, http.MethodPost, grow, `{"sizeGiB":40}`); code != http.StatusConflict || errCode(body) != "QUOTA_EXCEEDED" || len(e.prov.grown) != 0 {
 		t.Fatalf("over the limit: %d %v", code, body)
+	}
+}
+
+// unreadGrowth cannot tell whether disks grow: the cluster did not answer.
+type unreadGrowth struct{ fakeGrowth }
+
+func (unreadGrowth) VolumeGrowthSupported(context.Context) (bool, error) {
+	return false, errors.New("the cluster did not answer")
+}
+
+// slowGrowth answers only when given up on, or after five seconds.
+type slowGrowth struct{ fakeGrowth }
+
+func (slowGrowth) VolumeGrowthSupported(ctx context.Context) (bool, error) {
+	select {
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case <-time.After(5 * time.Second):
+		return true, nil
+	}
+}
+
+// When whether disks grow cannot be read, a grow is refused as something to try again, not as storage that cannot.
+func TestGrowWhenGrowthCannotBeRead(t *testing.T) {
+	e, grow := newGrowthEnv(true)
+	e.router = NewRouterWithDependencies(Dependencies{Version: "test", Store: e.store, Provisioner: e.prov, VolumeStateReader: e.states,
+		VolumeGrowth: unreadGrowth{}})
+	for _, path := range []string{grow, "/vms/platform-web/grow-root-disk"} {
+		if code, body := e.do(t, http.MethodPost, path, `{"sizeGiB":40}`); code != http.StatusServiceUnavailable || errCode(body) != "VOLUME_GROWTH_UNKNOWN" {
+			t.Errorf("%s: %d %v", path, code, body)
+		}
+	}
+}
+
+// /health waits for whether disks grow no longer than for any other state of the cluster.
+func TestHealthWaitsForGrowthNoLongerThanForStates(t *testing.T) {
+	defer func(d time.Duration) { statusReadTimeout = d }(statusReadTimeout)
+	statusReadTimeout = 50 * time.Millisecond
+	router := NewRouterWithDependencies(Dependencies{Version: "test", Store: &fakeCatalogStore{}, VolumeGrowth: slowGrowth{}})
+	start := time.Now()
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/health", nil))
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("health waited %v for the cluster: %d %s", took, rec.Code, rec.Body.String())
+	}
+}
+
+// A row read again before its disk grows is gone only when the store says it is not found; then its claim is left.
+func TestARowReadAgainIsGoneOnlyWhenNotFound(t *testing.T) {
+	store := &fakeCatalogStore{}
+	if _, err := currentVolume(store)(context.Background(), domain.Volume{ProjectID: "platform", ID: "none"}); !errors.Is(err, kubevirt.ErrRowGone) {
+		t.Errorf("volume: %v", err)
+	}
+	if _, err := currentVM(store)(context.Background(), domain.VirtualMachine{ProjectID: "platform", ID: "none"}); !errors.Is(err, kubevirt.ErrRowGone) {
+		t.Errorf("vm: %v", err)
 	}
 }
 
