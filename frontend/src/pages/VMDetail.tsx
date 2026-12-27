@@ -6,7 +6,7 @@ import { api } from "../api";
 import type { VirtualMachineDetail } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { useNavigateHere, useTellElsewhere } from "../app/leaving";
-import { BUSY_REFRESH_MS, isVMBusy, keys, LIST_REFRESH_MS, machineTypeName, nameOr, noteVMAction, readVM, untilLost, useAllMachineTypes, useFloatingIPs, useFloatingIPsOn, useImages, useSecurityGroups, useSnapshotsOn, useVPCNetworking, vmActionSettling } from "../app/queries";
+import { BUSY_REFRESH_MS, isVMBusy, keys, LIST_REFRESH_MS, machineTypeName, nameOr, noteVMAction, readVM, untilLost, useAllMachineTypes, useFloatingIPs, useFloatingIPsOn, useImages, useMonitoringOn, useSecurityGroups, useSnapshotsOn, useVPCNetworking, vmActionSettling } from "../app/queries";
 import { fill, formatBytes, formatQuantity, formatDateTime, formatRelative } from "../format";
 import { statusTone, useI18n } from "../i18n";
 import { Alert, Badge, Button, Card, DescriptionList, Empty, PageHeader, Segmented, Spinner, Tabs, useConfirm } from "../ui";
@@ -15,11 +15,12 @@ import { SecurityGroupsDialog } from "./securityGroupParts";
 import { ScreenConsole } from "./screenConsoleLazy";
 import { BootLog, SerialConsole } from "./VMConsole";
 import { SnapshotsTab } from "./vmSnapshotsTab";
+import { MonitoringTab } from "./vmMonitoringTab";
 import { VolumesTab } from "./vmVolumesTab";
 import { MakeImageDialog } from "./makeImageDialog";
 import { StaleAlert } from "./listParts";
 
-const tabValues = ["overview", "network", "volumes", "snapshots", "console", "events"] as const;
+const tabValues = ["overview", "network", "volumes", "snapshots", "console", "monitoring", "events"] as const;
 type ConsoleView = "screen" | "serial";
 type Tab = (typeof tabValues)[number];
 type VMAction = "start" | "stop" | "forceStop" | "restart" | "delete";
@@ -39,6 +40,7 @@ export function VMDetail() {
   const machineTypes = useAllMachineTypes();
   const images = useImages(projectId);
   const snapshotsOn = useSnapshotsOn();
+  const monitoringOn = useMonitoringOn();
   const [makingImage, setMakingImage] = useState(false);
   // Unset until the user picks: VMs installed from an ISO open on the screen, others on the serial console.
   const [pickedConsoleView, setConsoleView] = useState<ConsoleView>();
@@ -262,6 +264,7 @@ export function VMDetail() {
           { value: "volumes", label: t.detailTabVolumes },
           ...(snapshotsOn ? [{ value: "snapshots" as const, label: t.detailTabSnapshots }] : []),
           { value: "console", label: t.detailTabConsole },
+          ...(monitoringOn ? [{ value: "monitoring" as const, label: t.detailTabMonitoring }] : []),
           { value: "events", label: `${t.detailTabEvents}${events.length ? ` (${events.length})` : ""}` },
         ]}
       />
@@ -351,6 +354,8 @@ export function VMDetail() {
           )}
         </div>
       )}
+
+      {tab === "monitoring" && monitoringOn && <MonitoringTab projectId={projectId} vm={vm} />}
 
       {tab === "events" && (
         <Card title={t.detailTabEvents} flush>

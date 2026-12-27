@@ -243,6 +243,11 @@ export function useKeyPairsOn() {
   return useHealth().data?.keyPairs === true;
 }
 
+// useMonitoringOn says whether the API keeps what VMs use, on the same terms.
+export function useMonitoringOn() {
+  return useHealth().data?.monitoring === true;
+}
+
 // useKeyPairs is the key pairs of who is logged in, newest first.
 export function useKeyPairs() {
   return useQuery({ queryKey: keys.keyPairs, queryFn: ({ signal }) => api.keyPairs(signal), enabled: useKeyPairsOn(), staleTime: 30000, refetchInterval: untilRead });

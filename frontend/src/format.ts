@@ -28,6 +28,22 @@ export function formatCpu(millis: number): string {
   return String(Math.round(millis / 10) / 100);
 }
 
+// formatRate shows bytes a second in the largest unit that leaves at least 1, to one decimal below 10.
+export function formatRate(bytes: number): string {
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < 2) {
+    value /= 1024;
+    unit++;
+  }
+  return `${Number(value.toFixed(value < 10 ? 1 : 0))} ${["KiB", "MiB", "GiB"][unit]}/s`;
+}
+
+// formatTime shows only the hour and minute, as in "13:05".
+export function formatTime(iso: string, language: Language): string {
+  return new Date(iso).toLocaleTimeString(language === "ko" ? "ko-KR" : "en-US", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+}
+
 export function formatDateTime(iso: string, language: Language, seconds = false): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) {

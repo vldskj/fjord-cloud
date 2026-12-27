@@ -15,6 +15,8 @@ export type HealthResponse = {
   containers?: boolean;
   // True when users can keep key pairs. Absent from older APIs, which means false.
   keyPairs?: boolean;
+  // True when the API keeps what VMs use. Absent from older APIs, which means false.
+  monitoring?: boolean;
   // True when the cluster can run Kubernetes clusters, of these versions, newest first. Absent from older APIs.
   kubernetes?: boolean;
   kubernetesVersions?: string[];
@@ -22,6 +24,23 @@ export type HealthResponse = {
 
 // KeyPair is the public half of an SSH key that a user keeps. Each user has their own, in every project the same.
 export type KeyPair = { id: string; name: string; type: string; fingerprint: string; publicKey: string; createdAt: string };
+
+export type UsageRange = "1h" | "24h";
+
+// UsagePoint is the average over a step that begins at at. What is not known is null, never 0. The rates are bytes a second.
+export type UsagePoint = {
+  at: string;
+  state: "ok" | "off" | "unread";
+  cpuPercent: number | null; // of all its vCPUs
+  memoryBytes: number | null; // null too when the guest does not tell
+  diskRead: number | null;
+  diskWritten: number | null;
+  netReceived: number | null;
+  netSent: number | null;
+};
+
+// VMUsage has no points from before the VM was made.
+export type VMUsage = { from: string; to: string; stepSeconds: number; points: UsagePoint[] };
 
 export type Role = "admin" | "user";
 
@@ -684,6 +703,8 @@ export const api = {
 
   vms: (projectId: string, signal?: AbortSignal) => readData<VirtualMachine[]>(`/projects/${projectId}/vms`, signal),
   vm: (projectId: string, vmId: string, signal?: AbortSignal) => readData<VirtualMachineDetail>(vmPath(projectId, vmId), signal),
+  vmUsage: (projectId: string, vmId: string, range: UsageRange, signal?: AbortSignal) =>
+    readData<VMUsage>(`${vmPath(projectId, vmId)}/usage?range=${range}`, signal),
   createVM: (projectId: string, vm: CreateVirtualMachineRequest) =>
     data<VirtualMachine>("POST", `/projects/${projectId}/vms`, vm),
   deleteVM: (projectId: string, vmId: string, createdAt: string) => request<void>("DELETE", `${vmPath(projectId, vmId)}${only(createdAt)}`),
