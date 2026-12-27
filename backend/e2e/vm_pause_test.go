@@ -9,9 +9,12 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 )
@@ -118,23 +121,66 @@ func TestPausedVMShowsWhyAndStops(t *testing.T) {
 	}
 }
 
-// TestStoppingVMIsForcedOff (가): a VM whose guest does not answer the shutdown signal is Stopping, with its console,
-// and a force stop powers it off before its grace period is out. CirrOS's guest is held still by a pause, as nothing
-// else here makes a guest ignore the ACPI power button for sure; a Linux VM's grace period is KubeVirt's 30 seconds.
+// TestStoppingVMIsForcedOff (가): a VM whose guest does not answer the shutdown signal stays Stopping, with its
+// console, and a force stop powers it off. CirrOS is registered as a Windows image, which gives its VMs an hour to shut
+// down (applyFirmware), so a VM still on 40 seconds after the stop shows that only the force stop ends it. Its guest is
+// held still by a pause, as nothing else here makes a guest ignore the ACPI power button for sure; it need not boot.
 func TestStoppingVMIsForcedOff(t *testing.T) {
 	e := newEnv(t)
 	const project = "data"
 	n := time.Now().Unix() % 100000
-	id := e.createVM(t, project, fmt.Sprintf("e2e-forceoff-%d", n), e.someSubnet(t, project, "public"))
+	var image struct {
+		Data  struct{ ID string }            `json:"data"`
+		Error struct{ Code, Message string } `json:"error"`
+	}
+	code := e.call(t, http.MethodPost, "/projects/"+project+"/images", map[string]any{
+		"name": fmt.Sprintf("e2e-cirros-as-windows-%d", n), "osType": "windows", "source": "url",
+		"sourceUrl": "https://download.cirros-cloud.net/0.6.2/cirros-0.6.2-x86_64-disk.img",
+	}, &image)
+	if code != http.StatusCreated && code != http.StatusAccepted {
+		t.Fatalf("register CirrOS as Windows: %d %s %s", code, image.Error.Code, image.Error.Message)
+	}
+	t.Cleanup(func() { e.deleteUntilGone(t, "/projects/"+project+"/images/"+image.Data.ID) })
+	eventually(t, 10*time.Minute, "the image to be ready", func() (bool, string) {
+		var list struct {
+			Data []struct{ ID, Status string } `json:"data"`
+		}
+		e.mustCall(t, http.MethodGet, "/projects/"+project+"/images", nil, http.StatusOK, &list)
+		for _, i := range list.Data {
+			if i.ID == image.Data.ID {
+				return i.Status == "Ready", i.Status
+			}
+		}
+		t.Fatalf("image %s is not in the list", image.Data.ID)
+		return false, ""
+	})
+
+	name := fmt.Sprintf("e2e-forceoff-%d", n)
+	id := project + "-" + name
 	vmPath := "/projects/" + project + "/vms/" + id
+	// Registered after the image's cleanup, so it runs first: the image goes once no VM uses it.
+	t.Cleanup(func() { e.deleteVM(t, project, id) })
+	e.mustCall(t, http.MethodPost, "/projects/"+project+"/vms", map[string]any{
+		"name": name, "imageId": image.Data.ID, "machineTypeId": "small", "subnetId": e.someSubnet(t, project, "public"),
+		"cloudInit": map[string]string{"username": "cirros", "password": "gocubsgo"},
+	}, http.StatusCreated, nil)
 	e.waitRunning(t, project, id)
+	if grace := e.gracePeriod(t, id); grace != 3600 {
+		t.Fatalf("the VM has %d seconds to shut down, want Windows' 3600", grace)
+	}
+	// How far CirrOS boots with Windows' Hyper-V settings is only logged: the test does not need its guest.
+	time.Sleep(30 * time.Second)
+	var bootLog struct {
+		Data struct{ Log string } `json:"data"`
+	}
+	e.call(t, http.MethodGet, vmPath+"/console/log", nil, &bootLog)
+	t.Logf("boot log reaches a login prompt: %t (%d bytes)", strings.Contains(bootLog.Data.Log, "login:"), len(bootLog.Data.Log))
+
 	pauseInCluster(t, id)
 	eventually(t, time.Minute, "the VM to show as paused", func() (bool, string) {
 		vm := e.runtime(t, project, id)
 		return vm.RuntimeStatus == "Paused", vm.RuntimeStatus
 	})
-
-	asked := time.Now()
 	e.mustCall(t, http.MethodPost, vmPath+"/stop", nil, http.StatusAccepted, nil)
 	eventually(t, 20*time.Second, "the VM to show as stopping", func() (bool, string) {
 		vm := e.runtime(t, project, id)
@@ -143,14 +189,40 @@ func TestStoppingVMIsForcedOff(t *testing.T) {
 	if !e.consoleOffered(t, project, id) {
 		t.Error("the console route does not offer a stopping VM's console")
 	}
+	time.Sleep(40 * time.Second)
+	if vm := e.runtime(t, project, id); vm.RuntimeStatus != "Stopping" {
+		t.Fatalf("40 seconds after the stop the VM is %s; it should wait an hour for its guest", vm.RuntimeStatus)
+	}
+	if _, err := e.get(t, gvrVMI, vmNamespace, id); err != nil {
+		t.Fatalf("40 seconds after the stop the VM's instance is gone already: %v", err)
+	}
+
 	forced := time.Now()
 	e.mustCall(t, http.MethodPost, vmPath+"/force-stop", nil, http.StatusAccepted, nil)
-	eventually(t, time.Minute, "the forced VM to be off", func() (bool, string) {
+	for {
+		_, err := e.get(t, gvrVMI, vmNamespace, id)
+		if apierrors.IsNotFound(err) {
+			break
+		}
+		if time.Since(forced) > 20*time.Second {
+			t.Fatalf("the VM's instance is still there 20 seconds after the force stop (%v)", err)
+		}
+		time.Sleep(time.Second)
+	}
+	t.Logf("instance gone %s after the force stop", time.Since(forced).Round(time.Second))
+	eventually(t, time.Minute, "the forced VM to show as stopped", func() (bool, string) {
 		vm := e.runtime(t, project, id)
 		return vm.RuntimeStatus == "Stopped", vm.RuntimeStatus
 	})
-	t.Logf("off %s after the force stop, %s after the stop", time.Since(forced).Round(time.Second), time.Since(asked).Round(time.Second))
-	if time.Since(asked) >= 30*time.Second {
-		t.Logf("the grace period may have ended it rather than the force stop")
+}
+
+// gracePeriod is how long KubeVirt gives a VM's guest to shut down.
+func (e *env) gracePeriod(t *testing.T, id string) int64 {
+	t.Helper()
+	vmi, err := e.get(t, gvrVMI, vmNamespace, id)
+	if err != nil {
+		t.Fatalf("read instance %s: %v", id, err)
 	}
+	grace, _, _ := unstructured.NestedInt64(vmi.Object, "spec", "terminationGracePeriodSeconds")
+	return grace
 }
