@@ -62,6 +62,11 @@ func TestRuntimeDetailSaysWhyAVMIsPaused(t *testing.T) {
 	if !stopping.ConsoleAvailable || stopping.PauseReason != "" {
 		t.Errorf("a stopping VM: console %t, pause reason %q; its guest still runs", stopping.ConsoleAvailable, stopping.PauseReason)
 	}
+	// Stopped before it booted: KubeVirt refuses the console of an instance that is not running.
+	unbooted := runtimeDetail(testVirtualMachine(), objectWithStatus("VirtualMachine", "Stopping", ""), objectWithStatus("VirtualMachineInstance", "", "Scheduling"), dv, nil, nil, nil)
+	if unbooted.RuntimeStatus != "Stopping" || unbooted.ConsoleAvailable {
+		t.Errorf("a VM stopped before it booted: %s, console %t; want Stopping and no console", unbooted.RuntimeStatus, unbooted.ConsoleAvailable)
+	}
 	running := runtimeDetail(testVirtualMachine(), objectWithStatus("VirtualMachine", "Running", ""), objectWithStatus("VirtualMachineInstance", "", "Running"), dv, nil, nil, nil)
 	if running.PauseReason != "" {
 		t.Errorf("a running VM has pause reason %q", running.PauseReason)

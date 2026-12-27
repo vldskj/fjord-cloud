@@ -286,6 +286,16 @@ func TestDetailReportsCDROMCopy(t *testing.T) {
 		t.Fatalf("failed: %q %q %q", detail.RuntimeStatus, detail.FailureReason, detail.FailureMessage)
 	}
 
+	// A VM that is stopping or paused keeps saying so while a CD-ROM copy is unfinished, so its force stop and its
+	// pause reason still show.
+	for _, status := range []string{"Stopping", "Paused"} {
+		detail = runtimeDetail(testVirtualMachine(), objectWithStatus("VirtualMachine", status, ""), pausedInstance("PausedByUser"), root, nil, nil, nil)
+		applyCDROMState(&detail, copying, nil)
+		if detail.RuntimeStatus != status {
+			t.Errorf("%s VM with a CD-ROM copying shows as %s", status, detail.RuntimeStatus)
+		}
+	}
+
 	detail = runtimeDetail(testVirtualMachine(), objectWithStatus("VirtualMachine", "Running", ""), nil, root, nil, nil, nil)
 	applyCDROMState(&detail, objectWithStatus("DataVolume", "", "Succeeded"), nil)
 	if detail.RuntimeStatus != "Running" || detail.FailureReason != "" {

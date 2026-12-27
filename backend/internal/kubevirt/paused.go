@@ -21,11 +21,12 @@ func pauseReason(vmi *unstructured.Unstructured) string {
 	return "Other"
 }
 
-// consoleOpen says whether a VM in this runtime status has a console: its guest runs. A stopping guest still does, and
-// one that does not shut down is watched from there; a paused one does not.
-func consoleOpen(runtime string) bool {
-	return runtime == "Running" || runtime == "Stopping"
+// consoleOpen says whether a VM in this runtime status, with its instance in vmiPhase, has a console: its guest runs.
+// A stopping guest still does, and one that does not shut down is watched from there, once its instance runs: KubeVirt
+// refuses the console of one that is not running yet. A paused guest does not run.
+func consoleOpen(runtime, vmiPhase string) bool {
+	return runtime == "Running" || runtime == "Stopping" && vmiPhase == "Running"
 }
 
 // ConsoleOpen is consoleOpen for the API.
-func ConsoleOpen(runtime string) bool { return consoleOpen(runtime) }
+func ConsoleOpen(runtime, vmiPhase string) bool { return consoleOpen(runtime, vmiPhase) }

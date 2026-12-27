@@ -5,8 +5,9 @@ import type { Page } from "@playwright/test";
 // why, offer no console or restart, and stop it as any other VM, with a force stop once it is stopping.
 const createdAt = "2026-12-27T05:20:00Z";
 
-async function serve(page: Page, pauseReason: string) {
-  const state = { status: "Paused", calls: [] as string[] };
+// lag is how many reads of the VM after the stop still find the VM as it was, as KubeVirt takes a moment to mark it stopping.
+async function serve(page: Page, pauseReason: string, status = "Paused", lag = 0) {
+  const state = { status, calls: [] as string[], lag: 0 };
   await page.addInitScript(() => window.localStorage.setItem("fjord-language", "ko"));
   await page.route("**/api/v1/**", async (route) => {
     const request = route.request();
@@ -18,9 +19,17 @@ async function serve(page: Page, pauseReason: string) {
     if (method !== "GET") {
       state.calls.push(`${method} ${path}`);
       if (path.endsWith("/stop")) {
-        state.status = "Stopping";
+        state.lag = lag;
+        state.status = lag === 0 ? "Stopping" : state.status;
       }
       return route.fulfill({ status: 202 });
+    }
+    if (state.lag > 0 && path === "vms/p-web-01") {
+      const shown = vm();
+      state.status = --state.lag === 0 ? "Stopping" : state.status;
+      return reply({ virtualMachine: shown, runtimeStatus: shown.status, failureReason: "", failureMessage: "", vmiPhase: "Running", vmiIp: "",
+        nodeName: "", dataVolumePhase: "", dataVolumeStatus: "", pvcPhase: "", pvcCapacity: "", consoleAvailable: true, events: [], volumes: [],
+        securityGroups: [] });
     }
     if (path === "/health") {
       return route.fulfill({ json: { status: "ok", vpcNetworking: true } });
@@ -87,4 +96,15 @@ test("a paused VM is stopped from the list", async ({ page }) => {
   await page.getByRole("menuitem", { name: /^중지/ }).click();
   await page.getByRole("dialog").getByRole("button", { name: /중지/ }).click();
   await expect.poll(() => state.calls).toEqual(["POST vms/p-web-01/stop"]);
+});
+
+// Read right after the stop, the VM may still be running; the screen asks again soon rather than a whole list interval
+// (15 s) later, so "중지 중" and the force stop show without a wait.
+test("a VM still running just after its stop shows as stopping soon", async ({ page }) => {
+  await serve(page, "", "Running", 1);
+  await page.goto("/projects/p/vms/p-web-01");
+  await expect(page.getByText("실행 중").first()).toBeVisible();
+  await page.getByRole("button", { name: "중지", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "중지", exact: true }).click();
+  await expect(page.getByRole("button", { name: "강제 중지" })).toBeVisible({ timeout: 8000 });
 });

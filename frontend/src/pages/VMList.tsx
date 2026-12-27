@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { api } from "../api";
 import { projectPath, useProject } from "../app/Layout";
-import { machineTypeMap, machineTypeName, keys, LIST_REFRESH_MS, useAllSubnets, useAllMachineTypes, useImages, useNetworks, useVMs } from "../app/queries";
+import { machineTypeMap, machineTypeName, keys, LIST_REFRESH_MS, noteVMAction, useAllSubnets, useAllMachineTypes, useImages, useNetworks, useVMs } from "../app/queries";
 import { fill, formatBytes, formatDateTime } from "../format";
 import { statusTone, useI18n } from "../i18n";
 import { ActionMenu, Alert, Badge, Breadcrumbs, Button, Empty, IconButton, Input, ListCard, Select, Spinner, useConfirm, useSelection } from "../ui";
@@ -86,6 +86,7 @@ export function VMList() {
       setBulkError(fill(t.vmBulkFailed, { n: failures.length, reason: errorText(failures[0].reason) }));
     }
     setBusy(false);
+    noteVMAction(projectId);
     await queryClient.invalidateQueries({ queryKey: keys.vms(projectId) });
   }
 

@@ -47,6 +47,19 @@ export function isVMBusy(status: string) {
   return busyVMStatuses.has(status);
 }
 
+// Right after a stop or restart a VM may still read as running for a moment. Its project's VMs are asked for at the
+// busy pace for a short while after one, so "Stopping" and the force stop show without a whole list interval's wait.
+const VM_ACTION_SETTLE_MS = 30000;
+const vmActionAt = new Map<string, number>();
+
+export function noteVMAction(projectId: string) {
+  vmActionAt.set(projectId, Date.now());
+}
+
+export function vmActionSettling(projectId: string) {
+  return Date.now() - (vmActionAt.get(projectId) ?? -Infinity) < VM_ACTION_SETTLE_MS;
+}
+
 export function useProjects() {
   return useQuery({ queryKey: keys.projects, queryFn: api.projects, staleTime: 60000 });
 }
@@ -66,7 +79,7 @@ export function useVMs(projectId: string) {
     queryFn: () => api.vms(projectId),
     enabled: projectId !== "",
     refetchInterval: (query) =>
-      (query.state.data ?? []).some((vm: VirtualMachine) => isVMBusy(vm.status)) ? BUSY_REFRESH_MS : LIST_REFRESH_MS,
+      vmActionSettling(projectId) || (query.state.data ?? []).some((vm: VirtualMachine) => isVMBusy(vm.status)) ? BUSY_REFRESH_MS : LIST_REFRESH_MS,
   });
 }
 

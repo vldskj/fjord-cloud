@@ -148,7 +148,8 @@ func applyCDROMState(detail *domain.VirtualMachineDetail, cdrom *unstructured.Un
 		detail.RuntimeStatus, detail.FailureReason, detail.FailureMessage = "Failed", "CDROMFailed", failure
 		return
 	}
-	if detail.RuntimeStatus == "Failed" || detail.RuntimeStatus == "Running" {
+	switch detail.RuntimeStatus {
+	case "Failed", "Running", "Stopping", "Paused":
 		return
 	}
 	detail.RuntimeStatus = "Importing"
@@ -370,7 +371,7 @@ func runtimeDetail(vm domain.VirtualMachine, kubeVM *unstructured.Unstructured, 
 		DataVolumeStatus: statusField(dv, "progress"),
 		PVCPhase:         statusField(pvc, "phase"),
 		PVCCapacity:      pvcCapacity(pvc),
-		ConsoleAvailable: consoleOpen(runtime),
+		ConsoleAvailable: consoleOpen(runtime, statusField(vmi, "phase")),
 		Events:           runtimeEvents(events),
 	}
 	if vmi == nil {

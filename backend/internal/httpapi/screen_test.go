@@ -58,12 +58,26 @@ func TestConsoleOpenWhileStoppingNotWhilePaused(t *testing.T) {
 		vm := domain.VirtualMachine{ID: "platform-portal-02", ProjectID: "platform", Name: "portal-02", ImageID: "platform-cirros", MachineTypeID: "small", Status: status}
 		router := NewRouterWithProvisionerStatusReaderAndConsoleStreamer("test", &fakeCatalogStore{vms: []domain.VirtualMachine{vm}}, noopProvisioner{},
 			fakeStatusReader{details: map[string]domain.VirtualMachineDetail{
-				"platform-portal-02": {VirtualMachine: vm, RuntimeStatus: status, ConsoleAvailable: status == "Stopping"},
+				"platform-portal-02": {VirtualMachine: vm, RuntimeStatus: status, VMIPhase: "Running", ConsoleAvailable: status == "Stopping"},
 			}}, streamer)
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/projects/platform/vms/platform-portal-02/vnc", nil))
 		if rec.Code != want {
 			t.Errorf("%s: screen %d %s, want %d", status, rec.Code, rec.Body.String(), want)
 		}
+	}
+}
+
+// A VM stopped before its instance booted is Stopping too, but KubeVirt has no console for it yet.
+func TestConsoleClosedWhileStoppingBeforeBoot(t *testing.T) {
+	vm := domain.VirtualMachine{ID: "platform-portal-02", ProjectID: "platform", Name: "portal-02", ImageID: "platform-cirros", MachineTypeID: "small", Status: "Stopping"}
+	router := NewRouterWithProvisionerStatusReaderAndConsoleStreamer("test", &fakeCatalogStore{vms: []domain.VirtualMachine{vm}}, noopProvisioner{},
+		fakeStatusReader{details: map[string]domain.VirtualMachineDetail{
+			"platform-portal-02": {VirtualMachine: vm, RuntimeStatus: "Stopping", VMIPhase: "Scheduling", ConsoleAvailable: true},
+		}}, &recordingConsoleStreamer{})
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/projects/platform/vms/platform-portal-02/vnc", nil))
+	if rec.Code != http.StatusConflict {
+		t.Errorf("screen of a VM stopped before boot: %d %s, want 409", rec.Code, rec.Body.String())
 	}
 }
