@@ -1,0 +1,175 @@
+#!/usr/bin/env bash
+# Tests scripts/restore-db.sh with PostgreSQL 16 in a container and a fake kubectl.
+#
+#   ENGINE=podman ./scripts/tests/restore-db.sh        (default: docker)
+set -euo pipefail
+
+cd "$(dirname "$0")/../.."
+export ENGINE=${ENGINE:-docker} BOX=fjord-restore-test-$$ FJORD_POLL_SECONDS=0.2 FJORD_WAIT_ROUNDS=4
+FAKE=$(mktemp -d)
+export FAKE FJORD_KUBECTL="python3 $PWD/scripts/tests/fake-kubectl.py"
+forget() { rm -f "${FAKE:?}/state.json" "${FAKE:?}/calls"; }
+trap '"$ENGINE" rm -f "$BOX" >/dev/null; forget; rmdir "$FAKE"' EXIT
+"$ENGINE" run -d --rm --name "$BOX" --tmpfs /var/lib/postgresql/data:size=512m -e POSTGRES_USER=fjord \
+  -e POSTGRES_HOST_AUTH_METHOD=trust postgres:16-alpine >/dev/null
+for _ in $(seq 1 60); do
+  ! "$ENGINE" exec "$BOX" psql -h 127.0.0.1 -U fjord -qc 'SELECT 1' >/dev/null 2>&1 || break
+  sleep 1
+done
+
+q() { "$ENGINE" exec -i "$BOX" psql -XqAt -v ON_ERROR_STOP=1 -U fjord "$@"; }
+file=daily-1.sql.gz
+fresh() { # a console that runs, and a backup from before the project "new"
+  local d
+  forget
+  for d in $(q -d postgres -c "SELECT datname FROM pg_database WHERE datname LIKE 'fjord%'"); do
+    q -d postgres -c "DROP DATABASE \"$d\" WITH (FORCE)"
+  done
+  q -d postgres -c 'CREATE DATABASE fjord'
+  q -d fjord <<'SQL'
+CREATE TABLE projects (id text PRIMARY KEY);
+CREATE TABLE virtual_machines (id text PRIMARY KEY, status text, root_disk_generation int);
+CREATE TABLE volumes (id text PRIMARY KEY, disk_generation int);
+CREATE TABLE sessions (id text);
+CREATE TABLE users (id text PRIMARY KEY, password_hash text, must_change_password boolean, role text, disabled boolean, deleted_at timestamptz, created_at timestamptz);
+CREATE TABLE project_members (user_id text, project_id text);
+INSERT INTO projects VALUES ('old');
+SQL
+  "$ENGINE" exec "$BOX" sh -c "mkdir -p /backup; pg_dump -U fjord fjord | gzip >/backup/$file"
+  q -d fjord -c "INSERT INTO projects VALUES ('new')"
+  $FJORD_KUBECTL -n fjord-system scale deploy/fjord-api --replicas=1
+}
+sessions() { q -d postgres -c "SELECT pid FROM pg_stat_activity WHERE application_name = '$1'"; }
+somebody() { # <database>: a session that stays until it is ended
+  local _
+  "$ENGINE" exec -d -e PGAPPNAME=measure "$BOX" psql -X -U fjord -d "$1" -c 'SELECT pg_sleep(600)' >/dev/null
+  for _ in $(seq 1 50); do
+    [ -z "$(sessions measure)" ] || return 0
+    sleep 0.1
+  done
+  echo "measure did not connect"
+  exit 1
+}
+gone() { q -d postgres -c "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE application_name = '$1'" >/dev/null; }
+
+failures=0
+wrong() {
+  echo "FAIL  $name: $*"
+  sed 's/^/      | /' <<<"$out"
+  failures=$((failures + 1))
+}
+restore() { # <answers> <command>...
+  local answers=$1
+  shift
+  : >"$FAKE/calls"
+  code=0
+  out=$(printf '%b' "$answers" | ./scripts/restore-db.sh "$@" 2>&1) || code=$?
+}
+ok() { [ "$code" = 0 ] || wrong "it failed"; }
+refused() { [ "$code" != 0 ] || wrong "it went on"; }
+says() { grep -qE -- "$1" <<<"$out" || wrong "it does not say: $1"; }
+silent() { ! grep -qE -- "$1" <<<"$out" || wrong "it says: $1"; }
+did_not() { ! grep -qE -- "$1" "$FAKE/calls" || wrong "it did: $1"; }
+state() { grep -q -- "$1" "$FAKE/state.json" || wrong "the cluster is not $1 but $(cat "$FAKE/state.json")"; }
+projects() {
+  local now
+  now=$(q -d fjord -c 'SELECT id FROM projects ORDER BY 1' | xargs)
+  [ "$now" = "$1" ] || wrong "the projects are: $now"
+}
+names_measure() {
+  local pid
+  pid=$(sessions measure)
+  [ -n "$pid" ] || wrong "it ended the session"
+  says "$pid .*measure.*[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}"
+}
+begin() {
+  restore "$file\n" start "$file"
+  ok
+}
+
+name="start stops before the console when somebody is connected"
+fresh
+somebody fjord
+restore "$file\n" start "$file"
+refused; names_measure; did_not 'scale|patch|annotate'; projects "new old"
+gone measure
+
+name="the API's own session is not somebody else, and a restore goes through"
+fresh
+begin; projects old; state '"web": 0'
+restore 'leave\nfinish\n' finish
+ok; projects old; state '"web": 1'; state '"suspend": false'
+
+name="look stops before the API when somebody is connected"
+fresh
+begin
+somebody fjord
+restore '' look
+refused; names_measure; did_not 'scale'
+gone measure
+
+name="look stops when somebody looks at the copy"
+somebody fjord_look
+restore '' look
+refused; names_measure; did_not 'scale'
+gone measure
+
+name="finish stops before anything when somebody is connected"
+somebody fjord
+restore 'leave\nfinish\n' finish
+refused; names_measure; did_not 'scale|finishing=true'
+
+name="undo stops when somebody is connected to either database"
+restore '' undo
+refused; names_measure; did_not 'scale|RENAME'
+gone measure
+somebody "$(q -d postgres -c "SELECT datname FROM pg_database WHERE datname LIKE 'fjord_before%'")"
+restore '' undo
+refused; names_measure; did_not 'scale|RENAME'
+gone measure
+restore '' undo
+ok; projects "new old"
+restore 'finish\n' finish
+ok; projects "new old"; state '"web": 1'
+
+name="start waits for who connects after the API was stopped"
+fresh
+FAKE_JOIN="15 fjord" restore "$file\n" start "$file"
+ok; says 'latecomer'; projects old
+
+name="start gives up when they stay, and finish gives the console back"
+fresh
+FAKE_JOIN="600 fjord" restore "$file\n" start "$file"
+refused; says 'latecomer'; says 'restore-db.sh finish'; projects "new old"
+[ -n "$(sessions latecomer)" ] || wrong "it ended the session"
+gone latecomer
+restore '' finish
+ok; projects "new old"; state '"web": 1'
+begin; projects old
+
+name="undo gives up when they stay, and can be done again"
+FAKE_JOIN="600 fjord" restore '' undo
+refused; says 'latecomer'; says 'restore-db.sh undo'; projects old
+gone latecomer
+restore '' undo
+ok; projects "new old"
+
+name="finish goes on when somebody has the copy that is not needed any more"
+fresh
+begin
+$FJORD_KUBECTL -n fjord-system annotate deploy/fjord-api fjord-cloud.io/restore-finishing=true
+FAKE_JOIN="600 fjord_look" restore '' finish
+ok; says 'fjord_look'; state '"web": 1'
+gone latecomer
+
+name="an API that does not start is told of with its last words, without secrets"
+fresh
+begin
+FAKE_JOIN="600 fjord" restore '' look
+refused; says 'copy the database: .*accessed by other users'; silent 'hunter'; says 'latecomer'; says 'restore-db.sh look'
+gone latecomer
+restore '' look
+ok
+
+[ "$failures" = 0 ] || { echo "$failures checks failed"; exit 1; }
+echo "all passed"

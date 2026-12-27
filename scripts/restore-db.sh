@@ -90,6 +90,26 @@ is_database() {
   [ "$count" = 1 ]
 }
 
+# Who is connected to these databases besides the API, one a line. Not what they do there, which may hold data.
+others() { # <database>...
+  local ips names
+  ips=$(s get pods -l app.kubernetes.io/name=fjord-api -o 'jsonpath={range .items[*]}{.status.podIP}{" "}{end}') || fail "cannot tell which sessions are the API's"
+  names=$(printf "'%s'," "$@")
+  server_sql -c "SELECT format('pid %s on %s: %s from %s, since %s UTC', pid, datname, coalesce(nullif(application_name, ''), 'no name'),
+      coalesce(host(client_addr), 'its own pod'), to_char(backend_start AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))
+    FROM pg_stat_activity WHERE backend_type = 'client backend' AND datname IN (${names%,})
+      AND NOT coalesce(host(client_addr) = ANY (string_to_array('$ips', ' ')), false) ORDER BY backend_start" ||
+    fail "cannot tell who is connected to the database"
+}
+# PostgreSQL neither copies nor renames a database that somebody is connected to. This is for before anything is stopped.
+nobody_else() { # <database>...
+  local who
+  who=$(others "$@") || exit 1
+  [ -z "$who" ] || fail "nothing was changed, as somebody else is connected to the database:
+$who
+End that where it runs, or wait for it if it is a backup (pg_dump), and try again."
+}
+
 # A full volume would stop the running database too. $2 is how many databases of the backup's size have to fit.
 has_room() {
   local plain now left one
@@ -131,12 +151,41 @@ stop_api() {
 start_api() {
   s set env deploy/fjord-api -c api FJORD_READ_ONLY=on >/dev/null
   s scale deploy/fjord-api --replicas=1 >/dev/null
-  s rollout status deploy/fjord-api --timeout=300s
+  api_is_up || fail "the console stays off. When that is solved, go on with: $0 look"
 }
 
-# Both renames or none. It is refused while anything is connected to either.
-swap() { # what is fjord now gets the name $1, and $2 becomes fjord
-  admin_sql -1 -c "ALTER DATABASE fjord RENAME TO \"$1\"" -c "ALTER DATABASE \"$2\" RENAME TO fjord"
+# Says why, when the API does not start. What it logs has no secrets, and what looks like one is taken out all the same.
+api_is_up() {
+  local who
+  ! s rollout status deploy/fjord-api --timeout=300s || return 0
+  echo "The API does not start. Its pod, and the last it said:" >&2
+  {
+    s get pods -l app.kubernetes.io/name=fjord-api -o 'jsonpath={range .items[*]}{range .status.initContainerStatuses[*]}{.name}: {.state}{"\n"}{end}{range .status.containerStatuses[*]}{.name}: restarted {.restartCount} times, {.state}{"\n"}{end}{end}' || true
+    s logs deploy/fjord-api -c backup --tail=3 2>/dev/null || true
+    # One that just started again has said nothing yet.
+    s logs deploy/fjord-api -c api --previous --tail=5 2>/dev/null || s logs deploy/fjord-api -c api --tail=5 || true
+  } | sed -E 's#://[^/@ ]*@#://***@#g; s#(password|passwd|secret|token)([=:] *)[^ ]+#\1\2***#Ig; s#\$2[aby]\$[^ ]+#***#g; s/^/  /' >&2
+  who=$(others fjord) || return 1
+  [ -z "$who" ] || printf 'Connected to the database:\n%s\n' "$who" >&2
+  return 1
+}
+
+# Both renames or none. PostgreSQL refuses them while anything is connected to either, and somebody may have come since
+# the API was stopped. They are waited for, about 3 minutes, and not cut off: PostgreSQL takes 5 seconds to refuse.
+swap() { # what is fjord now gets the name $1, and $2 becomes fjord; $3 is how to go on when that is not possible
+  local _ said who='' told=''
+  for _ in $(seq 1 "${FJORD_WAIT_ROUNDS:-25}"); do
+    if said=$(admin_sql -1 -c "ALTER DATABASE fjord RENAME TO \"$1\"" -c "ALTER DATABASE \"$2\" RENAME TO fjord" 2>&1); then return; fi
+    [[ "$said" == *"is being accessed by other users"* ]] || break
+    who=$(others fjord "$2") || exit 1
+    if [ -n "$who" ] && [ "$who" != "$told" ]; then
+      printf 'waiting for who is connected to the database:\n%s\n' "$who"
+      told=$who
+    fi
+    sleep "${FJORD_POLL_SECONDS:-2}"
+  done
+  fail "the databases could not get their new names, so the console stays off: $said
+$3"
 }
 
 list() {
@@ -178,6 +227,7 @@ start() {
   is_backup "$file"
   [ -z "$(holder)" ] || fail "$(holder) holds the cluster"
   knows_read_only
+  nobody_else fjord fjord_look
   echo "This stops the console on $(k config current-context 2>/dev/null || echo "the cluster") and goes back to $file."
   echo "Users, passwords, projects and records of what was made go back with it."
   read -rp "Type the name of the file to go on: " answer
@@ -198,7 +248,8 @@ start() {
   admin_sql -d "fjord_restored_$now" -c "DO \$\$ BEGIN IF to_regclass('public.sessions') IS NOT NULL THEN TRUNCATE sessions; END IF; END \$\$"
   # First where to go back to: undo works whether or not the names were changed.
   s annotate deploy/fjord-api "fjord-cloud.io/database-before-restore=fjord_before_$now" "fjord-cloud.io/restored-backup=$file" >/dev/null
-  swap "fjord_before_$now" "fjord_restored_$now"
+  swap "fjord_before_$now" "fjord_restored_$now" "The database is the one from before. Give the console back with: $0 finish
+Then end that session and begin again with: $0 start $file"
   echo "the database from before is fjord_before_$now now"
   start_api
   trap helper_down EXIT
@@ -239,6 +290,7 @@ targets() {
 look() {
   held
   not_finishing
+  nobody_else fjord fjord_look
   stop_api
   start_api
   targets
@@ -321,13 +373,15 @@ finish() {
   elif [ -n "$old" ] && is_database "$old"; then
     fail "nobody has looked at what the restored database would change; see: $0 look"
   fi
+  nobody_else fjord
   s annotate deploy/fjord-api --overwrite fjord-cloud.io/restore-finishing=true >/dev/null
   stop_api
   ! swapped "$old" || carry_log "$old"
-  server_sql -c 'SET client_min_messages = warning' -c 'DROP DATABASE IF EXISTS fjord_look'
+  server_sql -c 'SET client_min_messages = warning' -c 'DROP DATABASE IF EXISTS fjord_look' ||
+    echo "The copy fjord_look is still there. Nothing uses it; delete it when nobody is connected to it." >&2
   s set env deploy/fjord-api -c api FJORD_READ_ONLY- >/dev/null
   s scale deploy/fjord-api deploy/fjord-web --replicas=1 >/dev/null
-  s rollout status deploy/fjord-api --timeout=300s
+  api_is_up || fail "go on when that is solved with: $0 finish"
   s rollout status deploy/fjord-web --timeout=60s
   s patch cronjob fjord-postgres-backup --type=merge -p '{"spec":{"suspend":false}}' >/dev/null
   resume=$(flux get -o 'jsonpath={.metadata.annotations.fjord-cloud\.io/trial-resume}')
@@ -347,12 +401,13 @@ undo() {
   not_finishing
   old=$(before)
   [ -n "$old" ] || fail "no database was put aside; finish gives the console back"
+  nobody_else fjord fjord_look "$old"
   trap helper_down EXIT
   helper_up
   stop_console
   if is_database "$old"; then
     s annotate deploy/fjord-api fjord-cloud.io/restored-backup- >/dev/null # see swapped
-    swap "fjord_restored_$(date -u +%Y%m%d%H%M%S)" "$old"
+    swap "fjord_restored_$(date -u +%Y%m%d%H%M%S)" "$old" "The restored database is still in place. End that session and go on with: $0 undo"
   else
     echo "the database from before is in its place already"
   fi
