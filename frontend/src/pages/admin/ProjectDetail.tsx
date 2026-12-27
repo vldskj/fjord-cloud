@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useParams } from "react-router";
 import { api } from "../../api";
 import type { ProjectMember, ProjectSummary } from "../../api";
-import { keys } from "../../app/queries";
+import { keys, untilRead } from "../../app/queries";
 import { fill, formatDateTime } from "../../format";
 import { quotaText, useI18n } from "../../i18n";
 import { Alert, Badge, Button, Card, DescriptionList, Empty, Modal, PageHeader, Spinner, useSelection } from "../../ui";
@@ -17,8 +17,8 @@ import { StaleAlert } from "../listParts";
 export function ProjectDetail() {
   const { t, language, errorText } = useI18n();
   const { projectId = "" } = useParams();
-  const project = useQuery({ queryKey: keys.adminProject(projectId), queryFn: ({ signal }) => api.admin.project(projectId, signal) });
-  const members = useQuery({ queryKey: keys.adminMembers(projectId), queryFn: ({ signal }) => api.admin.members(projectId, signal) });
+  const project = useQuery({ queryKey: keys.adminProject(projectId), queryFn: ({ signal }) => api.admin.project(projectId, signal), refetchInterval: untilRead });
+  const members = useQuery({ queryKey: keys.adminMembers(projectId), queryFn: ({ signal }) => api.admin.members(projectId, signal), refetchInterval: untilRead });
   const [dialog, setDialog] = useState<"edit" | "quota" | "add" | "remove">();
   const close = () => setDialog(undefined);
   const all = members.data ?? [];
@@ -185,7 +185,7 @@ function useRefreshMembers() {
 function AddMembers({ project, members, onClose }: { project: ProjectSummary; members: ProjectMember[]; onClose: () => void }) {
   const { t, errorText } = useI18n();
   const refresh = useRefreshMembers();
-  const users = useQuery({ queryKey: keys.adminUsers, queryFn: ({ signal }) => api.admin.users(signal) });
+  const users = useQuery({ queryKey: keys.adminUsers, queryFn: ({ signal }) => api.admin.users(signal), refetchInterval: untilRead });
   const [picked, setPicked] = useState<string[]>([]);
   const add = useMutation({
     mutationFn: () => api.admin.addMembers(project.id, picked),

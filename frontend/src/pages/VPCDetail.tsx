@@ -1,9 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Network, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useParams } from "react-router";
 import { api } from "../api";
 import { projectPath, useProject } from "../app/Layout";
+import { useNavigateHere } from "../app/leaving";
 import { keys, useContainers, useContainersOn, useNetworks, useSecurityGroups, useVMs, useVPCNetworking, whileSettingUp } from "../app/queries";
 import { fill } from "../format";
 import { statusTone, useI18n } from "../i18n";
@@ -18,7 +19,7 @@ export function VPCDetail() {
   const { projectId, projectName } = useProject();
   const networking = useVPCNetworking();
   const networkId = useParams().networkId ?? "";
-  const navigate = useNavigate();
+  const navigate = useNavigateHere();
   const queryClient = useQueryClient();
   const confirm = useConfirm();
   const networks = useNetworks(projectId);

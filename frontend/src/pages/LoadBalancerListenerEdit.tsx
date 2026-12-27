@@ -8,6 +8,7 @@ import { projectPath, useProject } from "../app/Layout";
 import { keys, useLoadBalancer } from "../app/queries";
 import { useI18n } from "../i18n";
 import { Alert, Button, Empty, PageHeader, Spinner } from "../ui";
+import { SlowNote } from "./listParts";
 import { checkListener, emptyListener, ListenerEditor, listenerDraft, listenerInput, sameListener, useTargetChoices } from "./loadBalancerParts";
 
 // LoadBalancerListenerEdit is the page that adds a listener, or changes the one whose port is in the URL.
@@ -112,6 +113,7 @@ function ListenerForm({ lb, listener }: { lb: LoadBalancer; listener?: LoadBalan
           onChange={(patch) => setDraft((current) => ({ ...current, ...patch }))}
           footer={
             <div className="stack">
+              <SlowNote pending={save.isPending} />
               {save.isError && <Alert tone="error">{errorText(save.error)}</Alert>}
               <div className="form-actions">
                 <Button variant="ghost" onClick={() => navigate(detailPath)}>

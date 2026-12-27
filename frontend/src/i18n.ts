@@ -1036,6 +1036,7 @@ const ko = {
   adminPublicInUse: "사용 중 (전체 프로젝트)",
 
   errorNETWORK_ERROR: "API 서버에 연결할 수 없습니다",
+  slowChange: "오래 걸리고 있습니다. 다른 화면으로 가도 계속됩니다",
   errorREAD_TIMEOUT: "서버가 제때 답하지 않았습니다. 잠시 뒤 다시 시도하세요",
   errorNETWORK_CIDR_INVALID: "VPC CIDR은 사설 대역(10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16) 안의 /16~/28이어야 합니다",
   errorNETWORK_CIDR_RESERVED: "VPC CIDR이 클러스터 내부 대역과 겹칩니다",
@@ -2320,6 +2321,7 @@ const en: Messages = {
   adminPublicInUse: "In use (all projects)",
 
   errorNETWORK_ERROR: "Cannot reach the API server",
+  slowChange: "This is taking long. It goes on if you leave this page",
   errorREAD_TIMEOUT: "The server did not answer in time. Try again shortly",
   errorNETWORK_CIDR_INVALID: "VPC CIDR must be a /16 to /28 inside a private range (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16)",
   errorNETWORK_CIDR_RESERVED: "VPC CIDR overlaps a cluster-internal range",

@@ -2,10 +2,11 @@ import { useMutation } from "@tanstack/react-query";
 import { Download, Trash2 } from "lucide-react";
 import type { FormEvent } from "react";
 import { useState } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useParams } from "react-router";
 import { api } from "../api";
 import type { KubernetesCluster } from "../api";
 import { projectPath, useProject } from "../app/Layout";
+import { useNavigateHere } from "../app/leaving";
 import { machineTypeName, useAllMachineTypes, useKubernetesCluster, useKubernetesVersions } from "../app/queries";
 import { fill, formatBytes, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
@@ -37,7 +38,7 @@ export function KubernetesDetail() {
 function ClusterPage({ id }: { id: string }) {
   const { t, language, errorText } = useI18n();
   const { projectId, projectName } = useProject();
-  const navigate = useNavigate();
+  const navigate = useNavigateHere();
   const detail = useKubernetesCluster(projectId, id);
   const versions = useKubernetesVersions();
   const machineTypes = useAllMachineTypes();

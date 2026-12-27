@@ -2,16 +2,17 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Plus, X } from "lucide-react";
 import type { FormEvent } from "react";
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router";
 import { ApiError, api } from "../api";
 import type { SubnetInput } from "../api";
 import { projectPath, useProject } from "../app/Layout";
+import { useNavigateHere } from "../app/leaving";
 import { keys, usePublicSubnets, useVPCNetworking } from "../app/queries";
 import type { Range } from "../cidr";
 import { contains, nextFreeBlock, overlaps, parseCidr } from "../cidr";
 import { fill } from "../format";
 import { useI18n } from "../i18n";
 import type { Messages } from "../i18n";
+import { SlowNote } from "./listParts";
 import { NetworkingOffNotice } from "./networkingOff";
 import { Alert, Button, Card, DescriptionList, Field, IconButton, Input, PageHeader, Segmented } from "../ui";
 
@@ -26,7 +27,7 @@ export function VPCCreate() {
   const { projectId, projectName } = useProject();
   const networking = useVPCNetworking();
   const publicAllowed = usePublicSubnets();
-  const navigate = useNavigate();
+  const navigate = useNavigateHere();
   const queryClient = useQueryClient();
   const [name, setName] = useState("");
   const [cidr, setCidr] = useState("10.20.0.0/16");
@@ -206,6 +207,7 @@ export function VPCCreate() {
                 ]}
               />
               {block && name.trim() !== "" && <p className="small field-error">{block}</p>}
+              <SlowNote pending={create.isPending} />
               {create.isError && (
                 <Alert tone="error">
                   {errorText(create.error)}
@@ -215,7 +217,7 @@ export function VPCCreate() {
               <Button type="submit" variant="primary" icon={Plus} disabled={Boolean(block)} loading={create.isPending}>
                 {t.vpcCreate}
               </Button>
-              <Button variant="ghost" onClick={() => navigate(projectPath(projectId, "vpcs"))}>
+              <Button variant="ghost" disabled={create.isPending} onClick={() => navigate(projectPath(projectId, "vpcs"))}>
                 {t.cancel}
               </Button>
               <p className="muted small">{t.vpcRollbackNote}</p>

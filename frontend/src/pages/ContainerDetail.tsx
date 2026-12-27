@@ -2,10 +2,11 @@ import { useMutation } from "@tanstack/react-query";
 import { Play, RotateCw, Square, Trash2 } from "lucide-react";
 import type { FormEvent } from "react";
 import { useEffect, useState } from "react";
-import { Link, useLocation, useNavigate, useParams } from "react-router";
+import { Link, useLocation, useParams } from "react-router";
 import { api } from "../api";
 import type { Container } from "../api";
 import { projectPath, useProject } from "../app/Layout";
+import { useNavigateHere } from "../app/leaving";
 import { useContainer, useFloatingIPsOn, useSecurityGroups } from "../app/queries";
 import { joinCommand } from "../command";
 import { fill, formatBytes, formatDateTime } from "../format";
@@ -39,7 +40,7 @@ export function ContainerDetail() {
 function ContainerPage({ id }: { id: string }) {
   const { t, errorText } = useI18n();
   const { projectId, projectName } = useProject();
-  const navigate = useNavigate();
+  const navigate = useNavigateHere();
   const tabParam = useParams().tab ?? "";
   const tab: Tab = (tabValues as readonly string[]).includes(tabParam) ? (tabParam as Tab) : "overview";
   const detail = useContainer(projectId, id);

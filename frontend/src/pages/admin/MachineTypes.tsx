@@ -4,7 +4,7 @@ import type { FormEvent } from "react";
 import { useState } from "react";
 import { api } from "../../api";
 import type { CustomMachineTypeSettings, MachineType } from "../../api";
-import { keys, useCustomMachineType } from "../../app/queries";
+import { keys, useCustomMachineType, untilRead } from "../../app/queries";
 import { bytesToGib, fill, formatBytes, gibToBytes } from "../../format";
 import { useI18n } from "../../i18n";
 import { Alert, Button, Card, Empty, Field, IconButton, Input, ListCard, Modal, Spinner, Switch, useSelection } from "../../ui";
@@ -14,7 +14,7 @@ import { BulkDeleteDialog, useDeleteFailureText, StaleAlert } from "../listParts
 export function MachineTypes() {
   const { t, errorText } = useI18n();
   const queryClient = useQueryClient();
-  const machineTypes = useQuery({ queryKey: keys.adminMachineTypes, queryFn: ({ signal }) => api.admin.machineTypes(signal) });
+  const machineTypes = useQuery({ queryKey: keys.adminMachineTypes, queryFn: ({ signal }) => api.admin.machineTypes(signal), refetchInterval: untilRead });
   const [editing, setEditing] = useState<MachineType | "new" | null>(null);
 
   const invalidateMachineTypes = () =>
@@ -203,10 +203,10 @@ function MachineTypeDialog({ machineType, onClose, onSaved }: { machineType?: Ma
   return (
     <Modal
       title={machineType ? fill(t.adminMachineTypeEdit, { name: machineType.name }) : t.adminMachineTypeAdd}
-      onClose={onClose}
+      onClose={() => !save.isPending && onClose()}
       footer={
         <>
-          <Button onClick={onClose}>{t.cancel}</Button>
+          <Button onClick={onClose} disabled={save.isPending}>{t.cancel}</Button>
           <Button type="submit" form="machine-type-form" variant="primary" disabled={!valid} loading={save.isPending}>
             {machineType ? t.save : t.add}
           </Button>

@@ -9,6 +9,7 @@ import { useAllSubnets, useKubernetesOn, useKubernetesVersions, useMachineTypes,
 import { fill, formatBytes } from "../format";
 import { useI18n } from "../i18n";
 import { Alert, Button, Card, DescriptionList, Field, Input, PageHeader, Select } from "../ui";
+import { SlowNote } from "./listParts";
 import { fitsWorker, useRefreshClusters, workerCountOf, workerSizeText } from "./kubernetesParts";
 import { NetworkingOffNotice } from "./networkingOff";
 
@@ -181,6 +182,7 @@ export function KubernetesCreate() {
                     { label: t.k8sTotalDisk, value: total(type?.rootDiskBytes, formatBytes) },
                   ]}
                 />
+                <SlowNote pending={create.isPending} />
                 {create.isError && <Alert tone="error">{errorText(create.error)}</Alert>}
                 <Button type="submit" variant="primary" disabled={!valid} loading={create.isPending}>
                   {t.k8sCreate}

@@ -2,16 +2,18 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Plus, Rocket, X } from "lucide-react";
 import type { FormEvent, ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router";
+import { Link } from "react-router";
 import { api, ApiError } from "../api";
 import type { Image, KeyPair, MachineSize, MachineType } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { isHostOf, parseCidr } from "../cidr";
+import { useNavigateHere } from "../app/leaving";
 import { keys, useAllSubnets, useCustomMachineType, useHealth, useImages, useKeyPairs, useKeyPairsOn, useMachineTypes, useNetworks, useVPCNetworking, useSecurityGroups } from "../app/queries";
 import { publicKeyProblem } from "../app/sshKey";
 import { bytesToGib, fill, formatBytes, gibToBytes } from "../format";
 import { statusTone, useI18n } from "../i18n";
 import { Alert, Badge, Button, Card, DescriptionList, Empty, Field, IconButton, Input, PageHeader, Segmented, Select, Spinner, Switch, Tabs, Textarea } from "../ui";
+import { SlowNote } from "./listParts";
 import { CreateKeyPairDialog } from "./keyPairParts";
 import { MAX_VOLUMES_PER_VM, volumeNameError, volumeSizeError } from "./volumeParts";
 import { SecurityGroupPicker } from "./securityGroupParts";
@@ -23,7 +25,7 @@ export function VMCreate() {
   const { t, statusText, errorText } = useI18n();
   const { projectId, projectName } = useProject();
   const networking = useVPCNetworking();
-  const navigate = useNavigate();
+  const navigate = useNavigateHere();
   const queryClient = useQueryClient();
   const images = useImages(projectId);
   const machineTypes = useMachineTypes();
@@ -718,11 +720,12 @@ export function VMCreate() {
                 />
               )}
               {subnetMissing && vpcSubnets.length > 0 && <Alert tone="warning">{t.createSubnetRequired}</Alert>}
+              <SlowNote pending={create.isPending} />
               {create.isError && !sshKeyRefused && <Alert tone="error">{errorText(create.error)}</Alert>}
               <Button type="submit" variant="primary" icon={Rocket} disabled={!canCreate} loading={create.isPending}>
                 {create.isPending ? t.creating : t.createSubmit}
               </Button>
-              <Button variant="ghost" onClick={() => navigate(projectPath(projectId, "vms"))}>
+              <Button variant="ghost" disabled={create.isPending} onClick={() => navigate(projectPath(projectId, "vms"))}>
                 {t.cancel}
               </Button>
             </div>

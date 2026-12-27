@@ -11,7 +11,7 @@ import { splitCommand } from "../command";
 import { fill, formatBytes, gibToBytes } from "../format";
 import { useI18n } from "../i18n";
 import { Alert, Button, Card, DescriptionList, Field, IconButton, Input, PageHeader, Select, Tabs } from "../ui";
-import { NotLoaded } from "./listParts";
+import { NotLoaded, SlowNote } from "./listParts";
 import { imageError, policyText, sizeText, useRefreshContainers } from "./containerParts";
 import { NetworkingOffNotice } from "./networkingOff";
 import { SecurityGroupPicker } from "./securityGroupParts";
@@ -351,6 +351,7 @@ export function ContainerCreate() {
                     { label: t.ctrPolicy, value: policyText(t, policy) },
                   ]}
                 />
+                <SlowNote pending={create.isPending} />
                 {create.isError && <Alert tone="error">{errorText(create.error)}</Alert>}
                 <Button type="submit" variant="primary" disabled={!valid} loading={create.isPending}>
                   {t.ctrCreate}

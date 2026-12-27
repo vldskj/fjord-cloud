@@ -1,5 +1,6 @@
 import { type ReactNode, useRef, useState } from "react";
 import { fill } from "../format";
+import { useSlow } from "../app/leaving";
 import { neverLoaded } from "../app/queries";
 import { useI18n } from "../i18n";
 import { Alert, Button, Modal } from "../ui";
@@ -36,6 +37,12 @@ export function NotLoaded({
       {children}
     </Alert>
   ) : null;
+}
+
+// SlowNote says of a page's change that takes long that it goes on without the page.
+export function SlowNote({ pending }: { pending: boolean }) {
+  const { t } = useI18n();
+  return useSlow(pending) ? <Alert tone="info">{t.slowChange}</Alert> : null;
 }
 
 // useFirstSeen tells when something was made, as it was when a dialog first showed it. The list behind the dialog goes on

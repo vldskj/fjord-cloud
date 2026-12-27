@@ -6,11 +6,12 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { api } from "../api";
 import type { RuleDirection, RuleProtocol, SecurityGroup, SecurityGroupDetail, SecurityGroupRule, SecurityGroupRuleInput } from "../api";
 import { projectPath, useProject } from "../app/Layout";
-import { keys, useSecurityGroups, useVPCNetworking } from "../app/queries";
+import { keys, useSecurityGroups, useVPCNetworking, untilRead } from "../app/queries";
 import { formatCidr, parseCidr } from "../cidr";
 import { fill } from "../format";
 import { useI18n } from "../i18n";
 import { Alert, Button, Card, Empty, IconButton, Input, PageHeader, Segmented, Select, Spinner } from "../ui";
+import { SlowNote } from "./listParts";
 import { NetworkingOffNotice } from "./networkingOff";
 import { ANYWHERE, parsePort, protocolText, serviceLabel, services, usedBy } from "./securityGroupParts";
 import type { ServiceId } from "./securityGroupParts";
@@ -68,7 +69,7 @@ export function SecurityGroupRuleAdd() {
   const { t, errorText } = useI18n();
   const { projectId } = useProject();
   const groupId = useParams().groupId ?? "";
-  const detail = useQuery({ queryKey: keys.securityGroup(projectId, groupId), queryFn: ({ signal }) => api.securityGroup(projectId, groupId, signal) });
+  const detail = useQuery({ queryKey: keys.securityGroup(projectId, groupId), queryFn: ({ signal }) => api.securityGroup(projectId, groupId, signal), refetchInterval: untilRead });
   if (detail.isLoading) {
     return <Empty title={<Spinner label={t.loading} />} />;
   }
@@ -327,6 +328,7 @@ function RuleForm({ group }: { group: SecurityGroupDetail }) {
               </Button>
             </div>
             {warning && <Alert tone="warning">{warning}</Alert>}
+            <SlowNote pending={add.isPending} />
             {add.isError && <Alert tone="error">{failure}</Alert>}
             <div className="form-actions">
               <Button variant="ghost" onClick={back}>

@@ -1,10 +1,11 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Camera, HardDrive, History, Link2, Link2Off, Trash2, X } from "lucide-react";
 import { useState } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useParams } from "react-router";
 import { api } from "../api";
 import type { Volume } from "../api";
 import { projectPath, useProject } from "../app/Layout";
+import { useNavigateHere } from "../app/leaving";
 import { BUSY_REFRESH_MS, isVolumeBusy, keys, LIST_REFRESH_MS, nameOr, untilLost, useSnapshots, useSnapshotsOn, useVMs, useVolumes } from "../app/queries";
 import { fill, formatBytes, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
@@ -17,7 +18,7 @@ export function VolumeDetail() {
   const { t, language, statusText, errorText } = useI18n();
   const { projectId, projectName } = useProject();
   const volumeId = useParams().volumeId ?? "";
-  const navigate = useNavigate();
+  const navigate = useNavigateHere();
   const confirm = useConfirm();
   const refresh = useVolumeRefresh(projectId);
   const vms = useVMs(projectId);

@@ -10,7 +10,7 @@ import { keys, useFloatingIPs, useFloatingIPsOn, useNetworks, useVPCNetworking }
 import { fill } from "../format";
 import { useI18n } from "../i18n";
 import { Alert, Button, Card, DescriptionList, Field, IconButton, Input, PageHeader, Select } from "../ui";
-import { NotLoaded } from "./listParts";
+import { NotLoaded, SlowNote } from "./listParts";
 import { checkListeners, emptyListener, ListenerEditor, MAX_LISTENERS, useTargetChoices } from "./loadBalancerParts";
 import type { ListenerDraft } from "./loadBalancerParts";
 import { NetworkingOffNotice } from "./networkingOff";
@@ -210,6 +210,7 @@ export function LoadBalancerCreate() {
                     { label: t.lbListeners, value: listeners.map((item) => item.port.trim() || "—").join(", ") },
                   ]}
                 />
+                <SlowNote pending={create.isPending} />
                 {create.isError && <Alert tone="error">{errorText(create.error)}</Alert>}
                 <Button type="submit" variant="primary" disabled={!valid} loading={create.isPending}>
                   {t.lbCreate}

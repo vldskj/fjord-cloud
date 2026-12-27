@@ -104,16 +104,16 @@ async function keepRead<T extends { createdAt: string; status: string; stateUnre
 }
 
 export function useProjects() {
-  return useQuery({ queryKey: keys.projects, queryFn: ({ signal }) => api.projects(signal), staleTime: 60000 });
+  return useQuery({ queryKey: keys.projects, queryFn: ({ signal }) => api.projects(signal), staleTime: 60000, refetchInterval: untilRead });
 }
 
 export function useMachineTypes() {
-  return useQuery({ queryKey: keys.machineTypes, queryFn: ({ signal }) => api.machineTypes(signal), staleTime: 30000 });
+  return useQuery({ queryKey: keys.machineTypes, queryFn: ({ signal }) => api.machineTypes(signal), staleTime: 30000, refetchInterval: untilRead });
 }
 
 // useAllMachineTypes includes hidden machine types: use it to describe existing VMs, and useMachineTypes to create new ones.
 export function useAllMachineTypes() {
-  return useQuery({ queryKey: keys.allMachineTypes, queryFn: ({ signal }) => api.allMachineTypes(signal), staleTime: 30000 });
+  return useQuery({ queryKey: keys.allMachineTypes, queryFn: ({ signal }) => api.allMachineTypes(signal), staleTime: 30000, refetchInterval: untilRead });
 }
 
 export function useVMs(projectId: string) {
@@ -153,14 +153,14 @@ export function useImages(projectId: string) {
 }
 
 // untilRead asks again for a list that did not load, where a list that did has no reason to.
-export function untilRead(query: { state: { data?: unknown; error: unknown } }) {
+export function untilRead(query: { state: { data?: unknown; error: Error | null } }) {
   return query.state.data === undefined && query.state.error && !isLost(query.state.error) ? LIST_REFRESH_MS : false;
 }
 
 // whileSettingUp refetches every 5 seconds while kube-ovn is still setting up a VPC or subnet in the list, and
 // every 15 while one is Failed, Missing or Deleting: kube-ovn retries failures, and a record is Missing for a moment
 // between being saved and being applied. So it does while the cluster did not tell of one.
-export function whileSettingUp(query: { state: { data?: { status: string }[]; error: unknown } }) {
+export function whileSettingUp(query: { state: { data?: { status: string }[]; error: Error | null } }) {
   const statuses = query.state.data?.map((item) => item.status) ?? [];
   if (statuses.includes("Provisioning")) {
     return 5000;
@@ -202,7 +202,7 @@ export function useAllSubnets(projectId: string, networks: Network[] | undefined
 
 // useCustomMachineType says whether users may enter a VM size, and up to which size.
 export function useCustomMachineType() {
-  return useQuery({ queryKey: keys.customMachineType, queryFn: ({ signal }) => api.customMachineType(signal), staleTime: 30000 });
+  return useQuery({ queryKey: keys.customMachineType, queryFn: ({ signal }) => api.customMachineType(signal), staleTime: 30000, refetchInterval: untilRead });
 }
 
 type Loading = { isLoading: boolean; errorUpdateCount: number };
