@@ -1,0 +1,115 @@
+package kubevirt
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/httpstream"
+	"k8s.io/apimachinery/pkg/util/httpstream/spdy"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+)
+
+// testShells is an API server that runs a command in any pod: a shell that prints what is typed, with a terminal, and
+// else one that is done at once.
+func testShells(t *testing.T) *rest.Config {
+	t.Helper()
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		terminal := r.URL.Query().Get("tty") == "true"
+		if websocket.IsWebSocketUpgrade(r) {
+			t.Error("a console over WebSocket leaves a goroutine behind when it closes a minute after the last key")
+		}
+		if _, err := httpstream.Handshake(r, w, []string{"v4.channel.k8s.io"}); err != nil {
+			t.Error(err)
+			return
+		}
+		streams := make(chan httpstream.Stream, 4)
+		conn := spdy.NewResponseUpgrader().UpgradeResponse(w, r, func(s httpstream.Stream, _ <-chan struct{}) error {
+			streams <- s
+			return nil
+		})
+		if conn == nil {
+			return
+		}
+		defer conn.Close()
+		byType := map[string]httpstream.Stream{}
+		want := 2 // error and stdout
+		if terminal {
+			want = 4 // stdin and resize too
+		}
+		for len(byType) < want {
+			select {
+			case s := <-streams:
+				byType[s.Headers().Get(corev1.StreamType)] = s
+			case <-conn.CloseChan():
+				return
+			}
+		}
+		if terminal {
+			go func() { _, _ = io.Copy(byType[corev1.StreamTypeStdout], byType[corev1.StreamTypeStdin]) }()
+		} else {
+			_, _ = byType[corev1.StreamTypeError].Write([]byte(`{"status":"Success"}`))
+			_ = byType[corev1.StreamTypeError].Close()
+			_ = byType[corev1.StreamTypeStdout].Close()
+		}
+		<-conn.CloseChan()
+	}))
+	t.Cleanup(server.Close)
+	return &rest.Config{Host: server.URL, TLSClientConfig: rest.TLSClientConfig{Insecure: true}}
+}
+
+// A console leaves nothing behind, however it ends.
+func TestConsolesLeaveNoGoroutines(t *testing.T) {
+	cfg := testShells(t)
+	client, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cluster := &ContainerCluster{exec: clusterExec(cfg, client, "fjord-containers")}
+	done := make(chan struct{}, 1)
+	consoles := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = cluster.StreamConsole(w, r, "ctr-1")
+		done <- struct{}{}
+	}))
+	defer consoles.Close()
+	before := runtime.NumGoroutine()
+	for i := range 60 {
+		conn, _, err := websocket.DefaultDialer.DialContext(context.Background(), strings.Replace(consoles.URL, "http", "ws", 1), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"cols":100,"rows":30}`))
+		_ = conn.WriteMessage(websocket.BinaryMessage, []byte("ls\n"))
+		if _, message, err := conn.ReadMessage(); err != nil || string(message) != "ls\n" {
+			t.Fatalf("%q, %v", message, err)
+		}
+		if i%2 == 0 { // or as when a laptop is shut
+			_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
+		}
+		if i%3 == 0 {
+			_ = conn.WriteMessage(websocket.BinaryMessage, make([]byte, 1<<16)) // still on its way when the console ends
+		}
+		_ = conn.Close()
+		<-done
+	}
+	// client-go looks every five seconds whether a connection is still there.
+	for deadline := time.Now().Add(12 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		now := runtime.NumGoroutine()
+		if now <= before+2 { // connections of the test's own servers may still be closing
+			return
+		}
+		if time.Now().After(deadline) {
+			stacks := make([]byte, 1<<20)
+			t.Fatalf("%d goroutines before, %d after:\n%s", before, now, stacks[:runtime.Stack(stacks, true)])
+		}
+	}
+}

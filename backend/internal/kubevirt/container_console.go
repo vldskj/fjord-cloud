@@ -13,7 +13,6 @@ import (
 
 	"github.com/gorilla/websocket"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/util/httpstream"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -65,18 +64,10 @@ func clusterExec(cfg *rest.Config, client kubernetes.Interface, namespace string
 	return func(ctx context.Context, id string, command []string, streams remotecommand.StreamOptions) error {
 		url := client.CoreV1().RESTClient().Post().Namespace(namespace).Resource("pods").Name(containerPodName(id)).SubResource("exec").
 			VersionedParams(&corev1.PodExecOptions{Container: userContainer, Command: command, Stdin: streams.Stdin != nil, Stdout: true, TTY: streams.Tty}, scheme.ParameterCodec).URL()
-		// An API server from before 1.29 takes only the older protocol.
-		spdy, err := remotecommand.NewSPDYExecutor(cfg, http.MethodPost, url)
-		if err != nil {
-			return err
-		}
-		socket, err := remotecommand.NewWebSocketExecutor(cfg, http.MethodGet, url.String())
-		if err != nil {
-			return err
-		}
-		executor, err := remotecommand.NewFallbackExecutor(socket, spdy, func(err error) bool {
-			return httpstream.IsUpgradeFailure(err) || httpstream.IsHTTPSProxyError(err)
-		})
+		// Not over WebSocket: client-go goes on pinging for ever, in a goroutine of its own, once a write has timed out.
+		// That happens whenever a console closes more than a minute after the last key, as the message that ends the
+		// input is written with the deadline of the last one.
+		executor, err := remotecommand.NewSPDYExecutor(cfg, http.MethodPost, url)
 		if err != nil {
 			return err
 		}
