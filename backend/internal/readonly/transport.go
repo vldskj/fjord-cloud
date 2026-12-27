@@ -133,7 +133,7 @@ func (t transport) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	now, found, failed, err := t.now(r, key, target)
 	unread := ""
-	if err == nil && failed != nil && failed.StatusCode == http.StatusForbidden && r.Method == http.MethodPost {
+	if err == nil && failed != nil && failed.StatusCode == http.StatusForbidden && r.Method == http.MethodPost && target.api == "" && target.resource == "secrets" {
 		// The API may make Secrets and neither get nor list them.
 		failed.Body.Close()
 		failed, unread = nil, ", unless there is one, which the API may not see"

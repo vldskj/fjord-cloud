@@ -181,8 +181,8 @@ func (s *SecurityGroupSync) round(ctx context.Context) {
 	s.pending = drift.Pending
 	complete := len(drift.Pending) == 0 && differ == 0 && len(drift.VMs) == 0 && s.unhandled == nil && len(failures) == 0
 	// Said of the rules in OVN and of what the VMs ask for. Whether their ports have joined the groups, and what
-	// containers have, is not looked at.
-	if complete && !s.complete {
+	// containers have, is not looked at. In read-only mode what was read has the changes that were not made.
+	if complete && !s.complete && !readonly.On() {
 		log.Printf("security group sync: all %d security groups are in the cluster as they should be, and set on all VMs", len(groups))
 	}
 	s.complete = complete

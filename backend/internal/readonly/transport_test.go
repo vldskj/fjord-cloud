@@ -228,6 +228,13 @@ func TestWhatMayOnlyBeListedIsStillCompared(t *testing.T) {
 		t.Errorf("making what may not be read: %v", err)
 	}
 	wantLines(t, out, "would create Secret first-boot, unless there is one, which the API may not see")
+	group := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "kubeovn.io/v1", "kind": "SecurityGroup", "metadata": map[string]any{"name": "web"}}}
+	if _, err := client.Resource(schema.GroupVersionResource{Group: "kubeovn.io", Version: "v1", Resource: "security-groups"}).Create(context.Background(), group, metav1.CreateOptions{}); !apierrors.IsForbidden(err) {
+		t.Errorf("making something else that may not be read: %v", err)
+	}
+	if strings.Contains(out.String(), "would create SecurityGroup") {
+		t.Errorf("what may be there already is in the list as new:\n%s", out)
+	}
 	if strings.Contains(out.String(), "hunter2") || strings.Contains(out.String(), "aHVudGVyMg") {
 		t.Error("the list has what is in a Secret")
 	}

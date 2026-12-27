@@ -339,6 +339,22 @@ func TestSecurityGroupSync(t *testing.T) {
 		}
 	})
 
+	t.Run("does not call what it only looked at done in read-only mode", func(t *testing.T) {
+		_, np, loop := newLoop()
+		readonly.Enable("security group sync")
+		defer readonly.Disable()
+		var logged bytes.Buffer
+		log.SetOutput(&logged)
+		defer log.SetOutput(os.Stderr)
+		np.onDrift = func([]domain.SecurityGroupDetail, []domain.VMSecurityGroups) (domain.SecurityGroupDrift, error) {
+			return domain.SecurityGroupDrift{}, nil // as the second round reads what the first would have changed
+		}
+		loop.round(context.Background())
+		if strings.Contains(logged.String(), "as they should be") {
+			t.Errorf("logged %s", logged.String())
+		}
+	})
+
 	t.Run("guards the pods of load balancers", func(t *testing.T) {
 		store, np, loop := newLoop()
 		store.loadBalancers = []domain.LoadBalancer{{ID: "lb-1", NetworkID: "vpc", Status: "Running"}, {ID: "lb-2", NetworkID: "vpc", Status: domain.LoadBalancerDeleting}}
