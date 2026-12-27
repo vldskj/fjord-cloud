@@ -24,9 +24,11 @@ reclaim policy and binding mode as they were. The StorageClass needs a CSI drive
    CDI asked when it made the disk. For a volume that adds the file-system overhead from `CDIConfig`. A root disk
    asks for the size alone, as it was made. It never asks for less than the claim has.
 3. A request that fails, or that never went out because the API stopped, is sent again by a loop every 30 seconds.
-   Each claim gets 10 seconds, so one the cluster does not answer holds up no other. Just before a claim is asked,
-   the volume or VM is read from the database again. The patch carries the claim's uid, so a claim made again under
-   the same name is refused by the cluster.
+   Each claim gets 10 seconds, so one the cluster does not answer holds up no other, and each round begins one claim
+   further on, so such claims take turns in front. Just before a claim is asked, the volume or VM is read from the
+   database again; one that cannot be read is an error, and only one that is gone is left. The patch carries the
+   claim's uid, so a claim made again under the same name is refused by the cluster, and its resourceVersion, so a
+   late patch does not land on a claim asked for more since; that conflict is left for the next round.
 4. The volume or root disk shows as growing until the claim has been given its size. What the cluster says against it (a
    `ControllerResizeError` or `NodeResizeError` condition) is shown with it.
 5. KubeVirt grows the disk image:
@@ -48,6 +50,12 @@ reclaim policy and binding mode as they were. The StorageClass needs a CSI drive
 - **What the claim says on NFS.** csi-driver-nfs answers every resize with the size it was asked for and checks no
   space ([csi-driver-nfs@d2aaf7c (v4.13.3) `pkg/nfs/controllerserver.go:470-483`](https://github.com/kubernetes-csi/csi-driver-nfs/blob/d2aaf7c/pkg/nfs/controllerserver.go#L470-L483)).
   The claim's capacity, and so the console, shows the new size even when the disk image grew less.
+- **A larger file-system overhead grows volumes nobody grew.** The loop asks a volume's claim for its size plus the
+  overhead `CDIConfig` gives now. If that overhead is raised, every volume's claim asks for less than that, and the
+  loop grows all of them a little, also those nobody asked to grow. A claim never shrinks, so lowering the overhead
+  again does not undo it. Change the overhead only with growing turned off, or accept that.
+- **When the class cannot be read**, the API does not say that the storage does not let disks grow: a grow is refused
+  with 503 `VOLUME_GROWTH_UNKNOWN`, to be tried again, and a growing disk shows no reason.
 - **Turned off after growing.** Where the storage class no longer lets disks grow, a disk the database grew and the
   cluster did not still shows as growing, with the reason, and the loop asks for nothing.
 

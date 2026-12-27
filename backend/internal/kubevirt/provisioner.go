@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -76,6 +77,9 @@ type Provisioner struct {
 	snapshotClass    string
 	// toldLarger holds the claims, with what they asked for, logged as larger than the database says.
 	toldLarger sync.Map
+	// growTurn moves the claim a round of growClaims begins with on by one each round, so that claims the cluster does
+	// not answer for do not keep the same place in front.
+	growTurn atomic.Uint64
 }
 
 // SetDiskAccessMode sets the access mode of VM root disks. ReadWriteMany lets KubeVirt live-migrate a VM

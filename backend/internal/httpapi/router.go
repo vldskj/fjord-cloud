@@ -614,7 +614,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			// The console hides floating IPs when this is false.
 			"floatingIps": floatingIPsAvailable(r.Context(), deps),
 			// The console offers to grow volumes only when this is true.
-			"volumeGrowth": volumeGrowthAvailable(r.Context(), deps.VolumeGrowth),
+			"volumeGrowth": volumeGrowthWithin(r.Context(), deps.VolumeGrowth),
 			// The console hides snapshots when this is false.
 			"snapshots": snapshotsAvailable(r.Context(), deps.SnapshotStateReader),
 			// The console hides containers when this is false.
