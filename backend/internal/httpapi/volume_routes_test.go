@@ -616,3 +616,37 @@ func TestAVolumeAVMStillUsesIsNotDeleted(t *testing.T) {
 		t.Errorf("deleted %v", e.prov.volumes.deleted)
 	}
 }
+
+// stuckVolumeStates is a cluster that does not answer: it returns only once it is given up on.
+type stuckVolumeStates struct{}
+
+func (stuckVolumeStates) VolumeStates(ctx context.Context, _ []domain.Volume) (map[string]kubevirt.VolumeState, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// A cluster that does not answer costs the volume lists their states, not the lists: they answer within the time
+// a status read may take, with what the database says and that the state was not read.
+func TestVolumeListsAnswerWhenTheClusterDoesNot(t *testing.T) {
+	defer func(d time.Duration) { statusReadTimeout = d }(statusReadTimeout)
+	statusReadTimeout = 100 * time.Millisecond
+	e := newVolumeEnv()
+	e.router = NewRouterWithDependencies(Dependencies{Version: "test", Store: e.store, Provisioner: e.prov, VolumeStateReader: stuckVolumeStates{}})
+	e.store.volumes = []domain.Volume{{ID: "platform-data", ProjectID: "platform", Name: "data", SizeBytes: 1 << 30, VMID: "platform-web-01"},
+		{ID: "platform-free", ProjectID: "platform", Name: "free", SizeBytes: 1 << 30}}
+	for _, path := range []string{"/volumes", "/volumes/platform-data"} {
+		start := time.Now()
+		code, body := e.do(t, http.MethodGet, path, "")
+		if took := time.Since(start); took > 2*time.Second {
+			t.Fatalf("%s took %v", path, took)
+		}
+		data := body["data"]
+		if list, ok := data.([]any); ok {
+			data = list[0]
+		}
+		v, _ := data.(map[string]any)
+		if code != http.StatusOK || v["status"] != kubevirt.VolumeInUse || v["stateUnread"] != true {
+			t.Errorf("%s: %d %v", path, code, body)
+		}
+	}
+}

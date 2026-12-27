@@ -118,11 +118,11 @@ func (p *Postgres) GetVolume(ctx context.Context, projectID string, id string) (
 // DeleteVolume deletes a detached volume. clusterDelete removes it from the cluster while the row stays
 // locked, so no attach can slip in between; the row goes only if clusterDelete succeeds.
 func (p *Postgres) DeleteVolume(ctx context.Context, projectID string, id string, clusterDelete func(domain.Volume) error) error {
-	tx, err := p.pool.Begin(ctx)
+	tx, end, err := p.beginForCluster(ctx)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx)
+	defer end()
 	v, err := scanVolume(tx.QueryRow(ctx, `SELECT `+volumeSelectColumns+` FROM volumes WHERE project_id = $1 AND id = $2 FOR UPDATE`, projectID, id))
 	if err != nil {
 		return err
@@ -136,6 +136,8 @@ func (p *Postgres) DeleteVolume(ctx context.Context, projectID string, id string
 	if err := clusterDelete(v); err != nil {
 		return err
 	}
+	ctx, cancel := afterCluster(ctx)
+	defer cancel()
 	if _, err := tx.Exec(ctx, `DELETE FROM volumes WHERE id = $1`, id); err != nil {
 		return err
 	}

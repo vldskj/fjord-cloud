@@ -112,6 +112,8 @@ type Container struct {
 	RestartCount int        `json:"restartCount"`
 	StartedAt    *time.Time `json:"startedAt"`
 	FinishedAt   *time.Time `json:"finishedAt"`
+	// StateUnread says that the cluster did not tell: what only it knows is left out.
+	StateUnread bool `json:"stateUnread,omitempty"`
 
 	// Stopped says that the user wants it stopped.
 	Stopped bool `json:"-"`
@@ -129,8 +131,10 @@ type Container struct {
 type ContainerPod struct {
 	Generation  int
 	Terminating bool
-	// SecurityGroups are the OVN names of the groups on its port.
+	// SecurityGroups are the OVN names of its user's groups on its port, and Guarded is false when the network guard,
+	// which belongs next to them, is not there.
 	SecurityGroups []string
+	Guarded        bool
 	// Failed is set when the pod was ended from outside, by an eviction for example, and will not run again.
 	Failed        bool
 	FailureReason string
@@ -254,6 +258,7 @@ func (c Container) Current(pod *ContainerPod) bool {
 
 // SetState fills in the status and what belongs to it from the container's pod, nil when it has none.
 func (c *Container) SetState(pod *ContainerPod) {
+	c.StateUnread = false
 	c.Reason, c.Message, c.ExitCode, c.RestartCount, c.StartedAt, c.FinishedAt = "", "", nil, 0, nil, nil
 	fail := func(reason, message string) { c.Status, c.Reason, c.Message = ContainerError, reason, message }
 	switch {
@@ -311,6 +316,19 @@ func (c *Container) SetState(pod *ContainerPod) {
 	default:
 		c.Status = ContainerCreating
 	}
+}
+
+// SetUnread stands in for SetState when the cluster did not tell of the pod. No pod would mean that it is being made,
+// or lost, or has stopped.
+func (c *Container) SetUnread() {
+	switch c.SetState(nil); c.Status {
+	case ContainerDeleting, ContainerExited:
+	case ContainerStopped:
+		c.Status = ContainerStopping
+	default:
+		c.Status, c.Reason, c.Message = StatusUnknown, "", ""
+	}
+	c.StateUnread = true
 }
 
 var (

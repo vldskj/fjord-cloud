@@ -342,19 +342,19 @@ func TestPostgresCreatesAndDeletesImages(t *testing.T) {
 	if _, err := db.CreateVirtualMachine(ctx, "platform", domain.CreateVirtualMachineInput{Name: "img-user", ImageID: image.ID, MachineTypeID: "medium"}); err != nil {
 		t.Fatalf("create vm on new image: %v", err)
 	}
-	if err := db.DeleteImage(ctx, "platform", image.ID, time.Time{}); !errors.Is(err, ErrImageInUse) {
+	if err := db.DeleteImage(ctx, "platform", image.ID, time.Time{}, nil); !errors.Is(err, ErrImageInUse) {
 		t.Fatalf("expected ErrImageInUse, got %v", err)
 	}
 	if err := db.DeleteVirtualMachine(ctx, "platform", "platform-img-user"); err != nil {
 		t.Fatalf("delete vm: %v", err)
 	}
-	if err := db.DeleteImage(ctx, "platform", image.ID, time.Time{}); err != nil {
+	if err := db.DeleteImage(ctx, "platform", image.ID, time.Time{}, nil); err != nil {
 		t.Fatalf("delete image: %v", err)
 	}
-	if err := db.DeleteImage(ctx, "platform", image.ID, time.Time{}); !errors.Is(err, ErrImageNotFound) {
+	if err := db.DeleteImage(ctx, "platform", image.ID, time.Time{}, nil); !errors.Is(err, ErrImageNotFound) {
 		t.Fatalf("expected ErrImageNotFound after delete, got %v", err)
 	}
-	if err := db.DeleteImage(ctx, "data", "platform-cirros", time.Time{}); !errors.Is(err, ErrImageNotFound) {
+	if err := db.DeleteImage(ctx, "data", "platform-cirros", time.Time{}, nil); !errors.Is(err, ErrImageNotFound) {
 		t.Fatalf("expected ErrImageNotFound for another project's image, got %v", err)
 	}
 }
@@ -383,7 +383,7 @@ func TestPostgresRejectsMachineTypeTooSmallForImage(t *testing.T) {
 	if image.VirtualSizeBytes == nil || *image.VirtualSizeBytes != size || image.MinRootDiskBytes == nil {
 		t.Fatalf("expected virtual and minimum root disk sizes, got %#v", image)
 	}
-	defer func() { _ = db.DeleteImage(ctx, "platform", image.ID, time.Time{}) }()
+	defer func() { _ = db.DeleteImage(ctx, "platform", image.ID, time.Time{}, nil) }()
 
 	if _, err := db.CreateVirtualMachine(ctx, "platform", domain.CreateVirtualMachineInput{Name: "too-small", ImageID: image.ID, MachineTypeID: "small"}); !errors.Is(err, ErrMachineTypeDiskTooSmall) {
 		t.Fatalf("expected ErrMachineTypeDiskTooSmall, got %v", err)
@@ -399,7 +399,7 @@ func TestPostgresRejectsMachineTypeTooSmallForImage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create unsized image: %v", err)
 	}
-	defer func() { _ = db.DeleteImage(ctx, "platform", unsized.ID, time.Time{}) }()
+	defer func() { _ = db.DeleteImage(ctx, "platform", unsized.ID, time.Time{}, nil) }()
 	if err := db.SetImageVirtualSize(ctx, unsized.ID, size); err != nil {
 		t.Fatalf("set virtual size: %v", err)
 	}
@@ -475,7 +475,7 @@ func TestPostgresPublicImages(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a project image may reuse a public image's name: %v", err)
 	}
-	defer func() { _ = db.DeleteImage(ctx, "platform", projectCopy.ID, time.Time{}) }()
+	defer func() { _ = db.DeleteImage(ctx, "platform", projectCopy.ID, time.Time{}, nil) }()
 
 	if _, err := db.CreateVirtualMachine(ctx, "data", domain.CreateVirtualMachineInput{Name: "pub-img-vm", ImageID: public.ID, MachineTypeID: "small"}); err != nil {
 		t.Fatalf("any project may use a public image: %v", err)
@@ -484,7 +484,7 @@ func TestPostgresPublicImages(t *testing.T) {
 		t.Fatalf("another project's image must stay hidden, got %v", err)
 	}
 
-	if err := db.DeleteImage(ctx, "data", public.ID, time.Time{}); !errors.Is(err, ErrImageNotFound) {
+	if err := db.DeleteImage(ctx, "data", public.ID, time.Time{}, nil); !errors.Is(err, ErrImageNotFound) {
 		t.Fatalf("a project route must not delete a public image, got %v", err)
 	}
 	publicImages, err := db.ListPublicImages(ctx)
@@ -498,19 +498,19 @@ func TestPostgresPublicImages(t *testing.T) {
 	if findImage(publicImages, "data-ubuntu-22") != nil {
 		t.Fatal("public list must not include project images")
 	}
-	if err := db.DeletePublicImage(ctx, public.ID, time.Time{}); !errors.Is(err, ErrImageInUse) {
+	if err := db.DeletePublicImage(ctx, public.ID, time.Time{}, nil); !errors.Is(err, ErrImageInUse) {
 		t.Fatalf("expected ErrImageInUse, got %v", err)
 	}
 	if err := db.DeleteVirtualMachine(ctx, "data", "data-pub-img-vm"); err != nil {
 		t.Fatalf("delete vm: %v", err)
 	}
-	if err := db.DeletePublicImage(ctx, public.ID, time.Time{}); err != nil {
+	if err := db.DeletePublicImage(ctx, public.ID, time.Time{}, nil); err != nil {
 		t.Fatalf("delete public image: %v", err)
 	}
-	if err := db.DeletePublicImage(ctx, public.ID, time.Time{}); !errors.Is(err, ErrImageNotFound) {
+	if err := db.DeletePublicImage(ctx, public.ID, time.Time{}, nil); !errors.Is(err, ErrImageNotFound) {
 		t.Fatalf("expected ErrImageNotFound after delete, got %v", err)
 	}
-	if err := db.DeletePublicImage(ctx, "data-ubuntu-22", time.Time{}); !errors.Is(err, ErrImageNotFound) {
+	if err := db.DeletePublicImage(ctx, "data-ubuntu-22", time.Time{}, nil); !errors.Is(err, ErrImageNotFound) {
 		t.Fatalf("the admin route must not delete a project image, got %v", err)
 	}
 }
@@ -725,7 +725,7 @@ func TestPostgresImageCacheStates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create cached image: %v", err)
 	}
-	defer func() { _ = db.DeletePublicImage(ctx, cached.ID, time.Time{}) }()
+	defer func() { _ = db.DeletePublicImage(ctx, cached.ID, time.Time{}, nil) }()
 	if cached.Status != "Importing" || cached.CacheStatus != domain.ImageCachePending || cached.CacheVolume != "image-public-cached-cirros" {
 		t.Fatalf("a cached image starts Importing with a pending cache, got %#v", cached)
 	}
@@ -733,7 +733,7 @@ func TestPostgresImageCacheStates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create unsized image: %v", err)
 	}
-	defer func() { _ = db.DeletePublicImage(ctx, unsized.ID, time.Time{}) }()
+	defer func() { _ = db.DeletePublicImage(ctx, unsized.ID, time.Time{}, nil) }()
 	if unsized.Status != "Ready" || unsized.CacheStatus != "" {
 		t.Fatalf("an image of unknown size cannot be cached and is Ready at once, got %#v", unsized)
 	}
@@ -780,7 +780,7 @@ func TestPostgresImageCacheStates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create image: %v", err)
 	}
-	defer func() { _ = db.DeletePublicImage(ctx, big.ID, time.Time{}) }()
+	defer func() { _ = db.DeletePublicImage(ctx, big.ID, time.Time{}, nil) }()
 	mid, err := db.CreateMachineType(ctx, domain.MachineTypeInput{Name: "mid-cache-test", CPU: 1, MemoryBytes: 256 << 20, RootDiskBytes: 1536 << 20})
 	if err != nil {
 		t.Fatalf("create machine type: %v", err)

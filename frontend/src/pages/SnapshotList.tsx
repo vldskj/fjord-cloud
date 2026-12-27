@@ -40,6 +40,7 @@ export function SnapshotList() {
       <Breadcrumbs crumbs={[{ label: projectName, to: projectPath(projectId) }, { label: t.navSnapshots }]} />
       {deleteError && <Alert tone="error">{deleteError}</Alert>}
       <StaleAlert query={snapshots} />
+      {snapshots.data?.some((s) => s.stateUnread) && <Alert tone="warning" title={t.loadStale} />}
       <ListCard
         title={t.snapTitle}
         count={snapshots.data ? all.length : undefined}
@@ -78,11 +79,11 @@ export function SnapshotList() {
         }
         selected={selection.picked.length > 0 ? fill(t.selectedCount, { n: selection.picked.length }) : undefined}
       >
-        {!on ? (
+        {on === false ? (
           <div style={{ padding: 16 }}>
             <Alert tone="info">{t.errorSNAPSHOTS_UNAVAILABLE}</Alert>
           </div>
-        ) : snapshots.isLoading ? (
+        ) : on === undefined || snapshots.isLoading ? (
           <Empty title={<Spinner label={t.loading} />} />
         ) : snapshots.isError && !snapshots.data ? (
           <div style={{ padding: 16 }}>

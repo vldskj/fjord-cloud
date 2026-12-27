@@ -1,17 +1,16 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"log"
-	"os"
+	"net/netip"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	"github.com/vldskj/fjord-cloud/backend/internal/readonly"
 )
 
 func (s *fakeCatalogStore) ListAllSecurityGroups(context.Context) ([]domain.SecurityGroupDetail, error) {
@@ -37,6 +36,23 @@ func (p *recordingNetworkProvisioner) SecurityGroupDrift(_ context.Context, grou
 	return p.onDrift(groups, vms)
 }
 
+func (p *recordingNetworkProvisioner) ReplaceSecurityGroup(ctx context.Context, group domain.SecurityGroupDetail) (func(context.Context) (bool, error), error) {
+	return p.handled, p.ApplySecurityGroup(ctx, group)
+}
+
+func (p *recordingNetworkProvisioner) GuardLoadBalancerPods(_ context.Context, lbs []domain.LoadBalancer) error {
+	p.guardedLBs = lbs
+	return nil
+}
+
+func TestVPCsInReservedRanges(t *testing.T) {
+	vpcs := []domain.VPCRanges{{ID: "a", CIDRs: []string{"10.1.0.0/16"}}, {ID: "b", CIDRs: []string{"10.1.0.0/16", "192.168.0.0/16"}}}
+	got := VPCsInReservedRanges(vpcs, []netip.Prefix{netip.MustParsePrefix("192.168.140.0/24")})
+	if want := []string{"b (192.168.0.0/16 overlaps 192.168.140.0/24)"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("%q, want %q", got, want)
+	}
+}
+
 func TestSecurityGroupSync(t *testing.T) {
 	web := domain.SecurityGroupDetail{SecurityGroup: domain.SecurityGroup{ID: "sg-web", ProjectID: "platform", NetworkID: "vpc", OVNName: "fjord-sg-web"}}
 	db := domain.SecurityGroupDetail{SecurityGroup: domain.SecurityGroup{ID: "sg-db", ProjectID: "platform", NetworkID: "vpc", OVNName: "fjord-sg-db"}}
@@ -54,7 +70,7 @@ func TestSecurityGroupSync(t *testing.T) {
 	locked := func(loop *SecurityGroupSync) bool {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
 		defer cancel()
-		unlock, err := loop.locks.lock(ctx, "vpc")
+		unlock, err := loop.locks.lock(ctx, vpcLock("vpc"))
 		if err == nil {
 			unlock()
 		}
@@ -159,12 +175,188 @@ func TestSecurityGroupSync(t *testing.T) {
 		}
 	})
 
+	t.Run("writes the network guards every round", func(t *testing.T) {
+		np := &recordingNetworkProvisioner{}
+		_, _, _, _, _, _, guards, _, _ := NewRouterWithSyncs(Dependencies{Version: "test", Store: &fakeCatalogStore{}, NetworkProvisioner: np})
+		guards.round(context.Background())
+		if np.guardSyncs != 1 {
+			t.Errorf("%d times", np.guardSyncs)
+		}
+	})
+
+	t.Run("goes from one changed group to the next when kube-ovn has handled it", func(t *testing.T) {
+		_, np, loop := newLoop()
+		loop.pause, loop.wait = time.Millisecond, 20*time.Millisecond
+		left := map[string]bool{"fjord-sg-web": true, "fjord-sg-db": true}
+		np.onDrift = func(groups []domain.SecurityGroupDetail, _ []domain.VMSecurityGroups) (domain.SecurityGroupDrift, error) {
+			for _, g := range np.appliedGroups {
+				delete(left, g.OVNName)
+			}
+			return domain.SecurityGroupDrift{Groups: left}, nil
+		}
+		logged := collectLog(t)
+		const all = "all 2 security groups are in the cluster"
+
+		done := false
+		np.handled = func(context.Context) (bool, error) {
+			if locked(loop) {
+				t.Error("holds the vpc while it waits")
+			}
+			return done, nil
+		}
+		loop.round(context.Background())
+		if len(np.appliedGroups) != 1 || len(loop.failures.logged) != 1 || strings.Contains(logged.String(), all) {
+			t.Errorf("went on after %d groups, failures %v\n%s", len(np.appliedGroups), loop.failures.logged, logged.String())
+		}
+		loop.round(context.Background()) // the first one is still not handled
+		if len(np.appliedGroups) != 1 || strings.Contains(logged.String(), all) {
+			t.Errorf("wrote %d groups\n%s", len(np.appliedGroups), logged.String())
+		}
+		done = true
+		loop.round(context.Background())
+		loop.round(context.Background())
+		loop.round(context.Background())
+		if n := strings.Count(logged.String(), all); len(np.appliedGroups) != 2 || len(loop.failures.logged) != 0 || n != 1 {
+			t.Errorf("wrote %d groups, failures %v, said %d times that all are there\n%s", len(np.appliedGroups), loop.failures.logged, n, logged.String())
+		}
+	})
+
+	t.Run("does not wait for one group forever", func(t *testing.T) {
+		_, np, loop := newLoop()
+		loop.pause, loop.wait = time.Millisecond, time.Millisecond
+		np.handled = func(context.Context) (bool, error) { return false, nil }
+		np.onDrift = func(groups []domain.SecurityGroupDetail, _ []domain.VMSecurityGroups) (domain.SecurityGroupDrift, error) {
+			drift := domain.SecurityGroupDrift{Groups: map[string]bool{"fjord-sg-web": true, "fjord-sg-db": true}}
+			for _, g := range np.appliedGroups {
+				delete(drift.Groups, g.OVNName)
+			}
+			return drift, nil
+		}
+		for range syncUnhandledRounds + 2 {
+			loop.round(context.Background())
+		}
+		if len(np.appliedGroups) != 2 {
+			t.Errorf("wrote %d groups", len(np.appliedGroups))
+		}
+	})
+
+	t.Run("does not say that all are there while the network is behind", func(t *testing.T) {
+		_, np, loop := newLoop()
+		logged := collectLog(t)
+		pending := []string{"fjord-guard-open", "the port of w-1"}
+		np.onDrift = func([]domain.SecurityGroupDetail, []domain.VMSecurityGroups) (domain.SecurityGroupDrift, error) {
+			return domain.SecurityGroupDrift{Pending: pending}, nil
+		}
+		loop.round(context.Background())
+		if logged.String() != "" {
+			t.Errorf("at once: %s", logged.String())
+		}
+		loop.round(context.Background())
+		if !strings.Contains(logged.String(), "fjord-guard-open, the port of w-1") || strings.Contains(logged.String(), "all 2 security groups") {
+			t.Errorf("still behind: %s", logged.String())
+		}
+		logged.Reset()
+		pending = []string{"fjord-sg-new", "the port of w-1"}
+		loop.round(context.Background())
+		loop.failures.logged = map[string]time.Time{} // as if an hour had passed
+		pending = []string{"fjord-sg-newer", "the port of w-1"}
+		loop.round(context.Background())
+		if strings.Contains(logged.String(), "new") {
+			t.Errorf("names what was just made: %s", logged.String())
+		}
+		pending = nil
+		loop.round(context.Background())
+		if !strings.Contains(logged.String(), "all 2 security groups") {
+			t.Errorf("done: %s", logged.String())
+		}
+	})
+
+	t.Run("keeps a failure under the name of its own group", func(t *testing.T) {
+		_, np, loop := newLoop()
+		loop.pause, loop.wait = time.Millisecond, time.Millisecond
+		asked, behind := 0, []string{"fjord-sg-web"}
+		np.handled = func(context.Context) (bool, error) { asked++; return false, nil }
+		np.onDrift = func([]domain.SecurityGroupDetail, []domain.VMSecurityGroups) (domain.SecurityGroupDrift, error) {
+			drift := domain.SecurityGroupDrift{Groups: map[string]bool{"fjord-sg-web": true, "fjord-sg-db": true}}
+			for _, g := range np.appliedGroups {
+				delete(drift.Groups, g.OVNName)
+			}
+			drift.Pending = behind
+			return drift, nil
+		}
+		loop.round(context.Background())
+		for loop.unhandled.rounds < syncUnhandledRounds {
+			loop.round(context.Background())
+		}
+		np.handled, asked = nil, 0 // the next group is a new one
+		loop.round(context.Background())
+		_, web := loop.failures.logged["security group sg-web"]
+		if _, db := loop.failures.logged["security group sg-db"]; !web || db || len(np.appliedGroups) != 2 {
+			t.Errorf("failures %v, wrote %d groups", loop.failures.logged, len(np.appliedGroups))
+		}
+		asked = 0
+		loop.round(context.Background())
+		if _, web := loop.failures.logged["security group sg-web"]; asked != 0 || !web {
+			t.Errorf("waited %d times for the group it gave up, failures %v", asked, loop.failures.logged)
+		}
+		behind = nil
+		loop.round(context.Background())
+		if len(loop.failures.logged) != 0 || len(loop.givenUp) != 0 {
+			t.Errorf("done, but failures %v", loop.failures.logged)
+		}
+	})
+
+	t.Run("waits for nothing in read-only mode", func(t *testing.T) {
+		_, np, loop := newLoop()
+		readonly.Enable("security group sync")
+		defer readonly.Disable()
+		logged := collectLog(t)
+		np.handled = func(context.Context) (bool, error) {
+			t.Error("waits")
+			return true, nil
+		}
+		np.onDrift = func([]domain.SecurityGroupDetail, []domain.VMSecurityGroups) (domain.SecurityGroupDrift, error) {
+			return domain.SecurityGroupDrift{Groups: map[string]bool{"fjord-sg-web": true, "fjord-sg-db": true}, Pending: []string{"fjord-guard-open"}}, nil
+		}
+		loop.round(context.Background())
+		loop.round(context.Background())
+		readonly.Summarize()
+		loop.round(context.Background())
+		if len(np.appliedGroups) != 6 || !strings.Contains(logged.String(), "the list is complete") {
+			t.Errorf("looked at %d groups in three rounds\n%s", len(np.appliedGroups), logged.String())
+		}
+		if n := strings.Count(logged.String(), "the network has not taken over fjord-guard-open"); n != 1 {
+			t.Errorf("says %d times what the network is behind with\n%s", n, logged.String())
+		}
+	})
+
+	t.Run("does not call what it only looked at done in read-only mode", func(t *testing.T) {
+		_, np, loop := newLoop()
+		readonly.Enable("security group sync")
+		defer readonly.Disable()
+		logged := collectLog(t)
+		np.onDrift = func([]domain.SecurityGroupDetail, []domain.VMSecurityGroups) (domain.SecurityGroupDrift, error) {
+			return domain.SecurityGroupDrift{}, nil // as the second round reads what the first would have changed
+		}
+		loop.round(context.Background())
+		if strings.Contains(logged.String(), "as they should be") {
+			t.Errorf("logged %s", logged.String())
+		}
+	})
+
+	t.Run("guards the pods of load balancers", func(t *testing.T) {
+		store, np, loop := newLoop()
+		store.loadBalancers = []domain.LoadBalancer{{ID: "lb-1", NetworkID: "vpc", Status: "Running"}, {ID: "lb-2", NetworkID: "vpc", Status: domain.LoadBalancerDeleting}}
+		loop.round(context.Background())
+		if len(np.guardedLBs) != 1 || np.guardedLBs[0].ID != "lb-1" {
+			t.Errorf("guarded %v", np.guardedLBs)
+		}
+	})
+
 	t.Run("names a vm without groups once", func(t *testing.T) {
 		store, np, loop := newLoop()
 		store.vmGroups["vm-1"] = nil
-		var logged bytes.Buffer
-		log.SetOutput(&logged)
-		defer log.SetOutput(os.Stderr)
+		logged := collectLog(t)
 		loop.round(context.Background())
 		loop.round(context.Background())
 		if n := strings.Count(logged.String(), "vm-1"); n != 1 || strings.Contains(logged.String(), "vm-2") || len(np.vmGroups) != 0 {

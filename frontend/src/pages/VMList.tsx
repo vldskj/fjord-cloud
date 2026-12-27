@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { api } from "../api";
 import { projectPath, useProject } from "../app/Layout";
-import { machineTypeMap, machineTypeName, keys, LIST_REFRESH_MS, useAllSubnets, useAllMachineTypes, useImages, useNetworks, useVMs } from "../app/queries";
+import { machineTypeName, nameOr, firstLoad, keys, LIST_REFRESH_MS, neverLoaded, noteVMAction, useAllSubnets, useAllMachineTypes, useImages, useNetworks, useVMs } from "../app/queries";
 import { fill, formatBytes, formatDateTime } from "../format";
 import { statusTone, useI18n } from "../i18n";
 import { ActionMenu, Alert, Badge, Breadcrumbs, Button, Empty, IconButton, Input, ListCard, Select, Spinner, useConfirm, useSelection } from "../ui";
@@ -22,7 +22,7 @@ export function VMList() {
   const images = useImages(projectId);
   const networks = useNetworks(projectId);
   const subnets = useAllSubnets(projectId, networks.data);
-  const machineTypes = machineTypeMap(useAllMachineTypes().data);
+  const machineTypes = useAllMachineTypes();
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [vpcFilter, setVpcFilter] = useState("");
@@ -55,7 +55,7 @@ export function VMList() {
   // Each power action goes only to the picked VMs it applies to.
   const targetsOf: Record<PowerAction, typeof all> = {
     start: selection.picked.filter((vm) => vm.status === "Stopped"),
-    stop: selection.picked.filter((vm) => vm.status === "Running"),
+    stop: selection.picked.filter((vm) => vm.status === "Running" || vm.status === "Paused"),
     restart: selection.picked.filter((vm) => vm.status === "Running"),
   };
 
@@ -86,6 +86,7 @@ export function VMList() {
       setBulkError(fill(t.vmBulkFailed, { n: failures.length, reason: errorText(failures[0].reason) }));
     }
     setBusy(false);
+    noteVMAction(projectId);
     await queryClient.invalidateQueries({ queryKey: keys.vms(projectId) });
   }
 
@@ -97,7 +98,10 @@ export function VMList() {
     }
     const subnet = subnets.byId.get(subnetId);
     if (!subnet) {
-      return <span className="mono">{subnetId}</span>;
+      if (firstLoad(networks) || subnets.waitsFor(subnetId)) {
+        return t.loading;
+      }
+      return neverLoaded(networks) || subnets.missing ? "—" : <span className="mono">{subnetId}</span>;
     }
     return (
       <Link to={projectPath(projectId, `vpcs/${subnet.networkId}`)}>
@@ -111,6 +115,7 @@ export function VMList() {
       <Breadcrumbs crumbs={[{ label: projectName, to: projectPath(projectId) }, { label: t.navVMs }]} />
       {bulkError && <Alert tone="error">{bulkError}</Alert>}
       <StaleAlert query={vms} />
+      {all.some((vm) => vm.status === "Unknown") && <Alert tone="warning">{t.vmStatusUnknown}</Alert>}
       <ListCard
         title={t.vmTitle}
         count={vms.data ? all.length : undefined}
@@ -186,6 +191,7 @@ export function VMList() {
                 {t.subnetAllVpcs}
               </option>
               <option value="-">{t.vmDefaultNetwork}</option>
+              {neverLoaded(networks) && <option disabled>{t.loadFailed}</option>}
               {(networks.data ?? []).map((network) => (
                 <option key={network.id} value={network.id}>
                   {network.name}
@@ -254,10 +260,10 @@ export function VMList() {
                           {statusText(vm.status)}
                         </Badge>
                       </td>
-                      <td>{imageNames.get(vm.imageId) ?? vm.imageId}</td>
+                      <td>{nameOr(imageNames.get(vm.imageId), vm.imageId, images, t.loading)}</td>
                       <td>
                         <div className="cell-main">
-                          <span>{machineTypeName(vm, machineTypes, t.vmCustomSize)}</span>
+                          <span>{machineTypeName(vm, machineTypes, t)}</span>
                           <span className="cell-sub">
                             {vm.cpu} vCPU · {formatBytes(vm.memoryBytes)} · {formatBytes(vm.rootDiskBytes)}
                           </span>

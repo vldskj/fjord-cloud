@@ -1,9 +1,10 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeftRight, ClipboardPaste, Download, ExternalLink, FileText, Plug, RefreshCw, Unplug } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useParams } from "react-router";
 import { api, CONSOLE_REPLACED_CLOSE_CODE, consoleStreamURL } from "../api";
 import { lastProjectId } from "../app/Layout";
+import { BUSY_REFRESH_MS, keys, nameOr, readVM } from "../app/queries";
 import { useI18n } from "../i18n";
 import { Alert, Badge, Button, Card, Empty, Spinner } from "../ui";
 import { ScreenConsole } from "./screenConsoleLazy";
@@ -305,19 +306,25 @@ export function ConsoleWindow() {
   const vmId = params.vmId ?? "";
   const screen = new URLSearchParams(useLocation().search).get("view") === "screen";
   const { t } = useI18n();
-  const detail = useQuery({ queryKey: ["vm", projectId, vmId], queryFn: () => api.vm(projectId, vmId) });
+  const queryClient = useQueryClient();
+  const detail = useQuery({
+    queryKey: keys.vm(projectId, vmId),
+    queryFn: () => readVM(queryClient, projectId, vmId),
+    refetchInterval: (query) => (query.state.data?.stateUnread ? BUSY_REFRESH_MS : false),
+  });
   useEffect(() => {
-    document.title = `${detail.data?.virtualMachine.name ?? vmId} · ${screen ? t.screenTitle : t.consoleTitle}`;
-  }, [detail.data, vmId, t, screen]);
+    document.title = `${nameOr(detail.data?.virtualMachine.name, vmId, detail, t.loading)} · ${screen ? t.screenTitle : t.consoleTitle}`;
+  }, [detail.data, detail.isLoading, vmId, t, screen]);
   if (detail.isLoading) {
     return <Empty title={<Spinner label={t.loading} />} />;
   }
+  const consoleOpen = detail.data?.runtimeStatus === "Running" || detail.data?.runtimeStatus === "Stopping";
   return (
     <div className="console-window">
       {screen ? (
-        <ScreenConsole projectId={projectId} vmId={vmId} running={detail.data?.runtimeStatus === "Running"} standalone />
+        <ScreenConsole projectId={projectId} vmId={vmId} running={consoleOpen} standalone />
       ) : (
-        <SerialConsole projectId={projectId} vmId={vmId} running={detail.data?.runtimeStatus === "Running"} standalone />
+        <SerialConsole projectId={projectId} vmId={vmId} running={consoleOpen} standalone />
       )}
     </div>
   );

@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
@@ -16,6 +18,10 @@ var vmNameSanitizer = regexp.MustCompile(`[^a-z0-9-]+`)
 
 type Postgres struct {
 	pool *pgxpool.Pool
+	// inCluster has room for the transactions that may be open while the cluster works (beginForCluster).
+	inCluster chan struct{}
+	// clusterWait is how long a deletion waits for that room.
+	clusterWait time.Duration
 }
 
 func NewPostgres(databaseURL string) (*Postgres, error) {
@@ -26,7 +32,41 @@ func NewPostgres(databaseURL string) (*Postgres, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Postgres{pool: pool}, nil
+	return &Postgres{pool: pool, inCluster: make(chan struct{}, max(1, pool.Config().MaxConns/2)),
+		clusterWait: 15 * time.Second}, nil
+}
+
+// beginForCluster begins a transaction that stays open while something is deleted from the cluster, which may not
+// answer. At most half the connections do that at once, so that the others are there for all else; more wait here,
+// without one, and get ErrClusterBusy after clusterWait. Call end when done with the transaction. The caller bounds what
+// it does in the cluster, and goes on with afterCluster.
+func (p *Postgres) beginForCluster(ctx context.Context) (tx pgx.Tx, end func(), err error) {
+	waited := time.NewTimer(p.clusterWait)
+	defer waited.Stop()
+	select {
+	case p.inCluster <- struct{}{}:
+	case <-waited.C:
+		return nil, nil, ErrClusterBusy
+	case <-ctx.Done():
+		return nil, nil, ctx.Err()
+	}
+	tx, err = p.pool.Begin(ctx)
+	if err != nil {
+		<-p.inCluster
+		return nil, nil, err
+	}
+	return tx, func() {
+		ctx, cancel := afterCluster(ctx)
+		defer cancel()
+		_ = tx.Rollback(ctx) // does nothing once committed
+		<-p.inCluster
+	}, nil
+}
+
+// afterCluster is the context to record in what the cluster has done: that must be, however long the cluster took and
+// whoever has left meanwhile.
+func afterCluster(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 }
 
 func (p *Postgres) Close() {
@@ -500,6 +540,10 @@ var (
 	ErrVirtualMachineNameTaken = errors.New("a virtual machine with this name already exists")
 	// ErrImageNotFound is returned when the image does not exist in the project.
 	ErrImageNotFound = errors.New("image not found in this project")
+	// ErrImageDeleting is returned when the image is being deleted.
+	ErrImageDeleting = errors.New("the image is being deleted")
+	// ErrClusterBusy is returned when a deletion found no room beside the others for clusterWait. Nothing was deleted.
+	ErrClusterBusy = errors.New("too many deletions wait for the cluster")
 	// ErrImageNotReady is returned when the image exists but has not finished importing.
 	ErrImageNotReady = errors.New("image is not ready")
 	// ErrMachineTypeNotFound is returned when the machine type does not exist or is disabled.
@@ -688,16 +732,22 @@ RETURNING `+vmSelectColumns, vmID, projectID, name, imageID, nullableString(mach
 	return plan, nil
 }
 
-// imageForVM reads an image the project may make VMs from: its own, or a public one.
+// imageForVM reads an image the project may make VMs from: its own, or a public one. It is not deleted before the VM is
+// recorded. One being deleted is ErrImageDeleting at once: only a deletion keeps it from being read so, and waiting for
+// the cluster here would keep a connection and the project's quota.
 func imageForVM(ctx context.Context, tx pgx.Tx, projectID, imageID string) (domain.Image, error) {
 	var image domain.Image
 	if err := tx.QueryRow(ctx, `
 SELECT `+imageSelectColumns+`
 FROM images
-WHERE id = $1 AND (project_id = $2 OR scope = 'public')`, imageID, projectID).
+WHERE id = $1 AND (project_id = $2 OR scope = 'public')
+FOR KEY SHARE NOWAIT`, imageID, projectID).
 		Scan(imageColumns(&image)...); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.Image{}, ErrImageNotFound
+		}
+		if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "55P03" { // lock_not_available
+			return domain.Image{}, ErrImageDeleting
 		}
 		return domain.Image{}, err
 	}

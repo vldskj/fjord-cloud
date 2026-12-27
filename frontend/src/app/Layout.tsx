@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import {
   Activity,
   Archive,
@@ -28,9 +28,10 @@ import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate, useParams } 
 import { api } from "../api";
 import { languageOptions, useI18n } from "../i18n";
 import type { Language } from "../i18n";
+import { NotLoaded } from "../pages/listParts";
 import { ActionMenu, Alert, Badge, Empty, Select, Spinner, Switch } from "../ui";
 import { Logo } from "../ui/Logo";
-import { keys, useContainersOn, useKubernetesClusters, useKubernetesOn, useProjects, useKeyPairsOn, useSnapshotsOn } from "./queries";
+import { neverLoaded, useContainersOn, useHealth, useKeyPairsOn, useKubernetesClusters, useKubernetesOn, useProjects, useSnapshotsOn } from "./queries";
 import { useSession, useSetMe, withNext } from "./session";
 
 const LAST_PROJECT_KEY = "fjord-project";
@@ -80,7 +81,7 @@ export function Layout() {
   const me = useSession();
   const setMe = useSetMe();
   const logout = useMutation({ mutationFn: api.logout, onSuccess: () => setMe(null) });
-  const health = useQuery({ queryKey: keys.health, queryFn: api.health, refetchInterval: 30000, retry: 0 });
+  const health = useHealth();
 
   const adminMode = location.pathname === "/admin" || location.pathname.startsWith("/admin/");
   // An admin page about a project is no work in that project.
@@ -109,7 +110,7 @@ export function Layout() {
     navigate(projectPath(nextProjectId, section === "dashboard" ? "" : section));
   }
 
-  const healthStatus = health.data?.status ?? (health.isError ? "offline" : "");
+  const healthStatus = health.data?.status ?? (neverLoaded(health) ? "offline" : "");
 
   return (
     <ShellContext.Provider value={{ projectId, projectName }}>
@@ -234,7 +235,7 @@ export function Layout() {
                 <NavItem to={projectPath(projectId, "volumes")} icon={HardDrive}>
                   {t.navVolumes}
                 </NavItem>
-                {snapshotsOn ? (
+                {snapshotsOn !== false ? (
                   <NavItem to={projectPath(projectId, "snapshots")} icon={Camera}>
                     {t.navSnapshots}
                   </NavItem>
@@ -271,6 +272,7 @@ export function Layout() {
           </nav>
           <main className="content">
             {logout.isError && <Alert tone="error">{errorText(logout.error)}</Alert>}
+            {!adminMode && <NotLoaded query={health}>{t.healthNotLoaded}</NotLoaded>}
             {!urlProjectId || !projects.isSuccess || projects.data.some((project) => project.id === urlProjectId) ? (
               <Outlet />
             ) : projects.isFetching ? (

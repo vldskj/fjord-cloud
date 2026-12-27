@@ -163,22 +163,27 @@ ORDER BY created_at DESC, name`)
 	return images, rows.Err()
 }
 
-// DeletePublicImage removes a public image that no VM in any project references. See deleteImage for createdAt.
-func (p *Postgres) DeletePublicImage(ctx context.Context, imageID string, createdAt time.Time) error {
-	return p.deleteImage(ctx, "scope = 'public' AND $1 = ''", "", imageID, createdAt)
+// DeletePublicImage removes a public image that no VM in any project references. See deleteImage for createdAt and
+// deleteCache.
+func (p *Postgres) DeletePublicImage(ctx context.Context, imageID string, createdAt time.Time, deleteCache func()) error {
+	return p.deleteImage(ctx, "scope = 'public' AND $1 = ''", "", imageID, createdAt, deleteCache)
 }
 
-// DeleteImage removes an image of a project that no virtual machine references. See deleteImage for createdAt.
-func (p *Postgres) DeleteImage(ctx context.Context, projectID string, imageID string, createdAt time.Time) error {
-	return p.deleteImage(ctx, "project_id = $1", projectID, imageID, createdAt)
+// DeleteImage removes an image of a project that no virtual machine references. See deleteImage for createdAt and
+// deleteCache.
+func (p *Postgres) DeleteImage(ctx context.Context, projectID string, imageID string, createdAt time.Time, deleteCache func()) error {
+	return p.deleteImage(ctx, "project_id = $1", projectID, imageID, createdAt, deleteCache)
 }
 
 // deleteImage deletes an image that is of its owner. An image made after another of the same name was deleted has the
 // ID of that one, so createdAt says which of them is meant; zero is whichever there is.
-func (p *Postgres) deleteImage(ctx context.Context, owned, owner, imageID string, createdAt time.Time) error {
-	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+// deleteCache, if any, runs once the image is sure to go and before its row does: the cache is named after the ID, and
+// until deleteCache has returned the name stays taken and no VM is made from the image (imageForVM). A cache it could not
+// delete in time is left: the image cache replaces or sweeps it.
+func (p *Postgres) deleteImage(ctx context.Context, owned, owner, imageID string, createdAt time.Time, deleteCache func()) error {
+	mayGo := func(q queryer, lock string) error {
 		var created time.Time
-		err := tx.QueryRow(ctx, `SELECT created_at FROM images WHERE `+owned+` AND id = $2 FOR UPDATE`, owner, imageID).Scan(&created)
+		err := q.QueryRow(ctx, `SELECT created_at FROM images WHERE `+owned+` AND id = $2`+lock, owner, imageID).Scan(&created)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrImageNotFound
 		}
@@ -189,15 +194,35 @@ func (p *Postgres) deleteImage(ctx context.Context, owned, owner, imageID string
 			return ErrRecreated
 		}
 		var inUse bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM virtual_machines WHERE image_id = $1 OR driver_iso_image_id = $1)`, imageID).Scan(&inUse); err != nil {
+		if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM virtual_machines WHERE image_id = $1 OR driver_iso_image_id = $1)`, imageID).Scan(&inUse); err != nil {
 			return err
 		}
 		if inUse {
 			return ErrImageInUse
 		}
-		_, err = tx.Exec(ctx, `DELETE FROM images WHERE id = $1`, imageID)
+		return nil
+	}
+	// First without the lock, which would refuse a VM made meanwhile from an image that stays.
+	if err := mayGo(p.pool, ""); err != nil {
 		return err
-	})
+	}
+	tx, end, err := p.beginForCluster(ctx)
+	if err != nil {
+		return err
+	}
+	defer end()
+	if err := mayGo(tx, " FOR UPDATE"); err != nil {
+		return err
+	}
+	if deleteCache != nil {
+		deleteCache()
+	}
+	ctx, cancel := afterCluster(ctx)
+	defer cancel()
+	if _, err := tx.Exec(ctx, `DELETE FROM images WHERE id = $1`, imageID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // imageSelectColumns is the column list imageColumns scans. A public image has no project; it reads as "".
@@ -411,18 +436,20 @@ RETURNING `+imageSelectColumns, id, projectID, input.Name, input.OSType, input.V
 }
 
 // FinishImageUpload records that an upload's file has been sent: CDI now converts it, and the image is
-// Importing until its cache is Ready. It reports false when the image is gone or no longer Uploading.
-func (p *Postgres) FinishImageUpload(ctx context.Context, imageID string) (bool, error) {
-	tag, err := p.pool.Exec(ctx, `UPDATE images SET status = 'Importing', progress = NULL WHERE id = $1 AND status = 'Uploading'`, imageID)
+// Importing until its cache is Ready. It reports false when the image is gone or no longer Uploading. One registered at
+// another time than createdAt is another image of the same name.
+func (p *Postgres) FinishImageUpload(ctx context.Context, imageID string, createdAt time.Time) (bool, error) {
+	tag, err := p.pool.Exec(ctx, `UPDATE images SET status = 'Importing', progress = NULL WHERE id = $1 AND created_at = $2 AND status = 'Uploading'`,
+		imageID, createdAt)
 	return tag.RowsAffected() == 1, err
 }
 
 // FailImageUpload fails an image whose upload broke off. It reports false when the image is gone or no longer
-// Uploading, so a finished upload is never failed late.
-func (p *Postgres) FailImageUpload(ctx context.Context, imageID, message string) (bool, error) {
+// Uploading, so a finished upload is never failed late. See FinishImageUpload for createdAt.
+func (p *Postgres) FailImageUpload(ctx context.Context, imageID string, createdAt time.Time, message string) (bool, error) {
 	tag, err := p.pool.Exec(ctx, `
 UPDATE images SET status = 'Failed', cache_status = $2, status_message = $3, progress = NULL
-WHERE id = $1 AND status = 'Uploading'`, imageID, domain.ImageCacheFailed, message)
+WHERE id = $1 AND created_at = $4 AND status = 'Uploading'`, imageID, domain.ImageCacheFailed, message, createdAt)
 	return tag.RowsAffected() == 1, err
 }
 
@@ -448,9 +475,9 @@ ORDER BY created_at`, projectID, snapshotID)
 	return images, rows.Err()
 }
 
-// SetImageProgress records how far an image has been filled; nil clears it.
-func (p *Postgres) SetImageProgress(ctx context.Context, imageID string, progress *int) error {
-	_, err := p.pool.Exec(ctx, `UPDATE images SET progress = $2 WHERE id = $1`, imageID, progress)
+// SetImageProgress records how far an image has been filled; nil clears it. See FinishImageUpload for createdAt.
+func (p *Postgres) SetImageProgress(ctx context.Context, imageID string, createdAt time.Time, progress *int) error {
+	_, err := p.pool.Exec(ctx, `UPDATE images SET progress = $3 WHERE id = $1 AND created_at = $2`, imageID, createdAt, progress)
 	return err
 }
 

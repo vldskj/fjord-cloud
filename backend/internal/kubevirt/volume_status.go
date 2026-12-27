@@ -155,6 +155,7 @@ func volumeState(v domain.Volume, dv *unstructured.Unstructured, vmis, vms []*un
 	// A VM still using a volume the database records as detached comes first, even when the disk the database names
 	// is not there: after a restored backup the VM can be using a disk the database does not know.
 	if v.VMID == "" {
+		// The console reads the VM out of these two messages (volumeMessage in volumeParts.tsx).
 		for _, vmi := range vmis {
 			if _, ok := hotplugStatus(vmi, disk); ok {
 				return VolumeState{Status: VolumeDetaching, Message: "virtual machine " + vmi.GetName() + " still uses it"}

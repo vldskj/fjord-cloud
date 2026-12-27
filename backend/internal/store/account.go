@@ -411,30 +411,36 @@ func (p *Postgres) UpdateProject(ctx context.Context, id string, name, descripti
 // for what the cluster has without a row here; its error keeps the project.
 func (p *Postgres) DeleteProject(ctx context.Context, id string, inCluster func() error) (domain.ProjectContents, error) {
 	var c domain.ProjectContents
-	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
-		// With the project locked, a row that is being added is either counted below, or waits and then finds no project.
-		var locked string
-		if err := tx.QueryRow(ctx, `SELECT id FROM projects WHERE id = $1 FOR UPDATE`, id).Scan(&locked); err != nil {
-			return notFound(err)
-		}
-		if err := tx.QueryRow(ctx, `SELECT `+projectContents("$1"), id).Scan(intoContents(&c)...); err != nil {
-			return err
-		}
-		if c != (domain.ProjectContents{}) {
-			return ErrProjectInUse
-		}
-		if err := inCluster(); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `
+	tx, end, err := p.beginForCluster(ctx)
+	if err != nil {
+		return c, err
+	}
+	defer end()
+	// With the project locked, a row that is being added is either counted below, or waits and then finds no project.
+	var locked string
+	if err := tx.QueryRow(ctx, `SELECT id FROM projects WHERE id = $1 FOR UPDATE`, id).Scan(&locked); err != nil {
+		return c, notFound(err)
+	}
+	if err := tx.QueryRow(ctx, `SELECT `+projectContents("$1"), id).Scan(intoContents(&c)...); err != nil {
+		return c, err
+	}
+	if c != (domain.ProjectContents{}) {
+		return c, ErrProjectInUse
+	}
+	if err := inCluster(); err != nil {
+		return c, err
+	}
+	ctx, cancel := afterCluster(ctx)
+	defer cancel()
+	if _, err := tx.Exec(ctx, `
 INSERT INTO deleted_projects (id, name) SELECT id, name FROM projects WHERE id = $1
 ON CONFLICT (id) DO UPDATE SET name = excluded.name, deleted_at = now()`, id); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `DELETE FROM projects WHERE id = $1`, id)
-		return err
-	})
-	return c, err
+		return c, err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM projects WHERE id = $1`, id); err != nil {
+		return c, err
+	}
+	return c, tx.Commit(ctx)
 }
 
 // ListProjectMembers leaves out admins, who use every project anyway.

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/config"
+	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/httpapi"
 	"github.com/vldskj/fjord-cloud/backend/internal/imageprobe"
@@ -25,6 +26,16 @@ import (
 	"github.com/vldskj/fjord-cloud/backend/internal/store"
 )
 
+// readOnlyLoops is what the list of what would be done waits for: everything that says how its round went.
+func readOnlyLoops(networks bool) []string {
+	loops := []string{"image cache", "disks", "vm delete sync", "floating ip sync"}
+	if networks {
+		loops = append(loops, "security groups", "network guards", "floating ips", "leftover floating ips", "container sync",
+			"kubernetes sync", "load balancer sync", "dns sync", "subnet guard sync", "security group sync")
+	}
+	return loops
+}
+
 func main() {
 	cfg := config.Load()
 	readOnly, err := cfg.ReadOnly()
@@ -32,12 +43,7 @@ func main() {
 		log.Fatalf("config: %v", err)
 	}
 	if readOnly {
-		loops := []string{"image cache", "disks", "vm delete sync", "floating ip sync"}
-		if cfg.NetworkProvisioningEnabled {
-			loops = append(loops, "security groups", "floating ips", "leftover floating ips", "container sync", "kubernetes sync",
-				"load balancer sync", "dns sync", "subnet guard sync", "security group sync")
-		}
-		readonly.Enable(loops...)
+		readonly.Enable(readOnlyLoops(cfg.NetworkProvisioningEnabled)...)
 		log.Printf("read only: nothing is changed in the cluster; what would be is only logged")
 		copyCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		cfg.DatabaseURL, err = store.CopyForLooking(copyCtx, cfg.DatabaseURL)
@@ -196,6 +202,23 @@ func main() {
 			}
 			deps.FloatingIPNetwork = cfg.OVNExternalNetwork
 			networkProvisioner.UseSubnetGuard(blocked, vmDNSServers, deps.FloatingIPRanges, db.ListSubnetsInside)
+			networkProvisioner.UseNetworkGuard(db.ListVPCRanges)
+			provisioner.UseNetworkGuard()
+			// Before a VM or container starts with these groups. A failure is made good within a minute.
+			syncCtx, cancelSync = context.WithTimeout(context.Background(), time.Minute)
+			err = networkProvisioner.SyncNetworkGuards(syncCtx)
+			readonly.Round("network guards", err)
+			if err != nil {
+				log.Printf("sync network guards: %v", err)
+			}
+			if vpcs, err := db.ListVPCRanges(syncCtx); err != nil {
+				log.Printf("list vpcs: %v", err)
+			} else {
+				for _, vpc := range httpapi.VPCsInReservedRanges(vpcs, reservedCIDRs) {
+					log.Printf("network guard: vpc %s: that range is not closed to it", vpc)
+				}
+			}
+			cancelSync()
 			networkProvisioner.UseFloatingIPs(db.ListNetworkFloatingIPs)
 			deps.FloatingIPNetworks = db.ListFloatingIPNetworks
 			// After the egress mode is set, which decides the gateway. Without a range there may still be
@@ -210,7 +233,7 @@ func main() {
 			// Containers need a VPC: the default pod network leads to the cluster.
 			containers, err := kubevirt.NewContainerCluster(kubevirt.ContainerConfig{
 				Namespace: cfg.ContainerNamespace, NetworkNamespace: cfg.KubeVirtNamespace, RuntimeClass: cfg.ContainerRuntimeClass,
-				DNSServers: vmDNSServers, VPCDNSAddress: dnsAddress,
+				DNSServers: vmDNSServers, VPCDNSAddress: dnsAddress, NetworkGuard: true,
 			}, cfg.KubeconfigPath)
 			if err != nil {
 				log.Fatalf("container setup failed: %v", err)
@@ -228,7 +251,9 @@ func main() {
 			deps.Kubernetes = &httpapi.Kubernetes{Store: db, ControlPlanes: controlPlanes, Tenants: controlPlanes, Links: networkProvisioner,
 				Workers: kubevirt.NewKubernetesWorkers(provisioner, statusReader, cfg.KubernetesWorkerImage), Versions: versions, MaxClusters: maxClusters}
 			log.Printf("kubernetes clusters: versions=%v", versions)
-			go deleteLeftoverFloatingIPs(networkProvisioner, db, time.Minute)
+			go deleteLeftoverFloatingIPs(context.Background(), func(ctx context.Context) error {
+				return networkProvisioner.DeleteLeftoverFloatingIPs(ctx, db.ListFloatingIPNetworks)
+			}, time.Minute)
 			log.Printf("floating ips: range=%q", cfg.FloatingIPRange)
 		} else {
 			deps.VPCNetworkingUnavailable = true
@@ -261,7 +286,9 @@ func main() {
 
 	go func() {
 		for ; ; time.Sleep(24 * time.Hour) {
-			if err := db.DeleteOldAudit(context.Background(), time.Now().AddDate(-1, 0, 0)); err != nil {
+			if err := crash.Call("delete old audit log", func() error {
+				return db.DeleteOldAudit(context.Background(), time.Now().AddDate(-1, 0, 0))
+			}); err != nil {
 				log.Printf("delete old audit log: %v", err)
 			}
 		}
@@ -395,25 +422,8 @@ func lookAtEverything(db *store.Postgres, reader *kubevirt.StatusReader, api htt
 	started := time.Now()
 	for ; ; time.Sleep(15 * time.Second) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-		projects, err := db.ListProjects(ctx)
-		errs := []error{err}
-		for _, project := range projects {
-			// The lists leave out what they cannot read.
-			volumes, err := db.ListVolumes(ctx, project.ID)
-			_, readErr := reader.VolumeStates(ctx, volumes)
-			vms, vmErr := db.ListVirtualMachines(ctx, project.ID)
-			_, vmReadErr := reader.RootDiskStates(ctx, vms)
-			errs = append(errs, err, readErr, vmErr, vmReadErr)
-			for _, what := range []string{"volumes", "vms"} {
-				path := "/api/v1/projects/" + project.ID + "/" + what
-				answer := httptest.NewRecorder()
-				if api.ServeHTTP(answer, httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil)); answer.Code != http.StatusOK {
-					errs = append(errs, fmt.Errorf("GET %s: %d %s", path, answer.Code, strings.TrimSpace(answer.Body.String())))
-				}
-			}
-		}
+		readonly.Round("disks", httpapi.LookAndSettle(ctx, func() error { return lookAtProjects(ctx, db, reader, api) }))
 		cancel()
-		readonly.Round("disks", errors.Join(errs...))
 		// The slowest loops go every minute, and some begin with waiting.
 		if time.Since(started) > 75*time.Second {
 			readonly.Summarize()
@@ -421,11 +431,43 @@ func lookAtEverything(db *store.Postgres, reader *kubevirt.StatusReader, api htt
 	}
 }
 
-// deleteLeftoverFloatingIPs keeps removing floating IPs from the cluster that the database does not have.
-func deleteLeftoverFloatingIPs(provisioner *kubevirt.NetworkProvisioner, db *store.Postgres, every time.Duration) {
-	for range time.Tick(every) {
-		ctx, cancel := context.WithTimeout(context.Background(), every)
-		err := provisioner.DeleteLeftoverFloatingIPs(ctx, db.ListFloatingIPNetworks)
+func lookAtProjects(ctx context.Context, db *store.Postgres, reader *kubevirt.StatusReader, api http.Handler) error {
+	projects, err := db.ListProjects(ctx)
+	errs := []error{err}
+	for _, project := range projects {
+		errs = append(errs, crash.Call("look at project "+project.ID, func() error {
+			// The lists leave out what they cannot read.
+			volumes, err := db.ListVolumes(ctx, project.ID)
+			_, readErr := reader.VolumeStates(ctx, volumes)
+			vms, vmErr := db.ListVirtualMachines(ctx, project.ID)
+			_, vmReadErr := reader.RootDiskStates(ctx, vms)
+			errs := []error{err, readErr, vmErr, vmReadErr}
+			for _, what := range []string{"volumes", "vms"} {
+				path := "/api/v1/projects/" + project.ID + "/" + what
+				answer := httptest.NewRecorder()
+				if api.ServeHTTP(answer, httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil)); answer.Code != http.StatusOK {
+					errs = append(errs, fmt.Errorf("GET %s: %d %s", path, answer.Code, strings.TrimSpace(answer.Body.String())))
+				}
+			}
+			return errors.Join(errs...)
+		}))
+	}
+	return errors.Join(errs...)
+}
+
+// deleteLeftoverFloatingIPs keeps removing floating IPs from the cluster that the database does not have, until ctx
+// ends.
+func deleteLeftoverFloatingIPs(ctx context.Context, remove func(context.Context) error, every time.Duration) {
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		roundCtx, cancel := context.WithTimeout(ctx, every)
+		err := crash.Call("delete leftover floating ips", func() error { return remove(roundCtx) })
 		readonly.Round("leftover floating ips", err)
 		if err != nil {
 			log.Printf("delete leftover floating ips: %v", err)
@@ -443,6 +485,7 @@ type imageSizes interface {
 // backfillImageSizes probes images registered before sizes were recorded, so VM creation can check them.
 // One in a format that is not taken any more fails, so that no more VMs are made from it.
 func backfillImageSizes(db imageSizes, prober httpapi.ImageProber) {
+	defer crash.Log("image size backfill")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	images, err := db.ListImagesWithoutVirtualSize(ctx)
@@ -451,21 +494,26 @@ func backfillImageSizes(db imageSizes, prober httpapi.ImageProber) {
 		return
 	}
 	for _, image := range images {
-		size, err := prober.VirtualSize(ctx, image.SourceURL)
-		if err != nil {
-			log.Printf("image size backfill: %s: %v", image.ID, err)
-			if errors.Is(err, imageprobe.ErrUploadFormat) || errors.Is(err, imageprobe.ErrOtherFiles) {
-				state := domain.ImageCacheState{CacheVolume: image.CacheVolume, CacheStatus: domain.ImageCacheFailed, Status: "Failed", StatusMessage: "쓸 수 없는 형식입니다. qcow2, raw, iso 파일 하나로 다시 등록하세요"}
-				if _, err := db.SetImageCacheState(ctx, image.ID, image.CacheStatus, state); err != nil {
-					log.Printf("image size backfill: %s: save: %v", image.ID, err)
-				}
-			}
-			continue
-		}
-		if err := db.SetImageVirtualSize(ctx, image.ID, size); err != nil {
-			log.Printf("image size backfill: %s: save: %v", image.ID, err)
-			continue
-		}
-		log.Printf("image size backfill: %s is %d bytes", image.ID, size)
+		backfillImageSize(ctx, db, prober, image)
 	}
+}
+
+func backfillImageSize(ctx context.Context, db imageSizes, prober httpapi.ImageProber, image domain.Image) {
+	defer crash.Log("image size backfill of " + image.ID)
+	size, err := prober.VirtualSize(ctx, image.SourceURL)
+	if err != nil {
+		log.Printf("image size backfill: %s: %v", image.ID, err)
+		if errors.Is(err, imageprobe.ErrUploadFormat) || errors.Is(err, imageprobe.ErrOtherFiles) {
+			state := domain.ImageCacheState{CacheVolume: image.CacheVolume, CacheStatus: domain.ImageCacheFailed, Status: "Failed", StatusMessage: "쓸 수 없는 형식입니다. qcow2, raw, iso 파일 하나로 다시 등록하세요"}
+			if _, err := db.SetImageCacheState(ctx, image.ID, image.CacheStatus, state); err != nil {
+				log.Printf("image size backfill: %s: save: %v", image.ID, err)
+			}
+		}
+		return
+	}
+	if err := db.SetImageVirtualSize(ctx, image.ID, size); err != nil {
+		log.Printf("image size backfill: %s: save: %v", image.ID, err)
+		return
+	}
+	log.Printf("image size backfill: %s is %d bytes", image.ID, size)
 }

@@ -8,20 +8,20 @@ import { projectPath } from "../app/Layout";
 import { useSnapshots } from "../app/queries";
 import { formatBytes, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
-import { RevertDialog, rootSnapshotBlockReason, SnapshotStatus, storedText, TakeSnapshotDialog, useSnapshotRefresh } from "./snapshotParts";
+import { noReadySnapshot, RevertDialog, rootSnapshotBlockReason, SnapshotStatus, storedText, TakeSnapshotDialog, useSnapshotRefresh } from "./snapshotParts";
 import { Alert, Button, Card, Spinner } from "../ui";
 
 // SnapshotsTab lists the snapshots of a VM's root disk, and takes them and reverts to them while the VM is
 // stopped. status is the VM's status as its page shows it.
 export function SnapshotsTab({ projectId, vm, status }: { projectId: string; vm: VirtualMachine; status: string }) {
   const { t, language, statusText, errorText } = useI18n();
-  const snapshots = useSnapshots(projectId);
+  const snapshots = useSnapshots(projectId, true);
   const refresh = useSnapshotRefresh(projectId);
   const [dialog, setDialog] = useState<"" | "snapshot" | "revert">("");
   const own = (snapshots.data ?? []).filter((s) => s.source === "rootdisk" && s.vmId === vm.id);
   const reverting = Boolean(vm.revertingTo);
   const blocked = rootSnapshotBlockReason(t, statusText, status);
-  const revertBlocked = blocked ?? (own.some((s) => s.status === "Ready") ? undefined : t.revertNoSnapshot);
+  const revertBlocked = blocked ?? noReadySnapshot(t, own);
   const cancel = useMutation({
     mutationFn: () => api.cancelVMRevert(projectId, vm.id, vm.createdAt),
     onSettled: refresh,

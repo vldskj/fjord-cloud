@@ -19,6 +19,8 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/remotecommand"
 	"k8s.io/client-go/util/exec"
+
+	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 )
 
 // ConsoleNoShellCloseCode closes the console of a container whose image has no shell.
@@ -85,13 +87,15 @@ func clusterExec(cfg *rest.Config, client kubernetes.Interface, namespace string
 // The router has checked the origin.
 var consoleUpgrader = websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 
-// terminalSizes hands the browser's window sizes on, only ever the latest one.
+// terminalSizes hands the browser's window sizes on, only ever the latest one. client-go asks for them in a goroutine
+// of its own.
 type terminalSizes struct {
 	ctx  context.Context
 	next chan remotecommand.TerminalSize
 }
 
 func (s terminalSizes) Next() *remotecommand.TerminalSize {
+	defer crash.Log("read the size of a console")
 	select {
 	case size := <-s.next:
 		return &size
@@ -115,18 +119,23 @@ func (s terminalSizes) set(size remotecommand.TerminalSize) {
 }
 
 // socketWriter sends the shell's output as binary messages. When the browser takes no more it ends the console:
-// the shell would go on without one.
+// the shell would go on without one. client-go writes to it in a goroutine of its own.
 type socketWriter struct {
 	end   context.CancelFunc
 	conn  *websocket.Conn
 	wrote bool
 }
 
-func (w *socketWriter) Write(p []byte) (int, error) {
+func (w *socketWriter) Write(p []byte) (n int, err error) {
+	defer func() {
+		if err != nil {
+			w.end()
+		}
+	}()
+	defer crash.Into(&err, "write to a console")
 	w.wrote = true
 	_ = w.conn.SetWriteDeadline(time.Now().Add(consoleWriteTimeout))
 	if err := w.conn.WriteMessage(websocket.BinaryMessage, p); err != nil {
-		w.end()
 		return 0, err
 	}
 	return len(p), nil
@@ -146,11 +155,17 @@ func (c *ContainerCluster) StreamConsole(w http.ResponseWriter, r *http.Request,
 	typed, input := io.Pipe()
 	defer typed.Close() // lets the reader below go when the shell is gone
 	go func() {
+		defer crash.Log("read the console of container " + id)
 		defer cancel()
 		defer input.Close()
 		readConsole(conn, input, sizes)
 	}()
-	go pingConsole(ctx, cancel, conn, consolePingEvery)
+	every := consolePingEvery
+	go func() {
+		defer crash.Log("ping the console of container " + id)
+		defer cancel()
+		pingConsole(ctx, cancel, conn, every)
+	}()
 
 	output := &socketWriter{end: cancel, conn: conn}
 	session := "fjord-console-" + rand.Text()

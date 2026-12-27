@@ -22,16 +22,46 @@ type VolumeStateReader interface {
 }
 
 // withVolumeState fills in status and the guest device path. Without a reader, or when the cluster cannot be
-// read, an attached volume is in use and a detached one available.
+// read within statusReadTimeout, an attached volume is in use and a detached one available, and a cluster that could
+// not be read is said to have been so.
 func withVolumeState(ctx context.Context, reader VolumeStateReader, volumes []domain.Volume) []domain.Volume {
-	var states map[string]kubevirt.VolumeState
-	if reader != nil {
-		var err error
-		if states, err = reader.VolumeStates(ctx, volumes); err != nil {
-			log.Printf("read volume states: %v", err)
-		}
+	if reader == nil {
+		return applyVolumeStates(volumes, nil)
+	}
+	states, err := readVolumeStates(ctx, reader, volumes)
+	if err != nil {
+		log.Printf("read volume states: %v", err)
+		return stateUnread(applyVolumeStates(volumes, nil))
 	}
 	return applyVolumeStates(volumes, states)
+}
+
+// readVolumeStates reads volumes' states for a list or a look at one, within statusReadTimeout: a cluster that does
+// not answer costs the states, not the answer.
+func readVolumeStates(ctx context.Context, reader VolumeStateReader, volumes []domain.Volume) (map[string]kubevirt.VolumeState, error) {
+	ctx, cancel := context.WithTimeout(ctx, statusReadTimeout)
+	defer cancel()
+	return reader.VolumeStates(ctx, volumes)
+}
+
+// stateUnread marks volumes whose states could not be read.
+func stateUnread(volumes []domain.Volume) []domain.Volume {
+	for i := range volumes {
+		volumes[i].StateUnread = true
+	}
+	return volumes
+}
+
+// newVolume is a volume a request has just made, with its state; unlike a look, the request sets no limit for it.
+func newVolume(ctx context.Context, reader VolumeStateReader, v domain.Volume) domain.Volume {
+	if reader == nil {
+		return applyVolumeStates([]domain.Volume{v}, nil)[0]
+	}
+	states, err := reader.VolumeStates(ctx, []domain.Volume{v})
+	if err != nil {
+		log.Printf("read the state of volume %s: %v", v.ID, err)
+	}
+	return applyVolumeStates([]domain.Volume{v}, states)[0]
 }
 
 // volumeStateToChange reads the state of a volume a request is to change. When the cluster cannot say, the volume
@@ -93,13 +123,6 @@ func checkNewVolumes(volumes []domain.CreateVolumeInput) error {
 	return nil
 }
 
-// newKey is held from before a volume or snapshot is recorded until it is in the cluster, and to delete one: deleting
-// it in between would remove nothing from the cluster, and then the disk comes. Its ID is not known yet, so the key is
-// its name. Nothing else is locked while holding it.
-func newKey(kind, projectID, name string) string {
-	return "new-" + kind + "/" + projectID + "/" + strings.TrimSpace(name)
-}
-
 // removeFailed undoes a volume or snapshot the cluster refused, or may have made without saying so. The record stays
 // when the cluster cannot be asked to delete it.
 func removeFailed(ctx context.Context, what string, remove func(ctx context.Context) error) {
@@ -111,21 +134,35 @@ func removeFailed(ctx context.Context, what string, remove func(ctx context.Cont
 }
 
 func removeFailedVolume(ctx context.Context, store Store, provisioner Provisioner, v domain.Volume) {
-	removeFailed(ctx, "volume "+v.ID, func(ctx context.Context) error {
-		return store.DeleteVolume(ctx, v.ProjectID, v.ID, func(v domain.Volume) error { return provisioner.DeleteVolume(ctx, v) })
-	})
+	removeFailed(ctx, "volume "+v.ID, func(ctx context.Context) error { return deleteVolume(ctx, store, provisioner, v.ProjectID, v.ID) })
 }
 
 func removeFailedSnapshot(ctx context.Context, store Store, provisioner Provisioner, s domain.Snapshot) {
-	removeFailed(ctx, "snapshot "+s.ID, func(ctx context.Context) error {
-		return store.DeleteSnapshot(ctx, s.ProjectID, s.ID, func(s domain.Snapshot) error { return provisioner.DeleteSnapshot(ctx, s) })
+	removeFailed(ctx, "snapshot "+s.ID, func(ctx context.Context) error { return deleteSnapshot(ctx, store, provisioner, s.ProjectID, s.ID) })
+}
+
+// deleteVolume and deleteSnapshot give the cluster changeTimeout. It only takes the requests in that time; the disks go
+// later. When it does not, the record stays, and the deletion can be asked for again.
+func deleteVolume(ctx context.Context, store Store, provisioner Provisioner, projectID, id string) error {
+	return store.DeleteVolume(ctx, projectID, id, func(v domain.Volume) error {
+		ctx, cancel := context.WithTimeout(ctx, changeTimeout)
+		defer cancel()
+		return provisioner.DeleteVolume(ctx, v)
+	})
+}
+
+func deleteSnapshot(ctx context.Context, store Store, provisioner Provisioner, projectID, id string) error {
+	return store.DeleteSnapshot(ctx, projectID, id, func(s domain.Snapshot) error {
+		ctx, cancel := context.WithTimeout(ctx, changeTimeout)
+		defer cancel()
+		return provisioner.DeleteSnapshot(ctx, s)
 	})
 }
 
 // createVolume records a volume and creates it in the cluster, removing the record if the cluster refuses.
 // The int is the HTTP status for the error.
 func createVolume(ctx context.Context, store Store, provisioner Provisioner, locks *vpcLocks, projectID string, in domain.CreateVolumeInput) (domain.Volume, int, error) {
-	unlock, err := locks.lock(ctx, newKey("volume", projectID, in.Name))
+	unlock, err := locks.lock(ctx, newVolumeLock(projectID, in.Name))
 	if err != nil {
 		return domain.Volume{}, 0, err
 	}
@@ -158,17 +195,30 @@ func createVolumes(ctx context.Context, store Store, provisioner Provisioner, lo
 	return made, 0, nil
 }
 
-// removeVolumes undoes volumes made for a request that failed: detached, then deleted from the cluster and
-// the store.
+// removeVolumes undoes the new volumes of a VM that is not made, in changeTimeout for all: the VM and its VPC are locked
+// meanwhile. One the cluster did not delete in time stays, detached.
 func removeVolumes(ctx context.Context, store Store, provisioner Provisioner, volumes []domain.Volume) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), changeTimeout)
+	defer cancel()
 	for _, v := range volumes {
 		if err := store.DetachVolume(ctx, v.ProjectID, v.ID); err != nil {
 			log.Printf("roll back volume %s: detach: %v", v.ID, err)
 		}
-		if err := store.DeleteVolume(ctx, v.ProjectID, v.ID, func(v domain.Volume) error { return provisioner.DeleteVolume(ctx, v) }); err != nil {
+	}
+	for _, v := range volumes {
+		if err := deleteVolume(ctx, store, provisioner, v.ProjectID, v.ID); err != nil {
 			log.Printf("roll back volume %s: %v", v.ID, err)
 		}
 	}
+}
+
+// writeClusterBusy answers a deletion that found no room beside the others, and tells whether err was that.
+func writeClusterBusy(w http.ResponseWriter, err error) bool {
+	if !errors.Is(err, storepkg.ErrClusterBusy) {
+		return false
+	}
+	writeError(w, http.StatusServiceUnavailable, "CLUSTER_BUSY", "too many deletions wait for the cluster; try again shortly")
+	return true
 }
 
 // writeVolumeError answers a volume store error, or err with status code when code is set.
@@ -250,8 +300,8 @@ func undoAttach(ctx context.Context, store Store, provisioner Provisioner, v dom
 
 // lockVM takes the VM's lock for a volume change, or answers the request and returns false when the client
 // went away while waiting.
-func lockVM(w http.ResponseWriter, r *http.Request, vmLocks *vpcLocks, vmID string) (func(), bool) {
-	return lockKey(w, r, vmLocks, "vm/"+vmID)
+func lockVM(w http.ResponseWriter, r *http.Request, vmLocks *vpcLocks, projectID, vmID string) (func(), bool) {
+	return takeLock(w, r, vmLocks, vmLock(projectID, vmID))
 }
 
 // registerVolumeRoutes serves volumes. Attach, detach and VM delete hold the VM's lock across their store
@@ -267,16 +317,23 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 			writeVolumeError(w, 0, err)
 			return
 		}
-		states, changed := settleReverts(r.Context(), store, provisioner, reader, vmLocks, projectID, volumes)
+		// One limit for all that is read of the cluster here.
+		ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
+		defer cancel()
+		states, read, changed := settleReverts(ctx, store, provisioner, reader, vmLocks, projectID, volumes)
 		if changed {
 			if volumes, err = store.ListVolumes(r.Context(), projectID); err != nil {
 				writeVolumeError(w, 0, err)
 				return
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"data": withVolumeState(r.Context(), reader, volumes)})
+			writeJSON(w, http.StatusOK, map[string]any{"data": withVolumeState(ctx, reader, volumes)})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"data": applyVolumeStates(volumes, states)})
+		volumes = applyVolumeStates(volumes, states)
+		if !read {
+			volumes = stateUnread(volumes)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"data": volumes})
 	})
 
 	router.Get(base+"/{volumeID}", func(w http.ResponseWriter, r *http.Request) {
@@ -286,16 +343,23 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 			writeVolumeError(w, 0, err)
 			return
 		}
-		states, changed := settleReverts(r.Context(), store, provisioner, reader, vmLocks, projectID, []domain.Volume{v})
+		// One limit for all that is read of the cluster here.
+		ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
+		defer cancel()
+		states, read, changed := settleReverts(ctx, store, provisioner, reader, vmLocks, projectID, []domain.Volume{v})
 		if changed {
 			if v, err = store.GetVolume(r.Context(), projectID, v.ID); err != nil {
 				writeVolumeError(w, 0, err)
 				return
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"data": withVolumeState(r.Context(), reader, []domain.Volume{v})[0]})
+			writeJSON(w, http.StatusOK, map[string]any{"data": withVolumeState(ctx, reader, []domain.Volume{v})[0]})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"data": applyVolumeStates([]domain.Volume{v}, states)[0]})
+		one := applyVolumeStates([]domain.Volume{v}, states)
+		if !read {
+			one = stateUnread(one)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"data": one[0]})
 	})
 
 	router.Post(base, func(w http.ResponseWriter, r *http.Request) {
@@ -334,7 +398,7 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 		}
 		// A new volume is still being created, so it is attached without waiting for it to be available.
 		if request.VMID != "" {
-			unlock, ok := lockVM(w, r, vmLocks, request.VMID)
+			unlock, ok := lockVM(w, r, vmLocks, projectID, request.VMID)
 			if !ok {
 				return
 			}
@@ -361,11 +425,11 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 			}
 			v.VMID = request.VMID
 		}
-		writeJSON(w, http.StatusCreated, map[string]any{"data": withVolumeState(r.Context(), reader, []domain.Volume{v})[0]})
+		writeJSON(w, http.StatusCreated, map[string]any{"data": newVolume(r.Context(), reader, v)})
 	})
 
 	router.Delete(base+"/{volumeID}", func(w http.ResponseWriter, r *http.Request) {
-		unlockVolume, ok := lockKey(w, r, vmLocks, "volume/"+chi.URLParam(r, "volumeID"))
+		unlockVolume, ok := takeLock(w, r, vmLocks, volumeLock(chi.URLParam(r, "projectID"), chi.URLParam(r, "volumeID")))
 		if !ok {
 			return
 		}
@@ -378,7 +442,7 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 		if !refuseWhileSnapshotting(w, r, store, snapshots, v.ProjectID, []string{v.ID}) {
 			return
 		}
-		unlockNew, ok := lockKey(w, r, vmLocks, newKey("volume", v.ProjectID, v.Name))
+		unlockNew, ok := takeLock(w, r, vmLocks, newVolumeLock(v.ProjectID, v.Name))
 		if !ok {
 			return
 		}
@@ -397,10 +461,10 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 			return
 		}
 		provisioner.VolumeDisksUnknown(r.Context(), v)
-		err = store.DeleteVolume(r.Context(), v.ProjectID, v.ID, func(v domain.Volume) error {
-			return provisioner.DeleteVolume(r.Context(), v)
-		})
-		if err != nil {
+		if err := deleteVolume(r.Context(), store, provisioner, v.ProjectID, v.ID); err != nil {
+			if writeClusterBusy(w, err) {
+				return
+			}
 			if !isStoreVolumeError(err) {
 				log.Printf("delete volume %s: %v", chi.URLParam(r, "volumeID"), err)
 				writeError(w, http.StatusBadGateway, "VOLUME_DELETE_FAILED", "failed to delete the volume in the cluster")
@@ -421,12 +485,12 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 			return
 		}
 		projectID := chi.URLParam(r, "projectID")
-		unlock, ok := lockVM(w, r, vmLocks, request.VMID)
+		unlock, ok := lockVM(w, r, vmLocks, projectID, request.VMID)
 		if !ok {
 			return
 		}
 		defer unlock()
-		unlockVolume, ok := lockKey(w, r, vmLocks, "volume/"+chi.URLParam(r, "volumeID"))
+		unlockVolume, ok := takeLock(w, r, vmLocks, volumeLock(projectID, chi.URLParam(r, "volumeID")))
 		if !ok {
 			return
 		}
@@ -467,12 +531,12 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		unlock, ok := lockVM(w, r, vmLocks, v.VMID)
+		unlock, ok := lockVM(w, r, vmLocks, projectID, v.VMID)
 		if !ok {
 			return
 		}
 		defer unlock()
-		unlockVolume, ok := lockKey(w, r, vmLocks, "volume/"+v.ID)
+		unlockVolume, ok := takeLock(w, r, vmLocks, volumeLock(projectID, v.ID))
 		if !ok {
 			return
 		}

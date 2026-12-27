@@ -22,6 +22,7 @@ export function containerStatusText(t: Messages, status: string) {
     Stopped: t.ctrStatusStopped,
     Error: t.ctrStatusError,
     Deleting: t.ctrStatusDeleting,
+    Unknown: t.statusUnknown,
   };
   return texts[status] ?? status;
 }

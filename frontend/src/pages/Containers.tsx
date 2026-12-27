@@ -75,6 +75,7 @@ export function Containers() {
       {!networking ? <NetworkingOffNotice /> : on === false && <Alert tone="warning">{t.ctrOff}</Alert>}
       {error && <Alert tone="error">{error}</Alert>}
       <StaleAlert query={containers} />
+      {all.some((c) => c.stateUnread) && <Alert tone="warning" title={t.loadStale} />}
       <ListCard
         title={t.navContainers}
         count={containers.data ? all.length : undefined}

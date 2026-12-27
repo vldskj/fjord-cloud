@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
@@ -138,17 +139,21 @@ func kubernetesError(action string, err error) *apiError {
 
 // kubernetesAvailable says whether clusters can be made. When the cluster cannot be asked it says no.
 func kubernetesAvailable(ctx context.Context, deps Dependencies) bool {
-	if deps.VPCNetworkingUnavailable || deps.Kubernetes == nil || len(deps.Kubernetes.Versions) == 0 {
-		return false
-	}
-	ctx, cancel := context.WithTimeout(ctx, statusReadTimeout)
-	defer cancel()
-	ok, err := deps.Kubernetes.ControlPlanes.Available(ctx)
+	ok, err := readKubernetes(ctx, deps)
 	if err != nil {
 		log.Printf("look up kubernetes support: %v", err)
 		return false
 	}
 	return ok
+}
+
+func readKubernetes(ctx context.Context, deps Dependencies) (bool, error) {
+	if deps.VPCNetworkingUnavailable || deps.Kubernetes == nil || len(deps.Kubernetes.Versions) == 0 {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, statusReadTimeout)
+	defer cancel()
+	return deps.Kubernetes.ControlPlanes.Available(ctx)
 }
 
 // kubernetesVersions are the versions the console offers, newest first.
@@ -193,18 +198,20 @@ func (s kubernetesRoutes) register(router chi.Router) {
 func (s kubernetesRoutes) write(w http.ResponseWriter, r *http.Request, status int, k domain.KubernetesCluster) {
 	ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
 	defer cancel()
+	s.readState(ctx, &k)
+	s.explainWorkers(ctx, &k)
+	writeJSON(w, status, map[string]any{"data": k})
+}
+
+// readState puts the cluster's state on it, or that it could not be read.
+func (s kubernetesRoutes) readState(ctx context.Context, k *domain.KubernetesCluster) {
 	state, err := s.k.ControlPlanes.State(ctx, k.ID)
 	if err != nil {
 		log.Printf("read control plane of %s: %v", k.ID, err)
-		if r.Method == http.MethodGet {
-			errKubernetesStatus.write(w)
-			return
-		}
-		// The change is saved; its answer should not look like a failure.
+		k.SetUnread()
+		return
 	}
-	s.setState(&k, state)
-	s.explainWorkers(ctx, &k)
-	writeJSON(w, status, map[string]any{"data": k})
+	s.setState(k, state)
 }
 
 // explainWorkers says which workers are still being made for want of room. It is left out when that cannot be read.
@@ -244,19 +251,9 @@ func (s kubernetesRoutes) list(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
 	defer cancel()
-	for i := range clusters {
-		state, err := s.k.ControlPlanes.State(ctx, clusters[i].ID)
-		if err != nil {
-			log.Printf("read control plane of %s: %v", clusters[i].ID, err)
-			errKubernetesStatus.write(w)
-			return
-		}
-		s.setState(&clusters[i], state)
-	}
+	readTogether(clusters, func(k *domain.KubernetesCluster) { s.readState(ctx, k) })
 	// Last, as the list is fine without it.
-	for i := range clusters {
-		s.explainWorkers(ctx, &clusters[i])
-	}
+	readTogether(clusters, func(k *domain.KubernetesCluster) { s.explainWorkers(ctx, k) })
 	writeJSON(w, http.StatusOK, map[string]any{"data": clusters})
 }
 
@@ -329,7 +326,7 @@ func (s kubernetesRoutes) createLocked(r *http.Request, request domain.Kubernete
 	if apiErr != nil {
 		return none, apiErr
 	}
-	unlock, err := s.locks.lock(r.Context(), subnet.NetworkID)
+	unlock, err := s.locks.lock(r.Context(), vpcLock(subnet.NetworkID))
 	if err != nil {
 		return none, errNetworkBusy
 	}
@@ -412,7 +409,7 @@ func (s kubernetesRoutes) checkAddresses(ctx context.Context, subnet domain.Subn
 // lock only for that, and reads the workers under it: some may have got an address while it waited.
 func (s kubernetesRoutes) saveWithRoom(r *http.Request, k domain.KubernetesCluster, change func(k *domain.KubernetesCluster), save func(ctx context.Context) (domain.KubernetesCluster, error)) (domain.KubernetesCluster, *apiError) {
 	none := domain.KubernetesCluster{}
-	unlock, err := s.locks.lock(r.Context(), k.NetworkID)
+	unlock, err := s.locks.lock(r.Context(), vpcLock(k.NetworkID))
 	if err != nil {
 		return none, errNetworkBusy
 	}
@@ -617,7 +614,7 @@ func (s *KubernetesSync) Run(ctx context.Context, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
-		s.round(ctx)
+		s.failures.round(func() { s.round(ctx) })
 		select {
 		case <-ctx.Done():
 			return
@@ -645,7 +642,8 @@ func (s *KubernetesSync) round(ctx context.Context) {
 }
 
 // step does what a cluster needs next: first its control plane, then its workers.
-func (s *KubernetesSync) step(ctx context.Context, listed domain.KubernetesCluster) error {
+func (s *KubernetesSync) step(ctx context.Context, listed domain.KubernetesCluster) (err error) {
+	defer crash.Into(&err, "kubernetes cluster "+listed.ID)
 	lateErr := s.removeLateWorkers(ctx, listed)
 	k, state, err := s.controlPlane(ctx, listed)
 	if err == nil && state != nil && state.Ready {
@@ -664,7 +662,7 @@ func (s *KubernetesSync) controlPlane(ctx context.Context, listed domain.Kuberne
 	delete(s.stuck, listed.ID)
 	waitCtx, cancelWait := context.WithTimeout(ctx, changeTimeout)
 	defer cancelWait()
-	unlock, err := s.locks.lock(waitCtx, listed.NetworkID)
+	unlock, err := s.locks.lock(waitCtx, vpcLock(listed.NetworkID))
 	if err != nil {
 		return none, nil, fmt.Errorf("wait for the vpc: %w", err)
 	}

@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { api } from "../api";
 import { projectPath, useProject } from "../app/Layout";
-import { isVolumeBusy, useSnapshots, useSnapshotsOn, useVMs, useVolumes } from "../app/queries";
+import { isVolumeBusy, nameOr, useSnapshots, useSnapshotsOn, useVMs, useVolumes } from "../app/queries";
 import { fill, formatBytes, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
 import { BulkDeleteDialog, useDeleteFailureText, StaleAlert } from "./listParts";
@@ -43,6 +43,7 @@ export function VolumeList() {
       <Breadcrumbs crumbs={[{ label: projectName, to: projectPath(projectId) }, { label: t.navVolumes }]} />
       {deleteError && <Alert tone="error">{deleteError}</Alert>}
       <StaleAlert query={volumes} />
+      {volumes.data?.some((v) => v.stateUnread) && <Alert tone="warning" title={t.loadStale} />}
       <ListCard
         title={t.volTitle}
         count={volumes.data ? all.length : undefined}
@@ -124,10 +125,10 @@ export function VolumeList() {
                       <Link to={projectPath(projectId, `volumes/${v.id}`)}>{v.name}</Link>
                     </td>
                     <td>
-                      <VolumeStatus volume={v} />
+                      <VolumeStatus volume={v} vms={vms.data} />
                     </td>
                     <td className="num">{formatBytes(v.sizeBytes)}</td>
-                    <td>{v.vmId ? <Link to={projectPath(projectId, `vms/${v.vmId}/volumes`)}>{vmName(v.vmId)}</Link> : <span className="muted">—</span>}</td>
+                    <td>{v.vmId ? <Link to={projectPath(projectId, `vms/${v.vmId}/volumes`)}>{nameOr(vmNames.get(v.vmId), v.vmId, vms, t.loading)}</Link> : <span className="muted">—</span>}</td>
                     <td className="muted">{formatDateTime(v.createdAt, language)}</td>
                   </tr>
                 ))}
@@ -140,7 +141,7 @@ export function VolumeList() {
       {creating && (
         <CreateVolumeDialog
           projectId={projectId}
-          vms={vms.data ?? []}
+          vms={vms}
           volumes={all}
           onClose={() => setCreating(false)}
           onCreated={(volume) => {

@@ -33,6 +33,8 @@ type Snapshot struct {
 	// Status and StatusMessage come from the cluster; the store leaves them empty.
 	Status        string `json:"status,omitempty"`
 	StatusMessage string `json:"statusMessage,omitempty"`
+	// StateUnread says the cluster did not answer in time: Status is what the database alone implies.
+	StateUnread bool `json:"stateUnread,omitempty"`
 	// ReadyAt is when the snapshot was first seen ready. While it is empty the snapshot may still be copying
 	// the volume, and the cluster is asked.
 	ReadyAt   *time.Time `json:"-"`

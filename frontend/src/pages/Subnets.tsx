@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { api } from "../api";
 import { projectPath, useProject } from "../app/Layout";
-import { keys, useAllSubnets, useContainers, useContainersOn, useNetworks, useVMs, useVPCNetworking } from "../app/queries";
+import { keys, neverLoaded, useAllSubnets, useContainers, useContainersOn, useNetworks, useVMs, useVPCNetworking } from "../app/queries";
 import { fill, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
 import { Alert, Badge, Breadcrumbs, Button, Empty, Input, ListCard, Select, Spinner, useSelection } from "../ui";
@@ -92,6 +92,7 @@ export function Subnets() {
             </div>
             <Select className="input select toolbar-filter" aria-label={t.subnetVpcFilter} value={vpc} onChange={(event) => setVpc(event.target.value)}>
               <option value="">{t.subnetAllVpcs}</option>
+              {neverLoaded(networks) && <option disabled>{t.loadFailed}</option>}
               {networkList.map((network) => (
                 <option key={network.id} value={network.id}>
                   {network.name}

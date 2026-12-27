@@ -1,0 +1,15 @@
+# Critical vulnerabilities in outside-images.txt that do not fail the weekly scan. Each has a reason and the day it
+# fails again, to be looked at anew. The repository is public: do not write here how something could be reached.
+vulnerabilities:
+  - id: CVE-2025-68121
+    paths: ["usr/local/bin/gosu"]
+    statement: The newest postgres:16-alpine still has it.
+    expired_at: 2027-01-31
+  - id: CVE-2026-37236
+    paths: ["usr/local/bin/etcd", "usr/local/bin/etcdctl", "usr/local/bin/etcdutl"]
+    statement: Waits for the next update of etcd.
+    expired_at: 2027-01-31
+  - id: CVE-2026-137199
+    paths: ["usr/local/lib/node_modules/**"]
+    statement: Only in the image that builds the frontend. Waits for a newer node:22-alpine.
+    expired_at: 2027-01-31

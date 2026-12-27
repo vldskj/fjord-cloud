@@ -1,7 +1,7 @@
 import { AlertCircle, Image as ImageIcon, Loader, Network, Plus } from "lucide-react";
 import { Link, useNavigate } from "react-router";
 import { projectPath, useProject } from "../app/Layout";
-import { machineTypeMap, machineTypeName, isVMBusy, useAllMachineTypes, useContainers, useContainersOn, useImages, useNetworks, useAllSubnets, useSnapshots, useSnapshotsOn, useVMs, useVolumes } from "../app/queries";
+import { machineTypeName, nameOr, isVMBusy, useAllMachineTypes, useContainers, useContainersOn, useImages, useNetworks, useAllSubnets, useSnapshots, useSnapshotsOn, useVMs, useVolumes } from "../app/queries";
 import { fill, formatBytes, formatRelative } from "../format";
 import { statusTone, useI18n } from "../i18n";
 import { Alert, Badge, Button, Card, Empty, PageHeader, Spinner } from "../ui";
@@ -15,7 +15,7 @@ export function Dashboard() {
   const images = useImages(projectId);
   const networks = useNetworks(projectId);
   const subnets = useAllSubnets(projectId, networks.data);
-  const machineTypes = machineTypeMap(useAllMachineTypes().data);
+  const machineTypes = useAllMachineTypes();
   const volumes = useVolumes(projectId);
   const volumeBytes = (volumes.data ?? []).reduce((sum, v) => sum + v.sizeBytes, 0);
   const containersOn = useContainersOn();
@@ -35,26 +35,31 @@ export function Dashboard() {
   const list = vms.data ?? [];
   const running = list.filter((vm) => vm.status === "Running");
   const stopped = list.filter((vm) => vm.status === "Stopped");
-  const attention = list.filter((vm) => vm.status === "Failed" || vm.status === "Missing" || isVMBusy(vm.status));
-  const cpu = running.reduce((sum, vm) => sum + vm.cpu, 0);
-  const memory = running.reduce((sum, vm) => sum + vm.memoryBytes, 0);
+  const attention = list.filter((vm) => vm.status === "Failed" || vm.status === "Missing" || vm.status === "Paused" || isVMBusy(vm.status));
+  // A paused or stopping VM still holds its CPUs and memory.
+  const up = list.filter((vm) => vm.status === "Running" || vm.status === "Paused" || vm.status === "Stopping");
+  const cpu = up.reduce((sum, vm) => sum + vm.cpu, 0);
+  const memory = up.reduce((sum, vm) => sum + vm.memoryBytes, 0);
   const disk = list.reduce((sum, vm) => sum + vm.rootDiskBytes, 0);
   const subnetCount = [...subnets.byNetwork.values()].reduce((sum, items) => sum + items.length, 0);
   const projectImages = (images.data ?? []).filter((image) => image.scope === "project");
   const imageNames = new Map((images.data ?? []).map((image) => [image.id, image.name]));
   const names = (items: typeof list) => items.map((vm) => vm.name).join(" · ");
 
+  // Counts of a status mean nothing while the status of some is not known.
+  const statuses = list.some((vm) => vm.status === "Unknown") ? { ...vms, data: undefined } : vms;
+
   const stats = [
     { label: t.dashTotalVMs, count: list.length, note: projectName, color: "var(--c-text-3)", to: "vms", query: vms },
-    { label: t.dashRunning, count: running.length, note: names(running), color: "var(--c-success)", to: "vms", query: vms },
-    { label: t.dashStopped, count: stopped.length, note: names(stopped), color: "var(--c-border-strong)", to: "vms", query: vms },
-    { label: t.dashAttention, count: attention.length, note: names(attention), color: "var(--c-error)", to: "vms", query: vms },
+    { label: t.dashRunning, count: running.length, note: names(running), color: "var(--c-success)", to: "vms", query: statuses },
+    { label: t.dashStopped, count: stopped.length, note: names(stopped), color: "var(--c-border-strong)", to: "vms", query: statuses },
+    { label: t.dashAttention, count: attention.length, note: names(attention), color: "var(--c-error)", to: "vms", query: statuses },
     ...(containersOn
       ? [
           {
             label: t.navContainers,
             count: containers.data?.length ?? 0,
-            note: `${t.ctrStatusRunning} ${(containers.data ?? []).filter((c) => c.status === "Running").length}`,
+            note: `${t.ctrStatusRunning} ${containers.data?.some((c) => c.status === "Unknown") ? "—" : (containers.data ?? []).filter((c) => c.status === "Running").length}`,
             color: "var(--c-info)",
             to: "containers",
             query: containers,
@@ -74,7 +79,7 @@ export function Dashboard() {
           {
             label: t.navSnapshots,
             count: snapshots.data?.length ?? 0,
-            note: fill(t.dashSnapshotsNote, { size: formatBytes(storedBytes) }),
+            note: fill(t.dashSnapshotsNote, { size: snapshots.data?.some((s) => s.stateUnread) ? "—" : formatBytes(storedBytes) }),
             color: "var(--c-info)",
             to: "snapshots",
             query: snapshots,
@@ -158,7 +163,7 @@ export function Dashboard() {
           flush
         >
           {attention.length === 0 ? (
-            <Empty title={vms.data ? t.dashAttentionEmpty : pending(vms.isLoading)} />
+            <Empty title={statuses !== vms ? t.vmStatusUnknown : vms.data ? t.dashAttentionEmpty : pending(vms.isLoading)} />
           ) : (
             <ul className="attention-list">
               {attention.map((vm) => {
@@ -178,7 +183,7 @@ export function Dashboard() {
                         </Badge>
                       </span>
                       <span className="cell-sub">
-                        {imageNames.get(vm.imageId) ?? vm.imageId} · {machineTypeName(vm, machineTypes, t.vmCustomSize)} · {formatRelative(vm.createdAt, language)}
+                        {nameOr(imageNames.get(vm.imageId), vm.imageId, images, t.loading)} · {machineTypeName(vm, machineTypes, t)} · {formatRelative(vm.createdAt, language)}
                       </span>
                     </div>
                   </li>

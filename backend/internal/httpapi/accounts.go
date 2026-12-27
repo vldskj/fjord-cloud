@@ -17,6 +17,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/cors"
+	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 	"golang.org/x/crypto/bcrypt"
@@ -278,6 +279,8 @@ func (a *accounts) whileAllowed(w http.ResponseWriter, r *http.Request, projectI
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	go func() {
+		defer crash.Log("recheck a session")
+		defer cancel() // whatever is not checked any more ends
 		ticker := time.NewTicker(a.options.Recheck)
 		defer ticker.Stop()
 		for {

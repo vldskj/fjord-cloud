@@ -4,11 +4,11 @@ import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { api } from "../api";
 import { projectPath, useProject } from "../app/Layout";
-import { BUSY_REFRESH_MS, isVolumeBusy, keys, LIST_REFRESH_MS, untilLost, useSnapshots, useSnapshotsOn, useVMs, useVolumes } from "../app/queries";
+import { BUSY_REFRESH_MS, isVolumeBusy, keys, LIST_REFRESH_MS, nameOr, untilLost, useSnapshots, useSnapshotsOn, useVMs, useVolumes } from "../app/queries";
 import { fill, formatBytes, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
 import { revertBlockReason, RevertDialog, snapshotBlockReason, SnapshotStatus, storedText, TakeSnapshotDialog, useSnapshotRefresh } from "./snapshotParts";
-import { AttachToVMDialog, DetachDialog, useVolumeRefresh, VolumeStatus, volumeStatusText } from "./volumeParts";
+import { AttachToVMDialog, DetachDialog, useVolumeRefresh, volumeMessage, VolumeStatus, volumeStatusText } from "./volumeParts";
 import { Alert, Button, Card, DescriptionList, Empty, PageHeader, Spinner, useConfirm } from "../ui";
 import { StaleAlert } from "./listParts";
 
@@ -90,7 +90,7 @@ export function VolumeDetail() {
             <HardDrive size={22} aria-hidden /> {volume.name}
           </span>
         }
-        badge={<VolumeStatus volume={volume} />}
+        badge={<VolumeStatus volume={volume} vms={vms.data} />}
         subtitle={<span className="mono">{volume.id}</span>}
         actions={
           <>
@@ -144,6 +144,7 @@ export function VolumeDetail() {
         </p>
       )}
       {loadError && <Alert tone="error">{errorText(loadError)}</Alert>}
+      {volume.stateUnread && <Alert tone="warning" title={t.loadStale} />}
       {remove.isError && <Alert tone="error">{errorText(remove.error)}</Alert>}
       {cancelRevert.isError && <Alert tone="error">{errorText(cancelRevert.error)}</Alert>}
       {volume.revertError && !reverting && (
@@ -153,7 +154,7 @@ export function VolumeDetail() {
       )}
       {volume.statusMessage &&
         (volume.status === "Failed" || volume.status === "Attaching" || volume.status === "Detaching" || volume.status === "Reverting") && (
-        <Alert tone={volume.status === "Failed" ? "error" : "info"}>{volume.statusMessage}</Alert>
+        <Alert tone={volume.status === "Failed" ? "error" : "info"}>{volumeMessage(t, volume, vms.data)}</Alert>
       )}
       <div className="grid-2">
         <Card title={t.volInfo}>
@@ -171,7 +172,7 @@ export function VolumeDetail() {
             <div className="stack">
               <DescriptionList
                 items={[
-                  { label: t.kindVM, value: <Link to={projectPath(projectId, `vms/${volume.vmId}/volumes`)}>{vmName}</Link> },
+                  { label: t.kindVM, value: <Link to={projectPath(projectId, `vms/${volume.vmId}/volumes`)}>{nameOr(vm?.name, volume.vmId, vms, t.loading)}</Link> },
                   { label: t.volVmStatus, value: vm ? statusText(vm.status) : "—" },
                 ]}
               />
@@ -231,7 +232,7 @@ export function VolumeDetail() {
       {dialog === "revert" && <RevertDialog projectId={projectId} volume={volume} snapshots={own} onClose={() => setDialog("")} />}
       {dialog === "snapshot" && <TakeSnapshotDialog projectId={projectId} volume={volume} onClose={() => setDialog("")} />}
       {dialog === "attach" && (
-        <AttachToVMDialog projectId={projectId} volume={volume} vms={vms.data ?? []} volumes={volumes.data ?? []} onClose={() => setDialog("")} />
+        <AttachToVMDialog projectId={projectId} volume={volume} vms={vms} volumes={volumes.data ?? []} onClose={() => setDialog("")} />
       )}
       {dialog === "detach" && <DetachDialog projectId={projectId} volume={volume} vmName={vmName} onClose={() => setDialog("")} />}
     </>

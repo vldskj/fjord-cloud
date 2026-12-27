@@ -108,7 +108,7 @@ func TestISOImageInUseByInstalledVM(t *testing.T) {
 	iso := registerReadyISO(t, db, ctx, "use-"+sfx)
 	drivers := registerReadyISO(t, db, ctx, "usedrv-"+sfx)
 	vm := isoVM(t, db, ctx, "user-"+sfx, domain.BootFromISO{ISO: iso.ID, DriverISO: drivers.ID, OSType: "windows"}).VirtualMachine
-	if err := db.DeleteImage(ctx, "platform", drivers.ID, time.Time{}); !errors.Is(err, ErrImageInUse) {
+	if err := db.DeleteImage(ctx, "platform", drivers.ID, time.Time{}, nil); !errors.Is(err, ErrImageInUse) {
 		t.Fatalf("driver iso while attached: %v", err)
 	}
 	for _, index := range []int{0, 1} {
@@ -116,10 +116,10 @@ func TestISOImageInUseByInstalledVM(t *testing.T) {
 			t.Fatalf("eject %d: %v", index, err)
 		}
 	}
-	if err := db.DeleteImage(ctx, "platform", iso.ID, time.Time{}); !errors.Is(err, ErrImageInUse) {
+	if err := db.DeleteImage(ctx, "platform", iso.ID, time.Time{}, nil); !errors.Is(err, ErrImageInUse) {
 		t.Fatalf("install iso after eject: %v", err)
 	}
-	if err := db.DeleteImage(ctx, "platform", drivers.ID, time.Time{}); err != nil {
+	if err := db.DeleteImage(ctx, "platform", drivers.ID, time.Time{}, nil); err != nil {
 		t.Fatalf("driver iso after eject: %v", err)
 	}
 }

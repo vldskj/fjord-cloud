@@ -5,6 +5,9 @@ import (
 	"time"
 )
 
+// StatusUnknown is the status of what the cluster did not tell of.
+const StatusUnknown = "Unknown"
+
 type Project struct {
 	ID          string    `json:"id"`
 	Name        string    `json:"name"`
@@ -271,7 +274,9 @@ type VirtualMachineProvisioningPlan struct {
 	// VPCDNS is set when the VPC has a DNS server for the VM to ask.
 	VPCDNS         bool
 	SecurityGroups []SecurityGroupRef
-	CloudInit      *CloudInitConfig
+	// NetworkGuard is set when every port also gets the groups that close the cluster's ranges.
+	NetworkGuard bool
+	CloudInit    *CloudInitConfig
 	// Volumes are attached from the start.
 	Volumes []Volume
 	// MountVolumes has the first boot format the blank ones among Volumes and mount them, through cloud-init.
@@ -303,6 +308,11 @@ type VirtualMachineDetail struct {
 	// SecurityGroups is empty for a VM on the pod network and for one created before security groups existed.
 	SecurityGroups []SecurityGroupRef `json:"securityGroups"`
 	FloatingIP     *FloatingIPRef     `json:"floatingIp,omitempty"`
+	// PauseReason says why a Paused VM is paused: IOError when KubeVirt paused it on a disk error, User when someone
+	// paused it in the cluster, Other otherwise. Empty unless the VM is Paused.
+	PauseReason string `json:"pauseReason,omitempty"`
+	// StateUnread says that the cluster did not answer in time, so what only it knows is left out.
+	StateUnread bool `json:"stateUnread,omitempty"`
 }
 
 type RuntimeEvent struct {
@@ -320,6 +330,12 @@ type PreflightCheck struct {
 type PreflightResult struct {
 	Status string           `json:"status"`
 	Checks []PreflightCheck `json:"checks"`
+}
+
+// VPCRanges is a VPC and the ranges its addresses are in.
+type VPCRanges struct {
+	ID    string
+	CIDRs []string
 }
 
 // SubnetInside is a subnet and the ranges of all subnets of its VPC.

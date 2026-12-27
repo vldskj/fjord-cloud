@@ -86,7 +86,8 @@ printf 'not zero' | dd of=junk bs=1 seek=4096 conv=notrunc 2>/dev/null
 mkswap -q raid    # a signature, as a RAID or LVM member has, but not a file system to mount
 for d in blank data parted junk other raid; do blkid -p -o value -s UUID $d > $d.before 2>/dev/null || true; done
 for d in blank data parted junk other raid; do sh setup.sh /work/$d /mnt/$d 1 $NOW 2>> log; done
-sh setup.sh /work/missing /mnt/missing 1 $NOW 2>> log
+printf '#!/bin/sh\necho "$*" >> /work/waits\n' > /shim/sleep; chmod +x /shim/sleep   # it waits half a minute for a disk
+sh setup.sh /work/missing /mnt/missing 1 $NOW 2>> log; echo "waited $(grep -cx 1 waits) s"
 for d in blank data parted junk other raid; do
   blkid -p -o value -s UUID $d > $d.after 2>/dev/null || true
   echo "$d type=$(blkid -p -o value -s TYPE $d || true) pt=$(blkid -p -o value -s PTTYPE $d || true) same=$(cmp -s $d.before $d.after && echo y || echo n)"
@@ -97,6 +98,7 @@ echo ---; grep -A1 '^# fjord volume' /etc/fstab || true; echo ---; cat mounts; e
 		"data type=ext4 pt= same=y", "other type=ext4 pt= same=y", // a file system is left as it was, and mounted
 		"parted type= pt=dos same=y", "junk type= pt= same=y", "raid type=swap pt= same=y",
 		"/work/blank /mnt/blank auto defaults,nofail 0 0", "/work/data /mnt/data auto defaults,nofail 0 0",
+		"waited 30 s", "/work/missing is not there",
 		"mount /work/blank /mnt/blank", "mount /work/data /mnt/data", "mount /work/other /mnt/other",
 	}, []string{"blank type=ext4 pt= same=y", "junk type=ext4", "parted type=ext4", "/mnt/parted", "/mnt/junk", "/mnt/raid", "/mnt/missing"})
 }

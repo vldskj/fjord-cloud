@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 )
 
@@ -116,6 +117,24 @@ func (r fakeStatusReader) GetVirtualMachineStatus(_ context.Context, vm domain.V
 		return status, nil
 	}
 	return vm.Status, nil
+}
+
+// VirtualMachineConsoleOpen tells it from the VM's detail when the test gives one, as the cluster would: the status
+// and the instance's phase.
+func (r fakeStatusReader) VirtualMachineConsoleOpen(ctx context.Context, vm domain.VirtualMachine) (bool, error) {
+	if detail, ok := r.details[vm.ID]; ok {
+		return kubevirt.ConsoleOpen(detail.RuntimeStatus, detail.VMIPhase), nil
+	}
+	status, err := r.GetVirtualMachineStatus(ctx, vm)
+	return kubevirt.ConsoleOpen(status, "Running"), err
+}
+
+func (r fakeStatusReader) VirtualMachineStatuses(ctx context.Context, _ string, vms []domain.VirtualMachine) (map[string]string, error) {
+	statuses := map[string]string{}
+	for _, vm := range vms {
+		statuses[vm.ID], _ = r.GetVirtualMachineStatus(ctx, vm)
+	}
+	return statuses, nil
 }
 
 func (r fakeStatusReader) GetVirtualMachineDetail(_ context.Context, vm domain.VirtualMachine) (domain.VirtualMachineDetail, error) {

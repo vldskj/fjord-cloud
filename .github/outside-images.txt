@@ -1,0 +1,51 @@
+# Images from others that we run, test with or build with. The Vulnerabilities workflow scans them every week.
+# TestOutsideImagesAreScanned checks that the API's defaults and those named in deploy/*.yaml are here.
+
+# The API's defaults
+docker.io/kubeovn/kube-ovn:v1.16.14
+docker.io/library/haproxy:3.4.10-alpine
+registry.k8s.io/coredns/coredns:v1.15.0@sha256:0a9d8c8ddf34347eb59aad9a8784f0710de88d6d112726d11d271f9bc6daca26
+
+# The database and its backups, and the tests in CI
+docker.io/library/postgres:16-alpine
+
+# What our images are built with. What they are built on is scanned with them.
+docker.io/library/golang:1.26
+docker.io/library/node:22-alpine
+
+# Virtual machines
+quay.io/kubevirt/virt-operator:v1.9.1
+quay.io/kubevirt/virt-api:v1.9.1
+quay.io/kubevirt/virt-controller:v1.9.1
+quay.io/kubevirt/virt-handler:v1.9.1
+quay.io/kubevirt/virt-launcher:v1.9.1
+quay.io/kubevirt/virt-exportproxy:v1.9.1
+quay.io/kubevirt/cdi-operator:v1.67.0
+quay.io/kubevirt/cdi-controller:v1.67.0
+quay.io/kubevirt/cdi-apiserver:v1.67.0
+quay.io/kubevirt/cdi-uploadproxy:v1.67.0
+quay.io/kubevirt/cdi-importer:v1.67.0
+quay.io/kubevirt/cdi-cloner:v1.67.0
+quay.io/kubevirt/cdi-uploadserver:v1.67.0
+
+# Networks
+docker.io/kubeovn/vpc-nat-gateway:v1.16.14
+ghcr.io/k8snetworkplumbingwg/multus-cni:snapshot-thick
+
+# Managed Kubernetes
+docker.io/clastix/kamaji:26.12.4-edge
+quay.io/coreos/etcd:v3.6.12
+quay.io/jetstack/cert-manager-controller:v1.22.0
+quay.io/jetstack/cert-manager-cainjector:v1.22.0
+quay.io/jetstack/cert-manager-webhook:v1.22.0
+registry.k8s.io/kube-apiserver:v1.37.0
+registry.k8s.io/kube-controller-manager:v1.37.0
+registry.k8s.io/kube-scheduler:v1.37.0
+registry.k8s.io/kube-proxy:v1.37.0
+registry.k8s.io/kas-network-proxy/proxy-server:v0.37.0
+ghcr.io/flannel-io/flannel:v0.29.0
+ghcr.io/flannel-io/flannel-cni-plugin:v1.10.0-flannel1
+
+# Deployment
+ghcr.io/fluxcd/source-controller:v1.10.3
+ghcr.io/fluxcd/kustomize-controller:v1.10.3

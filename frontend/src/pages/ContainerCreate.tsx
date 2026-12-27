@@ -11,6 +11,7 @@ import { splitCommand } from "../command";
 import { fill, formatBytes, gibToBytes } from "../format";
 import { useI18n } from "../i18n";
 import { Alert, Button, Card, DescriptionList, Field, IconButton, Input, PageHeader, Select, Tabs } from "../ui";
+import { NotLoaded } from "./listParts";
 import { imageError, policyText, sizeText, useRefreshContainers } from "./containerParts";
 import { NetworkingOffNotice } from "./networkingOff";
 import { SecurityGroupPicker } from "./securityGroupParts";
@@ -259,6 +260,7 @@ export function ContainerCreate() {
                     </Select>
                   )}
                 </Field>
+                {canHaveIp && <NotLoaded query={ips}>{fill(t.listNotLoaded, { what: t.navFloatingIps })}</NotLoaded>}
               </div>
             </Card>
 

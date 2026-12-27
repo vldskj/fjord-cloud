@@ -38,7 +38,7 @@ func registerRevertRoutes(router chi.Router, store Store, provisioner Provisione
 			return
 		}
 		projectID, volumeID := chi.URLParam(r, "projectID"), chi.URLParam(r, "volumeID")
-		unlock, ok := lockKey(w, r, locks, "volume/"+volumeID)
+		unlock, ok := takeLock(w, r, locks, volumeLock(projectID, volumeID))
 		if !ok {
 			return
 		}
@@ -48,7 +48,7 @@ func registerRevertRoutes(router chi.Router, store Store, provisioner Provisione
 			writeVolumeError(w, 0, err)
 			return
 		}
-		unlockSnap, ok := lockKey(w, r, locks, "snapshot/"+request.SnapshotID)
+		unlockSnap, ok := takeLock(w, r, locks, snapshotLock(projectID, request.SnapshotID))
 		if !ok {
 			return
 		}
@@ -118,7 +118,7 @@ func registerRevertRoutes(router chi.Router, store Store, provisioner Provisione
 
 	router.Delete(base, func(w http.ResponseWriter, r *http.Request) {
 		projectID, volumeID := chi.URLParam(r, "projectID"), chi.URLParam(r, "volumeID")
-		unlock, ok := lockKey(w, r, locks, "volume/"+volumeID)
+		unlock, ok := takeLock(w, r, locks, volumeLock(projectID, volumeID))
 		if !ok {
 			return
 		}
@@ -145,39 +145,48 @@ func registerRevertRoutes(router chi.Router, store Store, provisioner Provisione
 	})
 }
 
-// settleReverts reads the volumes' states, finishes the reverts whose new disk is ready, ends the ones whose
-// new disk failed and removes stale disks. It returns the states it read (nil if it could not read them)
-// and whether it changed any volume, in which case the caller reads the volumes again.
-func settleReverts(ctx context.Context, store Store, provisioner Provisioner, reader VolumeStateReader, locks *vpcLocks, projectID string, volumes []domain.Volume) (map[string]kubevirt.VolumeState, bool) {
+// settleReverts reads the volumes' states until ctx ends, finishes the reverts whose new disk is ready,
+// ends the ones whose new disk failed and removes stale disks. It returns the states it read, whether it could read
+// them (true with no reader or no volumes: nothing was left unread), and whether it changed any volume, in which case
+// the caller reads the volumes again. A state that was not read settles nothing.
+func settleReverts(ctx context.Context, store Store, provisioner Provisioner, reader VolumeStateReader, locks *vpcLocks, projectID string, volumes []domain.Volume) (map[string]kubevirt.VolumeState, bool, bool) {
 	if reader == nil || len(volumes) == 0 {
-		return nil, false
+		return nil, true, false
 	}
-	states, err := reader.VolumeStates(ctx, volumes)
+	states, err := readVolumeStates(ctx, reader, volumes)
 	if err != nil {
 		log.Printf("read volume states: %v", err)
-		return nil, false
+		return nil, false, false
 	}
+	wait, cancel := context.WithTimeout(ctx, settleWait)
+	defer cancel()
 	changed := false
 	for _, v := range volumes {
 		st := states[v.ID]
-		if len(st.StaleDisks) > 0 {
-			removeStaleDisks(ctx, store, provisioner, locks, projectID, v.ID, st.StaleDisks)
-		}
-		if v.RevertingTo == "" || (st.Revert != kubevirt.RevertSucceeded && st.Revert != kubevirt.RevertFailed) {
+		reverted := v.RevertingTo != "" && (st.Revert == kubevirt.RevertSucceeded || st.Revert == kubevirt.RevertFailed)
+		if !reverted && len(st.StaleDisks) == 0 {
 			continue
 		}
-		if settleRevert(ctx, store, provisioner, locks, projectID, v, st) {
+		if settle(wait, locks, volumeLock(projectID, v.ID), func(ctx context.Context) bool {
+			// The revert first: a stale disk that does not go must not hold it up.
+			done := reverted && settleRevert(ctx, store, provisioner, locks, projectID, v, st)
+			if len(st.StaleDisks) > 0 {
+				removeStaleDisks(ctx, store, provisioner, locks, projectID, v.ID, st.StaleDisks)
+			}
+			return done
+		}) {
 			changed = true
 		}
 	}
-	return states, changed
+	return states, true, changed
 }
 
 // removeStaleDisks removes disks the volume neither uses nor is making. It reads the volume again under its
 // lock, since every disk is made under that lock: a disk a revert made after the states were read is then
-// the volume's reverting disk and is kept.
+// the volume's reverting disk and is kept. Unlike a VM's, a volume's ID is not given to another one made under
+// its name (store.newVolumeID), so what was read is of this volume.
 func removeStaleDisks(ctx context.Context, store Store, provisioner Provisioner, locks *vpcLocks, projectID string, volumeID string, stale []int) {
-	unlock, err := locks.lock(ctx, "volume/"+volumeID)
+	unlock, err := locks.lock(ctx, volumeLock(projectID, volumeID))
 	if err != nil {
 		return
 	}
@@ -200,7 +209,7 @@ func removeStaleDisks(ctx context.Context, store Store, provisioner Provisioner,
 // settleRevert says whether the volume is another now. It is also when another request that read the same state was
 // first, or a cancel; that is then no error.
 func settleRevert(ctx context.Context, store Store, provisioner Provisioner, locks *vpcLocks, projectID string, v domain.Volume, st kubevirt.VolumeState) bool {
-	unlock, err := locks.lock(ctx, "volume/"+v.ID)
+	unlock, err := locks.lock(ctx, volumeLock(projectID, v.ID))
 	if err != nil {
 		return false
 	}

@@ -121,6 +121,7 @@ function ContainerPage({ id }: { id: string }) {
         }
       />
       <StaleAlert query={detail} />
+      {c.stateUnread && <Alert tone="warning" title={t.loadStale} />}
       {failure && <Alert tone="error">{failure}</Alert>}
       {start.isError && <Alert tone="error">{errorText(start.error)}</Alert>}
       {attachError && !attached && (
@@ -177,6 +178,7 @@ function Overview({ projectId, c }: { projectId: string; c: Container }) {
   const [dialog, setDialog] = useState<"image" | "groups" | "floatingIp">();
   const { floatingIp } = c;
   const deleting = c.status === "Deleting";
+  const unknown = c.status === "Unknown";
   return (
     <>
       {detach.isError && <Alert tone="error">{errorText(detach.error)}</Alert>}
@@ -197,10 +199,14 @@ function Overview({ projectId, c }: { projectId: string; c: Container }) {
             { label: t.ctrSize, value: `${sizeText(c)} · ${fill(t.ctrDisk, { size: formatBytes(c.diskBytes) })}` },
             { label: t.ctrPolicy, value: policyText(t, c.restartPolicy) },
             { label: t.ctrCommand, value: c.command.length > 0 ? <span className="mono">{joinCommand(c.command)}</span> : t.ctrCommandDefault },
-            { label: t.ctrStarted, value: c.startedAt && formatDateTime(c.startedAt, language) },
+            { label: t.ctrStarted, value: unknown ? t.statusUnknown : c.startedAt && formatDateTime(c.startedAt, language) },
             {
               label: t.ctrRestarts,
-              value: c.exitCode === null ? String(c.restartCount) : fill(t.ctrRestartsValue, { n: c.restartCount, code: c.exitCode }),
+              value: unknown
+                ? t.statusUnknown
+                : c.exitCode === null
+                  ? String(c.restartCount)
+                  : fill(t.ctrRestartsValue, { n: c.restartCount, code: c.exitCode }),
             },
             { label: t.ctrCreated, value: formatDateTime(c.createdAt, language) },
           ]}

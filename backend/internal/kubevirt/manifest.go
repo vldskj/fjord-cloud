@@ -104,8 +104,9 @@ func BuildResources(namespace string, storageClassName string, plan domain.Virtu
 	if plan.Subnet != nil {
 		applyMultusNetwork(vm, namespace, *plan.Subnet)
 		annotations := map[string]any{}
-		if len(plan.SecurityGroups) > 0 {
-			maps.Copy(annotations, securityGroupAnnotations(namespace, *plan.Subnet, plan.SecurityGroups)["annotations"].(map[string]any))
+		if len(plan.SecurityGroups) > 0 || plan.NetworkGuard {
+			maps.Copy(annotations, securityGroupAnnotations(namespace, *plan.Subnet, plan.SecurityGroups, plan.NetworkGuard)["annotations"].(map[string]any))
+			maps.DeleteFunc(annotations, func(_ string, value any) bool { return value == nil })
 		}
 		if plan.PrivateIP != "" {
 			maps.Copy(annotations, chosenIPAnnotations(namespace, *plan.Subnet, plan.PrivateIP))
