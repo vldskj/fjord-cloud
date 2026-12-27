@@ -211,7 +211,9 @@ The e2e tests need a real cluster and do not run in CI.
 `deploy` branch. Flux (`deploy/flux/kvirt.yaml`), once installed and connected, applies that branch to the cluster.
 Undo a deploy with `git revert` on `main`. If that takes a feature with database tables away, CI refuses to
 publish it: delete what users made with the feature first, then push a commit whose message has a line
-`Removes-Table: <table>` for each. `deploy/rollback-checks` covers features without tables of their own.
+`Removes-Table: <table>` for each. Tables that hold only measurements
+stop neither this nor `kvirt.sh done`; taking monitoring out of `main` still needs the lines for `vm_usage` and
+`vm_usage_rounds`, as the older script counts them. `deploy/rollback-checks` covers features without tables of their own.
 
 A version from before the subnets' own rules (`spec.acls` of kube-ovn's Subnet) leaves them as they are. After going
 back to one, a subnet added to a VPC can be missing from the rules of the VPC's older subnets, and connections from
