@@ -19,6 +19,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 )
 
 type AuditStore interface {
@@ -76,8 +77,9 @@ func (a *accounts) audited(w http.ResponseWriter, r *http.Request, user domain.U
 	cancel()
 	if err != nil {
 		log.Printf("audit %s by %s: %v", entry.Action, entry.UserID, err)
+	} else {
+		answer.name = func() string { return a.auditName(ctx, entry.ProjectID, targets) }
 	}
-	answer.name = func() string { return a.auditName(ctx, entry.ProjectID, targets) }
 	serve(answer, r)
 	if err != nil {
 		return
@@ -94,8 +96,10 @@ func (a *accounts) audited(w http.ResponseWriter, r *http.Request, user domain.U
 	if entry.TargetID == "" {
 		entry.TargetID, entry.TargetName = made, name
 	} else if answer.status == http.StatusCreated && made != "" {
+		if name != "" {
+			entry.TargetName = cmp.Or(entry.TargetName, entry.TargetID) + "/" + name
+		}
 		entry.TargetID += "/" + made // a subnet in its VPC
-		entry.TargetName = joinNames(entry.TargetName, name)
 	}
 	// Nor does the log tell a name to go with what somebody may not do.
 	if entry.Status == http.StatusUnauthorized || entry.Status == http.StatusForbidden || entry.Status == http.StatusTooManyRequests || code == "PROJECT_NOT_FOUND" {
@@ -148,24 +152,29 @@ func (a *accounts) countAudit(ctx context.Context, entry domain.AuditEntry) {
 // auditParam is a parameter of a route, and the ID there.
 type auditParam struct{ name, id string }
 
-// auditName is the names of what a request is about, as far as they are known. Without them the log has the IDs.
+// auditName is the names of what a request is about. A name that is not known is the ID there, as "net" alone would
+// say that a change to a subnet of it was to the VPC. When none is known it is empty.
 func (a *accounts) auditName(ctx context.Context, projectID string, targets []auditParam) string {
 	ctx, cancel := context.WithTimeout(ctx, auditNameTimeout)
 	defer cancel()
 	var names []string
+	known := false
 	for _, target := range targets {
+		if _, named := storepkg.AuditNames[target.name]; !named {
+			continue // the CD-ROM 0 of a VM
+		}
 		name, err := a.options.Audit.AuditName(ctx, projectID, target.name, target.id)
 		if err != nil {
 			log.Printf("audit: read the name of %s %q: %v", target.name, target.id, err)
-			return joinNames(names...)
 		}
-		names = append(names, plainName(name))
+		name = plainName(name)
+		known = known || name != ""
+		names = append(names, cmp.Or(name, target.id))
 	}
-	return joinNames(names...)
-}
-
-func joinNames(names ...string) string {
-	return strings.Join(slices.DeleteFunc(names, func(name string) bool { return name == "" }), "/")
+	if !known {
+		return ""
+	}
+	return strings.Join(names, "/")
 }
 
 // plainName is a name as it can be shown in a line: what cannot be seen is left out, and the end of a long one.
