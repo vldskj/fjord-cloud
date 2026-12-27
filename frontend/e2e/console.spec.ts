@@ -107,7 +107,8 @@ test("machine type management", async ({ page, request }) => {
     await dialog.getByRole("button", { name: "저장" }).click();
     await expect(dialog).toBeHidden();
     const renamed = page.getByRole("row", { name: new RegExp(`${name}-x`) });
-    await renamed.getByRole("switch").uncheck({ force: true });
+    // The switch changes once the API has answered, and uncheck looks right after the click.
+    await renamed.getByRole("switch").click({ force: true });
     await expect(renamed.getByText("숨김")).toBeVisible();
     // Hidden machine types are no longer offered to projects.
     await expect
