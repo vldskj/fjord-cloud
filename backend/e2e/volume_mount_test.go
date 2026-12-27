@@ -43,6 +43,8 @@ func TestVolumesMountedAtFirstBoot(t *testing.T) {
 		}
 		return ids
 	}
+	// The subnet first: cleanups run last first, and a subnet is deleted only once the VM on it is gone.
+	subnet := e.someSubnet(t, project, "public")
 	t.Cleanup(func() {
 		e.deleteVM(t, project, id)
 		for name, volumeID := range volumeIDs() {
@@ -52,7 +54,7 @@ func TestVolumesMountedAtFirstBoot(t *testing.T) {
 		}
 	})
 	e.mustCall(t, http.MethodPost, "/projects/"+project+"/vms", map[string]any{
-		"name": name, "imageId": image, "machineTypeId": "medium", "subnetId": e.someSubnet(t, project, "public"),
+		"name": name, "imageId": image, "machineTypeId": "medium", "subnetId": subnet,
 		"cloudInit": map[string]string{"username": "ops", "password": password},
 		"volumes":   []map[string]any{{"name": volume, "sizeGiB": 1}}, "mountVolumes": true,
 	}, http.StatusCreated, nil)
@@ -111,23 +113,50 @@ func TestVolumesMountedAtFirstBoot(t *testing.T) {
 		t.Fatalf("the volume is not mounted after a restart:\n%s", out)
 	}
 
-	// A volume made from a snapshot of it holds the data; attached later, it is mounted by hand.
+	// A volume made from a snapshot of it holds the data; attached later, it is mounted by hand. A volume on a running
+	// VM is not snapshotted, so the VM is stopped for it and started again.
+	e.mustCall(t, http.MethodPost, vmPath+"/stop", nil, http.StatusAccepted, nil)
+	eventually(t, 5*time.Minute, "the VM to stop", func() (bool, string) {
+		var vm struct {
+			Data struct {
+				RuntimeStatus string `json:"runtimeStatus"`
+			} `json:"data"`
+		}
+		e.call(t, http.MethodGet, vmPath, nil, &vm)
+		return vm.Data.RuntimeStatus == "Stopped", vm.Data.RuntimeStatus
+	})
 	var snapshot struct {
-		Data struct{ ID, Status string } `json:"data"`
+		Data  struct{ ID, Status string }    `json:"data"`
+		Error struct{ Code, Message string } `json:"error"`
 	}
-	code := e.call(t, http.MethodPost, "/projects/"+project+"/snapshots", map[string]any{"name": volume + "-snap", "volumeId": volumeIDs()[volume]}, &snapshot)
+	// The VM shows as stopped a moment before its VMI is gone, and until then the volume is still in use: wait that out.
+	stopped := time.Now()
+	var code int
+	for {
+		snapshot.Error.Code, snapshot.Error.Message = "", ""
+		code = e.call(t, http.MethodPost, "/projects/"+project+"/snapshots", map[string]any{"name": volume + "-snap", "volumeId": volumeIDs()[volume]}, &snapshot)
+		if code != http.StatusConflict || snapshot.Error.Code != "VOLUME_IN_USE" || time.Since(stopped) > 3*time.Minute {
+			break
+		}
+		time.Sleep(2 * time.Second)
+	}
+	t.Logf("snapshot asked %v after the VM showed as stopped: %d %s", time.Since(stopped).Round(time.Second), code, snapshot.Error.Code)
 	if code == http.StatusServiceUnavailable {
 		t.Log("this cluster has no snapshots; the snapshot part is not tried")
 		return
 	}
 	if code != http.StatusCreated && code != http.StatusAccepted {
-		t.Fatalf("snapshot: %d", code)
+		t.Fatalf("snapshot: %d %s %s", code, snapshot.Error.Code, snapshot.Error.Message)
 	}
 	t.Cleanup(func() { e.deleteUntilGone(t, "/projects/"+project+"/snapshots/"+snapshot.Data.ID) })
 	eventually(t, 10*time.Minute, "the snapshot to be ready", func() (bool, string) {
 		e.call(t, http.MethodGet, "/projects/"+project+"/snapshots/"+snapshot.Data.ID, nil, &snapshot)
 		return snapshot.Data.Status == "Ready", snapshot.Data.Status
 	})
+	e.mustCall(t, http.MethodPost, vmPath+"/start", nil, http.StatusAccepted, nil)
+	e.waitRunning(t, project, id)
+	c = e.openConsole(t, project, id)
+	c.loginAs("ops", password)
 	copied := volume + "-copy"
 	e.mustCall(t, http.MethodPost, "/projects/"+project+"/volumes", map[string]any{"name": copied, "snapshotId": snapshot.Data.ID}, http.StatusCreated, nil)
 	copyID := volumeIDs()[copied]
