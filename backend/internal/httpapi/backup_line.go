@@ -372,7 +372,12 @@ func (l *BackupLine) watch(ctx context.Context, cur storepkg.LineWork) (failure,
 // cancelled included, the volume is held, never failed or deleted. After that, what is on the disk is ours.
 func (l *BackupLine) watchRestore(ctx context.Context, cur storepkg.LineWork) (failure, result string, ended bool, err error) {
 	hold := func(why string) (string, string, bool, error) {
-		return why + "; it may hold data it was not made from", heldResult, true, nil
+		why += "; it may hold data it was not made from"
+		if cur.Started {
+			// Its copy may have found the disk blank and begun writing after it was last read.
+			why += ", or be partly filled"
+		}
+		return why, heldResult, true, nil
 	}
 	stalled := cur.ProgressAge >= backupStallAfter
 	cancelling := cur.Volume.RestoreState == domain.RestoreCancelling

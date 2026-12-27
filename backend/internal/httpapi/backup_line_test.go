@@ -693,7 +693,8 @@ func TestLineCancelBeforeBlankHolds(t *testing.T) {
 			lt.round()
 			lt.mover.stateErr = nil
 			lt.round()
-			if got := lt.volumeNow(v.ID); got.RestoreState != domain.RestoreHeld {
+			// Its copy may have begun writing after it was last read: the owner is told it may be partly filled.
+			if got := lt.volumeNow(v.ID); got.RestoreState != domain.RestoreHeld || !strings.Contains(got.RestoreError, "partly filled") {
 				t.Fatalf("%q %q", got.RestoreState, got.RestoreError)
 			}
 			if slices.Contains(lt.prov.volumes.deleted, v.ID) {
