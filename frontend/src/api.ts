@@ -296,7 +296,7 @@ export type FloatingIP = {
   id: string;
   projectId: string;
   address: string;
-  status: string; // Available (not attached) | Provisioning | Ready
+  status: string; // Available (not attached) | Provisioning | Ready | Unknown
   createdAt: string;
   target: { type: string; id: string; name: string; networkId: string; networkName: string; privateIp: string } | null;
 };
@@ -339,7 +339,8 @@ export type LoadBalancer = {
   subnetName: string;
   name: string;
   privateIp: string;
-  status: string; // Provisioning | Ready | Deleting
+  status: string; // Provisioning | Ready | Deleting | Unknown
+  addressesUnread?: boolean; // the private IPs of VMs among the targets could not be read
   listeners: LoadBalancerListener[];
   floatingIp: { id: string; address: string } | null;
   createdAt: string;
@@ -381,7 +382,8 @@ export type KubernetesCluster = KubernetesClusterInput & {
   workersWait: "" | "IMAGE" | "IMAGE_FAILED"; // why no worker is made
   workerCountChange: "any" | "fewer" | "none"; // how the count can change now
   workers: KubernetesWorker[]; // also those that come or go, so there may be more than workerCount
-  status: string; // Creating | Running | Upgrading | Error | Deleting
+  status: string; // Creating | Running | Upgrading | Error | Deleting | Unknown
+  stateUnread?: boolean; // the cluster did not answer in time: what only it knows is left out
   createdAt: string;
 };
 
@@ -397,13 +399,14 @@ export type Container = Omit<ContainerInput, "securityGroupIds"> & {
   securityGroups: SecurityGroupRef[];
   floatingIp: { id: string; address: string } | null;
   createdAt: string;
-  status: string; // Creating | Running | Restarting | Exited | Stopping | Stopped | Error | Deleting
+  status: string; // Creating | Running | Restarting | Exited | Stopping | Stopped | Error | Deleting | Unknown
   reason: string; // why the status is Error, such as IMAGE_PULL_FAILED
   message: string; // the cluster's own wording
   exitCode: number | null; // of the last run that ended
   restartCount: number;
   startedAt: string | null;
   finishedAt: string | null;
+  stateUnread?: boolean; // the cluster did not answer in time: what only it knows is left out
 };
 
 export type ConsoleCapability = {

@@ -197,18 +197,20 @@ func (s kubernetesRoutes) register(router chi.Router) {
 func (s kubernetesRoutes) write(w http.ResponseWriter, r *http.Request, status int, k domain.KubernetesCluster) {
 	ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
 	defer cancel()
+	s.readState(ctx, &k)
+	s.explainWorkers(ctx, &k)
+	writeJSON(w, status, map[string]any{"data": k})
+}
+
+// readState puts the cluster's state on it, or that it could not be read.
+func (s kubernetesRoutes) readState(ctx context.Context, k *domain.KubernetesCluster) {
 	state, err := s.k.ControlPlanes.State(ctx, k.ID)
 	if err != nil {
 		log.Printf("read control plane of %s: %v", k.ID, err)
-		if r.Method == http.MethodGet {
-			errKubernetesStatus.write(w)
-			return
-		}
-		// The change is saved; its answer should not look like a failure.
+		k.SetUnread()
+		return
 	}
-	s.setState(&k, state)
-	s.explainWorkers(ctx, &k)
-	writeJSON(w, status, map[string]any{"data": k})
+	s.setState(k, state)
 }
 
 // explainWorkers says which workers are still being made for want of room. It is left out when that cannot be read.
@@ -249,13 +251,7 @@ func (s kubernetesRoutes) list(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
 	defer cancel()
 	for i := range clusters {
-		state, err := s.k.ControlPlanes.State(ctx, clusters[i].ID)
-		if err != nil {
-			log.Printf("read control plane of %s: %v", clusters[i].ID, err)
-			errKubernetesStatus.write(w)
-			return
-		}
-		s.setState(&clusters[i], state)
+		s.readState(ctx, &clusters[i])
 	}
 	// Last, as the list is fine without it.
 	for i := range clusters {

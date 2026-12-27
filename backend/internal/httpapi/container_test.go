@@ -677,8 +677,12 @@ func TestContainersUnavailable(t *testing.T) {
 func TestContainerStateUnreadable(t *testing.T) {
 	f := newContainerFixture(t).withAPI()
 	f.cluster.failNext("read", -1)
-	f.expect("GET", apiPath, "", 502, "CONTAINER_STATUS_UNAVAILABLE")
-	f.expect("GET", "/containers", "", 502, "CONTAINER_STATUS_UNAVAILABLE")
+	if c := f.expect("GET", apiPath, "", 200, "").(map[string]any); c["status"] != "Unknown" || c["stateUnread"] != true {
+		t.Errorf("a container that could not be read: %v", c)
+	}
+	if c := f.expect("GET", "/containers", "", 200, "").([]any)[0].(map[string]any); c["status"] != "Unknown" || c["stateUnread"] != true {
+		t.Errorf("a list that could not be read: %v", c)
+	}
 	f.expect("POST", apiPath+"/start", "", 502, "CONTAINER_STATUS_UNAVAILABLE")
 	f.cluster.failNext("read", 0)
 }

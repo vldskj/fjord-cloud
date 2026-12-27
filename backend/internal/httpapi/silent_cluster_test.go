@@ -131,17 +131,24 @@ func TestLooksAreAnsweredWithoutTheCluster(t *testing.T) {
 
 	// What the database has is shown, and what only the cluster knows is said to be unknown.
 	for path, want := range map[string][]string{
-		"/vms":                  {`"status":"Unknown"`},
-		"/vms/one":              {`"runtimeStatus":"Unknown"`, `"stateUnread":true`, `"subnet":{"id":"one"`},
-		"/volumes":              {`"stateUnread":true`},
-		"/volumes/one":          {`"stateUnread":true`},
-		"/snapshots":            {`"id":"one"`, `"status":"Unknown"`, `"status":"Ready"`, `"stateUnread":true`},
-		"/snapshots/one":        {`"status":"Unknown"`, `"stateUnread":true`},
-		"/networks":             {`"status":"Unknown"`},
-		"/networks/one/subnets": {`"status":"Unknown"`},
-		"/security-groups/one":  {`"addressesUnread":true`},
-		"/api/v1/health":        {`"snapshots":true`, `"containers":true`, `"kubernetes":true`, `"unread":["containers","floatingIps","kubernetes","publicSubnets","snapshots"]`},
-		"/api/v1/preflight":     {`"status":"Unknown"`},
+		"/vms":                     {`"status":"Unknown"`},
+		"/vms/one":                 {`"runtimeStatus":"Unknown"`, `"stateUnread":true`, `"subnet":{"id":"one"`},
+		"/volumes":                 {`"stateUnread":true`},
+		"/volumes/one":             {`"stateUnread":true`},
+		"/snapshots":               {`"id":"one"`, `"status":"Unknown"`, `"status":"Ready"`, `"stateUnread":true`},
+		"/snapshots/one":           {`"status":"Unknown"`, `"stateUnread":true`},
+		"/networks":                {`"status":"Unknown"`},
+		"/networks/one/subnets":    {`"status":"Unknown"`},
+		"/security-groups/one":     {`"addressesUnread":true`},
+		"/containers":              {`"id":"one"`, `"status":"Unknown"`, `"stateUnread":true`},
+		"/containers/one":          {`"id":"one"`, `"status":"Unknown"`, `"stateUnread":true`},
+		"/kubernetes-clusters":     {`"id":"one"`, `"status":"Unknown"`, `"stateUnread":true`},
+		"/kubernetes-clusters/one": {`"id":"one"`, `"status":"Unknown"`, `"stateUnread":true`, `"workerCountChange":"none"`},
+		"/load-balancers":          {`"status":"Unknown"`, `"addressesUnread":true`},
+		"/load-balancers/one":      {`"status":"Unknown"`, `"addressesUnread":true`},
+		"/floating-ips":            {`"status":"Unknown"`},
+		"/api/v1/health":           {`"snapshots":true`, `"containers":true`, `"kubernetes":true`, `"unread":["containers","floatingIps","kubernetes","publicSubnets","snapshots"]`},
+		"/api/v1/preflight":        {`"status":"Unknown"`},
 	} {
 		for _, part := range want {
 			if !strings.Contains(data[path], part) {

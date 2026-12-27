@@ -16,7 +16,7 @@ async function serve(page: Page, answers: Record<string, unknown>) {
   await page.route("**/api/v1/**", (route) => {
     const path = new URL(route.request().url()).pathname.replace("/api/v1", "");
     if (path === "/health") {
-      return route.fulfill({ json: { status: "ok", vpcNetworking: true, publicSubnets: true, floatingIps: true, snapshots: true, containers: false, kubernetes: false, unread: ["snapshots"] } });
+      return route.fulfill({ json: { status: "ok", vpcNetworking: true, publicSubnets: true, floatingIps: true, snapshots: true, containers: false, kubernetes: false, unread: ["snapshots"], ...(answers["/health"] as object) } });
     }
     const all: Record<string, unknown> = {
       "/auth/me": { id: "minji", displayName: "김민지", role: "user", mustChangePassword: false },
@@ -109,4 +109,74 @@ test("snapshots say what is not known", async ({ page }) => {
   await page.goto("/projects/p/snapshots/new");
   await expect(page.getByText(stale).first()).toBeVisible();
   await expect(page.locator(".dl-row").filter({ hasText: "확인 안 됨" })).toHaveCount(2);
+});
+
+const container = { id: "x", projectId: "p", networkId: "n", networkName: "vpc-one", subnetName: "app", subnetType: "public", name: "api", image: "nginx:1.27",
+  cpuMillis: 500, memoryBytes: 2 ** 29, diskBytes: 2 ** 33, privateIp: "10.0.1.9", restartPolicy: "always", command: [], env: [], securityGroups: [],
+  floatingIp: null, createdAt, status: "Running", reason: "", message: "", exitCode: null, restartCount: 4, startedAt: createdAt, finishedAt: null };
+const unreadContainer = { ...container, status: "Unknown", restartCount: 0, startedAt: null, stateUnread: true };
+
+test("containers are shown without their state, and one that was read keeps it", async ({ page }) => {
+  const answers: Record<string, unknown> = { "/health": { containers: true }, "/projects/p/containers": [unreadContainer], "/projects/p/containers/x": unreadContainer };
+  await serve(page, answers);
+  await page.goto("/projects/p/containers");
+  const row = page.getByRole("row").filter({ hasText: "nginx:1.27" });
+  await expect(row).toContainText("확인 안 됨");
+  await expect(row).toContainText("10.0.1.9");
+  await expect(page.getByText(stale)).toBeVisible();
+  await page.goto("/projects/p/containers/x");
+  await expect(page.locator(".dl-row").filter({ hasText: "확인 안 됨" })).toHaveCount(2); // started, restarts
+  await expect(page.getByRole("button", { name: "중지", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "다시 시작", exact: true })).toBeDisabled();
+  await shot(page, "container");
+  answers["/projects/p/containers/x"] = container;
+  await again(page);
+  await expect(page.getByText("실행 중")).toBeVisible();
+  await expect(page.getByText(stale)).toHaveCount(0);
+  answers["/projects/p/containers/x"] = unreadContainer;
+  await again(page);
+  await expect(page.getByText(stale)).toBeVisible();
+  await expect(page.getByText("실행 중")).toBeVisible();
+  await expect(page.locator(".dl-row").filter({ hasText: "다시 시작" })).toContainText("4");
+});
+
+test("clusters are shown without their state, and nothing that depends on it is offered", async ({ page }) => {
+  const worker = { id: "k-a", version: "v1.36.8", status: "Ready", reason: "", createdAt };
+  const cluster = { id: "x", projectId: "p", networkId: "n", networkName: "vpc-one", subnetId: "s", subnetName: "app", name: "prod", version: "v1.36.8", runningVersion: "",
+    privateIp: "10.0.1.50", machineTypeId: "small", workerSize: { cpu: 2, memoryBytes: 2 ** 32, rootDiskBytes: 2 ** 35 }, workerCount: 1, workers: [worker],
+    status: "Unknown", message: "", workersWait: "", workerCountChange: "none", createdAt, stateUnread: true };
+  let asked = 0;
+  await serve(page, { "/health": { kubernetes: true, kubernetesVersions: ["v1.37.4", "v1.36.8"] }, "/projects/p/kubernetes-clusters": [cluster], "/projects/p/kubernetes-clusters/x": cluster });
+  page.on("request", (request) => { asked += request.url().endsWith("/kubernetes-clusters/x") ? 1 : 0; });
+  await page.goto("/projects/p/kubernetes");
+  await expect(page.getByRole("row").filter({ hasText: "10.0.1.50" })).toContainText("확인 안 됨");
+  await page.goto("/projects/p/kubernetes/x");
+  await expect(page.getByText(stale)).toBeVisible();
+  await expect(page.getByRole("button", { name: "업그레이드", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "워커 수 변경", exact: true })).toBeDisabled();
+  await expect(page.getByText("업그레이드 중")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "삭제", exact: true })).toBeEnabled();
+  await shot(page, "cluster");
+  // It is not taken for one that changes, which is asked for every 4 seconds.
+  asked = 0;
+  await page.waitForTimeout(6000);
+  expect(asked).toBe(0);
+});
+
+test("load balancers and floating IPs that could not be read are not being made", async ({ page }) => {
+  const target = { vmId: "x", vmName: "web", containerId: "", containerName: "", privateIp: "", status: "unknown", blockedBySecurityGroup: false };
+  const ip = { id: "f", projectId: "p", address: "192.0.2.7", status: "Unknown", createdAt, target: { type: "load_balancer", id: "x", name: "front", networkId: "n", networkName: "vpc-one", privateIp: "10.0.1.20" } };
+  const lb = { id: "x", projectId: "p", networkId: "n", networkName: "vpc-one", subnetId: "s", subnetName: "app", name: "front", privateIp: "10.0.1.20", status: "Unknown", addressesUnread: true,
+    listeners: [{ port: 80, targetPort: 8080, algorithm: "round_robin", allowedCidrs: [], targets: [target] }], floatingIp: { id: "f", address: ip.address }, createdAt };
+  await serve(page, { "/projects/p/load-balancers": [lb], "/projects/p/load-balancers/x": lb, "/projects/p/floating-ips": [ip] });
+  for (const [path, address] of [["load-balancers", "10.0.1.20"], ["floating-ips", ip.address]]) {
+    await page.goto(`/projects/p/${path}`);
+    await expect(page.getByRole("row").filter({ hasText: address })).toContainText("확인 안 됨");
+    await expect(page.getByText(stale)).toBeVisible();
+  }
+  await page.goto("/projects/p/load-balancers/x");
+  await expect(page.getByText(stale)).toBeVisible();
+  await expect(page.locator(".dl-row").filter({ hasText: ip.address })).toContainText("확인 안 됨");
+  await expect(page.getByRole("row").filter({ has: page.getByRole("link", { name: "web" }) })).toContainText("확인 안 됨");
+  await shot(page, "lb");
 });

@@ -156,13 +156,10 @@ func (s containerRoutes) write(w http.ResponseWriter, r *http.Request, status in
 	pod, err := s.deps.Containers.Pod(ctx, c.ID)
 	if err != nil {
 		log.Printf("read pod of container %s: %v", c.ID, err)
-		if r.Method == http.MethodGet {
-			errContainerUnavailable.write(w)
-			return
-		}
-		// The change is saved; its answer should not look like a failure.
+		c.SetUnread()
+	} else {
+		c.SetState(pod)
 	}
-	c.SetState(pod)
 	writeJSON(w, status, map[string]any{"data": c})
 }
 
@@ -179,11 +176,13 @@ func (s containerRoutes) list(w http.ResponseWriter, r *http.Request) {
 		pods, err := s.deps.Containers.Pods(ctx, projectID)
 		if err != nil {
 			log.Printf("read pods of containers in %s: %v", projectID, err)
-			errContainerUnavailable.write(w)
-			return
 		}
 		for i := range containers {
-			containers[i].SetState(pods[containers[i].ID])
+			if err != nil {
+				containers[i].SetUnread()
+			} else {
+				containers[i].SetState(pods[containers[i].ID])
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": containers})

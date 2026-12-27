@@ -13,7 +13,7 @@ type FloatingIP struct {
 	ID        string    `json:"id"`
 	ProjectID string    `json:"projectId"`
 	Address   string    `json:"address"`
-	Status    string    `json:"status"` // Available (attached to nothing), Provisioning or Ready
+	Status    string    `json:"status"` // Available (attached to nothing), Provisioning, Ready or Unknown
 	CreatedAt time.Time `json:"createdAt"`
 	// Target is nil when the address is attached to nothing.
 	Target *FloatingIPTarget `json:"target"`

@@ -137,3 +137,24 @@ func TestContainerState(t *testing.T) {
 		}
 	}
 }
+
+func TestContainerUnread(t *testing.T) {
+	code := 3
+	for name, c := range map[string]struct {
+		container Container
+		want      string
+	}{
+		"running":          {Container{Launched: true, RestartPolicy: RestartAlways}, StatusUnknown},
+		"never runs again": {Container{Launched: true, RestartPolicy: RestartNever}, StatusUnknown}, // not lost
+		"to be stopped":    {Container{Stopped: true}, StatusUnknown},
+		"ended":            {Container{Ended: &code}, ContainerExited},
+		"deleting":         {Container{Deleting: true}, ContainerDeleting},
+	} {
+		if c.container.SetUnread(); c.container.Status != c.want || c.container.Reason != "" || !c.container.StateUnread {
+			t.Errorf("%s: %+v", name, c.container)
+		}
+		if c.container.SetState(nil); c.container.StateUnread {
+			t.Errorf("%s: still unread once it was read", name)
+		}
+	}
+}

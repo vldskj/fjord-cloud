@@ -18,13 +18,13 @@ export function FloatingIPStatus({ status }: { status: string }) {
   );
 }
 
-// AttachedAddress shows the floating IP of a load balancer or container, and that it does not work yet while it does not.
+// AttachedAddress shows the floating IP of a load balancer or container, and that it does not work yet, or that this is not known.
 export function AttachedAddress({ projectId, ip }: { projectId: string; ip: { id: string; address: string } }) {
   const status = useFloatingIPs(projectId).data?.find((item) => item.id === ip.id)?.status;
   return (
     <>
       <span className="mono">{ip.address}</span>
-      {status === "Provisioning" && <FloatingIPStatus status={status} />}
+      {(status === "Provisioning" || status === "Unknown") && <FloatingIPStatus status={status} />}
     </>
   );
 }

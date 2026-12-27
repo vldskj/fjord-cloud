@@ -94,6 +94,7 @@ function ClusterPage({ id }: { id: string }) {
         }
       />
       <StaleAlert query={detail} />
+      {k.stateUnread && <Alert tone="warning" title={t.loadStale} />}
       {failure && <Alert tone="error">{failure}</Alert>}
       {problem && (
         <Alert tone="error" title={problem.title}>
@@ -157,7 +158,7 @@ function ClusterPage({ id }: { id: string }) {
         }
         actions={
           <>
-            {k.workerCountChange !== "any" && !deleting && (
+            {k.workerCountChange !== "any" && !deleting && k.status !== "Unknown" && (
               <span className="muted small">{k.workerCountChange === "fewer" ? t.k8sCountFewer : t.k8sCountLocked}</span>
             )}
             <Button size="sm" disabled={k.workerCountChange === "none" || deleting} onClick={() => setDialog("count")}>

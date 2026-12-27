@@ -41,6 +41,7 @@ export function KubernetesClusters() {
       {!networking ? <NetworkingOffNotice /> : on === false && <Alert tone="warning">{t.k8sOff}</Alert>}
       {error && <Alert tone="error">{error}</Alert>}
       <StaleAlert query={clusters} />
+      {all.some((k) => k.stateUnread) && <Alert tone="warning" title={t.loadStale} />}
       <ListCard
         title={t.kindClusters}
         count={clusters.data ? all.length : undefined}

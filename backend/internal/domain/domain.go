@@ -5,6 +5,9 @@ import (
 	"time"
 )
 
+// StatusUnknown is the status of what the cluster did not tell of.
+const StatusUnknown = "Unknown"
+
 type Project struct {
 	ID          string    `json:"id"`
 	Name        string    `json:"name"`

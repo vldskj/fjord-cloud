@@ -104,7 +104,7 @@ func (s floatingIPRoutes) register(router chi.Router) {
 	router.Delete(ips+"/{floatingIPID}/target", s.detach)
 }
 
-// withStatus marks the attached floating IPs whose NAT rule is in place as Ready.
+// withStatus marks the attached floating IPs whose NAT rule is in place as Ready, or all as unknown when that cannot be read.
 func (s floatingIPRoutes) withStatus(ctx context.Context, ips []domain.FloatingIP) {
 	attached := false
 	for _, f := range ips {
@@ -118,10 +118,13 @@ func (s floatingIPRoutes) withStatus(ctx context.Context, ips []domain.FloatingI
 	ready, err := s.deps.NetworkStatusReader.ReadyFloatingIPs(ctx)
 	if err != nil {
 		log.Printf("read floating ip status: %v", err)
-		return
 	}
 	for i := range ips {
-		if ips[i].Target != nil && ready[ips[i].Target.OVNName] {
+		switch {
+		case ips[i].Target == nil:
+		case err != nil:
+			ips[i].Status = domain.StatusUnknown
+		case ready[ips[i].Target.OVNName]:
 			ips[i].Status = "Ready"
 		}
 	}

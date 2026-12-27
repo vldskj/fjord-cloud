@@ -1,4 +1,4 @@
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
 import { api, ApiError } from "../api";
 import type { MachineType, Image, KubernetesCluster, Network, Subnet, Snapshot, VirtualMachine, VirtualMachineDetail, Volume } from "../api";
@@ -66,6 +66,20 @@ export async function readVM(client: QueryClient, projectId: string, vmId: strin
     floatingIp: now.floatingIp,
     stateUnread: true,
   };
+}
+
+// keepRead takes the named fields, which only the cluster knows, from the last answer when it did not tell them this time.
+async function keepRead<T extends { createdAt: string; status: string; stateUnread?: boolean }>(client: QueryClient, key: readonly unknown[], read: Promise<T>, fields: (keyof T)[]) {
+  const now = await read;
+  const before = client.getQueryData<T>(key);
+  if (!now.stateUnread || now.status !== "Unknown" || !before || before.createdAt !== now.createdAt) {
+    return now;
+  }
+  const kept = { ...now };
+  for (const field of fields) {
+    kept[field] = before[field];
+  }
+  return kept;
 }
 
 export function useProjects() {
@@ -214,7 +228,7 @@ export function useLoadBalancers(projectId: string) {
     queryKey: keys.loadBalancers(projectId),
     queryFn: () => api.loadBalancers(projectId),
     enabled: projectId !== "",
-    refetchInterval: (query) => ((query.state.data ?? []).some((lb) => lb.status !== "Ready") ? BUSY_REFRESH_MS : LIST_REFRESH_MS),
+    refetchInterval: (query) => ((query.state.data ?? []).some((lb) => lb.status !== "Ready" && lb.status !== "Unknown") ? BUSY_REFRESH_MS : LIST_REFRESH_MS),
   });
 }
 
@@ -247,7 +261,14 @@ export function untilLost<T>(interval: number | ((query: { state: { data: T | un
 
 // useContainer refreshes often: a container that ends and starts again changes within seconds.
 export function useContainer(projectId: string, id: string) {
-  return useQuery({ queryKey: keys.container(projectId, id), queryFn: () => api.container(projectId, id), refetchInterval: untilLost(BUSY_REFRESH_MS) });
+  const client = useQueryClient();
+  const queryKey = keys.container(projectId, id);
+  return useQuery({
+    queryKey,
+    queryFn: () =>
+      keepRead(client, queryKey, api.container(projectId, id), ["status", "reason", "message", "exitCode", "restartCount", "startedAt", "finishedAt"]),
+    refetchInterval: untilLost(BUSY_REFRESH_MS),
+  });
 }
 
 // useKubernetesOn says whether this cluster can run Kubernetes clusters, undefined until the API answers.
@@ -262,7 +283,7 @@ export function useKubernetesVersions() {
 
 // A cluster also changes while it runs, as workers come and go.
 const isKubernetesBusy = (k: KubernetesCluster) =>
-  k.status !== "Running" || k.workers.length !== k.workerCount || k.workers.some((w) => w.status !== "Ready");
+  (k.status !== "Running" && k.status !== "Unknown") || k.workers.length !== k.workerCount || k.workers.some((w) => w.status !== "Ready");
 
 // useKubernetesClusters asks also where no new ones can be made: those there are stay.
 export function useKubernetesClusters(projectId: string, enabled = true) {
@@ -275,9 +296,11 @@ export function useKubernetesClusters(projectId: string, enabled = true) {
 }
 
 export function useKubernetesCluster(projectId: string, id: string) {
+  const client = useQueryClient();
+  const queryKey = keys.kubernetesCluster(projectId, id);
   return useQuery({
-    queryKey: keys.kubernetesCluster(projectId, id),
-    queryFn: () => api.kubernetesCluster(projectId, id),
+    queryKey,
+    queryFn: () => keepRead(client, queryKey, api.kubernetesCluster(projectId, id), ["status", "runningVersion", "workersWait", "workerCountChange"]),
     refetchInterval: untilLost((query) => (!query.state.data || isKubernetesBusy(query.state.data) ? BUSY_REFRESH_MS : LIST_REFRESH_MS)),
   });
 }

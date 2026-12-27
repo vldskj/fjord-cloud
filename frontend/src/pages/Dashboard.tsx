@@ -57,7 +57,7 @@ export function Dashboard() {
           {
             label: t.navContainers,
             count: containers.data?.length ?? 0,
-            note: `${t.ctrStatusRunning} ${(containers.data ?? []).filter((c) => c.status === "Running").length}`,
+            note: `${t.ctrStatusRunning} ${containers.data?.some((c) => c.status === "Unknown") ? "—" : (containers.data ?? []).filter((c) => c.status === "Running").length}`,
             color: "var(--c-info)",
             to: "containers",
             query: containers,
