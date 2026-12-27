@@ -42,8 +42,8 @@ export function VMDetail() {
   const [pickedConsoleView, setConsoleView] = useState<ConsoleView>();
   const detail = useQuery({
     queryKey: keys.vm(projectId, vmId),
-    queryFn: () => readVM(queryClient, projectId, vmId),
-    refetchInterval: untilLost((query) =>
+    queryFn: ({ signal }) => readVM(queryClient, projectId, vmId, signal),
+    refetchInterval: untilLost<VirtualMachineDetail>((query) =>
       vmActionSettling(projectId) || isVMBusy(query.state.data?.runtimeStatus ?? "") ? BUSY_REFRESH_MS : LIST_REFRESH_MS,
     ),
   });

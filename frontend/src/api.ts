@@ -550,6 +550,9 @@ export class ApiError extends Error {
   }
 }
 
+// READ_TIMEOUT is the code of a read that was given up.
+export const READ_TIMEOUT = "READ_TIMEOUT";
+
 // send answers with a response that is not an error.
 async function send(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
   let response: Response;
@@ -588,8 +591,36 @@ async function send(method: string, path: string, body?: unknown, signal?: Abort
   return response;
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const response = await send(method, path, body);
+// How long a read may take. The API gives up on each thing it reads in the cluster after 3 seconds, and a page of it can
+// need a few of them one after the other; a browser also keeps reads back while 6 others are under way.
+const READ_LIMIT_MS = 30_000;
+
+// limited ends a read, its body included, that takes too long or that signal cancels. Changes have no limit: nobody could
+// tell whether one that was cut off was made.
+async function limited<T>(signal: AbortSignal | undefined, read: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const stop = new AbortController();
+  const cancel = () => stop.abort();
+  let late = false;
+  const timer = window.setTimeout(() => {
+    late = true;
+    stop.abort();
+  }, READ_LIMIT_MS);
+  if (signal?.aborted) {
+    cancel();
+  }
+  signal?.addEventListener("abort", cancel);
+  try {
+    return await read(stop.signal);
+  } catch (error) {
+    throw late ? new ApiError(READ_TIMEOUT, 0, "the API did not answer in time") : error;
+  } finally {
+    window.clearTimeout(timer);
+    signal?.removeEventListener("abort", cancel);
+  }
+}
+
+async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const response = await send(method, path, body, signal);
   if (response.status === 204 || response.status === 202) {
     return undefined as T;
   }
@@ -600,6 +631,14 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 async function data<T>(method: string, path: string, body?: unknown): Promise<T> {
   const payload = await request<{ data: T }>(method, path, body);
   return payload.data;
+}
+
+function read<T>(path: string, signal?: AbortSignal): Promise<T> {
+  return limited(signal, (stop) => request<T>("GET", path, undefined, stop));
+}
+
+async function readData<T>(path: string, signal?: AbortSignal): Promise<T> {
+  return (await read<{ data: T }>(path, signal)).data;
 }
 
 const vmPath = (projectId: string, vmId: string) => `/projects/${projectId}/vms/${vmId}`;
@@ -613,11 +652,11 @@ const only = (createdAt: string) => `?createdAt=${encodeURIComponent(createdAt)}
 const onlyVM = (createdAt?: string) => (createdAt ? `?vmCreatedAt=${encodeURIComponent(createdAt)}` : "");
 
 export const api = {
-  projectUsage: (projectId: string) => data<ProjectUsage>("GET", `/projects/${projectId}/usage`),
-  health: () => request<HealthResponse>("GET", "/health"),
+  projectUsage: (projectId: string, signal?: AbortSignal) => readData<ProjectUsage>(`/projects/${projectId}/usage`, signal),
+  health: (signal?: AbortSignal) => read<HealthResponse>("/health", signal),
   // Null when nobody is logged in.
-  me: () =>
-    data<Me>("GET", "/auth/me").catch((error: unknown) => {
+  me: (signal?: AbortSignal) =>
+    readData<Me>("/auth/me", signal).catch((error: unknown) => {
       if (error instanceof ApiError && error.status === 401) {
         return null;
       }
@@ -627,34 +666,34 @@ export const api = {
   logout: () => request<void>("POST", "/auth/logout"),
   changePassword: (current: string, next: string) => request<void>("PUT", "/auth/password", { current, new: next }),
 
-  preflight: () => data<PreflightResult>("GET", "/preflight"),
-  projects: () => data<Project[]>("GET", "/projects"),
-  machineTypes: () => data<MachineType[]>("GET", "/machine-types"),
+  preflight: (signal?: AbortSignal) => readData<PreflightResult>("/preflight", signal),
+  projects: (signal?: AbortSignal) => readData<Project[]>("/projects", signal),
+  machineTypes: (signal?: AbortSignal) => readData<MachineType[]>("/machine-types", signal),
   // Includes hidden machine types, for showing the size of VMs created before a machine type was hidden.
-  allMachineTypes: () => data<MachineType[]>("GET", "/machine-types?includeDisabled=true"),
-  customMachineType: () => data<CustomMachineTypeSettings>("GET", "/machine-types/custom"),
+  allMachineTypes: (signal?: AbortSignal) => readData<MachineType[]>("/machine-types?includeDisabled=true", signal),
+  customMachineType: (signal?: AbortSignal) => readData<CustomMachineTypeSettings>("/machine-types/custom", signal),
 
-  networks: (projectId: string) => data<Network[]>("GET", `/projects/${projectId}/networks`),
+  networks: (projectId: string, signal?: AbortSignal) => readData<Network[]>(`/projects/${projectId}/networks`, signal),
   // The subnets are created with the VPC; if one fails, the API removes the VPC again.
   createNetwork: (projectId: string, network: { name: string; cidr: string; subnets: SubnetInput[] }) =>
     data<Network & { subnets: Subnet[] }>("POST", `/projects/${projectId}/networks`, network),
   deleteNetwork: (projectId: string, networkId: string, createdAt: string) =>
     request<void>("DELETE", `/projects/${projectId}/networks/${networkId}${only(createdAt)}`),
-  subnets: (projectId: string, networkId: string) =>
-    data<Subnet[]>("GET", `/projects/${projectId}/networks/${networkId}/subnets`),
+  subnets: (projectId: string, networkId: string, signal?: AbortSignal) =>
+    readData<Subnet[]>(`/projects/${projectId}/networks/${networkId}/subnets`, signal),
   createSubnet: (projectId: string, networkId: string, subnet: SubnetInput) =>
     data<Subnet>("POST", `/projects/${projectId}/networks/${networkId}/subnets`, subnet),
   deleteSubnet: (projectId: string, networkId: string, subnetId: string, createdAt: string) =>
     request<void>("DELETE", `/projects/${projectId}/networks/${networkId}/subnets/${subnetId}${only(createdAt)}`),
 
-  images: (projectId: string) => data<Image[]>("GET", `/projects/${projectId}/images`),
+  images: (projectId: string, signal?: AbortSignal) => readData<Image[]>(`/projects/${projectId}/images`, signal),
   createImage: (projectId: string, image: CreateImageRequest, vmCreatedAt?: string) =>
     data<Image>("POST", `/projects/${projectId}/images${onlyVM(vmCreatedAt)}`, image),
   deleteImage: (projectId: string, imageId: string, createdAt: string) =>
     request<void>("DELETE", `/projects/${projectId}/images/${imageId}${only(createdAt)}`),
 
-  vms: (projectId: string) => data<VirtualMachine[]>("GET", `/projects/${projectId}/vms`),
-  vm: (projectId: string, vmId: string) => data<VirtualMachineDetail>("GET", vmPath(projectId, vmId)),
+  vms: (projectId: string, signal?: AbortSignal) => readData<VirtualMachine[]>(`/projects/${projectId}/vms`, signal),
+  vm: (projectId: string, vmId: string, signal?: AbortSignal) => readData<VirtualMachineDetail>(vmPath(projectId, vmId), signal),
   createVM: (projectId: string, vm: CreateVirtualMachineRequest) =>
     data<VirtualMachine>("POST", `/projects/${projectId}/vms`, vm),
   deleteVM: (projectId: string, vmId: string, createdAt: string) => request<void>("DELETE", `${vmPath(projectId, vmId)}${only(createdAt)}`),
@@ -670,11 +709,11 @@ export const api = {
   // Takes an ISO out of a stopped VM: CD-ROM 0 holds the install ISO, 1 the driver ISO.
   ejectCdrom: (projectId: string, vmId: string, index: 0 | 1, createdAt: string) =>
     request<void>("DELETE", `${vmPath(projectId, vmId)}/cdroms/${index}${only(createdAt)}`),
-  console: (projectId: string, vmId: string) => data<ConsoleCapability>("GET", `${vmPath(projectId, vmId)}/console`),
-  bootLog: (projectId: string, vmId: string) => data<{ log: string }>("GET", `${vmPath(projectId, vmId)}/console/log`),
+  console: (projectId: string, vmId: string, signal?: AbortSignal) => readData<ConsoleCapability>(`${vmPath(projectId, vmId)}/console`, signal),
+  bootLog: (projectId: string, vmId: string, signal?: AbortSignal) => readData<{ log: string }>(`${vmPath(projectId, vmId)}/console/log`, signal),
 
-  securityGroups: (projectId: string) => data<SecurityGroup[]>("GET", `/projects/${projectId}/security-groups`),
-  securityGroup: (projectId: string, id: string) => data<SecurityGroupDetail>("GET", `/projects/${projectId}/security-groups/${id}`),
+  securityGroups: (projectId: string, signal?: AbortSignal) => readData<SecurityGroup[]>(`/projects/${projectId}/security-groups`, signal),
+  securityGroup: (projectId: string, id: string, signal?: AbortSignal) => readData<SecurityGroupDetail>(`/projects/${projectId}/security-groups/${id}`, signal),
   createSecurityGroup: (projectId: string, group: { name: string; description: string; networkId: string }) =>
     data<SecurityGroup>("POST", `/projects/${projectId}/security-groups`, group),
   deleteSecurityGroup: (projectId: string, id: string) => request<void>("DELETE", `/projects/${projectId}/security-groups/${id}`),
@@ -686,8 +725,8 @@ export const api = {
   setVMSecurityGroups: (projectId: string, vmId: string, securityGroupIds: string[], createdAt: string) =>
     data<SecurityGroupRef[]>("PUT", `${vmPath(projectId, vmId)}/security-groups${only(createdAt)}`, { securityGroupIds }),
 
-  kubernetesClusters: (projectId: string) => data<KubernetesCluster[]>("GET", `/projects/${projectId}/kubernetes-clusters`),
-  kubernetesCluster: (projectId: string, id: string) => data<KubernetesCluster>("GET", kubernetesPath(projectId, id)),
+  kubernetesClusters: (projectId: string, signal?: AbortSignal) => readData<KubernetesCluster[]>(`/projects/${projectId}/kubernetes-clusters`, signal),
+  kubernetesCluster: (projectId: string, id: string, signal?: AbortSignal) => readData<KubernetesCluster>(kubernetesPath(projectId, id), signal),
   createKubernetesCluster: (projectId: string, cluster: KubernetesClusterInput) =>
     data<KubernetesCluster>("POST", `/projects/${projectId}/kubernetes-clusters`, cluster),
   deleteKubernetesCluster: (projectId: string, id: string) => request<void>("DELETE", kubernetesPath(projectId, id)),
@@ -697,8 +736,8 @@ export const api = {
   // Each user has their own. With renew, all that the user got before stop working.
   kubeconfig: async (projectId: string, id: string, renew: boolean) => (await send("POST", `${kubernetesPath(projectId, id)}/kubeconfig`, { renew })).blob(),
   revokeKubeconfigs: (projectId: string, id: string) => request<void>("DELETE", `${kubernetesPath(projectId, id)}/kubeconfigs`),
-  containers: (projectId: string) => data<Container[]>("GET", `/projects/${projectId}/containers`),
-  container: (projectId: string, id: string) => data<Container>("GET", containerPath(projectId, id)),
+  containers: (projectId: string, signal?: AbortSignal) => readData<Container[]>(`/projects/${projectId}/containers`, signal),
+  container: (projectId: string, id: string, signal?: AbortSignal) => readData<Container>(containerPath(projectId, id), signal),
   createContainer: (projectId: string, container: ContainerInput) => data<Container>("POST", `/projects/${projectId}/containers`, container),
   deleteContainer: (projectId: string, id: string) => request<void>("DELETE", containerPath(projectId, id)),
   startContainer: (projectId: string, id: string) => request<void>("POST", `${containerPath(projectId, id)}/start`),
@@ -711,22 +750,22 @@ export const api = {
   containerLogs: (projectId: string, id: string, signal: AbortSignal) =>
     send("GET", `${containerPath(projectId, id)}/logs?follow=1`, undefined, signal),
 
-  loadBalancers: (projectId: string) => data<LoadBalancer[]>("GET", `/projects/${projectId}/load-balancers`),
-  loadBalancer: (projectId: string, id: string) => data<LoadBalancer>("GET", `/projects/${projectId}/load-balancers/${id}`),
+  loadBalancers: (projectId: string, signal?: AbortSignal) => readData<LoadBalancer[]>(`/projects/${projectId}/load-balancers`, signal),
+  loadBalancer: (projectId: string, id: string, signal?: AbortSignal) => readData<LoadBalancer>(`/projects/${projectId}/load-balancers/${id}`, signal),
   createLoadBalancer: (projectId: string, body: { name: string; subnetId: string; listeners: LoadBalancerListenerInput[] }) =>
     data<LoadBalancer>("POST", `/projects/${projectId}/load-balancers`, body),
   replaceListeners: (projectId: string, id: string, listeners: LoadBalancerListenerInput[]) =>
     data<LoadBalancer>("PUT", `/projects/${projectId}/load-balancers/${id}/listeners`, { listeners }),
   deleteLoadBalancer: (projectId: string, id: string) => request<void>("DELETE", `/projects/${projectId}/load-balancers/${id}`),
-  floatingIps: (projectId: string) => data<FloatingIP[]>("GET", `/projects/${projectId}/floating-ips`),
+  floatingIps: (projectId: string, signal?: AbortSignal) => readData<FloatingIP[]>(`/projects/${projectId}/floating-ips`, signal),
   allocateFloatingIp: (projectId: string) => data<FloatingIP>("POST", `/projects/${projectId}/floating-ips`),
   releaseFloatingIp: (projectId: string, id: string) => request<void>("DELETE", `/projects/${projectId}/floating-ips/${id}`),
   attachFloatingIp: (projectId: string, id: string, target: { type: FloatingIPTargetType; id: string }, vmCreatedAt?: string) =>
     data<FloatingIP>("PUT", `/projects/${projectId}/floating-ips/${id}/target${onlyVM(vmCreatedAt)}`, target),
   detachFloatingIp: (projectId: string, id: string) => data<FloatingIP>("DELETE", `/projects/${projectId}/floating-ips/${id}/target`),
 
-  volumes: (projectId: string) => data<Volume[]>("GET", `/projects/${projectId}/volumes`),
-  volume: (projectId: string, volumeId: string) => data<Volume>("GET", `/projects/${projectId}/volumes/${volumeId}`),
+  volumes: (projectId: string, signal?: AbortSignal) => readData<Volume[]>(`/projects/${projectId}/volumes`, signal),
+  volume: (projectId: string, volumeId: string, signal?: AbortSignal) => readData<Volume>(`/projects/${projectId}/volumes/${volumeId}`, signal),
   // vmId attaches the new volume right away.
   createVolume: (projectId: string, volume: NewVolume & { vmId?: string }, vmCreatedAt?: string) =>
     data<Volume>("POST", `/projects/${projectId}/volumes${onlyVM(vmCreatedAt)}`, volume),
@@ -737,8 +776,8 @@ export const api = {
   // A volume made from a snapshot has the snapshot's size.
   createVolumeFromSnapshot: (projectId: string, input: { name: string; snapshotId: string; vmId?: string }, vmCreatedAt?: string) =>
     data<Volume>("POST", `/projects/${projectId}/volumes${onlyVM(vmCreatedAt)}`, input),
-  snapshots: (projectId: string) => data<Snapshot[]>("GET", `/projects/${projectId}/snapshots`),
-  snapshot: (projectId: string, snapshotId: string) => data<Snapshot>("GET", `/projects/${projectId}/snapshots/${snapshotId}`),
+  snapshots: (projectId: string, signal?: AbortSignal) => readData<Snapshot[]>(`/projects/${projectId}/snapshots`, signal),
+  snapshot: (projectId: string, snapshotId: string, signal?: AbortSignal) => readData<Snapshot>(`/projects/${projectId}/snapshots/${snapshotId}`, signal),
   createSnapshot: (projectId: string, input: { name: string; volumeId: string }) =>
     data<Snapshot>("POST", `/projects/${projectId}/snapshots`, input),
   deleteSnapshot: (projectId: string, snapshotId: string) => request<void>("DELETE", `/projects/${projectId}/snapshots/${snapshotId}`),
@@ -753,37 +792,37 @@ export const api = {
     request<void>("DELETE", `${vmPath(projectId, vmId)}/revert${only(createdAt)}`),
 
   admin: {
-    machineTypes: () => data<MachineType[]>("GET", "/admin/machine-types"),
+    machineTypes: (signal?: AbortSignal) => readData<MachineType[]>("/admin/machine-types", signal),
     createMachineType: (machineType: MachineTypeInput) => data<MachineType>("POST", "/admin/machine-types", machineType),
     updateMachineType: (id: string, update: Partial<MachineTypeInput> & { enabled?: boolean }) =>
       data<MachineType>("PATCH", `/admin/machine-types/${id}`, update),
     deleteMachineType: (id: string) => request<void>("DELETE", `/admin/machine-types/${id}`),
     updateCustomMachineType: (settings: CustomMachineTypeSettings) =>
       data<CustomMachineTypeSettings>("PUT", "/admin/machine-types/custom", settings),
-    images: () => data<Image[]>("GET", "/admin/images"),
+    images: (signal?: AbortSignal) => readData<Image[]>("/admin/images", signal),
     createImage: (image: CreateImageRequest) => data<Image>("POST", "/admin/images", image),
     deleteImage: (id: string, createdAt: string) => request<void>("DELETE", `/admin/images/${id}${only(createdAt)}`),
-    audit: (filter: AuditFilter) => {
+    audit: (filter: AuditFilter, signal?: AbortSignal) => {
       const query = new URLSearchParams();
       for (const [key, value] of Object.entries(filter)) {
         if (value) {
           query.set(key, String(value));
         }
       }
-      return data<{ entries: AuditEntry[]; more: boolean }>("GET", `/admin/audit-logs?${query}`);
+      return readData<{ entries: AuditEntry[]; more: boolean }>(`/admin/audit-logs?${query}`, signal);
     },
-    users: () => data<User[]>("GET", "/admin/users"),
+    users: (signal?: AbortSignal) => readData<User[]>("/admin/users", signal),
     createUser: (user: { id: string; displayName: string; role: Role; projectIds: string[] }) =>
       data<{ user: User; temporaryPassword: string }>("POST", "/admin/users", user),
     updateUser: (id: string, update: { displayName?: string; role?: Role; disabled?: boolean }) => data<User>("PATCH", `/admin/users/${id}`, update),
     deleteUser: (id: string) => request<void>("DELETE", `/admin/users/${id}`),
     resetPassword: (id: string) => data<{ temporaryPassword: string }>("POST", `/admin/users/${id}/reset-password`),
-    projects: () => data<ProjectSummary[]>("GET", "/admin/projects"),
-    project: (id: string) => data<ProjectSummary>("GET", `/admin/projects/${encodeURIComponent(id)}`),
+    projects: (signal?: AbortSignal) => readData<ProjectSummary[]>("/admin/projects", signal),
+    project: (id: string, signal?: AbortSignal) => readData<ProjectSummary>(`/admin/projects/${encodeURIComponent(id)}`, signal),
     createProject: (project: { id: string; name: string; description: string }) => data<ProjectSummary>("POST", "/admin/projects", project),
     updateProject: (id: string, update: { name?: string; description?: string; quota?: ProjectAmounts }) => data<ProjectSummary>("PATCH", `/admin/projects/${id}`, update),
     deleteProject: (id: string) => request<void>("DELETE", `/admin/projects/${id}`),
-    members: (id: string) => data<ProjectMember[]>("GET", `/admin/projects/${encodeURIComponent(id)}/members`),
+    members: (id: string, signal?: AbortSignal) => readData<ProjectMember[]>(`/admin/projects/${encodeURIComponent(id)}/members`, signal),
     addMembers: (id: string, userIds: string[]) => request<void>("POST", `/admin/projects/${id}/members`, { userIds }),
     removeMember: (id: string, userId: string) => request<void>("DELETE", `/admin/projects/${id}/members/${userId}`),
   },

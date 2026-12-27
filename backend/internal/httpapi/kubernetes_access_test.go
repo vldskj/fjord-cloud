@@ -527,19 +527,46 @@ func TestPanicInARoundOfAccess(t *testing.T) {
 	}
 }
 
-// A cluster that was deleted after the backup was made has no kubeconfig, and the restored database still has its members.
-func TestAccessToAClusterThatWentLeavesTheListComplete(t *testing.T) {
-	f := newKubernetesFixture(t).up()
-	f.k.access(func() { f.k.rows["k8s-prod/minji"] = domain.KubernetesAccess{UserID: "minji", AccountUID: "a"} })
-	f.k.accessErr = map[string]error{"k8s-prod": kubevirt.ErrNoKubeconfig}
-	readonly.Enable("kubernetes access")
-	t.Cleanup(readonly.Disable)
-	var out logBuffer
-	log.SetOutput(&out)
-	defer log.SetOutput(os.Stderr)
-	f.look()
-	readonly.Summarize()
-	if got := out.String(); !strings.Contains(got, "the list is complete") || !strings.Contains(got, "no kubeconfig") {
-		t.Errorf("%s", got)
+// What a restored database says of access to a cluster that went or does not answer does not keep it from being used.
+// Who may still have access is told by name, and nothing is told where no cluster is.
+func TestAccessThatCannotBeTakenAwayOnTheList(t *testing.T) {
+	silent := readonly.Impossible(errors.New("silent"))
+	for _, c := range []struct {
+		name     string
+		err      error
+		change   func(k *fakeKubernetes)
+		complete bool
+		told     string
+	}{
+		{"it went", kubevirt.ErrNoKubeconfig, func(k *fakeKubernetes) { delete(k.states, "k8s-prod") }, true, ""},
+		{"it is still being made", kubevirt.ErrNoKubeconfig, func(k *fakeKubernetes) { k.states["k8s-prod"].Version = "" }, true, ""},
+		{"it is there without a kubeconfig", kubevirt.ErrNoKubeconfig, nil, true, `cluster k8s-prod: "may still have access: jun, minji: the cluster has no kubeconfig yet"`},
+		{"whether it is there is not known", kubevirt.ErrNoKubeconfig, func(k *fakeKubernetes) { k.stateErr = errors.New("away") }, false, `cluster k8s-prod: "away"`},
+		{"it does not answer", silent, nil, true, `cluster k8s-prod: "may still have access: jun, minji: silent"`},
+		{"ours does not answer", errors.New("away"), nil, false, `cluster k8s-prod: "may still have access: jun, minji: away"`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newKubernetesFixture(t).up()
+			f.k.access(func() {
+				for user, allowed := range map[string]bool{"minji": false, "jun": false, "sora": true} {
+					f.k.rows["k8s-prod/"+user] = domain.KubernetesAccess{UserID: user, AccountUID: "a", Allowed: allowed}
+				}
+			})
+			f.k.accessErr = map[string]error{"k8s-prod": c.err}
+			if c.change != nil {
+				c.change(f.k)
+			}
+			readonly.Enable("kubernetes access")
+			t.Cleanup(readonly.Disable)
+			var out logBuffer
+			log.SetOutput(&out)
+			defer log.SetOutput(os.Stderr)
+			f.look()
+			readonly.Summarize()
+			got := out.String()
+			if strings.Contains(got, "the list is complete") != c.complete || !strings.Contains(got, c.told) || strings.Contains(got, "cannot be done") != (c.complete && c.told != "") {
+				t.Errorf("%s", got)
+			}
+		})
 	}
 }

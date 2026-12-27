@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 )
@@ -39,10 +40,19 @@ func TestCopyForLooking(t *testing.T) {
 	if err := db.ApplySchema(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := CopyForLooking(ctx, databaseURL); err == nil {
-		t.Error("copied a database in use")
+	wait, pause := copyWait, copyPause
+	defer func() { copyWait, copyPause = wait, pause }()
+	copyWait, copyPause = 0, time.Millisecond
+	var pid string
+	if err := db.pool.QueryRow(ctx, `SELECT pg_backend_pid()::text`).Scan(&pid); err != nil {
+		t.Fatal(err)
 	}
-	db.Close()
+	if _, err := CopyForLooking(ctx, databaseURL); err == nil || !strings.Contains(err.Error(), "pid "+pid+",") {
+		t.Errorf("a database in use by %s: %v", pid, err)
+	}
+	// One that leaves in the meantime is waited for.
+	copyWait = time.Minute
+	time.AfterFunc(6*time.Second, db.Close) // longer than PostgreSQL waits itself
 	for range 2 {
 		at, err := CopyForLooking(ctx, databaseURL)
 		if err != nil {

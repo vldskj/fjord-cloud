@@ -1,7 +1,7 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
 import { api, ApiError } from "../api";
-import type { Container, MachineType, Image, KubernetesCluster, Network, Subnet, Snapshot, VirtualMachine, VirtualMachineDetail, Volume } from "../api";
+import type { Container, MachineType, Image, KubernetesCluster, LoadBalancer, Network, Subnet, Snapshot, VirtualMachine, VirtualMachineDetail, Volume } from "../api";
 import type { Messages } from "../i18n";
 
 // How often lists that reflect cluster state are refreshed.
@@ -64,8 +64,8 @@ export function vmActionSettling(projectId: string) {
 
 // readVM reads a VM for its pages. When the cluster did not answer it keeps what the cluster said before, with stateUnread:
 // one slow answer must not cut an open console off. That it was reverting is not kept: the database tells that itself.
-export async function readVM(client: QueryClient, projectId: string, vmId: string): Promise<VirtualMachineDetail> {
-  const now = await api.vm(projectId, vmId);
+export async function readVM(client: QueryClient, projectId: string, vmId: string, signal: AbortSignal): Promise<VirtualMachineDetail> {
+  const now = await api.vm(projectId, vmId, signal);
   const before = client.getQueryData<VirtualMachineDetail>(keys.vm(projectId, vmId));
   if (
     !now.stateUnread ||
@@ -103,22 +103,22 @@ async function keepRead<T extends { createdAt: string; status: string; stateUnre
 }
 
 export function useProjects() {
-  return useQuery({ queryKey: keys.projects, queryFn: api.projects, staleTime: 60000 });
+  return useQuery({ queryKey: keys.projects, queryFn: ({ signal }) => api.projects(signal), staleTime: 60000 });
 }
 
 export function useMachineTypes() {
-  return useQuery({ queryKey: keys.machineTypes, queryFn: api.machineTypes, staleTime: 30000 });
+  return useQuery({ queryKey: keys.machineTypes, queryFn: ({ signal }) => api.machineTypes(signal), staleTime: 30000 });
 }
 
 // useAllMachineTypes includes hidden machine types: use it to describe existing VMs, and useMachineTypes to create new ones.
 export function useAllMachineTypes() {
-  return useQuery({ queryKey: keys.allMachineTypes, queryFn: api.allMachineTypes, staleTime: 30000 });
+  return useQuery({ queryKey: keys.allMachineTypes, queryFn: ({ signal }) => api.allMachineTypes(signal), staleTime: 30000 });
 }
 
 export function useVMs(projectId: string) {
   return useQuery({
     queryKey: keys.vms(projectId),
-    queryFn: () => api.vms(projectId),
+    queryFn: ({ signal }) => api.vms(projectId, signal),
     enabled: projectId !== "",
     refetchInterval: (query) =>
       vmActionSettling(projectId) || (query.state.data ?? []).some((vm: VirtualMachine) => isVMBusy(vm.status)) ? BUSY_REFRESH_MS : LIST_REFRESH_MS,
@@ -134,7 +134,7 @@ export function isVolumeBusy(status: string) {
 export function useVolumes(projectId: string) {
   return useQuery({
     queryKey: keys.volumes(projectId),
-    queryFn: () => api.volumes(projectId),
+    queryFn: ({ signal }) => api.volumes(projectId, signal),
     enabled: projectId !== "",
     refetchInterval: (query) =>
       (query.state.data ?? []).some((volume: Volume) => isVolumeBusy(volume.status)) ? BUSY_REFRESH_MS : LIST_REFRESH_MS,
@@ -144,28 +144,33 @@ export function useVolumes(projectId: string) {
 export function useImages(projectId: string) {
   return useQuery({
     queryKey: keys.images(projectId),
-    queryFn: () => api.images(projectId),
+    queryFn: ({ signal }) => api.images(projectId, signal),
     enabled: projectId !== "",
     refetchInterval: (query) =>
-      (query.state.data ?? []).some((image: Image) => (image.status === "Importing" || image.status === "Uploading")) ? BUSY_REFRESH_MS : false,
+      (query.state.data ?? []).some((image: Image) => (image.status === "Importing" || image.status === "Uploading")) ? BUSY_REFRESH_MS : untilRead(query),
   });
+}
+
+// untilRead asks again for a list that did not load, where a list that did has no reason to.
+export function untilRead(query: { state: { data?: unknown; error: unknown } }) {
+  return query.state.data === undefined && query.state.error && !isLost(query.state.error) ? LIST_REFRESH_MS : false;
 }
 
 // whileSettingUp refetches every 5 seconds while kube-ovn is still setting up a VPC or subnet in the list, and
 // every 15 while one is Failed, Missing or Deleting: kube-ovn retries failures, and a record is Missing for a moment
 // between being saved and being applied. So it does while the cluster did not tell of one.
-export function whileSettingUp(query: { state: { data?: { status: string }[] } }) {
+export function whileSettingUp(query: { state: { data?: { status: string }[]; error: unknown } }) {
   const statuses = query.state.data?.map((item) => item.status) ?? [];
   if (statuses.includes("Provisioning")) {
     return 5000;
   }
-  return ["Failed", "Missing", "Deleting", "Unknown"].some((status) => statuses.includes(status)) ? 15000 : false;
+  return ["Failed", "Missing", "Deleting", "Unknown"].some((status) => statuses.includes(status)) ? 15000 : untilRead(query);
 }
 
 export function useNetworks(projectId: string) {
   return useQuery({
     queryKey: keys.networks(projectId),
-    queryFn: () => api.networks(projectId),
+    queryFn: ({ signal }) => api.networks(projectId, signal),
     refetchInterval: whileSettingUp,
     enabled: projectId !== "",
   });
@@ -176,7 +181,7 @@ export function useAllSubnets(projectId: string, networks: Network[] | undefined
   const results = useQueries({
     queries: (networks ?? []).map((network) => ({
       queryKey: keys.subnets(projectId, network.id),
-      queryFn: () => api.subnets(projectId, network.id),
+      queryFn: ({ signal }) => api.subnets(projectId, network.id, signal),
       refetchInterval: whileSettingUp,
     })),
   });
@@ -196,7 +201,7 @@ export function useAllSubnets(projectId: string, networks: Network[] | undefined
 
 // useCustomMachineType says whether users may enter a VM size, and up to which size.
 export function useCustomMachineType() {
-  return useQuery({ queryKey: keys.customMachineType, queryFn: api.customMachineType, staleTime: 30000 });
+  return useQuery({ queryKey: keys.customMachineType, queryFn: ({ signal }) => api.customMachineType(signal), staleTime: 30000 });
 }
 
 type Loading = { isLoading: boolean; errorUpdateCount: number };
@@ -235,7 +240,7 @@ export function useFloatingIPsOn() {
 export function useSecurityGroups(projectId: string) {
   return useQuery({
     queryKey: keys.securityGroups(projectId),
-    queryFn: () => api.securityGroups(projectId),
+    queryFn: ({ signal }) => api.securityGroups(projectId, signal),
     enabled: projectId !== "",
     refetchInterval: LIST_REFRESH_MS,
   });
@@ -244,7 +249,7 @@ export function useSecurityGroups(projectId: string) {
 export function useFloatingIPs(projectId: string) {
   return useQuery({
     queryKey: keys.floatingIps(projectId),
-    queryFn: () => api.floatingIps(projectId),
+    queryFn: ({ signal }) => api.floatingIps(projectId, signal),
     enabled: projectId !== "",
     refetchInterval: (query) => ((query.state.data ?? []).some((ip) => ip.status === "Provisioning") ? BUSY_REFRESH_MS : LIST_REFRESH_MS),
   });
@@ -253,7 +258,7 @@ export function useFloatingIPs(projectId: string) {
 export function useLoadBalancers(projectId: string) {
   return useQuery({
     queryKey: keys.loadBalancers(projectId),
-    queryFn: () => api.loadBalancers(projectId),
+    queryFn: ({ signal }) => api.loadBalancers(projectId, signal),
     enabled: projectId !== "",
     refetchInterval: (query) => ((query.state.data ?? []).some((lb) => lb.status !== "Ready" && lb.status !== "Unknown") ? BUSY_REFRESH_MS : LIST_REFRESH_MS),
   });
@@ -289,8 +294,8 @@ export function useContainers(projectId: string) {
   const on = useContainersOn() === true;
   return useQuery({
     queryKey,
-    queryFn: async () => {
-      const now = await api.containers(projectId);
+    queryFn: async ({ signal }) => {
+      const now = await api.containers(projectId, signal);
       const before = client.getQueryData<Container[]>(queryKey);
       return now.map((c) => stillStopped(c, before?.find((b) => b.id === c.id)));
     },
@@ -314,11 +319,11 @@ export function useContainer(projectId: string, id: string) {
   const queryKey = keys.container(projectId, id);
   return useQuery({
     queryKey,
-    queryFn: () => {
-      const read = api.container(projectId, id).then((now) => stillStopped(now, client.getQueryData<Container>(queryKey)));
+    queryFn: ({ signal }) => {
+      const read = api.container(projectId, id, signal).then((now) => stillStopped(now, client.getQueryData<Container>(queryKey)));
       return keepRead(client, queryKey, read, ["status", "reason", "message", "exitCode", "restartCount", "startedAt", "finishedAt"]);
     },
-    refetchInterval: untilLost(BUSY_REFRESH_MS),
+    refetchInterval: untilLost<Container>(BUSY_REFRESH_MS),
   });
 }
 
@@ -338,7 +343,7 @@ const isKubernetesBusy = (k: KubernetesCluster) =>
 export function useKubernetesClusters(projectId: string, enabled = true) {
   return useQuery({
     queryKey: keys.kubernetesClusters(projectId),
-    queryFn: () => api.kubernetesClusters(projectId),
+    queryFn: ({ signal }) => api.kubernetesClusters(projectId, signal),
     enabled: projectId !== "" && enabled,
     refetchInterval: (query) => ((query.state.data ?? []).some(isKubernetesBusy) ? BUSY_REFRESH_MS : LIST_REFRESH_MS),
   });
@@ -349,8 +354,8 @@ export function useKubernetesCluster(projectId: string, id: string) {
   const queryKey = keys.kubernetesCluster(projectId, id);
   return useQuery({
     queryKey,
-    queryFn: () => keepRead(client, queryKey, api.kubernetesCluster(projectId, id), ["status", "runningVersion", "workersWait", "workerCountChange"]),
-    refetchInterval: untilLost((query) => (!query.state.data || isKubernetesBusy(query.state.data) ? BUSY_REFRESH_MS : LIST_REFRESH_MS)),
+    queryFn: ({ signal }) => keepRead(client, queryKey, api.kubernetesCluster(projectId, id, signal), ["status", "runningVersion", "workersWait", "workerCountChange"]),
+    refetchInterval: untilLost<KubernetesCluster>((query) => (!query.state.data || isKubernetesBusy(query.state.data) ? BUSY_REFRESH_MS : LIST_REFRESH_MS)),
   });
 }
 
@@ -358,8 +363,8 @@ export function useKubernetesCluster(projectId: string, id: string) {
 export function useLoadBalancer(projectId: string, id: string) {
   return useQuery({
     queryKey: keys.loadBalancer(projectId, id),
-    queryFn: () => api.loadBalancer(projectId, id),
-    refetchInterval: untilLost(BUSY_REFRESH_MS),
+    queryFn: ({ signal }) => api.loadBalancer(projectId, id, signal),
+    refetchInterval: untilLost<LoadBalancer>(BUSY_REFRESH_MS),
   });
 }
 
@@ -370,7 +375,7 @@ export function useSnapshotsOn() {
 export function useSnapshots(projectId: string, enabled: boolean | undefined) {
   return useQuery({
     queryKey: keys.snapshots(projectId),
-    queryFn: () => api.snapshots(projectId),
+    queryFn: ({ signal }) => api.snapshots(projectId, signal),
     enabled: projectId !== "" && enabled === true,
     refetchInterval: (query) =>
       (query.state.data ?? []).some((s: Snapshot) => s.status === "Creating") ? BUSY_REFRESH_MS : LIST_REFRESH_MS,
@@ -378,5 +383,5 @@ export function useSnapshots(projectId: string, enabled: boolean | undefined) {
 }
 
 export function useHealth() {
-  return useQuery({ queryKey: keys.health, queryFn: api.health, refetchInterval: 30000, retry: 0 });
+  return useQuery({ queryKey: keys.health, queryFn: ({ signal }) => api.health(signal), refetchInterval: 30000, retry: 0 });
 }

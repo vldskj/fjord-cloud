@@ -203,7 +203,14 @@ func (a *kubernetesAccess) look(ctx context.Context, id string) (err error) {
 		return nil // it is still being made
 	}
 	if errors.Is(err, kubevirt.ErrNoKubeconfig) && readonly.On() {
-		err = readonly.Impossible(err) // it went after the backup was made, and its accounts with it
+		state, stateErr := a.k.ControlPlanes.State(ctx, id)
+		if stateErr != nil {
+			return stateErr
+		}
+		if state == nil || state.Version == "" {
+			return nil // it went after the backup was made, and its accounts with it
+		}
+		err = readonly.Impossible(err)
 	}
 	if state.Failures == nil {
 		state.Failures = map[string]domain.KubernetesAccessFailure{}
@@ -216,6 +223,17 @@ func (a *kubernetesAccess) look(ctx context.Context, id string) (err error) {
 			cancel()
 		} else if uid == "" && had[user] && state.Failures[user].Reason == "" {
 			state.Failures[user] = domain.KubernetesAccessFailure{Reason: domain.KubernetesAccessUnreachable}
+		}
+	}
+	if err != nil && readonly.On() {
+		var left []string
+		for _, user := range slices.Sorted(maps.Keys(known)) {
+			if known[user] == "" && !slices.Contains(state.Removed, user) {
+				left = append(left, user)
+			}
+		}
+		if len(left) > 0 {
+			err = fmt.Errorf("may still have access: %s: %w", strings.Join(left, ", "), err)
 		}
 	}
 	a.mu.Lock()

@@ -90,7 +90,7 @@ export function SerialConsole({
   // On open, connect right away unless someone else holds the console: taking it over must be deliberate.
   const capability = useQuery({
     queryKey: ["console", projectId, vmId],
-    queryFn: () => api.console(projectId, vmId),
+    queryFn: ({ signal }) => api.console(projectId, vmId, signal),
     enabled: running,
     staleTime: 0,
     gcTime: 0,
@@ -247,7 +247,7 @@ export function BootLog({ projectId, vmId, running }: { projectId: string; vmId:
   const preRef = useRef<HTMLPreElement>(null);
   const log = useQuery({
     queryKey: ["boot-log", projectId, vmId],
-    queryFn: () => api.bootLog(projectId, vmId),
+    queryFn: ({ signal }) => api.bootLog(projectId, vmId, signal),
     enabled: running,
     retry: false,
   });
@@ -309,7 +309,7 @@ export function ConsoleWindow() {
   const queryClient = useQueryClient();
   const detail = useQuery({
     queryKey: keys.vm(projectId, vmId),
-    queryFn: () => readVM(queryClient, projectId, vmId),
+    queryFn: ({ signal }) => readVM(queryClient, projectId, vmId, signal),
     refetchInterval: (query) => (query.state.data?.stateUnread ? BUSY_REFRESH_MS : false),
   });
   useEffect(() => {
