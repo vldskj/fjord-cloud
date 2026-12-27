@@ -83,6 +83,7 @@ export function ContainerConsole({ projectId, container, standalone }: { project
           )}
         </span>
       }
+      description={t.ctrConsoleHint}
       actions={
         <>
           {running && state === "closed" && (

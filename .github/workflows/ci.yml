@@ -88,8 +88,13 @@ jobs:
           if grep -e '--- SKIP' /tmp/ovn.log; then exit 1; fi
 
   frontend:
+    name: frontend (${{ matrix.browser }})
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit] # webkit is the engine of Safari, but not Safari itself
     defaults:
       run:
         working-directory: frontend
@@ -106,8 +111,10 @@ jobs:
       - run: npm run build
       - run: ../scripts/tests/web-files.sh
       # The *-screens tests answer the API themselves. The others need a real cluster.
-      - run: npx playwright install --with-deps --only-shell chromium
+      - run: npx playwright install --with-deps --only-shell ${{ matrix.browser }}
       - name: Test the built screens
+        env:
+          FJORD_BROWSER: ${{ matrix.browser }}
         run: |
           ../scripts/tests/serve-web.sh fjord-web 5173
           curl -sS --retry 20 --retry-delay 1 --retry-all-errors -o /dev/null http://localhost:5173/

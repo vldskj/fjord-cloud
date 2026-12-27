@@ -86,8 +86,7 @@ test("the consoles' own WebSocket is let through", async ({ page }) => {
   expect(await stopped(page)).toEqual([]);
 });
 
-test("the serial console shows, and takes what is typed and pasted", async ({ page, context }) => {
-  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+test("the serial console shows, and takes what is typed and pasted", async ({ page }) => {
   let got = "";
   await page.routeWebSocket(/console\/stream/, (ws) => {
     ws.onMessage((message) => {
@@ -101,8 +100,17 @@ test("the serial console shows, and takes what is typed and pasted", async ({ pa
   await expect(line).toBeVisible();
   // The colours come from a style that xterm writes into the page.
   expect(await line.evaluate((element) => getComputedStyle(element).color)).not.toBe(await page.locator(".xterm-rows").evaluate((element) => getComputedStyle(element).color));
+  await page.evaluate(() => {
+    const text = document.createElement("textarea");
+    text.id = "to-copy";
+    text.value = "pasted";
+    document.body.append(text);
+    text.select();
+  });
+  await page.keyboard.press("ControlOrMeta+C");
+  await page.evaluate(() => document.getElementById("to-copy")!.remove());
+  await page.locator(".xterm-screen").click();
   await page.keyboard.type("ls");
-  await page.evaluate(() => navigator.clipboard.writeText("pasted"));
   await page.keyboard.press("ControlOrMeta+V");
   await expect.poll(() => got).toContain("lspasted");
   if (process.platform !== "darwin") {
@@ -111,6 +119,8 @@ test("the serial console shows, and takes what is typed and pasted", async ({ pa
   }
   await page.keyboard.press("Control+C");
   await expect.poll(() => got).toMatch(/pasted\u0003$/);
+  await page.getByRole("button", { name: "^V" }).click();
+  await expect.poll(() => got).toMatch(/\u0003\u0016$/);
   expect(await stopped(page)).toEqual([]);
 });
 

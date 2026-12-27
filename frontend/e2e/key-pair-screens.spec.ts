@@ -342,10 +342,9 @@ test("a VM does not lose its key because the key pairs did not load", async ({ p
 
 // Browsers leave crypto.subtle out of pages without HTTPS, and localhost counts as with it.
 test("a key can be made without HTTPS", async ({ browser, baseURL }) => {
-  const at = new URL(baseURL ?? "");
-  const own = await browser.browserType().launch({ args: ["--host-resolver-rules=MAP 192.0.2.1 127.0.0.1"] });
+  const own = await browser.browserType().launch({ proxy: { server: baseURL! } }); // nginx answers under any name
   try {
-    const page = await own.newPage({ baseURL: `http://192.0.2.1:${at.port}`, locale: "ko-KR" });
+    const page = await own.newPage({ baseURL: "http://192.0.2.1", locale: "ko-KR" });
     await serve(page);
     await startNew(page, "plain");
     expect(await page.evaluate(() => [isSecureContext, typeof crypto.subtle])).toEqual([false, "undefined"]);

@@ -199,6 +199,8 @@ export function ActionMenu({
     <div
       className="menu"
       ref={ref}
+      // Safari does not focus a button that is pressed: the menu would lose the focus, and close before the click.
+      onMouseDown={(event) => event.preventDefault()}
       onBlur={(event) => {
         // Tabbing out of the menu closes it.
         if (open && !ref.current?.contains(event.relatedTarget as Node | null)) {
