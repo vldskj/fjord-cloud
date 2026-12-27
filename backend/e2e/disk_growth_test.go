@@ -19,9 +19,10 @@ import (
 // image file when the VM starts or while it runs. Each runs one CirrOS VM and one copy at a time and cleans up after
 // itself. They are skipped while the cluster does not let disks grow.
 
-// requireVolumeGrowth skips a test on a cluster whose storage class does not let disks grow. It reads the class itself
-// too: the API says disks do not grow also when it could not read the class, and that must fail, not skip.
-func (e *env) requireVolumeGrowth(t *testing.T) {
+// requireVolumeGrowth skips a test on a cluster whose storage class does not let disks grow, or, for a test that
+// takes snapshots, cannot take them. It reads the class itself too: the API says disks do not grow also when it could
+// not read the class, and that must fail, not skip.
+func (e *env) requireVolumeGrowth(t *testing.T, snapshots bool) {
 	t.Helper()
 	var health struct {
 		VolumeGrowth bool `json:"volumeGrowth"`
@@ -31,8 +32,11 @@ func (e *env) requireVolumeGrowth(t *testing.T) {
 	if class, allowed := e.vmStorageClass(t); allowed && !health.VolumeGrowth {
 		t.Fatalf("storage class %s lets disks grow, but the API says they do not", class)
 	}
-	if !health.VolumeGrowth || !health.Snapshots {
-		t.Skipf("the cluster does not let disks grow (%v) or take snapshots (%v)", health.VolumeGrowth, health.Snapshots)
+	if !health.VolumeGrowth {
+		t.Skip("the cluster does not let disks grow")
+	}
+	if snapshots && !health.Snapshots {
+		t.Skip("the cluster does not take snapshots")
 	}
 }
 
@@ -61,14 +65,16 @@ func (e *env) vmStorageClass(t *testing.T) (string, bool) {
 
 var gvrStorageClass = schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "storageclasses"}
 
-// atLeastMostOf fails unless the guest sees at least 90% of want: the claim holds the size less some room for its
-// file system.
-func atLeastMostOf(t *testing.T, what string, got, want int64) {
+// grewTo fails unless the guest sees more than before and at least 90% of want: the claim holds the size less some
+// room for its file system, and a disk made larger than asked must still be seen to grow.
+func grewTo(t *testing.T, what string, before, got, want int64) {
 	t.Helper()
-	if got < want*9/10 {
-		t.Fatalf("%s: the guest sees %d bytes, want at least 90%% of %d", what, got, want)
+	if !grownTo(before, got, want) {
+		t.Fatalf("%s: the guest sees %d bytes, %d before; want more than before and at least 90%% of %d", what, got, before, want)
 	}
 }
+
+func grownTo(before, got, want int64) bool { return got > before && got >= want*9/10 }
 
 type vmState struct {
 	RuntimeStatus   string `json:"runtimeStatus"`
@@ -167,7 +173,7 @@ func (e *env) logCloneTypes(t *testing.T, prefix string) {
 // has the snapshot's data and the grown size inside the guest.
 func TestVolumeRevertedAfterGrowingKeepsItsSize(t *testing.T) {
 	e := newEnv(t)
-	e.requireVolumeGrowth(t)
+	e.requireVolumeGrowth(t, true)
 	const project = "data"
 	n := time.Now().Unix() % 100000
 	subnet := e.someSubnet(t, project, "public")
@@ -248,7 +254,7 @@ func TestVolumeRevertedAfterGrowingKeepsItsSize(t *testing.T) {
 	})
 	device = attach()
 	grown := guestBytes(t, c, device)
-	atLeastMostOf(t, fmt.Sprintf("grown from %d bytes", before), grown, 2<<30)
+	grewTo(t, "the volume", before, grown, 2<<30)
 	mark(device, fmt.Sprintf("late-%d", n))
 	detach()
 
@@ -275,7 +281,7 @@ func TestVolumeRevertedAfterGrowingKeepsItsSize(t *testing.T) {
 // snapshot boots, and the guest sees the grown size.
 func TestRootDiskRevertedAfterGrowingKeepsItsSize(t *testing.T) {
 	e := newEnv(t)
-	e.requireVolumeGrowth(t)
+	e.requireVolumeGrowth(t, true)
 	const project = "data"
 	n := time.Now().Unix() % 100000
 	subnet := e.someSubnet(t, project, "public")
@@ -298,7 +304,7 @@ func TestRootDiskRevertedAfterGrowingKeepsItsSize(t *testing.T) {
 	c = e.openConsole(t, project, id)
 	c.login()
 	grown := guestBytes(t, c, "/dev/vda")
-	atLeastMostOf(t, fmt.Sprintf("root disk grown from %d bytes", before), grown, int64(sizeGiB)<<30)
+	grewTo(t, "the root disk", before, grown, int64(sizeGiB)<<30)
 	e.stopVM(t, project, id)
 
 	e.mustCall(t, http.MethodPost, vmPath+"/revert", map[string]any{"snapshotId": snapshot}, http.StatusAccepted, nil)
@@ -322,7 +328,7 @@ func TestRootDiskRevertedAfterGrowingKeepsItsSize(t *testing.T) {
 // KubeVirt grows the disk image of a running VM.
 func TestRootDiskGrowsWhileTheVMRuns(t *testing.T) {
 	e := newEnv(t)
-	e.requireVolumeGrowth(t)
+	e.requireVolumeGrowth(t, false)
 	const project = "data"
 	n := time.Now().Unix() % 100000
 	id := e.createVM(t, project, fmt.Sprintf("e2e-growlive-%d", n), e.someSubnet(t, project, "public"))
@@ -342,7 +348,7 @@ func TestRootDiskGrowsWhileTheVMRuns(t *testing.T) {
 	var seen int64
 	eventually(t, 3*time.Minute, "the guest to see the larger disk", func() (bool, string) {
 		seen = guestBytes(t, c, "/dev/vda")
-		return seen >= (int64(sizeGiB)<<30)*9/10, fmt.Sprint(seen)
+		return grownTo(before, seen, int64(sizeGiB)<<30), fmt.Sprint(seen)
 	})
 	t.Logf("the guest saw %d bytes before, %d after, without a restart", before, seen)
 }
@@ -351,7 +357,7 @@ func TestRootDiskGrowsWhileTheVMRuns(t *testing.T) {
 // larger root disk.
 func TestLargerRootDiskFromASnapshotImage(t *testing.T) {
 	e := newEnv(t)
-	e.requireVolumeGrowth(t)
+	e.requireVolumeGrowth(t, true)
 	const project = "data"
 	n := time.Now().Unix() % 100000
 	subnet := e.someSubnet(t, project, "public")

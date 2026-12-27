@@ -213,6 +213,36 @@ func TestDiskGrowSyncAsksForEverySize(t *testing.T) {
 	}
 }
 
+// slowVolumes is a provisioner whose volume claims the cluster does not answer for: it holds every grow of volumes
+// until its time runs out, and says whether the root disks were given time of their own.
+type slowVolumes struct{ rootsHadTime chan bool }
+
+func (p slowVolumes) GrowVolumeDisks(ctx context.Context, _ []domain.Volume, _ func(context.Context, domain.Volume) (domain.Volume, error)) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (p slowVolumes) GrowRootDisks(ctx context.Context, _ []domain.VirtualMachine, _ func(context.Context, domain.VirtualMachine) (domain.VirtualMachine, error)) error {
+	p.rootsHadTime <- ctx.Err() == nil
+	return nil
+}
+
+// Volumes the cluster does not answer for do not take the round's whole time: the root disks get a share of their own.
+func TestRootDisksGrowWhileVolumesHang(t *testing.T) {
+	defer func(d time.Duration) { diskGrowRound = d }(diskGrowRound)
+	diskGrowRound = 400 * time.Millisecond
+	store := &fakeCatalogStore{volumes: []domain.Volume{{ID: "a", SizeBytes: 1 << 30}}, vms: []domain.VirtualMachine{{ID: "web", RootDiskBytes: 30 << 30}}}
+	prov := slowVolumes{make(chan bool, 1)}
+	start := time.Now()
+	NewDiskGrowSync(store, prov, fakeGrowth(true)).round(context.Background())
+	if took := time.Since(start); took > diskGrowRound+100*time.Millisecond {
+		t.Fatalf("the round took %v, longer than %v", took, diskGrowRound)
+	}
+	if !<-prov.rootsHadTime {
+		t.Fatal("the root disks were asked with no time left")
+	}
+}
+
 // Where disks cannot grow, the loop asks for nothing: a claim asking for less than now, as after the file system
 // overhead changed, stays as it is.
 func TestDiskGrowSyncAsksForNothingWhereDisksCannotGrow(t *testing.T) {

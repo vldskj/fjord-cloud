@@ -8,6 +8,7 @@ import (
 	"math"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -222,6 +223,11 @@ func (p *Provisioner) growClaims(ctx context.Context, wants map[string]claimWant
 		claim := &unstructured.Unstructured{Object: pvc}
 		grows = append(grows, grow{name, claim.GetUID(), claim.GetResourceVersion(), has, w})
 	}
+	asked := make(map[string]bool, len(grows))
+	for _, g := range grows {
+		asked[conflictKey(g.name, g.uid)] = true
+	}
+	p.forgetConflicts(wants, asked)
 	if len(grows) == 0 {
 		return nil
 	}
@@ -258,9 +264,50 @@ func (p *Provisioner) growClaim(ctx context.Context, name string, uid types.UID,
 		"spec":     map[string]any{"resources": map[string]any{"requests": map[string]any{"storage": strconv.FormatInt(want, 10)}}},
 	})
 	if apierrors.IsConflict(err) {
-		return nil // changed since it was read: the next round reads it again
+		// Changed since it was read: the next round reads it again, unless that keeps happening.
+		if n := p.countConflict(name, uid); n >= conflictsToFail {
+			return fmt.Errorf("the claim changed before each of the last %d grows: %w", n, err)
+		}
+		return nil
+	}
+	if err == nil {
+		p.forgetConflict(name, uid)
 	}
 	return err
+}
+
+// conflictsToFail is how many rounds in a row a claim may change under its grow before that is a failure.
+const conflictsToFail = 3
+
+func conflictKey(name string, uid types.UID) string { return name + "/" + string(uid) }
+
+func (p *Provisioner) countConflict(name string, uid types.UID) int {
+	p.conflictsMu.Lock()
+	defer p.conflictsMu.Unlock()
+	if p.conflicts == nil {
+		p.conflicts = map[string]int{}
+	}
+	p.conflicts[conflictKey(name, uid)]++
+	return p.conflicts[conflictKey(name, uid)]
+}
+
+func (p *Provisioner) forgetConflict(name string, uid types.UID) {
+	p.conflictsMu.Lock()
+	defer p.conflictsMu.Unlock()
+	delete(p.conflicts, conflictKey(name, uid))
+}
+
+// forgetConflicts counts again from nothing for each claim of wants that this round does not ask to grow: it is gone,
+// made again, or needs no more.
+func (p *Provisioner) forgetConflicts(wants map[string]claimWant, asked map[string]bool) {
+	p.conflictsMu.Lock()
+	defer p.conflictsMu.Unlock()
+	for key := range p.conflicts {
+		name, _, _ := strings.Cut(key, "/")
+		if _, ours := wants[name]; ours && !asked[key] {
+			delete(p.conflicts, key)
+		}
+	}
 }
 
 // diskBytes is the largest disk, in whole MiB, that a claim asking for request holds: the inverse of claimBytes.
