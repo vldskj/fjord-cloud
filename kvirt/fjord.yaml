@@ -250,17 +250,52 @@ rules:
   resources:
   - vpcs
   - subnets
-  - vpc-nat-gateways
   - iptables-eips
-  - iptables-snat-rules
-  - iptables-fip-rules
-  - security-groups
   verbs:
   - get
   - list
   - create
   - update
   - patch
+  - delete
+- apiGroups:
+  - kubeovn.io
+  resources:
+  - vpc-nat-gateways
+  verbs:
+  - get
+  - list
+  - create
+  - update
+  - delete
+- apiGroups:
+  - kubeovn.io
+  resources:
+  - iptables-snat-rules
+  verbs:
+  - get
+  - create
+  - update
+  - delete
+- apiGroups:
+  - kubeovn.io
+  resources:
+  - iptables-fip-rules
+  verbs:
+  - get
+  - list
+  - create
+  - patch
+  - delete
+- apiGroups:
+  - kubeovn.io
+  resources:
+  - security-groups
+  verbs:
+  - get
+  - list
+  - create
+  - update
   - delete
 - apiGroups:
   - kubeovn.io
@@ -485,7 +520,7 @@ spec:
         - name: FJORD_EGRESS_MODE
           value: node
         - name: FJORD_RESERVED_CIDRS
-          value: 10.244.0.0/16,10.96.0.0/12,10.16.0.0/16,100.64.0.0/16,172.31.50.0/24
+          value: 10.244.0.0/16,10.96.0.0/12,10.16.0.0/16,100.64.0.0/16,172.31.50.0/24,192.168.140.0/24,172.31.0.0/24
         - name: FJORD_VM_DNS_SERVERS
           value: 172.31.0.2
         - name: FJORD_IMAGE_UPLOAD_MAX_BYTES
@@ -521,7 +556,7 @@ spec:
           value: "true"
         - name: FJORD_OVN_EXTERNAL_NETWORK
           value: ovn-vpc-external-network
-        image: ghcr.io/vldskj/fjord-api:1d3af4d24da445021d1963c420ea4cd3d6a9e6ae
+        image: ghcr.io/vldskj/fjord-api:4d11c4a238c60dc212123e3508d41faa9aef33a5
         imagePullPolicy: IfNotPresent
         name: api
         ports:
@@ -595,7 +630,7 @@ spec:
                 operator: DoesNotExist
             weight: 100
       containers:
-      - image: ghcr.io/vldskj/fjord-web:1d3af4d24da445021d1963c420ea4cd3d6a9e6ae
+      - image: ghcr.io/vldskj/fjord-web:4d11c4a238c60dc212123e3508d41faa9aef33a5
         imagePullPolicy: IfNotPresent
         name: web
         ports:
