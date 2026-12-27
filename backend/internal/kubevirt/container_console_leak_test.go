@@ -19,9 +19,10 @@ import (
 )
 
 // testShells is an API server that runs a command in any pod: a shell that prints what is typed, with a terminal, and
-// else one that is done at once.
-func testShells(t *testing.T) *rest.Config {
+// else one that hangs up the others. A deaf shell reads nothing.
+func testShells(t *testing.T, deaf bool) *rest.Config {
 	t.Helper()
+	hungUp := make(chan struct{}, 100)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		terminal := r.URL.Query().Get("tty") == "true"
 		if websocket.IsWebSocketUpgrade(r) {
@@ -53,12 +54,17 @@ func testShells(t *testing.T) *rest.Config {
 				return
 			}
 		}
+		if terminal && deaf {
+			<-hungUp
+			return
+		}
 		if terminal {
 			go func() { _, _ = io.Copy(byType[corev1.StreamTypeStdout], byType[corev1.StreamTypeStdin]) }()
 		} else {
 			_, _ = byType[corev1.StreamTypeError].Write([]byte(`{"status":"Success"}`))
 			_ = byType[corev1.StreamTypeError].Close()
 			_ = byType[corev1.StreamTypeStdout].Close()
+			hungUp <- struct{}{}
 		}
 		<-conn.CloseChan()
 	}))
@@ -66,23 +72,30 @@ func testShells(t *testing.T) *rest.Config {
 	return &rest.Config{Host: server.URL, TLSClientConfig: rest.TLSClientConfig{Insecure: true}}
 }
 
-// A console leaves nothing behind, however it ends.
-func TestConsolesLeaveNoGoroutines(t *testing.T) {
-	cfg := testShells(t)
+// testConsoles serves the consoles of such shells. done gets one for each that has ended.
+func testConsoles(t *testing.T, deaf bool) (url string, done chan struct{}) {
+	t.Helper()
+	cfg := testShells(t, deaf)
 	client, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cluster := &ContainerCluster{exec: clusterExec(cfg, client, "fjord-containers")}
-	done := make(chan struct{}, 1)
+	done = make(chan struct{}, 1)
 	consoles := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = cluster.StreamConsole(w, r, "ctr-1")
 		done <- struct{}{}
 	}))
-	defer consoles.Close()
+	t.Cleanup(consoles.Close)
+	return strings.Replace(consoles.URL, "http", "ws", 1), done
+}
+
+// A console leaves nothing behind, however it ends.
+func TestConsolesLeaveNoGoroutines(t *testing.T) {
+	url, done := testConsoles(t, false)
 	before := runtime.NumGoroutine()
 	for i := range 60 {
-		conn, _, err := websocket.DefaultDialer.DialContext(context.Background(), strings.Replace(consoles.URL, "http", "ws", 1), nil)
+		conn, _, err := websocket.DefaultDialer.DialContext(context.Background(), url, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -101,6 +114,39 @@ func TestConsolesLeaveNoGoroutines(t *testing.T) {
 		_ = conn.Close()
 		<-done
 	}
+	wantGoroutines(t, before)
+}
+
+func TestConsoleEndsWhileNothingReadsWhatWasTyped(t *testing.T) {
+	consolePingEvery = 100 * time.Millisecond
+	defer func() { consolePingEvery = consolePingInterval }()
+	url, done := testConsoles(t, true)
+	before := runtime.NumGoroutine()
+	conn, _, err := websocket.DefaultDialer.DialContext(context.Background(), url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for sent := 0; ; sent++ {
+		_ = conn.SetWriteDeadline(time.Now().Add(time.Second))
+		if err := conn.WriteMessage(websocket.BinaryMessage, make([]byte, 1<<16)); err != nil {
+			break
+		}
+		if sent > 1<<10 {
+			t.Fatal("the shell reads after all")
+		}
+	}
+	_ = conn.Close()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the console goes on without a browser")
+	}
+	wantGoroutines(t, before)
+}
+
+// wantGoroutines waits until there are no more goroutines than before.
+func wantGoroutines(t *testing.T, before int) {
+	t.Helper()
 	// client-go looks every five seconds whether a connection is still there.
 	for deadline := time.Now().Add(12 * time.Second); ; time.Sleep(100 * time.Millisecond) {
 		now := runtime.NumGoroutine()

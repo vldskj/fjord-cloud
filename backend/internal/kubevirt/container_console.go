@@ -57,6 +57,9 @@ done`, session}
 
 const hangUpTimeout = 15 * time.Second
 
+// hangUpAfter is how long a shell may take to be let go of before it is hung up all the same.
+const hangUpAfter = 3 * time.Second
+
 // execFunc runs a command in a container until it ends or ctx does.
 type execFunc func(ctx context.Context, id string, command []string, streams remotecommand.StreamOptions) error
 
@@ -160,7 +163,22 @@ func (c *ContainerCluster) StreamConsole(w http.ResponseWriter, r *http.Request,
 
 	output := &socketWriter{end: cancel, conn: conn}
 	session := "fjord-console-" + rand.Text()
-	err = c.exec(ctx, id, consoleShell(session), remotecommand.StreamOptions{Stdin: typed, Stdout: output, Tty: true, TerminalSizeQueue: sizes})
+	// In a goroutine of its own, as it may not end with ctx: client-go waits for what is typed to be sent, and that waits
+	// for as long as nothing in the container reads it. Hanging up ends that too.
+	ended := make(chan error, 1)
+	go func() {
+		ended <- crash.Call("run the console of container "+id, func() error {
+			return c.exec(ctx, id, consoleShell(session), remotecommand.StreamOptions{Stdin: typed, Stdout: output, Tty: true, TerminalSizeQueue: sizes})
+		})
+	}()
+	select {
+	case err = <-ended:
+	case <-ctx.Done():
+		select {
+		case <-ended:
+		case <-time.After(hangUpAfter):
+		}
+	}
 	if ctx.Err() != nil { // the browser went first
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hangUpTimeout)
 		defer cancel()
