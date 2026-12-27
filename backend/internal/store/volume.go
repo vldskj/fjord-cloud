@@ -37,11 +37,11 @@ var (
 
 var volumeName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
-const volumeSelectColumns = `id, project_id, name, size_bytes, COALESCE(vm_id, ''), COALESCE(source_snapshot_id, ''), disk_generation, revert_disk, COALESCE(reverting_to, ''), COALESCE(revert_error, ''), created_at`
+const volumeSelectColumns = `id, project_id, name, size_bytes, COALESCE(vm_id, ''), COALESCE(source_snapshot_id, ''), disk_generation, revert_disk, COALESCE(reverting_to, ''), COALESCE(revert_error, ''), COALESCE(source_backup_id, ''), restore_state, restore_error, created_at`
 
 func scanVolume(row pgx.Row) (domain.Volume, error) {
 	var v domain.Volume
-	err := row.Scan(&v.ID, &v.ProjectID, &v.Name, &v.SizeBytes, &v.VMID, &v.SourceSnapshotID, &v.DiskGeneration, &v.RevertDisk, &v.RevertingTo, &v.RevertError, &v.CreatedAt)
+	err := row.Scan(&v.ID, &v.ProjectID, &v.Name, &v.SizeBytes, &v.VMID, &v.SourceSnapshotID, &v.DiskGeneration, &v.RevertDisk, &v.RevertingTo, &v.RevertError, &v.SourceBackupID, &v.RestoreState, &v.RestoreError, &v.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Volume{}, ErrVolumeNotFound
 	}
@@ -133,6 +133,9 @@ func (p *Postgres) DeleteVolume(ctx context.Context, projectID string, id string
 	if v.RevertingTo != "" {
 		return ErrVolumeReverting
 	}
+	if err := volumeBackedUp(ctx, tx, v); err != nil {
+		return err
+	}
 	if err := clusterDelete(v); err != nil {
 		return err
 	}
@@ -166,6 +169,12 @@ func (p *Postgres) AttachVolume(ctx context.Context, projectID string, volumeID 
 	}
 	if v.RevertingTo != "" {
 		return ErrVolumeReverting
+	}
+	if v.RestoreState != "" {
+		return ErrVolumeRestoring
+	}
+	if err := volumeBackedUp(ctx, tx, v); err != nil {
+		return err
 	}
 	if v.VMID == vmID {
 		return nil

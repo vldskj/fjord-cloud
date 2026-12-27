@@ -325,7 +325,7 @@ func (p *Postgres) ListProjectSummaries(ctx context.Context) ([]domain.ProjectSu
 // projectContents counts what is in a project, in the order of intoContents. Subnets and security groups are in
 // networks. A test fails when another table of a project is left out.
 func projectContents(id string) string {
-	tables := []string{"virtual_machines", "containers", "volumes", "snapshots", "images", "networks", "load_balancers", "floating_ips", "kubernetes_clusters"}
+	tables := []string{"virtual_machines", "containers", "volumes", "snapshots", "backups", "images", "networks", "load_balancers", "floating_ips", "kubernetes_clusters"}
 	counts := make([]string, len(tables))
 	for i, table := range tables {
 		counts[i] = "(SELECT count(*) FROM " + table + " x WHERE x.project_id = " + id + ")"
@@ -334,7 +334,7 @@ func projectContents(id string) string {
 }
 
 func intoContents(c *domain.ProjectContents) []any {
-	return []any{&c.VMs, &c.Containers, &c.Volumes, &c.Snapshots, &c.Images, &c.Networks, &c.LoadBalancers, &c.FloatingIPs, &c.KubernetesClusters}
+	return []any{&c.VMs, &c.Containers, &c.Volumes, &c.Snapshots, &c.Backups, &c.Images, &c.Networks, &c.LoadBalancers, &c.FloatingIPs, &c.KubernetesClusters}
 }
 
 func listProjectSummaries(ctx context.Context, q queryer, id string) ([]domain.ProjectSummary, error) {

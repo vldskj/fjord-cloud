@@ -21,11 +21,14 @@ const (
 	QuotaSnapshotBytes      QuotaResource = "snapshotBytes"
 	QuotaImageBytes         QuotaResource = "imageBytes"
 	QuotaFloatingIPs        QuotaResource = "floatingIps"
+	QuotaBackups            QuotaResource = "backups"
+	QuotaBackupBytes        QuotaResource = "backupBytes"
 )
 
 // QuotaResources are all of them, in the order they are told in.
 var QuotaResources = []QuotaResource{QuotaCPUMillis, QuotaMemoryBytes, QuotaDiskBytes, QuotaVMs, QuotaContainers,
-	QuotaKubernetesClusters, QuotaKubernetesWorkers, QuotaSnapshots, QuotaSnapshotBytes, QuotaImageBytes, QuotaFloatingIPs}
+	QuotaKubernetesClusters, QuotaKubernetesWorkers, QuotaSnapshots, QuotaSnapshotBytes, QuotaImageBytes, QuotaFloatingIPs,
+	QuotaBackups, QuotaBackupBytes}
 
 // ProjectAmounts is how much of each a project has, or in a quota may have. A quota has no limit for what it leaves out.
 type ProjectAmounts map[QuotaResource]int64

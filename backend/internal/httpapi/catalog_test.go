@@ -757,3 +757,5 @@ func TestListMachineTypesIncludesDisabledOnRequest(t *testing.T) {
 		}
 	}
 }
+
+func (s *fakeCatalogStore) CheckVolumeFree(context.Context, string, string) error { return nil }

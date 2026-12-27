@@ -64,3 +64,9 @@ spec:
             # The kvirt volumes are on one NFS server, so one big upload could fill the disk every VM writes to.
             - name: FJORD_IMAGE_UPLOAD_MAX_BYTES
               value: "21474836480" # 20 GiB
+            # Backups of volumes, on the disks' own NFS server (deploy/kvirt/backup-store.yaml). The image is the
+            # API's, set by the replacement in kustomization.yaml.
+            - name: FJORD_BACKUP_PVC
+              value: fjord-backups
+            - name: FJORD_MOVER_IMAGE
+              value: set-by-kustomization

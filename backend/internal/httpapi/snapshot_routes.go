@@ -332,6 +332,10 @@ func registerSnapshotRoutes(router chi.Router, store Store, provisioner Provisio
 			writeError(w, http.StatusConflict, "VOLUME_BUSY", "the volume changed while the request waited; try again")
 			return
 		}
+		if err := store.CheckVolumeFree(r.Context(), projectID, v.ID); err != nil {
+			writeVolumeError(w, 0, err)
+			return
+		}
 		read, ok := volumeStateToChange(r.Context(), w, volumes, v)
 		if !ok {
 			return

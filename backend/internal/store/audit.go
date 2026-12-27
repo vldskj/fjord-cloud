@@ -49,6 +49,7 @@ func (p *Postgres) FinishAudit(ctx context.Context, id int64, end domain.AuditEn
 
 // AuditNames says how to read the name of what a parameter of a route is the ID of, in the project in $2.
 var AuditNames = map[string]string{
+	"backupID":       auditNameIn("backups"),
 	"clusterID":      auditNameIn("kubernetes_clusters"),
 	"containerID":    auditNameIn("containers"),
 	"floatingIPID":   `SELECT host(address) FROM floating_ips WHERE id = $1 AND project_id = $2`,

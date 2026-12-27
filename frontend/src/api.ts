@@ -16,6 +16,8 @@ export type HealthResponse = {
   // True when the cluster can run Kubernetes clusters, of these versions, newest first. Absent from older APIs.
   kubernetes?: boolean;
   kubernetesVersions?: string[];
+  // True when the cloud has a backup store. Absent from older APIs, which means false.
+  backups?: boolean;
 };
 
 export type Role = "admin" | "user";
@@ -56,7 +58,9 @@ export type QuotaResource =
   | "snapshots"
   | "snapshotBytes"
   | "imageBytes"
-  | "floatingIps";
+  | "floatingIps"
+  | "backups"
+  | "backupBytes";
 
 // ProjectAmounts is how much a project has, or in a quota may have. A quota has no limit for what it leaves out.
 export type ProjectAmounts = Partial<Record<QuotaResource, number>>;
@@ -77,6 +81,7 @@ export type ProjectContents = {
   networks: number;
   loadBalancers: number;
   floatingIps: number;
+  backups: number;
 };
 
 export type ProjectMember = { id: string; displayName: string; disabled: boolean; addedAt: string };
@@ -466,7 +471,47 @@ export type Volume = {
   revertingTo?: string; // the snapshot it is being reverted to
   revertError?: string; // why the last revert failed
   stateUnread?: boolean; // the cluster did not answer in time: status is what the database alone implies
+  sourceBackupId?: string; // the backup it was made from
+  // Queued | Running | Cancelling while it is filled from its backup (status is then Restoring); Failed if that failed;
+  // Held when it may hold data it was not filled with (status is then Held), until its owner keeps it or deletes it.
+  restoreState?: string;
+  restoreError?: string;
   createdAt: string;
+};
+
+export type Backup = {
+  id: string;
+  projectId: string;
+  name: string;
+  kind: "volume";
+  sourceId: string;
+  sourceName: string; // kept after the volume is deleted
+  sizeBytes: number;
+  storedBytes?: number; // the size of its files, once copied
+  // Queued | Running | Ready | Failed | Cancelling | Deleting
+  status: string;
+  statusMessage?: string;
+  progressBytes?: number;
+  storeState?: "present" | "missing"; // what the last store check found, for a ready one
+  createdBy?: string;
+  createdAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+};
+
+// BackupStoreView is the backup store as the console sees it. known is false until a check found this cloud's mark.
+export type BackupStoreView = {
+  known: boolean;
+  storage: "same" | "other" | "unknown"; // whether it sits on the storage of the disks
+  stuck: boolean; // the line waits on a pod that will not end
+  stuckSince?: string;
+  checkedAt?: string;
+  // Admins only.
+  checkError?: string;
+  freeBytes?: number;
+  totalBytes?: number;
+  readMiBps?: number;
+  waiting?: number; // copies waiting or running
 };
 
 export type Snapshot = {
@@ -753,6 +798,20 @@ export const api = {
   createSnapshot: (projectId: string, input: { name: string; volumeId: string }) =>
     data<Snapshot>("POST", `/projects/${projectId}/snapshots`, input),
   deleteSnapshot: (projectId: string, snapshotId: string) => request<void>("DELETE", `/projects/${projectId}/snapshots/${snapshotId}`),
+  backups: (projectId: string, signal?: AbortSignal) => read<{ data: Backup[]; store: BackupStoreView }>(`/projects/${projectId}/backups`, signal),
+  backup: (projectId: string, backupId: string, signal?: AbortSignal) =>
+    read<{ data: Backup; volumes: Volume[] }>(`/projects/${projectId}/backups/${backupId}`, signal),
+  createBackup: (projectId: string, input: { name: string; volumeId: string }) => data<Backup>("POST", `/projects/${projectId}/backups`, input),
+  // Cancels a backup that waits or is being made; deletes the files of a ready or failed one.
+  deleteBackup: (projectId: string, backupId: string) => request<void>("DELETE", `/projects/${projectId}/backups/${backupId}`),
+  createVolumeFromBackup: (projectId: string, backupId: string, input: { name: string }) =>
+    data<Volume>("POST", `/projects/${projectId}/backups/${backupId}/volumes`, input),
+  // About how long a backup of the volume, asked for now, would hold it; 0 when it cannot be told.
+  backupEstimate: (projectId: string, volumeId: string, signal?: AbortSignal) =>
+    readData<{ seconds: number }>(`/projects/${projectId}/volumes/${volumeId}/backup-estimate`, signal),
+  cancelRestore: (projectId: string, volumeId: string) => request<void>("POST", `/projects/${projectId}/volumes/${volumeId}/restore/cancel`),
+  acceptRestore: (projectId: string, volumeId: string) =>
+    request<{ data: Volume }>("POST", `/projects/${projectId}/volumes/${volumeId}/restore/accept`).then((r) => r.data),
   revertVolume: (projectId: string, volumeId: string, snapshotId: string) =>
     request<Volume>("POST", `/projects/${projectId}/volumes/${volumeId}/revert`, { snapshotId }),
   cancelRevert: (projectId: string, volumeId: string) => request<void>("DELETE", `/projects/${projectId}/volumes/${volumeId}/revert`),
@@ -764,6 +823,7 @@ export const api = {
     request<void>("DELETE", `${vmPath(projectId, vmId)}/revert${only(createdAt)}`),
 
   admin: {
+    backupStore: (signal?: AbortSignal) => readData<BackupStoreView>("/admin/backup-store", signal),
     machineTypes: (signal?: AbortSignal) => readData<MachineType[]>("/admin/machine-types", signal),
     createMachineType: (machineType: MachineTypeInput) => data<MachineType>("POST", "/admin/machine-types", machineType),
     updateMachineType: (id: string, update: Partial<MachineTypeInput> & { enabled?: boolean }) =>

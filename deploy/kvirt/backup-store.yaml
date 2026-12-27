@@ -1,0 +1,19 @@
+# The store of volume backups. It is on the same NFS server as the disks here, which the console says above every
+# list of backups: it keeps a copy past a deleted disk, not past the loss of that server. The size is what the class
+# promises, not a limit the server keeps.
+#
+# The mover runs as user 107 (the one CDI writes disks as): the store's root must let it make folders, as the
+# kubelet makes each backup's folder with the root's mode (see docs/infra/backups.md).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: fjord-backups
+  namespace: fjord-vms
+  labels:
+    app.kubernetes.io/name: fjord-backups
+spec:
+  accessModes: ["ReadWriteMany"]
+  storageClassName: kvirt
+  resources:
+    requests:
+      storage: 500Gi

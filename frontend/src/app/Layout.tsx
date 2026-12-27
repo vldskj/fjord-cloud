@@ -31,7 +31,7 @@ import type { Language } from "../i18n";
 import { NotLoaded } from "../pages/listParts";
 import { ActionMenu, Alert, Badge, Empty, Select, Spinner, Switch } from "../ui";
 import { Logo } from "../ui/Logo";
-import { neverLoaded, useContainersOn, useHealth, useKubernetesClusters, useKubernetesOn, useProjects, useSnapshotsOn } from "./queries";
+import { keys, neverLoaded, useBackupsOn, useContainersOn, useHealth, useKubernetesClusters, useKubernetesOn, useProjects, useSnapshotsOn } from "./queries";
 import { useSession, useSetMe, withNext } from "./session";
 
 const LAST_PROJECT_KEY = "fjord-project";
@@ -71,6 +71,7 @@ export function projectPath(projectId: string, path = "") {
 export function Layout() {
   const { t, language, setLanguage, errorText } = useI18n();
   const snapshotsOn = useSnapshotsOn();
+  const backupsOn = useBackupsOn();
   const containersOn = useContainersOn();
   const kubernetesOn = useKubernetesOn();
   const params = useParams();
@@ -235,7 +236,13 @@ export function Layout() {
                 ) : (
                   <PlannedItem icon={Camera}>{t.navSnapshots}</PlannedItem>
                 )}
-                <PlannedItem icon={Archive}>{t.navBackups}</PlannedItem>
+                {backupsOn ? (
+                  <NavItem to={projectPath(projectId, "backups")} icon={Archive}>
+                    {t.navBackups}
+                  </NavItem>
+                ) : (
+                  <PlannedItem icon={Archive}>{t.navBackups}</PlannedItem>
+                )}
               </>
             )}
             {adminMode && (
