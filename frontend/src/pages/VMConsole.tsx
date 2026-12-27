@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useParams } from "react-router";
 import { api, CONSOLE_REPLACED_CLOSE_CODE, consoleStreamURL } from "../api";
 import { lastProjectId } from "../app/Layout";
+import { nameOr } from "../app/queries";
 import { useI18n } from "../i18n";
 import { Alert, Badge, Button, Card, Empty, Spinner } from "../ui";
 import { ScreenConsole } from "./screenConsoleLazy";
@@ -307,8 +308,8 @@ export function ConsoleWindow() {
   const { t } = useI18n();
   const detail = useQuery({ queryKey: ["vm", projectId, vmId], queryFn: () => api.vm(projectId, vmId) });
   useEffect(() => {
-    document.title = `${detail.data?.virtualMachine.name ?? vmId} · ${screen ? t.screenTitle : t.consoleTitle}`;
-  }, [detail.data, vmId, t, screen]);
+    document.title = `${nameOr(detail.data?.virtualMachine.name, vmId, detail, t.loading)} · ${screen ? t.screenTitle : t.consoleTitle}`;
+  }, [detail.data, detail.isLoading, vmId, t, screen]);
   if (detail.isLoading) {
     return <Empty title={<Spinner label={t.loading} />} />;
   }

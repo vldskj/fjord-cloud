@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { api } from "../api";
 import { projectPath, useProject } from "../app/Layout";
-import { machineTypeMap, machineTypeName, keys, LIST_REFRESH_MS, useAllSubnets, useAllMachineTypes, useImages, useNetworks, useVMs } from "../app/queries";
+import { machineTypeName, nameOr, keys, LIST_REFRESH_MS, useAllSubnets, useAllMachineTypes, useImages, useNetworks, useVMs } from "../app/queries";
 import { fill, formatBytes, formatDateTime } from "../format";
 import { statusTone, useI18n } from "../i18n";
 import { ActionMenu, Alert, Badge, Breadcrumbs, Button, Empty, IconButton, Input, ListCard, Select, Spinner, useConfirm, useSelection } from "../ui";
@@ -22,7 +22,7 @@ export function VMList() {
   const images = useImages(projectId);
   const networks = useNetworks(projectId);
   const subnets = useAllSubnets(projectId, networks.data);
-  const machineTypes = machineTypeMap(useAllMachineTypes().data);
+  const machineTypes = useAllMachineTypes();
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [vpcFilter, setVpcFilter] = useState("");
@@ -97,7 +97,7 @@ export function VMList() {
     }
     const subnet = subnets.byId.get(subnetId);
     if (!subnet) {
-      return <span className="mono">{subnetId}</span>;
+      return networks.isLoading || subnets.loading ? t.loading : <span className="mono">{subnetId}</span>;
     }
     return (
       <Link to={projectPath(projectId, `vpcs/${subnet.networkId}`)}>
@@ -254,10 +254,10 @@ export function VMList() {
                           {statusText(vm.status)}
                         </Badge>
                       </td>
-                      <td>{imageNames.get(vm.imageId) ?? vm.imageId}</td>
+                      <td>{nameOr(imageNames.get(vm.imageId), vm.imageId, images, t.loading)}</td>
                       <td>
                         <div className="cell-main">
-                          <span>{machineTypeName(vm, machineTypes, t.vmCustomSize)}</span>
+                          <span>{machineTypeName(vm, machineTypes, t)}</span>
                           <span className="cell-sub">
                             {vm.cpu} vCPU · {formatBytes(vm.memoryBytes)} · {formatBytes(vm.rootDiskBytes)}
                           </span>

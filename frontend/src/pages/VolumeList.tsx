@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { api } from "../api";
 import { projectPath, useProject } from "../app/Layout";
-import { isVolumeBusy, useSnapshots, useSnapshotsOn, useVMs, useVolumes } from "../app/queries";
+import { isVolumeBusy, nameOr, useSnapshots, useSnapshotsOn, useVMs, useVolumes } from "../app/queries";
 import { fill, formatBytes, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
 import { BulkDeleteDialog, useDeleteFailureText, StaleAlert } from "./listParts";
@@ -30,7 +30,7 @@ export function VolumeList() {
   const [deleteError, setDeleteError] = useState("");
 
   const vmNames = new Map((vms.data ?? []).map((vm) => [vm.id, vm.name]));
-  const vmName = (vmId?: string) => (vmId ? vmNames.get(vmId) ?? vmId : "");
+  const vmName = (vmId?: string) => (vmId ? nameOr(vmNames.get(vmId), vmId, vms, t.loading) : "");
   const query = search.trim().toLowerCase();
   const all = volumes.data ?? [];
   const visible = all.filter(
@@ -124,7 +124,7 @@ export function VolumeList() {
                       <Link to={projectPath(projectId, `volumes/${v.id}`)}>{v.name}</Link>
                     </td>
                     <td>
-                      <VolumeStatus volume={v} />
+                      <VolumeStatus volume={v} vms={vms.data} />
                     </td>
                     <td className="num">{formatBytes(v.sizeBytes)}</td>
                     <td>{v.vmId ? <Link to={projectPath(projectId, `vms/${v.vmId}/volumes`)}>{vmName(v.vmId)}</Link> : <span className="muted">—</span>}</td>
