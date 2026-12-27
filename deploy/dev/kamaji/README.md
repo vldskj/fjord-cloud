@@ -81,6 +81,9 @@ Afterwards the cluster has the nodes it had at the time of the backup. With the 
 - A node whose worker is gone came back with the backup: `kubectl delete node <name>`.
 - A worker without a node joined after the backup: lower the number of workers in the console, and raise it again.
 
+A backup from before the last upgrade brings back data that the Kubernetes version before wrote. After it, the next upgrade
+runs on data that may be two minor versions old. Whether that works was not tried.
+
 Everything that was deleted in the cluster since the backup is back too, also Secrets, ServiceAccounts and RoleBindings that
 were deleted to take access away. Tell the cluster's users the time of the backup, so that they delete those again.
 
@@ -137,6 +140,9 @@ runs on them go on. For each cluster the script
 3. makes a backup, which is checked as always,
 4. changes etcd, and waits until the cluster's API says that it is ready,
 5. changes the backup job, and makes a backup with it.
+
+Nodes that are not Ready are left out, and a cluster whose etcd is on one is refused. `--back` goes on when a node cannot
+fetch the old image. A run that was interrupted can be started again: it does what is missing, the backup at the end too.
 
 The first that fails ends it, `--all` too, and the last line says how to go back. It shares its lock with
 `restore-cluster.sh`; `restore-cluster.sh --unlock $id` takes away one that was left.

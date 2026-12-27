@@ -234,9 +234,19 @@ test("a cluster that an administrator works on is not upgraded or deleted", asyn
   await tryToDelete();
   await expect(page.getByRole("alert")).toContainText(/관리자가 2026.*부터 클러스터를 점검하고 있습니다/);
   state.maintenance = { since: createdAt, script: "restore-cluster.sh" };
+  state.clusters[0].maintenance = state.maintenance;
   await tryToDelete();
   await expect(page.getByRole("alert")).toContainText(/2026.*부터 restore-cluster.sh가 이 클러스터에서 작업/);
+  await expect(page.getByText("업그레이드와 삭제는 끝난 뒤에")).toBeVisible();
   await shot(page, "k8s-maintenance");
+  // One that was being deleted already waits.
+  Object.assign(state.clusters[0], { status: "Deleting" });
+  await page.goto("/projects/p/kubernetes/k8s-prod");
+  await expect(page.getByText("삭제는 점검이 끝나면 이어집니다")).toBeVisible();
+  await expect(page.getByText("restore-cluster.sh의 작업입니다")).toBeVisible();
+  await page.goto("/projects/p/kubernetes");
+  await expect(page.getByText("관리자가 클러스터를 점검하고 있습니다")).toBeVisible();
+  await shot(page, "k8s-maintenance-list");
 });
 
 test("an admin revokes every kubeconfig of a cluster", async ({ page }) => {

@@ -112,6 +112,12 @@ function ClusterPage({ id }: { id: string }) {
           {problem.body}
         </Alert>
       )}
+      {k.maintenance && (
+        <Alert tone="warning" title={t.k8sMaintenance}>
+          {fill(deleting ? t.k8sMaintenanceDeleting : t.k8sMaintenanceBody, { since: formatDateTime(k.maintenance.since, language) })}
+          {k.maintenance.script && <div>{fill(t.k8sMaintenanceScript, { script: k.maintenance.script })}</div>}
+        </Alert>
+      )}
       {!deleting && <StuckAccess clusters={[k]} />}
       {k.storage !== "" && (
         <Alert tone="warning" title={k.storage === "FULL" ? t.k8sFull : t.k8sNearlyFull}>

@@ -10,7 +10,7 @@ state="Nothing was changed."
 locked=
 finally() {
   local code=$?
-  [[ -z $locked ]] || k delete configmap "$locked" >/dev/null || true
+  release || true
   [[ $code == 0 ]] || printf "\nFAILED. %s\n" "$state" >&2
 }
 trap finally EXIT
@@ -31,15 +31,38 @@ at() {
 # not upgrade or delete the cluster, nor change anything in its etcd.
 take_lock() {
   local holder lock=$id-etcd-restore-lock
-  if k create configmap "$lock" --from-literal="holder=$(id -un) on $(hostname), $action since $(at "x-$now")" \
-    --from-literal="script=$(basename "$0")" >/dev/null; then
-    locked=$lock
+  if locked=$(k create configmap "$lock" --from-literal="holder=$(id -un) on $(hostname), $action since $(at "x-$now")" \
+    --from-literal="script=$(basename "$0")" \
+    -o 'jsonpath={.metadata.uid}'); then
     return
   fi
+  locked=
   holder=$(k get configmap "$lock" --ignore-not-found -o 'jsonpath={.data.holder}' || true)
   [[ -n $holder ]] || fail "The lock of $id could not be made. See the error above."
   echo "Lock:     $holder" >&2
   fail "Another run works on $id. If it is surely gone: ${restore:-$0} --unlock $id"
+}
+
+# delete_lock takes away the lock with this UID and no other: somebody may have taken it with --unlock, and another run have
+# its own by now.
+delete_lock() { # uid
+  "${kubectl[@]}" -n fjord-kubernetes delete -f - >/dev/null <<JSON \
+    --raw "/api/v1/namespaces/fjord-kubernetes/configmaps/$id-etcd-restore-lock"
+{"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": {"uid": "$1"}}
+JSON
+}
+
+release() {
+  local uid=$locked
+  locked=
+  [[ -z $uid ]] || delete_lock "$uid"
+}
+
+# still_locked comes before what must not happen twice at once.
+still_locked() {
+  local uid
+  uid=$(k get configmap "$id-etcd-restore-lock" --ignore-not-found -o 'jsonpath={.metadata.uid}')
+  [[ $uid == "$locked" ]] || fail "The lock of this run was taken away. Another may work on $id now."
 }
 
 # running says which of the jobs that move or delete data has not ended. "set -e" does not count inside $( ).

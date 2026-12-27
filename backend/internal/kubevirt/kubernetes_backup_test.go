@@ -299,10 +299,22 @@ func fakeKubectl(dir string, args []string) {
 		if err := os.WriteFile(filepath.Join(dir, "lock"), []byte(holder), 0o644); err != nil {
 			stop(err)
 		}
+		fmt.Print("uid")
 	case strings.HasPrefix(line, "get configmap "):
-		raw, _ := os.ReadFile(filepath.Join(dir, "lock"))
+		if raw, err := os.ReadFile(filepath.Join(dir, "lock")); err == nil {
+			fmt.Print(map[bool]string{true: "uid"}[strings.Contains(line, "uid")])
+			if strings.Contains(line, "holder") {
+				fmt.Print(map[bool]string{true: " "}[strings.Contains(line, "uid")], string(raw))
+			}
+		}
+	case strings.HasPrefix(line, "get tenantcontrolplane/"):
+		raw, _ := os.ReadFile(filepath.Join(dir, "plane"))
 		fmt.Print(string(raw))
-	case strings.HasPrefix(line, "delete configmap "):
+	case strings.HasPrefix(line, "delete -f - --raw "):
+		raw, _ := io.ReadAll(os.Stdin)
+		if !strings.HasSuffix(line, "/configmaps/k8s-1-etcd-restore-lock") || !strings.Contains(string(raw), `{"uid": "uid"}`) {
+			stop("another lock")
+		}
 		_ = os.Remove(filepath.Join(dir, "lock"))
 	case line == "create -f -":
 		raw, _ := io.ReadAll(os.Stdin)
@@ -628,4 +640,22 @@ func TestUndoAfterAnInterruption(t *testing.T) {
 	k.breaks = ""
 	out, err = k.script("k8s-1", "--undo", "k8s-1")
 	k.expect("undo again", err, true, out, "", "1", "own", "backup")
+}
+
+// A restore goes on in a cluster that is being changed, but says so.
+func TestRestoreTellsOfOtherChanges(t *testing.T) {
+	t.Parallel()
+	for plane, says := range map[string]string{
+		"|Ready|v1.37.4|v1.37.4":                     "",
+		"|Ready|v1.37.4|v1.36.8":                     "the upgrade of k8s-1 from v1.36.8 to v1.37.4 is not finished",
+		"|Upgrading|v1.37.4|v1.37.4":                 "is not finished",
+		"2026-12-27T01:02:03Z|Ready|v1.37.4|v1.37.4": "k8s-1 is being deleted since 2026-12-27T01:02:03Z",
+	} {
+		k := ready(t)
+		k.write("plane", plane)
+		out, err := k.script("k8s-1", "k8s-1", testBackup)
+		if err != nil || (says == "") == strings.Contains(out, "Note: ") || !strings.Contains(out, says) {
+			t.Errorf("%s: %v\n%s", plane, err, out)
+		}
+	}
 }

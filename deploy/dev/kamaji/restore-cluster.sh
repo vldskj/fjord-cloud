@@ -87,12 +87,12 @@ YAML
 
 # Until its pods are gone, a job from before could still move the data.
 delete_jobs() {
-  k delete job "$id"-etcd-{restore,undo,remove,look,check} --ignore-not-found --cascade=foreground
+  k delete job "$id"-etcd-{restore,undo,remove,look,check} --ignore-not-found --cascade=foreground --timeout=5m
 }
 
 # look lists the folders of the volume in $folders, "<KB> KB  <name>" each. It only reads, as the check does.
 look() {
-  k delete job "$id-etcd-$1" --ignore-not-found --cascade=foreground
+  k delete job "$id-etcd-$1" --ignore-not-found --cascade=foreground --timeout=5m
   shell_job "$id-etcd-$1" "data-$id-etcd-0" true <<'SH'
 cd /data
 for d in data data.* restoring-*; do
@@ -106,6 +106,7 @@ SH
 there() { grep -q " KB  $1\$" <<<"$folders"; }
 
 stop_etcd() {
+  still_locked
   k patch cronjob "$id-etcd-backup" -p '{"spec":{"suspend":true}}'
   k scale "sts/$id-etcd" --replicas=0
   k wait --for=delete "pod/$id-etcd-0" --timeout=3m
@@ -126,8 +127,22 @@ say_accounts() {
   echo "Check that the cluster's page in the console shows no warning before you tell its users."
 }
 
+# tell_changes says what Fjord has begun with the cluster. It does not stop a restore: that may be what helps.
+tell_changes() {
+  local going status want has
+  going=$(k get "tenantcontrolplane/$id" --ignore-not-found \
+    -o 'jsonpath={.metadata.deletionTimestamp}|{.status.kubernetesResources.version.status}|{.spec.kubernetes.version}|{.status.kubernetesResources.version.version}') ||
+    { echo "Note: whether $id is being upgraded or deleted could not be read." >&2; return; }
+  IFS='|' read -r going status want has <<<"$going"
+  if [[ -n $going ]]; then
+    echo "Note: $id is being deleted since $going. That goes on after this run, and takes the cluster with it." >&2
+  elif [[ -n $want && (${want#v} != "${has#v}" || $status == Upgrading) ]]; then
+    echo "Note: the upgrade of $id from ${has:-nothing} to $want is not finished. It goes on after this run." >&2
+  fi
+}
+
 k get "sts/$id-etcd" "cronjob/$id-etcd-backup" -o name >/dev/null
-case $action in list | unlock) ;; *) take_lock ;; esac
+case $action in list | unlock) ;; *) take_lock; tell_changes ;; esac
 undo="Etcd of $id may be stopped. To go back to the data from before: $0 --undo $id"
 
 case $action in
@@ -135,7 +150,7 @@ restore)
   # All that can be known before anything stops.
   active=$(running)
   [[ -z $active ]] || fail "The job $active of a run before still works on $id. Wait for it and --finish, or: $0 --undo $id"
-  k delete job "$id-etcd-check" --ignore-not-found --cascade=foreground
+  k delete job "$id-etcd-check" --ignore-not-found --cascade=foreground --timeout=5m
   shell_job "$id-etcd-check" "$id-etcd-backup" true <<SH
 if [ ! -f "/data/$what" ]; then echo "There is no $what. There are:"; ls -1 /data; exit 1; fi
 gzip -t "/data/$what" || { echo "$what is broken."; exit 1; }
@@ -240,11 +255,11 @@ SH
   delete_jobs
   ;;
 unlock)
-  lock=$id-etcd-restore-lock
-  holder=$(k get configmap "$lock" --ignore-not-found -o 'jsonpath={.data.holder}')
+  holder=$(k get configmap "$id-etcd-restore-lock" --ignore-not-found -o 'jsonpath={.metadata.uid} {.data.holder}')
+  uid=${holder%% *} holder=${holder#* }
   [[ -n $holder ]] || fail "$id is not locked."
   active=$(running)
   confirm "Lock:     $holder" "Make sure that this run is gone: two at once can lose data.${active:+ Its job $active still runs.}"
-  k delete configmap "$lock"
+  delete_lock "$uid"
   ;;
 esac

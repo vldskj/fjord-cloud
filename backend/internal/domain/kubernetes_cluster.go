@@ -184,6 +184,8 @@ type KubernetesCluster struct {
 	WorkersWait string `json:"workersWait"`
 	// Storage says that what users keep in the cluster's API has nearly or fully used up its room: HIGH, FULL or empty.
 	Storage string `json:"storage"`
+	// Maintenance is set while an administrator's script works on the cluster. Upgrades and deletions wait for its end.
+	Maintenance *KubernetesMaintenance `json:"maintenance,omitempty"`
 	// Access is left out when it could not be read.
 	Access *KubernetesClusterAccess `json:"access"`
 	// Workers are those there are, also ones that come or go.
