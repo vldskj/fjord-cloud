@@ -7,7 +7,7 @@ const GiB = 2 ** 30;
 const createdAt = "2026-12-26T00:00:00Z";
 const usage = {
   cpuMillis: 10500, memoryBytes: 21 * GiB, diskBytes: 340 * GiB, vms: 4, containers: 2, kubernetesClusters: 0, kubernetesWorkers: 0,
-  snapshots: 3, snapshotBytes: 60 * GiB, imageBytes: 0, floatingIps: 1,
+  snapshots: 3, snapshotBytes: 60 * GiB, imageBytes: 0, floatingIps: 1, backups: 2, backupBytes: 40 * GiB,
 };
 const contents = { vms: 4, containers: 2, volumes: 5, snapshots: 3, images: 0, networks: 1, loadBalancers: 0, floatingIps: 1, kubernetesClusters: 0 };
 
@@ -59,7 +59,7 @@ test("an admin sets and removes limits", async ({ page }) => {
   await page.goto("/admin/projects/platform");
   const card = page.locator("section", { has: page.getByRole("heading", { name: "할당한 자원과 한도" }) });
   await expect(card.locator("dd")).toHaveText([
-    "10.5 / 16", "21 GiB", "340 GiB / 300 GiB 한도 초과", "4 / 10", "2", "3", "60 GiB", "0 GiB", "1", "5", "0", "1", "0",
+    "10.5 / 16", "21 GiB", "340 GiB / 300 GiB 한도 초과", "4 / 10", "2", "3", "60 GiB", "0 GiB", "1", "2", "40 GiB", "5", "0", "1", "0",
   ]);
   await shot(page, "quota-detail");
   await card.getByRole("button", { name: "한도 수정" }).click();

@@ -501,6 +501,8 @@ export type BackupStoreView = {
   checkError?: string;
   freeBytes?: number;
   totalBytes?: number;
+  readMiBps?: number;
+  waiting?: number; // copies waiting or running
 };
 
 export type Snapshot = {
@@ -751,6 +753,9 @@ export const api = {
   deleteBackup: (projectId: string, backupId: string) => request<void>("DELETE", `/projects/${projectId}/backups/${backupId}`),
   createVolumeFromBackup: (projectId: string, backupId: string, input: { name: string }) =>
     data<Volume>("POST", `/projects/${projectId}/backups/${backupId}/volumes`, input),
+  // About how long a backup of the volume, asked for now, would hold it; 0 when it cannot be told.
+  backupEstimate: (projectId: string, volumeId: string) =>
+    data<{ seconds: number }>("GET", `/projects/${projectId}/volumes/${volumeId}/backup-estimate`),
   cancelRestore: (projectId: string, volumeId: string) => request<void>("POST", `/projects/${projectId}/volumes/${volumeId}/restore/cancel`),
   revertVolume: (projectId: string, volumeId: string, snapshotId: string) =>
     request<Volume>("POST", `/projects/${projectId}/volumes/${volumeId}/revert`, { snapshotId }),

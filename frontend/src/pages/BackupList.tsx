@@ -39,7 +39,7 @@ export function BackupList() {
     <>
       <Breadcrumbs crumbs={[{ label: projectName, to: projectPath(projectId) }, { label: t.navBackups }]} />
       {deleteError && <Alert tone="error">{deleteError}</Alert>}
-      <BackupStoreAlerts store={store} language={language} />
+      <BackupStoreAlerts store={store} language={language} list />
       <StaleAlert query={backups} />
       <ListCard
         title={t.backupTitle}

@@ -29,7 +29,7 @@ func newBackupEnv(t *testing.T, enabled bool) *backupEnv {
 		SnapshotStateReader: &fakeSnapshotReader{states: map[string]kubevirt.SnapshotState{}, halted: map[string]bool{}}}
 	if enabled {
 		e.line = NewBackupLine(db, newFakeMover(), e.states, e.prov, 0)
-		deps.Backups = &Backups{Store: db, Line: e.line}
+		deps.Backups = &Backups{Store: db, Line: e.line, ReadMiBps: 40}
 	}
 	e.router = NewRouterWithDependencies(deps)
 	return e
@@ -222,7 +222,44 @@ func TestBackupStoreForAdmins(t *testing.T) {
 	e.known(t)
 	code, body := e.do(t, http.MethodGet, "/api/v1/admin/backup-store", "")
 	d := data(body)
-	if code != http.StatusOK || d["freeBytes"] != float64(10) || d["totalBytes"] != float64(100) || d["known"] != true || d["stuck"] != false {
+	if code != http.StatusOK || d["freeBytes"] != float64(10) || d["totalBytes"] != float64(100) || d["known"] != true || d["stuck"] != false ||
+		d["readMiBps"] != float64(40) || d["waiting"] != float64(0) {
 		t.Fatalf("store: %d %v", code, body)
+	}
+	if _, err := e.db.CreateBackup(context.Background(), "platform", "w", e.volume(t, "w-src"), "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if _, body := e.do(t, http.MethodGet, "/api/v1/admin/backup-store", ""); data(body)["waiting"] != float64(1) {
+		t.Fatalf("one waiting: %v", body)
+	}
+	// Members are not told these.
+	_, body = e.do(t, http.MethodGet, projectBase+"/backups", "")
+	if store := body["store"].(map[string]any); store["readMiBps"] != nil || store["waiting"] != nil || store["freeBytes"] != nil {
+		t.Fatalf("member view: %v", store)
+	}
+}
+
+// Before a backup is asked for, the console is told about how long the volume will be held: the copies waiting
+// ahead of it and its own, at the read limit, each with a minute to start and stop its pod.
+func TestBackupEstimate(t *testing.T) {
+	e := newBackupEnv(t, true)
+	e.known(t)
+	ctx := context.Background()
+	big := e.volume(t, "big")
+	if _, err := e.db.CreateBackup(ctx, "platform", "first", big, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	ready := e.readyBackup(t, "r")
+	if _, err := e.db.CreateVolumeFromBackup(ctx, "platform", "restored", ready); err != nil {
+		t.Fatal(err)
+	}
+	v := e.volume(t, "data")
+	code, body := e.do(t, http.MethodGet, projectBase+"/volumes/"+v.ID+"/backup-estimate", "")
+	// Each 1 GiB at 40 MiB/s is 25.6 s, plus 60 s: the restore and the waiting backup ahead, then its own.
+	if code != http.StatusOK || data(body)["seconds"] != float64(3*(26+60)) {
+		t.Fatalf("estimate: %d %v", code, body)
+	}
+	if code, body := e.do(t, http.MethodGet, projectBase+"/volumes/nope/backup-estimate", ""); code != http.StatusNotFound {
+		t.Fatalf("unknown volume: %d %v", code, body)
 	}
 }

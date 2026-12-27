@@ -101,6 +101,8 @@ function BackupStoreCard() {
               label: t.backupStoreSpace,
               value: view.totalBytes ? fill(t.backupStoreSpaceOf, { free: formatBytes(view.freeBytes ?? 0), total: formatBytes(view.totalBytes) }) : "—",
             },
+            { label: t.backupStoreReadLimit, value: view.readMiBps ? `${view.readMiBps} MiB/s` : "—" },
+            { label: t.backupStoreWaiting, value: view.waiting === undefined ? "—" : fill(t.backupStoreWaitingCount, { n: view.waiting }) },
             { label: t.backupStoreChecked, value: view.checkedAt ? formatDateTime(view.checkedAt, language) : "—" },
             {
               label: t.backupStoreLine,

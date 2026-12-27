@@ -161,7 +161,7 @@ func main() {
 				log.Fatalf("backup setup failed: %v", err)
 			}
 			backupLine = httpapi.NewBackupLine(db, movers, statusReader, provisioner, backupSettings.ReservePercent)
-			deps.Backups = &httpapi.Backups{Store: db, Line: backupLine}
+			deps.Backups = &httpapi.Backups{Store: db, Line: backupLine, ReadMiBps: backupSettings.ReadMiBps}
 			log.Printf("volume backups: store=%s read=%d MiB/s", backupSettings.StoreClaim, backupSettings.ReadMiBps)
 		}
 		accountOptions.ProjectLeftovers = func(ctx context.Context, projectID string) ([]string, error) {

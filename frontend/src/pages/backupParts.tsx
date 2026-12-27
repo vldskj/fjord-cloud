@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router";
 import { api } from "../api";
@@ -74,8 +74,9 @@ export function backupStoredText(backup: Backup): string {
   return backup.storedBytes ? formatBytes(backup.storedBytes) : "—";
 }
 
-// BackupStoreAlerts says what about the store a user should know before relying on a backup.
-export function BackupStoreAlerts({ store, language }: { store?: BackupStoreView; language: Language }) {
+// BackupStoreAlerts says what about the store a user should know before relying on a backup. The warning that backups
+// share the disks' storage is for the list only.
+export function BackupStoreAlerts({ store, language, list = false }: { store?: BackupStoreView; language: Language; list?: boolean }) {
   const { t } = useI18n();
   if (!store) {
     return null;
@@ -84,7 +85,7 @@ export function BackupStoreAlerts({ store, language }: { store?: BackupStoreView
     <>
       {store.stuck && <Alert tone="error">{fill(t.backupStuck, { since: store.stuckSince ? formatDateTime(store.stuckSince, language) : "—" })}</Alert>}
       {!store.known && <Alert tone="warning">{t.backupStoreUnknown}</Alert>}
-      {store.known && store.storage === "same" && <Alert tone="warning">{t.backupSameStorage}</Alert>}
+      {list && store.known && store.storage === "same" && <Alert tone="warning">{t.backupSameStorage}</Alert>}
     </>
   );
 }
@@ -136,6 +137,12 @@ export function CreateBackupDialog({
     onError: refresh,
   });
   const ahead = backups.filter((b) => isBackupBusy(b.status)).length;
+  const estimate = useQuery({
+    queryKey: [...keys.backups(projectId), "estimate", volumeId],
+    queryFn: () => api.backupEstimate(projectId, volumeId),
+    enabled: volumeId !== "",
+  });
+  const minutes = estimate.data?.seconds ? Math.max(1, Math.ceil(estimate.data.seconds / 60)) : 0;
   const valid = picked !== undefined && name.trim() !== "" && !volumeNameError(t, name);
   return (
     <Modal
@@ -187,7 +194,11 @@ export function CreateBackupDialog({
         <Field label={t.name} hint={t.volNameHint} error={name.trim() === "" ? undefined : volumeNameError(t, name)}>
           {(id) => <Input id={id} value={name} onChange={(event) => setName(event.target.value)} autoComplete="off" />}
         </Field>
-        {picked && <Alert tone="info">{t.backupLockNote}</Alert>}
+        {picked && (
+          <Alert tone={minutes >= 60 ? "warning" : "info"}>
+            {minutes ? fill(t.backupLockEstimate, { time: minutes >= 60 ? fill(t.backupHours, { h: Math.floor(minutes / 60), m: minutes % 60 }) : fill(t.backupMinutes, { m: minutes }) }) : t.backupLockNote}
+          </Alert>
+        )}
         {create.isError && <Alert tone="error">{errorText(create.error)}</Alert>}
       </div>
     </Modal>

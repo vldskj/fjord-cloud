@@ -29,12 +29,51 @@ type BackupStore interface {
 	CancelRestore(ctx context.Context, projectID string, volumeID string) (domain.Volume, error)
 	FailQueuedRestore(ctx context.Context, volumeID string, why string) error
 	GetBackupStore(ctx context.Context) (domain.BackupStoreState, error)
+	ListAllBackups(ctx context.Context) ([]domain.Backup, error)
+	UnfinishedRestores(ctx context.Context) ([]int64, error)
 }
 
 // Backups are volume backups, when the API has a backup store.
 type Backups struct {
 	Store BackupStore
 	Line  *BackupLine
+	// ReadMiBps is the movers' read limit, for estimates; 0 means no limit, and then no estimate.
+	ReadMiBps int64
+}
+
+// moverStartStop is about how long a mover pod takes to be scheduled, start and be removed.
+const moverStartStop = 60
+
+// copySeconds is about how long the line takes over one copy of so many bytes, at the read limit.
+func copySeconds(bytes int64, readMiBps int64) int64 {
+	rate := readMiBps << 20
+	return (bytes+rate-1)/rate + moverStartStop
+}
+
+// estimate is about how long a backup of so many bytes, asked for now, holds its volume: the restores and backups
+// ahead of it in the line, then its own copy. It is 0 when the movers have no read limit to go by.
+func (b *Backups) estimate(ctx context.Context, bytes int64) (int64, error) {
+	if b.ReadMiBps <= 0 {
+		return 0, nil
+	}
+	restores, err := b.Store.UnfinishedRestores(ctx)
+	if err != nil {
+		return 0, err
+	}
+	all, err := b.Store.ListAllBackups(ctx)
+	if err != nil {
+		return 0, err
+	}
+	seconds := copySeconds(bytes, b.ReadMiBps)
+	for _, size := range restores {
+		seconds += copySeconds(size, b.ReadMiBps)
+	}
+	for _, ahead := range all {
+		if ahead.Status == domain.BackupQueued || ahead.Status == domain.BackupRunning {
+			seconds += copySeconds(max(ahead.SizeBytes-ahead.ProgressBytes, 0), b.ReadMiBps)
+		}
+	}
+	return seconds, nil
 }
 
 // backupStoreView is what the console is told of the store. Known is false until a check has found the mark this
@@ -45,10 +84,13 @@ type backupStoreView struct {
 	Stuck      bool       `json:"stuck"`
 	StuckSince *time.Time `json:"stuckSince,omitempty"`
 	CheckedAt  *time.Time `json:"checkedAt,omitempty"`
-	// CheckError, FreeBytes and TotalBytes are for admins only.
+	// The rest is for admins only: the last check's error, the store's space, the movers' read limit, and how many
+	// copies wait or run.
 	CheckError string `json:"checkError,omitempty"`
 	FreeBytes  int64  `json:"freeBytes,omitempty"`
 	TotalBytes int64  `json:"totalBytes,omitempty"`
+	ReadMiBps  int64  `json:"readMiBps,omitempty"`
+	Waiting    *int   `json:"waiting,omitempty"`
 }
 
 func (b *Backups) view(ctx context.Context, admin bool) (backupStoreView, error) {
@@ -60,7 +102,22 @@ func (b *Backups) view(ctx context.Context, admin bool) (backupStoreView, error)
 	v := backupStoreView{Known: st.StoreID != "" && st.CheckedAt != nil && st.CheckError == "", Storage: line.Storage, Stuck: line.Stuck,
 		StuckSince: line.StuckSince, CheckedAt: st.CheckedAt}
 	if admin {
-		v.CheckError, v.FreeBytes, v.TotalBytes = st.CheckError, st.FreeBytes, st.TotalBytes
+		v.CheckError, v.FreeBytes, v.TotalBytes, v.ReadMiBps = st.CheckError, st.FreeBytes, st.TotalBytes, b.ReadMiBps
+		restores, err := b.Store.UnfinishedRestores(ctx)
+		if err != nil {
+			return backupStoreView{}, err
+		}
+		all, err := b.Store.ListAllBackups(ctx)
+		if err != nil {
+			return backupStoreView{}, err
+		}
+		waiting := len(restores)
+		for _, backup := range all {
+			if backup.Status == domain.BackupQueued || backup.Status == domain.BackupRunning {
+				waiting++
+			}
+		}
+		v.Waiting = &waiting
 	}
 	return v, nil
 }
@@ -98,6 +155,7 @@ func registerBackupRoutes(router chi.Router, backups *Backups, store Store, prov
 		router.Delete(base+"/{backupID}", off)
 		router.Post(base+"/{backupID}/volumes", off)
 		router.Post("/api/v1/projects/{projectID}/volumes/{volumeID}/restore/cancel", off)
+		router.Get("/api/v1/projects/{projectID}/volumes/{volumeID}/backup-estimate", off)
 		router.Get("/api/v1/admin/backup-store", off)
 		return
 	}
@@ -272,6 +330,21 @@ func registerBackupRoutes(router chi.Router, backups *Backups, store Store, prov
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
+	})
+
+	// The estimate is about how long a backup of the volume, asked for now, would hold it.
+	router.Get("/api/v1/projects/{projectID}/volumes/{volumeID}/backup-estimate", func(w http.ResponseWriter, r *http.Request) {
+		v, err := store.GetVolume(r.Context(), chi.URLParam(r, "projectID"), chi.URLParam(r, "volumeID"))
+		if err != nil {
+			writeBackupError(w, err)
+			return
+		}
+		seconds, err := backups.estimate(r.Context(), v.SizeBytes)
+		if err != nil {
+			writeBackupError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"data": map[string]int64{"seconds": seconds}})
 	})
 
 	router.Get("/api/v1/admin/backup-store", func(w http.ResponseWriter, r *http.Request) {

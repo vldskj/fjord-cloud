@@ -182,6 +182,17 @@ func (p *Postgres) ListBackupsOfVolume(ctx context.Context, projectID string, vo
 	return p.listBackups(ctx, `WHERE project_id = $1 AND source_id = $2 ORDER BY created_at DESC, id`, projectID, volumeID)
 }
 
+// UnfinishedRestores returns the sizes of the backups that volumes still wait to be filled from, or are being
+// filled from now.
+func (p *Postgres) UnfinishedRestores(ctx context.Context) ([]int64, error) {
+	rows, err := p.pool.Query(ctx, `SELECT b.size_bytes FROM volumes v JOIN backups b ON b.id = v.source_backup_id
+		WHERE v.restore_state IN ('Queued', 'Running') ORDER BY v.created_at, v.id`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int64])
+}
+
 // ListAllBackups returns every project's backups, for the check of the store.
 func (p *Postgres) ListAllBackups(ctx context.Context) ([]domain.Backup, error) {
 	return p.listBackups(ctx, `ORDER BY project_id, created_at, id`)
