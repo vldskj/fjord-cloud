@@ -206,6 +206,7 @@ type fakeCluster struct {
 	runtime string
 	volumes map[string]string
 	fails   string // what kubectl is asked for in vain
+	loses   string // at what kubectl is asked for another run gets the lock
 	breaks  string // "<container>" does not run, "<container> halfway" stops after its first mv, "<container> lost" never ends
 }
 
@@ -224,7 +225,7 @@ func (k *fakeCluster) script(answer string, args ...string) (string, error) {
 	k.t.Helper()
 	_ = os.Remove(filepath.Join(k.dir, "asked"))
 	command := exec.Command("bash", append([]string{"../../../deploy/dev/kamaji/restore-cluster.sh"}, args...)...)
-	command.Env = append(os.Environ(), "FJORD_KUBECTL="+os.Args[0], "POLLS=1", "FAKE_CLUSTER="+k.dir, "FAKE_BREAKS="+k.breaks, "FAKE_FAILS="+k.fails, "FAKE_RUNTIME="+k.runtime,
+	command.Env = append(os.Environ(), "FJORD_KUBECTL="+os.Args[0], "POLLS=1", "FAKE_CLUSTER="+k.dir, "FAKE_BREAKS="+k.breaks, "FAKE_FAILS="+k.fails, "FAKE_LOSES="+k.loses, "FAKE_RUNTIME="+k.runtime,
 		"FAKE_VOLUMES="+k.volumes["data"]+" "+k.volumes["backup"]+" "+k.volumes["work"])
 	command.Stdin = strings.NewReader(answer + "\n")
 	out, err := command.CombinedOutput()
@@ -288,6 +289,13 @@ func fakeKubectl(dir string, args []string) {
 		}
 		fmt.Print(string(raw))
 	}
+	if loses := os.Getenv("FAKE_LOSES"); loses != "" && strings.HasPrefix(line, loses) {
+		if err := os.WriteFile(filepath.Join(dir, "lock"), []byte("another"), 0o644); err != nil {
+			stop(err)
+		}
+	}
+	lock, _ := os.ReadFile(filepath.Join(dir, "lock"))
+	uid := map[bool]string{true: "another", false: "uid"}[string(lock) == "another"]
 	switch {
 	case strings.HasPrefix(line, os.Getenv("FAKE_FAILS")) && os.Getenv("FAKE_FAILS") != "":
 		stop("no connection")
@@ -302,7 +310,7 @@ func fakeKubectl(dir string, args []string) {
 		fmt.Print("uid")
 	case strings.HasPrefix(line, "get configmap "):
 		if raw, err := os.ReadFile(filepath.Join(dir, "lock")); err == nil {
-			fmt.Print(map[bool]string{true: "uid"}[strings.Contains(line, "uid")])
+			fmt.Print(map[bool]string{true: uid}[strings.Contains(line, "uid")])
 			if strings.Contains(line, "holder") {
 				fmt.Print(map[bool]string{true: " "}[strings.Contains(line, "uid")], string(raw))
 			}
@@ -312,7 +320,7 @@ func fakeKubectl(dir string, args []string) {
 		fmt.Print(string(raw))
 	case strings.HasPrefix(line, "delete -f - --raw "):
 		raw, _ := io.ReadAll(os.Stdin)
-		if !strings.HasSuffix(line, "/configmaps/k8s-1-etcd-restore-lock") || !strings.Contains(string(raw), `{"uid": "uid"}`) {
+		if !strings.HasSuffix(line, "/configmaps/k8s-1-etcd-restore-lock") || !strings.Contains(string(raw), `{"uid": "`+uid+`"}`) {
 			stop("another lock")
 		}
 		_ = os.Remove(filepath.Join(dir, "lock"))
@@ -582,6 +590,48 @@ func TestRestoreOneAtATime(t *testing.T) {
 	if k.read("lock") != "" || jobs() {
 		t.Error("something is left")
 	}
+}
+
+// While a person reads the question, or old jobs go, another run may get the lock. What it does must not be touched, nor
+// anybody be told to undo it.
+func TestRestoreLosesItsLock(t *testing.T) {
+	t.Parallel()
+	const older = "data.before-20200101T000000Z"
+	const question, jobs = "get sts/k8s-1-etcd -o jsonpath={.metadata.labels", "delete job k8s-1-etcd-restore k8s-1-etcd-undo"
+	for _, args := range [][]string{{"k8s-1", testBackup}, {"--undo", "k8s-1", older}, {"--undo", "k8s-1"}, {"--remove", "k8s-1", older}} {
+		for _, loses := range []string{question, jobs} {
+			k := ready(t)
+			k.write("data/"+older+"/value", "old")
+			k.loses = loses
+			out, err := k.script("k8s-1", args...)
+			k.expect(fmt.Sprint(args, loses), err, false, out, "The lock of this run was taken away", "1", "own", "old")
+			asked := k.read("asked")
+			if strings.Contains(out, "FAILED. Etcd") || strings.Contains(asked, "scale") || strings.Contains(asked, "annotate") || k.read("lock") != "another" ||
+				loses == question && strings.Contains(asked, jobs) {
+				t.Errorf("%v, lost at %q:\n%s\n%s", args, loses, out, asked)
+			}
+		}
+	}
+
+	k := ready(t)
+	k.breaks = "swap lost"
+	_, _ = k.script("k8s-1", "k8s-1", testBackup)
+	k.breaks, k.loses = "", question
+	out, err := k.script("k8s-1", "--undo", "k8s-1")
+	k.expect("undo with a job", err, false, out, "Nothing was changed.", "0", "own")
+	if strings.Contains(k.read("asked"), jobs) {
+		t.Errorf("the job of another is stopped:\n%s", k.read("asked"))
+	}
+
+	k = ready(t)
+	k.fails = "scale sts/k8s-1-etcd --replicas=1"
+	out, err = k.script("k8s-1", "k8s-1", testBackup)
+	k.expect("etcd does not start", err, false, out, "To go on: ", "0", "backup", "own")
+	out, err = k.script("k8s-1", "--finish", "k8s-1")
+	k.expect("nor afterwards", err, false, out, "FAILED. The backup is in place", "0", "backup", "own")
+	k.fails, k.loses = "", "logs job/k8s-1-etcd-restore"
+	out, err = k.script("k8s-1", "--finish", "k8s-1")
+	k.expect("finish", err, false, out, "FAILED. This run moved no data", "0", "backup", "own")
 }
 
 func TestRemovingAFolderSaysWhatItMeans(t *testing.T) {

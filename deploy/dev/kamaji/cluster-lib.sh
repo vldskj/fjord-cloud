@@ -58,7 +58,8 @@ release() {
   [[ -z $uid ]] || delete_lock "$uid"
 }
 
-# still_locked comes before what must not happen twice at once.
+# still_locked comes before what must not happen twice at once, and before $state names a way back: when another run has the
+# cluster, nobody should be told to undo that one's work.
 still_locked() {
   local uid
   uid=$(k get configmap "$id-etcd-restore-lock" --ignore-not-found -o 'jsonpath={.metadata.uid}')

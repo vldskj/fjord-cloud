@@ -137,7 +137,6 @@ answers() {
 
 # change gives etcd another image and waits for it. A pod that cannot start would stay, so it is taken away.
 change() { # image
-  still_locked
   k set image "sts/$id-etcd" "etcd=$1"
   if [[ $action == back ]]; then
     k delete pod "$id-etcd-0" --ignore-not-found --timeout=2m
@@ -178,6 +177,7 @@ upgrade() {
   echo "$id: a backup before the change"
   backup "$id-etcd-before-upgrade"
   settled # the backup took a while
+  still_locked
   k annotate "sts/$id-etcd" "$before=$was" "$checked-" --overwrite
   state="Etcd of $id may be down. $way_back"
   change "$new"
@@ -229,8 +229,9 @@ back)
   pull "$old" 120 || echo "It goes on without that." >&2
   take_lock
   usable
+  still_locked
   k annotate "sts/$id-etcd" "$checked-"
-  state="Etcd of $id may be down. Its last backup is from before the upgrade: see $restore."
+  state="Etcd of $id may be down. To try again: $0 --back $id. To go to a backup instead: see $restore."
   change "$old"
   echo "$id has etcd $to again."
   ;;

@@ -21,7 +21,7 @@ type upgradeCluster struct {
 	t     *testing.T
 	dir   string
 	fails string // a pattern of what does not work
-	then  string // what is done to the lock at the first backup: "gone" or "another"
+	then  string // what is done to the lock at the first backup, or before a way back: "gone" or "another"
 }
 
 func newUpgradeCluster(t *testing.T, images ...string) *upgradeCluster {
@@ -114,7 +114,7 @@ func fakeUpgradeKubectl(dir string, args []string) error {
 	}
 	id := regexp.MustCompile(`k8s-\d`).FindString(line)
 	lock := id + "-etcd-restore-lock"
-	if then := os.Getenv("FAKE_THEN"); then != "" && strings.HasPrefix(line, "create job --from") {
+	if then := os.Getenv("FAKE_THEN"); then != "" && (strings.HasPrefix(line, "create job --from") || strings.HasPrefix(line, "get cronjob/"+id+"-etcd-backup -o jsonpath={.spec.suspend}") && read(id+".before") != "" && read(lock) != "") {
 		if err := write(lock, map[string]string{"another": "another"}[then]); err != nil {
 			return err
 		}
@@ -319,6 +319,21 @@ func TestUpgradeEtcdLosesItsLock(t *testing.T) {
 		if ok || !strings.Contains(out, "The lock of this run was taken away") || u.read("k8s-1.etcd") != olderEtcd || u.read("k8s-1-etcd-restore-lock") != left {
 			t.Errorf("%s: %v, lock %q\n%s", then, ok, u.read("k8s-1-etcd-restore-lock"), out)
 		}
+		untouched := func(out string) {
+			t.Helper()
+			if asked := u.read("asked"); !strings.Contains(out, "Nothing was changed") || strings.Contains(out, "--back") || strings.Contains(asked, "annotate") || strings.Contains(asked, "set image") {
+				t.Errorf("%s: another's cluster is touched, or to be taken back:\n%s\n%s", then, out, asked)
+			}
+		}
+		untouched(out)
+
+		u = newUpgradeCluster(t, config.DefaultEtcdImage)
+		u.write("k8s-1.before", olderEtcd)
+		u.then = then
+		if out, ok = u.script("k8s-1", "--back", "k8s-1"); ok || !strings.Contains(out, "The lock of this run was taken away") {
+			t.Errorf("%s, back: %v\n%s", then, ok, out)
+		}
+		untouched(out)
 	}
 }
 

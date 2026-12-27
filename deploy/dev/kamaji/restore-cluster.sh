@@ -106,7 +106,6 @@ SH
 there() { grep -q " KB  $1\$" <<<"$folders"; }
 
 stop_etcd() {
-  still_locked
   k patch cronjob "$id-etcd-backup" -p '{"spec":{"suspend":true}}'
   k scale "sts/$id-etcd" --replicas=0
   k wait --for=delete "pod/$id-etcd-0" --timeout=3m
@@ -144,6 +143,7 @@ tell_changes() {
 k get "sts/$id-etcd" "cronjob/$id-etcd-backup" -o name >/dev/null
 case $action in list | unlock) ;; *) take_lock; tell_changes ;; esac
 undo="Etcd of $id may be stopped. To go back to the data from before: $0 --undo $id"
+unmoved="This run moved no data of $id."
 
 case $action in
 restore)
@@ -170,9 +170,11 @@ SH
   ((free >= need)) || fail "The volume has room for $free KB, and this takes up to $need KB. Of the folders above, delete one that nobody needs any more: $0 --remove $id <folder>"
   confirm "Back to:  $(at "${what%.db.gz}"), the time of the backup. What changed in the cluster since is lost to it." \
     "Its API is down meanwhile. The data of now is kept as data.before-$now."
+  still_locked
+  delete_jobs
+  still_locked # that took a while
   k annotate "sts/$id-etcd" "$note=data.before-$now" --overwrite
   state=$undo
-  delete_jobs
   stop_etcd
   sed "s/CLUSTER_ID/$id/g; s/BACKUP_FILE/$what/g; s/RESTORE_TIME/$now/g" "$(dirname "$0")/restore-cluster.yaml" | create
   run_job "$id-etcd-restore"
@@ -186,6 +188,7 @@ undo)
   active=$(running)
   if [[ -n $active ]]; then
     confirm "The job $active still works on the cluster. It is stopped first."
+    still_locked
   fi
   state=$undo
   k logs "job/$id-etcd-restore" --all-containers || true
@@ -196,8 +199,12 @@ undo)
   if [[ -n $to ]] && there "$to"; then
     confirm "Back to:  the data as it was at $(at "$to"), the folder $to. What changed since is lost to the cluster." \
       "Its API is down meanwhile. The data of now is kept as data.undone-$now."
-    k annotate "sts/$id-etcd" "$note=$to" --overwrite
+    state=$unmoved
+    still_locked
     delete_jobs
+    still_locked
+    state=$undo
+    k annotate "sts/$id-etcd" "$note=$to" --overwrite
     stop_etcd
     shell_job "$id-etcd-undo" "data-$id-etcd-0" false <<SH
 cd /data
@@ -209,16 +216,22 @@ SH
     echo "$id has the data of $to. If that was wrong: $0 --undo $id data.undone-$now"
     say_accounts
   elif [[ -n $what ]]; then
+    state=$unmoved
     fail "There is no $what."
   elif there data; then
     others=$(grep -E ' KB  data\.(before|undone)-' <<<"$folders" || true)
     confirm "There is no ${to:-folder that a restore left}: the last restore moved nothing, or it was undone, or the folder was deleted." \
       "The data stays as it is.${others:+ To go to one of these instead: $0 --undo $id <folder>
 $others}" "Etcd is started if it is stopped, and the control plane starts afresh."
+    state=$unmoved
+    still_locked
     delete_jobs
+    still_locked
+    state=$undo
     start_cluster
     echo "$id runs with the data that it had."
   else
+    state=$unmoved
     fail "There is neither data nor ${to:-a folder to go back to}. Do not start etcd: it would begin empty. Choose a folder above: $0 --undo $id <folder>"
   fi
   ;;
@@ -226,6 +239,9 @@ finish)
   state="Only a restore whose job completed can be finished. $undo"
   k get job "$id-etcd-restore" -o name >/dev/null || fail "There is no restore of $id to finish."
   run_job "$id-etcd-restore"
+  state=$unmoved
+  still_locked
+  state="The backup is in place, but the cluster is not up again. To go on: $0 --finish $id. $undo"
   start_cluster
   echo "Restored $id. Now delete the nodes of workers that are gone: see README.md."
   say_accounts
@@ -246,7 +262,9 @@ remove)
   warning=
   [[ $to != "$what" ]] || warning="It is the data that --undo goes back to. Without it the last restore cannot be undone."
   confirm "Delete:   $what, from $(at "$what"). Nothing can bring it back." ${warning:+"$warning"}
+  still_locked
   delete_jobs
+  still_locked
   state="$what may be deleted in part. Do not go back to it."
   shell_job "$id-etcd-remove" "data-$id-etcd-0" false <<SH
 rm -rf "/data/$what"
