@@ -37,8 +37,15 @@ type Volume struct {
 	// RevertingTo is the snapshot the volume is being reverted to, empty otherwise.
 	RevertingTo string `json:"revertingTo,omitempty"`
 	// RevertError is why the last revert failed; a new revert clears it.
-	RevertError string    `json:"revertError,omitempty"`
-	CreatedAt   time.Time `json:"createdAt"`
+	RevertError string `json:"revertError,omitempty"`
+	// SourceBackupID is the backup the volume was made from, if any.
+	SourceBackupID string `json:"sourceBackupId,omitempty"`
+	// RestoreState is where filling the volume from its backup is (domain.Restore*), empty once it is done. The
+	// volume cannot be attached before.
+	RestoreState string `json:"restoreState,omitempty"`
+	// RestoreError is why filling it from its backup failed.
+	RestoreError string    `json:"restoreError,omitempty"`
+	CreatedAt    time.Time `json:"createdAt"`
 }
 
 type CreateVolumeInput struct {

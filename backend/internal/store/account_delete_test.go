@@ -82,6 +82,7 @@ func TestDeleteUser(t *testing.T) {
 
 // contents makes one of everything in a project, and in the order given each can be deleted again.
 var contents = []struct{ table, insert string }{
+	{"backups", `INSERT INTO backups (id, project_id, name, source_id, source_name, size_bytes) VALUES ('web-b', 'web', 'b', 'gone', 'gone', 1)`},
 	{"snapshots", `INSERT INTO snapshots (id, project_id, name, volume_id, volume_name, size_bytes) VALUES ('web-s', 'web', 's', 'gone', 'gone', 1)`},
 	{"volumes", `INSERT INTO volumes (id, project_id, name, size_bytes) VALUES ('web-d', 'web', 'd', 5000)`},
 	{"floating_ips", `INSERT INTO floating_ips (id, project_id, address) VALUES ('web-f', 'web', '10.9.9.9')`},
@@ -103,7 +104,7 @@ func TestDeleteProject(t *testing.T) {
 	for _, c := range contents {
 		exec(t, db, c.insert)
 		left, err := db.DeleteProject(ctx, "web", inNoCluster)
-		counts := []int{left.VMs, left.Containers, left.Volumes, left.Snapshots, left.Images, left.Networks, left.LoadBalancers, left.FloatingIPs, left.KubernetesClusters}
+		counts := []int{left.VMs, left.Containers, left.Volumes, left.Snapshots, left.Backups, left.Images, left.Networks, left.LoadBalancers, left.FloatingIPs, left.KubernetesClusters}
 		slices.Sort(counts)
 		if !errors.Is(err, ErrProjectInUse) || counts[len(counts)-1] != 1 || counts[len(counts)-2] != 0 {
 			t.Errorf("with one of %s: %+v %v", c.table, left, err)
@@ -153,7 +154,7 @@ WHERE contype = 'f' AND confrelid = 'projects'::regclass ORDER BY 1`)
 		t.Fatal(err)
 	}
 	got, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	want := []string{"containers", "floating_ips", "images", "kubernetes_clusters", "load_balancers", "networks", "project_members", "security_groups", "snapshots", "subnets", "virtual_machines", "volumes"}
+	want := []string{"backups", "containers", "floating_ips", "images", "kubernetes_clusters", "load_balancers", "networks", "project_members", "security_groups", "snapshots", "subnets", "virtual_machines", "volumes"}
 	if err != nil || !slices.Equal(got, want) {
 		t.Errorf("tables of a project are %v, %v; count new ones in DeleteProject and then add them here", got, err)
 	}
@@ -218,7 +219,7 @@ func TestProjectUsage(t *testing.T) {
 	exec(t, db, containerOfWeb)
 	exec(t, db, kubernetesOfWeb)
 	p, err := db.GetProjectSummary(ctx, "web")
-	if err != nil || p.CPUMillis != 6250 || p.MemoryBytes != 144 || p.DiskBytes != 6022 || p.Contents != (domain.ProjectContents{VMs: 1, Containers: 1, Volumes: 1, Snapshots: 1, Images: 1, Networks: 1, FloatingIPs: 1, KubernetesClusters: 1}) {
+	if err != nil || p.CPUMillis != 6250 || p.MemoryBytes != 144 || p.DiskBytes != 6022 || p.Contents != (domain.ProjectContents{VMs: 1, Containers: 1, Volumes: 1, Snapshots: 1, Backups: 1, Images: 1, Networks: 1, FloatingIPs: 1, KubernetesClusters: 1}) {
 		t.Errorf("%+v %v", p, err)
 	}
 	if left, err := db.DeleteProject(ctx, "web", inNoCluster); !errors.Is(err, ErrProjectInUse) || left.Containers != 1 {

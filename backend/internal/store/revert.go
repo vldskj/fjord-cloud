@@ -27,6 +27,12 @@ func (p *Postgres) StartRevert(ctx context.Context, projectID string, volumeID s
 	if v.RevertingTo != "" {
 		return domain.Volume{}, ErrVolumeReverting
 	}
+	if v.RestoreState != "" {
+		return domain.Volume{}, ErrVolumeRestoring
+	}
+	if err := volumeBackedUp(ctx, tx, v); err != nil {
+		return domain.Volume{}, err
+	}
 	if err := tx.QueryRow(ctx, `UPDATE volumes SET reverting_to = $2, revert_error = NULL,
   revert_disk = GREATEST(revert_disk, disk_generation) + 1
 WHERE id = $1 RETURNING revert_disk`, volumeID, snapshotID).Scan(&v.RevertDisk); err != nil {
