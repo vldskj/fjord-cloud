@@ -33,6 +33,9 @@ func main() {
 	}
 	if readOnly {
 		loops := []string{"image cache", "disks", "vm delete sync", "floating ip sync"}
+		if cfg.BackupPVC != "" {
+			loops = append(loops, "backup line")
+		}
 		if cfg.NetworkProvisioningEnabled {
 			loops = append(loops, "security groups", "floating ips", "leftover floating ips", "container sync", "kubernetes sync",
 				"load balancer sync", "dns sync", "subnet guard sync", "security group sync")
@@ -145,6 +148,22 @@ func main() {
 			// And snapshots'; /api/v1/health reports whether the cluster serves them.
 			SnapshotStateReader: statusReader,
 		}
+		backupSettings, err := cfg.Backups()
+		if err != nil {
+			log.Fatalf("config: %v", err)
+		}
+		var backupLine *httpapi.BackupLine
+		if backupSettings.StoreClaim != "" {
+			movers, err := kubevirt.NewKubernetesMoverJobs(cfg.KubeVirtNamespace, cfg.KubeconfigPath, kubevirt.MoverSettings{
+				Image: backupSettings.Image, StoreClaim: backupSettings.StoreClaim, ReadMiBps: backupSettings.ReadMiBps,
+				AvoidControlPlane: backupSettings.AvoidControlPlane})
+			if err != nil {
+				log.Fatalf("backup setup failed: %v", err)
+			}
+			backupLine = httpapi.NewBackupLine(db, movers, statusReader, provisioner, backupSettings.ReservePercent)
+			deps.Backups = &httpapi.Backups{Store: db, Line: backupLine}
+			log.Printf("volume backups: store=%s read=%d MiB/s", backupSettings.StoreClaim, backupSettings.ReadMiBps)
+		}
 		accountOptions.ProjectLeftovers = func(ctx context.Context, projectID string) ([]string, error) {
 			return statusReader.ProjectLeftovers(ctx, cfg.KubernetesNamespace, projectID)
 		}
@@ -253,6 +272,9 @@ func main() {
 		}
 		go vmDeletes.Run(context.Background(), 5*time.Second)
 		go fipSync.Run(context.Background(), time.Minute)
+		if backupLine != nil {
+			go backupLine.Run(context.Background(), 10*time.Second)
+		}
 		if readOnly {
 			go lookAtEverything(db, statusReader, handler)
 		}

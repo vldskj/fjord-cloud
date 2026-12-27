@@ -64,6 +64,14 @@ func applyVolumeStates(volumes []domain.Volume, states map[string]kubevirt.Volum
 		} else {
 			v.Status = kubevirt.VolumeAvailable
 		}
+		switch v.RestoreState {
+		case "":
+		case domain.RestoreFailed:
+			v.Status, v.StatusMessage = kubevirt.VolumeFailed, "could not be made from its backup: "+v.RestoreError
+		default:
+			// The disk is there, blank or half written, and is not to be used until the line has filled it.
+			v.Status, v.StatusMessage = volumeRestoring, ""
+		}
 		if v.VMID != "" {
 			v.DevicePath = kubevirt.VolumeDevicePath(v.ID)
 		}
@@ -191,6 +199,10 @@ func writeVolumeError(w http.ResponseWriter, code int, err error) {
 		writeError(w, http.StatusConflict, "VOLUME_ATTACHED", "detach the volume before deleting it")
 	case errors.Is(err, storepkg.ErrVolumeReverting):
 		writeError(w, http.StatusConflict, "VOLUME_REVERTING", "the volume is being reverted to a snapshot")
+	case errors.Is(err, storepkg.ErrBackupInProgress):
+		writeError(w, http.StatusConflict, "BACKUP_IN_PROGRESS", "a backup of the volume waits or is being made; wait for it, or cancel it")
+	case errors.Is(err, storepkg.ErrVolumeRestoring):
+		writeError(w, http.StatusConflict, "VOLUME_RESTORING", "the volume is still being made from its backup")
 	case errors.Is(err, storepkg.ErrVolumeOtherVM):
 		writeError(w, http.StatusConflict, "VOLUME_ATTACHED_ELSEWHERE", err.Error())
 	case errors.Is(err, storepkg.ErrVolumeLimitReached):
@@ -517,7 +529,8 @@ func deletable(status string) bool {
 // isStoreVolumeError says whether err is one of the store's own refusals rather than a cluster failure
 // passed back from the delete callback.
 func isStoreVolumeError(err error) bool {
-	for _, known := range []error{storepkg.ErrVolumeNotFound, storepkg.ErrVolumeAttached, storepkg.ErrVolumeReverting} {
+	for _, known := range []error{storepkg.ErrVolumeNotFound, storepkg.ErrVolumeAttached, storepkg.ErrVolumeReverting,
+		storepkg.ErrBackupInProgress, storepkg.ErrVolumeRestoring} {
 		if errors.Is(err, known) {
 			return true
 		}

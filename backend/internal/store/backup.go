@@ -517,6 +517,11 @@ RETURNING `+volumeSelectColumns, newVolumeID(projectID, name), projectID, name, 
 	return v, err
 }
 
+// ListVolumesFromBackup returns the volumes made from a backup, oldest first.
+func (p *Postgres) ListVolumesFromBackup(ctx context.Context, projectID string, backupID string) ([]domain.Volume, error) {
+	return p.listVolumes(ctx, `WHERE project_id = $1 AND source_backup_id = $2 ORDER BY created_at, id`, projectID, backupID)
+}
+
 // RestoreCancelled is why a volume whose filling was cancelled failed; the line deletes it next.
 const RestoreCancelled = "cancelled"
 

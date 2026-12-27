@@ -73,6 +73,10 @@ const names: Record<string, [ko: string, en: string]> = {
   "DELETE /projects/{projectID}/volumes/{volumeID}": ["볼륨 삭제", "Delete volume"],
   "POST /projects/{projectID}/volumes/{volumeID}/revert": ["볼륨 되돌리기", "Revert volume"],
   "DELETE /projects/{projectID}/volumes/{volumeID}/revert": ["볼륨 되돌리기 취소", "Cancel volume revert"],
+  "POST /projects/{projectID}/backups": ["백업 만들기", "Create backup"],
+  "DELETE /projects/{projectID}/backups/{backupID}": ["백업 삭제", "Delete backup"],
+  "POST /projects/{projectID}/backups/{backupID}/volumes": ["백업으로 볼륨 만들기", "Create volume from backup"],
+  "POST /projects/{projectID}/volumes/{volumeID}/restore/cancel": ["볼륨 복원 취소", "Cancel volume restore"],
   "POST /projects/{projectID}/snapshots": ["스냅샷 만들기", "Create snapshot"],
   "DELETE /projects/{projectID}/snapshots/{snapshotID}": ["스냅샷 삭제", "Delete snapshot"],
 };

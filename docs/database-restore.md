@@ -12,7 +12,12 @@ kvirt 클러스터(`deploy/kvirt`)의 데이터베이스를 백업 파일로 되
 - 작업 기록은 이어집니다. `finish`가 백업 뒤의 기록을 옮기고 "데이터베이스 복구"를 한 줄 남깁니다.
 - 클러스터에 있는 가상 머신과 디스크는 되돌아가지 않습니다. 백업 뒤에 만든 것은 클러스터에 남지만 콘솔에는 보이지
   않습니다.
+- 볼륨 백업도 같습니다. 데이터베이스 백업 뒤에 만든 볼륨 백업은 백업 저장소(`fjord-backups` PVC)에 남지만 콘솔에는
+  보이지 않습니다. 저장소의 `<프로젝트 ID>/<백업 ID>/backup.json`으로 찾을 수 있습니다(`docs/infra/backups.md`).
 - 복구하는 동안 콘솔은 쓸 수 없습니다. 실행 중인 가상 머신은 계속 돌아갑니다.
+- 남은 접속 때문에 복사가 안 되면(`source database is being accessed by other users`) `pg_stat_activity`에서 찾아
+  `select pg_terminate_backend(<pid>)`로 끝냅니다. 데이터베이스 파드 안에서 `kill`은 쓰지 마세요. 서버 프로세스가 신호로
+  끝나면 PostgreSQL이 모든 접속을 끊고 복구를 돌려, 그동안 API가 다시 시작합니다.
 
 ## 백업의 종류
 

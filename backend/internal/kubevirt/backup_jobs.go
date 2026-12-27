@@ -329,3 +329,16 @@ type CheckResult struct {
 	FreeBytes  int64    `json:"freeBytes"`
 	TotalBytes int64    `json:"totalBytes"`
 }
+
+// NewKubernetesMoverJobs builds MoverJobs from a kubeconfig, or in-cluster config when empty; read only while the API is.
+func NewKubernetesMoverJobs(namespace string, kubeconfigPath string, settings MoverSettings) (*MoverJobs, error) {
+	cfg, err := buildRESTConfig(kubeconfigPath)
+	if err != nil {
+		return nil, err
+	}
+	client, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return NewMoverJobs(namespace, client, settings), nil
+}
