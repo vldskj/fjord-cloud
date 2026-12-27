@@ -1239,7 +1239,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"data": map[string]any{
-				"available":   detail.ConsoleAvailable && detail.RuntimeStatus == "Running",
+				"available":   detail.ConsoleAvailable && kubevirt.ConsoleOpen(detail.RuntimeStatus),
 				"inUse":       consoleStreamer.ConsoleInUse(vm.ID),
 				"screenInUse": consoleStreamer.ScreenInUse(vm.ID),
 				"message":     "KubeVirt console streaming is available while the VM is running",
@@ -1260,7 +1260,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 				writeError(w, http.StatusInternalServerError, "VM_CONSOLE_UNAVAILABLE", "failed to read console capability")
 				return
 			}
-			if !detail.ConsoleAvailable || detail.RuntimeStatus != "Running" {
+			if !detail.ConsoleAvailable || !kubevirt.ConsoleOpen(detail.RuntimeStatus) {
 				writeError(w, http.StatusConflict, "VM_CONSOLE_UNAVAILABLE", "virtual machine console is available only while the VM is running")
 				return
 			}

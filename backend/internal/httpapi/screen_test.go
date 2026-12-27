@@ -49,3 +49,21 @@ func TestConsoleStatusReportsScreenInUse(t *testing.T) {
 		t.Fatalf("%d %s", rec.Code, rec.Body.String())
 	}
 }
+
+// A stopping VM's guest still runs, and a guest that does not shut down is watched from its console; a paused one
+// takes no input and shows nothing new.
+func TestConsoleOpenWhileStoppingNotWhilePaused(t *testing.T) {
+	for status, want := range map[string]int{"Stopping": http.StatusNoContent, "Paused": http.StatusConflict} {
+		streamer := &recordingConsoleStreamer{}
+		vm := domain.VirtualMachine{ID: "platform-portal-02", ProjectID: "platform", Name: "portal-02", ImageID: "platform-cirros", MachineTypeID: "small", Status: status}
+		router := NewRouterWithProvisionerStatusReaderAndConsoleStreamer("test", &fakeCatalogStore{vms: []domain.VirtualMachine{vm}}, noopProvisioner{},
+			fakeStatusReader{details: map[string]domain.VirtualMachineDetail{
+				"platform-portal-02": {VirtualMachine: vm, RuntimeStatus: status, ConsoleAvailable: status == "Stopping"},
+			}}, streamer)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/projects/platform/vms/platform-portal-02/vnc", nil))
+		if rec.Code != want {
+			t.Errorf("%s: screen %d %s, want %d", status, rec.Code, rec.Body.String(), want)
+		}
+	}
+}

@@ -370,7 +370,7 @@ func runtimeDetail(vm domain.VirtualMachine, kubeVM *unstructured.Unstructured, 
 		DataVolumeStatus: statusField(dv, "progress"),
 		PVCPhase:         statusField(pvc, "phase"),
 		PVCCapacity:      pvcCapacity(pvc),
-		ConsoleAvailable: runtime == "Running",
+		ConsoleAvailable: consoleOpen(runtime),
 		Events:           runtimeEvents(events),
 	}
 	if vmi == nil {

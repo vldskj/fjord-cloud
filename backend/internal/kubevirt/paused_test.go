@@ -58,6 +58,10 @@ func TestRuntimeDetailSaysWhyAVMIsPaused(t *testing.T) {
 			t.Errorf("%q: a paused VM's console is offered", c.reason)
 		}
 	}
+	stopping := runtimeDetail(testVirtualMachine(), objectWithStatus("VirtualMachine", "Stopping", ""), pausedInstance("PausedByUser"), dv, nil, nil, nil)
+	if !stopping.ConsoleAvailable || stopping.PauseReason != "" {
+		t.Errorf("a stopping VM: console %t, pause reason %q; its guest still runs", stopping.ConsoleAvailable, stopping.PauseReason)
+	}
 	running := runtimeDetail(testVirtualMachine(), objectWithStatus("VirtualMachine", "Running", ""), objectWithStatus("VirtualMachineInstance", "", "Running"), dv, nil, nil, nil)
 	if running.PauseReason != "" {
 		t.Errorf("a running VM has pause reason %q", running.PauseReason)

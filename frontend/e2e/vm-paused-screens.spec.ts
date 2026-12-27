@@ -65,8 +65,18 @@ for (const [reason, text] of [
     await expect(page.getByText("중지 중").first()).toBeVisible();
     await expect(page.getByText(text, { exact: true })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "강제 중지" })).toBeVisible();
+    // Its guest still runs while it stops: a guest that does not shut down is watched from its console.
+    await expect(page.getByRole("button", { name: "콘솔" })).toBeEnabled();
   });
 }
+
+test("the dashboard counts a paused VM among those that need attention", async ({ page }) => {
+  await serve(page, "IOError");
+  await page.goto("/projects/p");
+  const attention = page.getByRole("link", { name: /주의 필요/ });
+  await expect(attention).toContainText("1");
+  await expect(attention).toContainText("web-01");
+});
 
 test("a paused VM is stopped from the list", async ({ page }) => {
   const state = await serve(page, "IOError");

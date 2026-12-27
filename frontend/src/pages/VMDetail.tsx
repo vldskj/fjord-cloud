@@ -89,6 +89,8 @@ export function VMDetail() {
   const reverting = status === "Reverting";
   const deleting = status === "Deleting";
   const paused = status === "Paused";
+  // A stopping guest still runs, and one that does not shut down is watched from its console.
+  const consoleOpen = running || status === "Stopping";
   // Off at once, for a guest that does not shut down when asked or holds up its deletion. A VM being deleted whose
   // guest is gone already waits only for its disks, which a force stop does nothing for.
   const forceStoppable = status === "Stopping" || (deleting && data.vmiPhase !== "");
@@ -169,7 +171,7 @@ export function VMDetail() {
         subtitle={<span className="mono">{vm.id}</span>}
         actions={
           <>
-            <Button variant="primary" icon={Terminal} disabled={!running} title={paused ? t.vmConsolePaused : undefined} onClick={() => setTab("console")}>
+            <Button variant="primary" icon={Terminal} disabled={!consoleOpen} title={paused ? t.vmConsolePaused : undefined} onClick={() => setTab("console")}>
               {t.vmConsole}
             </Button>
             {stopped || reverting ? (
@@ -322,17 +324,17 @@ export function VMDetail() {
             />
           </div>
           {consoleView === "screen" ? (
-            <ScreenConsole projectId={projectId} vmId={vmId} running={running} />
+            <ScreenConsole projectId={projectId} vmId={vmId} running={consoleOpen} />
           ) : (
             <>
               <SerialConsole
                 projectId={projectId}
                 vmId={vmId}
-                running={running}
+                running={consoleOpen}
                 onShowBootLog={() => document.getElementById("boot-log")?.scrollIntoView({ behavior: "smooth" })}
               />
               <div id="boot-log">
-                <BootLog projectId={projectId} vmId={vmId} running={running} />
+                <BootLog projectId={projectId} vmId={vmId} running={consoleOpen || paused} />
               </div>
             </>
           )}
