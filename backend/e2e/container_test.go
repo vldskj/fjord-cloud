@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"math/rand"
@@ -389,7 +390,7 @@ func TestContainers(t *testing.T) {
 	_ = lost.conn.UnderlyingConn().Close()
 	_ = idle.conn.UnderlyingConn().Close()
 	took := within(t, time.Minute, "the shells of lost consoles to end", func() (bool, string) {
-		_, out := shell.run("ps | grep -c '[s]leep 4242\\|[k]loudia-console'", 20*time.Second)
+		_, out := shell.run("ps | grep -c '[s]leep 4242\\|[f]jord-console'", 20*time.Second)
 		return strings.Contains(out, "\n1\n"), out // the console that asks is left
 	})
 	t.Logf("shells of lost consoles end after %s", took)
@@ -498,4 +499,73 @@ func address(line string) string {
 	_, rest, _ := strings.Cut(line, "inet ")
 	ip, _, _ := strings.Cut(rest, "/")
 	return ip
+}
+
+// TestConsolesEndWithTheirBrowser closes a console that was quiet for more than a minute, and one with much pasted into
+// it that nothing in the container reads. Both shells end, and the API says nothing of trouble with them.
+func TestConsolesEndWithTheirBrowser(t *testing.T) {
+	e := newEnv(t)
+	var health struct {
+		Containers bool `json:"containers"`
+	}
+	e.call(t, http.MethodGet, "/health", nil, &health)
+	if !health.Containers {
+		t.Skip("the cluster runs no containers")
+	}
+	const project, base = "platform", "/projects/platform"
+	c := containers{newLBCluster(t, e), t, base}
+	subnet := e.someSubnet(t, project, "public")
+	network := strings.TrimSuffix(subnet, "-a")
+	t.Cleanup(func() { c.deleteAll(network) })
+	started := metav1.Now()
+	web := c.create("console", subnet, nil)
+	c.wait(web.ID, "Running")
+
+	watcher := c.shell(web.ID)
+	left := func(want string) func() (bool, string) {
+		return func() (bool, string) {
+			_, out := watcher.run("ps | grep -c '[s]leep 1000\\|[f]jord-console'", 20*time.Second)
+			return strings.Contains(out, "\n"+want+"\n"), out
+		}
+	}
+	quiet, busy := c.shell(web.ID), c.shell(web.ID)
+	busy.send("sleep 1000\n")
+	within(t, 20*time.Second, "three consoles and what runs in one", left("4"))
+	go func() { // a browser takes what is echoed
+		for range busy.out {
+		}
+	}()
+	pasted := 0
+	// Whole lines: a terminal drops what is too much of one, and holds the sender back for them.
+	for piece := bytes.Repeat([]byte("pasted\n"), 9000); pasted < 8<<20; pasted += len(piece) {
+		_ = busy.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		if err := busy.conn.WriteMessage(websocket.BinaryMessage, piece); err != nil {
+			break // no more is taken
+		}
+	}
+	t.Logf("pasted %d KiB", pasted>>10)
+	_ = busy.conn.UnderlyingConn().Close()
+	t.Logf("the busy console ended after %s", within(t, 30*time.Second, "the busy console to end", left("2")))
+
+	time.Sleep(63 * time.Second)
+	_ = quiet.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(5*time.Second))
+	_ = quiet.conn.Close()
+	t.Logf("the quiet console ended after %s", within(t, 30*time.Second, "the quiet console to end", left("1")))
+
+	time.Sleep(5 * time.Second)
+	pods, err := c.core.CoreV1().Pods("fjord-system").List(t.Context(), metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=fjord-api"})
+	if err != nil || len(pods.Items) == 0 {
+		t.Fatalf("the API's pods: %v", err)
+	}
+	for _, pod := range pods.Items {
+		log, err := c.core.CoreV1().Pods("fjord-system").GetLogs(pod.Name, &corev1.PodLogOptions{Container: "api", SinceTime: &started}).DoRaw(t.Context())
+		if err != nil {
+			t.Fatalf("the API's log: %v", err)
+		}
+		for _, line := range strings.Split(string(log), "\n") {
+			if strings.Contains(line, "console of container "+web.ID) || strings.Contains(line, "forbidden") {
+				t.Errorf("the API logged: %s", line)
+			}
+		}
+	}
 }

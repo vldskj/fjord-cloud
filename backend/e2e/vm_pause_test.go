@@ -158,10 +158,12 @@ func TestStoppingVMIsForcedOff(t *testing.T) {
 	name := fmt.Sprintf("e2e-forceoff-%d", n)
 	id := project + "-" + name
 	vmPath := "/projects/" + project + "/vms/" + id
+	// The subnet first: cleanups run last first, and a subnet is deleted only once the VM on it is gone.
+	subnet := e.someSubnet(t, project, "public")
 	// Registered after the image's cleanup, so it runs first: the image goes once no VM uses it.
 	t.Cleanup(func() { e.deleteVM(t, project, id) })
 	e.mustCall(t, http.MethodPost, "/projects/"+project+"/vms", map[string]any{
-		"name": name, "imageId": image.Data.ID, "machineTypeId": "small", "subnetId": e.someSubnet(t, project, "public"),
+		"name": name, "imageId": image.Data.ID, "machineTypeId": "small", "subnetId": subnet,
 		"cloudInit": map[string]string{"username": "cirros", "password": "gocubsgo"},
 	}, http.StatusCreated, nil)
 	e.waitRunning(t, project, id)
