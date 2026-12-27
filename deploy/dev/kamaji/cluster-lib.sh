@@ -81,7 +81,7 @@ run_job() {
   for _ in $(seq "${POLLS:-180}"); do
     result=$(k get job "$1" -o 'jsonpath={.status.conditions[*].type}' || true)
     [[ " $result " == *" Complete "* || " $result " == *" Failed "* ]] && break
-    sleep 5
+    sleep "${PAUSE:-5}"
   done
   log=$(k logs "job/$1" --all-containers || true)
   printf '%s\n' "$log"

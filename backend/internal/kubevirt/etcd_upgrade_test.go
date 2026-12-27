@@ -3,8 +3,8 @@ package kubevirt
 import (
 	"cmp"
 	"fmt"
+	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -16,7 +16,7 @@ import (
 const olderEtcd = "quay.io/coreos/etcd:v3.6.12"
 
 // upgradeCluster is what kubectl reaches when these tests run deploy/dev/kamaji/upgrade-etcd.sh: a file for each thing it
-// keeps. The test binary stands for kubectl, see init.
+// keeps.
 type upgradeCluster struct {
 	t     *testing.T
 	dir   string
@@ -57,16 +57,13 @@ func (u *upgradeCluster) read(file string) string {
 func (u *upgradeCluster) script(answer string, args ...string) (string, bool) {
 	u.t.Helper()
 	_ = os.Remove(filepath.Join(u.dir, "asked"))
-	command := exec.Command("bash", append([]string{"../../../deploy/dev/kamaji/upgrade-etcd.sh"}, args...)...)
-	command.Env = append(os.Environ(), "FJORD_KUBECTL="+os.Args[0], "POLLS=1", "PAUSE=0", "FAKE_UPGRADE="+u.dir, "FAKE_FAILS="+u.fails, "FAKE_THEN="+u.then)
-	command.Stdin = strings.NewReader(answer + "\n")
-	out, err := command.CombinedOutput()
+	out, err := runKamajiScript(u.t, u.kubectl, answer, "upgrade-etcd.sh", args...)
 	for _, id := range strings.Fields(u.read("ids")) {
 		if u.read(id+"-etcd-restore-lock") == "mine" {
 			u.t.Errorf("%v: a lock is left", args)
 		}
 	}
-	return string(out), err == nil
+	return out, err == nil
 }
 
 // order fails unless all of these were asked of kubectl one after the other.
@@ -82,40 +79,33 @@ func (u *upgradeCluster) order(patterns ...string) {
 	}
 }
 
-func init() {
-	if dir := os.Getenv("FAKE_UPGRADE"); dir != "" {
-		if err := fakeUpgradeKubectl(dir, os.Args[3:]); err != nil { // after -n fjord-kubernetes
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		os.Exit(0)
-	}
+// kubectl answers what upgrade-etcd.sh asks of kubectl.
+func (u *upgradeCluster) kubectl(args []string, input string) (string, error) {
+	var out strings.Builder
+	err := u.answer(&out, args, input)
+	return out.String(), err
 }
 
-func fakeUpgradeKubectl(dir string, args []string) error {
-	file := func(name string) string { return filepath.Join(dir, name) }
+func (u *upgradeCluster) answer(out io.Writer, args []string, input string) error {
+	file := func(name string) string { return filepath.Join(u.dir, name) }
 	read := func(name string) string { raw, _ := os.ReadFile(file(name)); return string(raw) }
 	write := func(name, content string) error { return os.WriteFile(file(name), []byte(content), 0o644) }
 	line := strings.Join(args, " ")
 	if args[0] == "create" && args[1] == "-f" {
-		raw, err := os.ReadFile("/dev/stdin")
-		if err != nil {
-			return err
-		}
-		find := func(pattern string) string { return regexp.MustCompile(pattern).FindStringSubmatch(string(raw))[1] }
+		find := func(pattern string) string { return regexp.MustCompile(pattern).FindStringSubmatch(input)[1] }
 		line = "create pull " + find(`nodeName: (\S+)`) + " " + find(`image: (\S+)`)
 		args = []string{"create", "job", "", find(`\n  name: (\S+)`), find(`:v([0-9.]+)`)}
 	}
 	if err := write("asked", read("asked")+line+"\n"); err != nil {
 		return err
 	}
-	if fails := os.Getenv("FAKE_FAILS"); fails != "" && regexp.MustCompile("^"+fails).MatchString(line) {
+	if u.fails != "" && regexp.MustCompile("^"+u.fails).MatchString(line) {
 		return fmt.Errorf("no connection")
 	}
 	id := regexp.MustCompile(`k8s-\d`).FindString(line)
 	lock := id + "-etcd-restore-lock"
-	if then := os.Getenv("FAKE_THEN"); then != "" && (strings.HasPrefix(line, "create job --from") || strings.HasPrefix(line, "get cronjob/"+id+"-etcd-backup -o jsonpath={.spec.suspend}") && read(id+".before") != "" && read(lock) != "") {
-		if err := write(lock, map[string]string{"another": "another"}[then]); err != nil {
+	if u.then != "" && (strings.HasPrefix(line, "create job --from") || strings.HasPrefix(line, "get cronjob/"+id+"-etcd-backup -o jsonpath={.spec.suspend}") && read(id+".before") != "" && read(lock) != "") {
+		if err := write(lock, map[string]string{"another": "another"}[u.then]); err != nil {
 			return err
 		}
 	}
@@ -124,60 +114,59 @@ func fakeUpgradeKubectl(dir string, args []string) error {
 		if read(args[2]) != "" {
 			return fmt.Errorf("already exists")
 		}
-		fmt.Print("mine")
+		_, _ = fmt.Fprint(out, "mine")
 		return write(args[2], "mine")
 	case what == "delete -f":
-		raw, _ := os.ReadFile("/dev/stdin")
-		if !strings.Contains(string(raw), `{"uid": "`+read(lock)+`"}`) {
+		if !strings.Contains(input, `{"uid": "`+read(lock)+`"}`) {
 			return fmt.Errorf("the UID in the precondition does not match")
 		}
 		return os.Remove(file(lock))
 	case what == "get configmap":
-		fmt.Print(read(args[2]))
+		_, _ = fmt.Fprint(out, read(args[2]))
 	case what == "create job" && len(args) == 5:
 		return write("log", "etcd Version: "+args[4]+"\n")
 	case what == "create job":
 		return write("log", "wrote /backup/etcd-20261227T000000Z.db.gz\n")
 	case what == "get job" && strings.Contains(line, "{.metadata.name}"):
-		fmt.Print(read(args[2]))
+		_, _ = fmt.Fprint(out, read(args[2]))
 	case what == "get job":
-		fmt.Print("SuccessCriteriaMet Complete")
+		_, _ = fmt.Fprint(out, "SuccessCriteriaMet Complete")
 	case args[0] == "logs":
-		fmt.Print(read("log"))
+		_, _ = fmt.Fprint(out, read("log"))
 	case what == "get nodes":
-		fmt.Print(read("nodes"))
+		_, _ = fmt.Fprint(out, read("nodes"))
 	case what == "get pods":
-		fmt.Print("a\nd\nc\n")
+		_, _ = fmt.Fprint(out, "a\nd\nc\n")
 	case what == "get pod":
-		fmt.Print(read(id + ".node"))
+		_, _ = fmt.Fprint(out, read(id+".node"))
 	case what == "get node":
 		if strings.Contains(read("nodes"), args[2]+" ready=True") {
-			fmt.Print("True")
+			_, _ = fmt.Fprint(out, "True")
 		}
 	case what == "get sts":
 		for _, one := range strings.Fields(read("ids")) {
-			fmt.Println(one, read(one+".etcd"))
+			_, _ = fmt.Fprintln(out, one, read(one+".etcd"))
 		}
 	case what == "get sts/"+id+"-etcd" && strings.Contains(line, "image-checked"):
-		fmt.Print(read(id + ".checked"))
+		_, _ = fmt.Fprint(out, read(id+".checked"))
 	case what == "get sts/"+id+"-etcd" && strings.Contains(line, "annotations"):
-		fmt.Print(read(id + ".before"))
+		_, _ = fmt.Fprint(out, read(id+".before"))
 	case what == "get sts/"+id+"-etcd" && strings.Contains(line, "replicas"):
-		fmt.Print(cmp.Or(read(id+".replicas"), "1"))
+		_, _ = fmt.Fprint(out, cmp.Or(read(id+".replicas"), "1"))
 	case what == "get sts/"+id+"-etcd":
-		fmt.Print(read(id + ".etcd"))
+		_, _ = fmt.Fprint(out, read(id+".etcd"))
 	case what == "get cronjob/"+id+"-etcd-backup" && strings.Contains(line, "suspend"):
 		off, _, _ := strings.Cut(read(id+".backup"), " ")
-		fmt.Print(off)
+		_, _ = fmt.Fprint(out, off)
 	case what == "get cronjob/"+id+"-etcd-backup" && strings.Contains(line, "active"):
 		_, active, _ := strings.Cut(read(id+".backup"), " ")
-		fmt.Print(active)
+		_, _ = fmt.Fprint(out, active)
 	case what == "get cronjob/"+id+"-etcd-backup":
-		fmt.Print(read(id + ".job"))
+		_, _ = fmt.Fprint(out, read(id+".job"))
 	case what == "get tenantcontrolplane/"+id:
-		fmt.Print(read(id + ".plane"))
+		_, _ = fmt.Fprint(out, read(id+".plane"))
 	case what == "get --raw":
-		fmt.Print("ok")
+		_, _ = fmt.Fprint(out, "ok")
 	case args[0] == "annotate":
 		for _, one := range args[2:] {
 			name, image, _ := strings.Cut(one, "=")

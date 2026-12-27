@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"compress/gzip"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -198,8 +199,7 @@ func TestRestoreUsesTheSameEtcd(t *testing.T) {
 }
 
 // fakeCluster is what kubectl reaches in these tests: a folder with the volumes of one cluster, its jobs and what was
-// asked. The test binary itself stands for kubectl, see init. It really runs the containers of the jobs, on the folders or,
-// with a runtime, on volumes.
+// asked. It really runs the containers of the jobs, on the folders or, with a runtime, on volumes.
 type fakeCluster struct {
 	t       *testing.T
 	dir     string
@@ -207,6 +207,7 @@ type fakeCluster struct {
 	volumes map[string]string
 	fails   string // what kubectl is asked for in vain
 	loses   string // at what kubectl is asked for another run gets the lock
+	room    string // the size of etcd's volume, if not 2Gi
 	breaks  string // "<container>" does not run, "<container> halfway" stops after its first mv, "<container> lost" never ends
 }
 
@@ -224,12 +225,7 @@ func newFakeCluster(t *testing.T) *fakeCluster {
 func (k *fakeCluster) script(answer string, args ...string) (string, error) {
 	k.t.Helper()
 	_ = os.Remove(filepath.Join(k.dir, "asked"))
-	command := exec.Command("bash", append([]string{"../../../deploy/dev/kamaji/restore-cluster.sh"}, args...)...)
-	command.Env = append(os.Environ(), "FJORD_KUBECTL="+os.Args[0], "POLLS=1", "FAKE_CLUSTER="+k.dir, "FAKE_BREAKS="+k.breaks, "FAKE_FAILS="+k.fails, "FAKE_LOSES="+k.loses, "FAKE_RUNTIME="+k.runtime,
-		"FAKE_VOLUMES="+k.volumes["data"]+" "+k.volumes["backup"]+" "+k.volumes["work"])
-	command.Stdin = strings.NewReader(answer + "\n")
-	out, err := command.CombinedOutput()
-	return string(out), err
+	return runKamajiScript(k.t, k.kubectl, answer, "restore-cluster.sh", args...)
 }
 
 func (k *fakeCluster) read(file string) string {
@@ -263,114 +259,111 @@ func (k *fakeCluster) contents() (now string, kept []string) {
 	return k.read("data/data/value"), kept
 }
 
-func init() {
-	if dir := os.Getenv("FAKE_CLUSTER"); dir != "" {
-		fakeKubectl(dir, os.Args[3:]) // after -n fjord-kubernetes
-		os.Exit(0)
-	}
+// kubectl answers what restore-cluster.sh asks of kubectl.
+func (k *fakeCluster) kubectl(args []string, input string) (string, error) {
+	var out strings.Builder
+	err := k.answer(&out, args, input)
+	return out.String(), err
 }
 
-func fakeKubectl(dir string, args []string) {
-	stop := func(why any) {
-		fmt.Fprintln(os.Stderr, why)
-		os.Exit(1)
-	}
+func (k *fakeCluster) answer(out io.Writer, args []string, input string) error {
+	dir := k.dir
 	asked, err := os.OpenFile(filepath.Join(dir, "asked"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
-		stop(err)
+		return err
 	}
+	defer func() { _ = asked.Close() }()
 	line := strings.Join(args, " ")
 	_, _ = fmt.Fprintln(asked, line)
 	job := func(name string) string { return filepath.Join(dir, "jobs", strings.TrimPrefix(name, "job/")) }
-	show := func(file string) {
+	show := func(file string) error {
 		raw, err := os.ReadFile(file)
-		if err != nil {
-			stop(err)
-		}
-		fmt.Print(string(raw))
+		_, _ = fmt.Fprint(out, string(raw))
+		return err
 	}
-	if loses := os.Getenv("FAKE_LOSES"); loses != "" && strings.HasPrefix(line, loses) {
+	if k.loses != "" && strings.HasPrefix(line, k.loses) {
 		if err := os.WriteFile(filepath.Join(dir, "lock"), []byte("another"), 0o644); err != nil {
-			stop(err)
+			return err
 		}
 	}
 	lock, _ := os.ReadFile(filepath.Join(dir, "lock"))
 	uid := map[bool]string{true: "another", false: "uid"}[string(lock) == "another"]
 	switch {
-	case strings.HasPrefix(line, os.Getenv("FAKE_FAILS")) && os.Getenv("FAKE_FAILS") != "":
-		stop("no connection")
+	case k.fails != "" && strings.HasPrefix(line, k.fails):
+		return errors.New("no connection")
 	case strings.HasPrefix(line, "create configmap "):
 		if _, err := os.Stat(filepath.Join(dir, "lock")); err == nil {
-			stop("already exists")
+			return errors.New("already exists")
 		}
 		_, holder, _ := strings.Cut(args[3], "=holder=")
 		if err := os.WriteFile(filepath.Join(dir, "lock"), []byte(holder), 0o644); err != nil {
-			stop(err)
+			return err
 		}
-		fmt.Print("uid")
+		_, _ = fmt.Fprint(out, "uid")
 	case strings.HasPrefix(line, "get configmap "):
 		if raw, err := os.ReadFile(filepath.Join(dir, "lock")); err == nil {
-			fmt.Print(map[bool]string{true: uid}[strings.Contains(line, "uid")])
+			_, _ = fmt.Fprint(out, map[bool]string{true: uid}[strings.Contains(line, "uid")])
 			if strings.Contains(line, "holder") {
-				fmt.Print(map[bool]string{true: " "}[strings.Contains(line, "uid")], string(raw))
+				_, _ = fmt.Fprint(out, map[bool]string{true: " "}[strings.Contains(line, "uid")], string(raw))
 			}
 		}
 	case strings.HasPrefix(line, "get tenantcontrolplane/"):
 		raw, _ := os.ReadFile(filepath.Join(dir, "plane"))
-		fmt.Print(string(raw))
+		_, _ = fmt.Fprint(out, string(raw))
 	case strings.HasPrefix(line, "delete -f - --raw "):
-		raw, _ := io.ReadAll(os.Stdin)
-		if !strings.HasSuffix(line, "/configmaps/k8s-1-etcd-restore-lock") || !strings.Contains(string(raw), `{"uid": "`+uid+`"}`) {
-			stop("another lock")
+		if !strings.HasSuffix(line, "/configmaps/k8s-1-etcd-restore-lock") || !strings.Contains(input, `{"uid": "`+uid+`"}`) {
+			return errors.New("another lock")
 		}
 		_ = os.Remove(filepath.Join(dir, "lock"))
 	case line == "create -f -":
-		raw, _ := io.ReadAll(os.Stdin)
 		var object map[string]any
-		if err := yaml.Unmarshal(raw, &object); err != nil || strings.Contains(string(raw), "CLUSTER_ID") || strings.Contains(string(raw), "BACKUP_FILE") || strings.Contains(string(raw), "RESTORE_TIME") {
-			stop(fmt.Sprintf("not a job: %v\n%s", err, raw))
+		if err := yaml.Unmarshal([]byte(input), &object); err != nil || strings.Contains(input, "CLUSTER_ID") || strings.Contains(input, "BACKUP_FILE") || strings.Contains(input, "RESTORE_TIME") {
+			return fmt.Errorf("not a job: %v\n%s", err, input)
 		}
 		name, _, _ := unstructured.NestedString(object, "metadata", "name")
-		out, result := fakeJob(dir, object)
-		if os.WriteFile(job(name)+".log", []byte(out), 0o644) != nil || os.WriteFile(job(name), []byte(result), 0o644) != nil {
-			stop("cannot write")
+		printed, result := k.runJob(object)
+		if os.WriteFile(job(name)+".log", []byte(printed), 0o644) != nil || os.WriteFile(job(name), []byte(result), 0o644) != nil {
+			return errors.New("cannot write")
 		}
 	case strings.HasPrefix(line, "delete job "):
 		for _, name := range args[2:] {
 			_, _ = os.Remove(job(name)), os.Remove(job(name)+".log")
 		}
 	case strings.HasPrefix(line, "logs "):
-		show(job(args[1]) + ".log")
+		return show(job(args[1]) + ".log")
 	case strings.HasPrefix(line, "get job "):
 		for _, name := range args[2:] {
 			if _, err := os.Stat(job(name)); err == nil && strings.HasSuffix(line, "-o name") {
-				fmt.Println("job/" + name)
+				_, _ = fmt.Fprintln(out, "job/"+name)
 			} else if strings.HasPrefix(name, "k8s-") && (err == nil || !strings.Contains(line, "--ignore-not-found")) {
 				if strings.Contains(line, "{.metadata.name}") {
-					fmt.Print(name + " ")
+					_, _ = fmt.Fprint(out, name+" ")
 				}
-				show(job(name))
+				if err := show(job(name)); err != nil {
+					return err
+				}
 			}
 		}
 	case strings.HasPrefix(line, "annotate "):
 		_, value, _ := strings.Cut(args[2], "=")
 		if err := os.WriteFile(filepath.Join(dir, "note"), []byte(value), 0o644); err != nil {
-			stop(err)
+			return err
 		}
 	case strings.Contains(line, `{.metadata.annotations.fjord-cloud\.io/restore-goes-back-to}`):
 		raw, _ := os.ReadFile(filepath.Join(dir, "note"))
-		fmt.Print(string(raw))
+		_, _ = fmt.Fprint(out, string(raw))
 	case strings.HasPrefix(line, "get pvc "):
-		fmt.Print(cmp.Or(os.Getenv("FAKE_VOLUME"), "2Gi"))
+		_, _ = fmt.Fprint(out, cmp.Or(k.room, "2Gi"))
 	case strings.HasPrefix(line, "scale "):
 		if err := os.WriteFile(filepath.Join(dir, "replicas"), []byte(line[len(line)-1:]), 0o644); err != nil {
-			stop(err)
+			return err
 		}
 	}
+	return nil
 }
 
-// fakeJob runs the containers of a job and returns their output and the conditions of the job.
-func fakeJob(dir string, job map[string]any) (string, string) {
+// runJob runs the containers of a job and returns their output and the conditions of the job.
+func (k *fakeCluster) runJob(job map[string]any) (string, string) {
 	claims := map[string]string{} // volume of the pod: folder
 	volumes, _, _ := unstructured.NestedSlice(job, "spec", "template", "spec", "volumes")
 	for _, one := range volumes {
@@ -381,8 +374,7 @@ func fakeJob(dir string, job map[string]any) (string, string) {
 	first, _, _ := unstructured.NestedSlice(job, "spec", "template", "spec", "initContainers")
 	last, _, _ := unstructured.NestedSlice(job, "spec", "template", "spec", "containers")
 	jobName, _, _ := unstructured.NestedString(job, "metadata", "name")
-	runtime, real := os.Getenv("FAKE_RUNTIME"), strings.Split(os.Getenv("FAKE_VOLUMES"), " ")
-	broken, how, _ := strings.Cut(os.Getenv("FAKE_BREAKS"), " ")
+	broken, how, _ := strings.Cut(k.breaks, " ")
 	var out strings.Builder
 	for _, one := range append(first, last...) {
 		c := one.(map[string]any)
@@ -401,18 +393,18 @@ func fakeJob(dir string, job map[string]any) (string, string) {
 				return out.String(), "FailureTarget Failed"
 			}
 		}
-		if runtime != "" {
+		if k.runtime != "" {
 			args := []string{"run", "--rm", "--user=0", "--entrypoint", command[0]}
 			for _, m := range c["volumeMounts"].([]any) {
 				mount := m.(map[string]any)
-				volume := map[string]string{"data": real[0], "backup": real[1], "work": real[2]}[claims[mount["name"].(string)]]
+				volume := k.volumes[claims[mount["name"].(string)]]
 				flags := ""
 				if mount["readOnly"] == true {
 					flags = ":ro"
 				}
 				args = append(args, "-v", volume+":"+mount["mountPath"].(string)+flags)
 			}
-			command = append(append([]string{runtime}, append(args, c["image"].(string))...), command[1:]...)
+			command = append(append([]string{k.runtime}, append(args, c["image"].(string))...), command[1:]...)
 		} else {
 			if command[0] == "etcdutl" { // the backup of these tests is the value itself
 				folder := strings.TrimPrefix(command[4], "--data-dir=")
@@ -421,7 +413,7 @@ func fakeJob(dir string, job map[string]any) (string, string) {
 			for _, m := range c["volumeMounts"].([]any) {
 				mount := m.(map[string]any)
 				path := mount["mountPath"].(string)
-				command[2] = regexp.MustCompile(`(^|[\s"=])`+path+`\b`).ReplaceAllString(command[2], "${1}"+filepath.Join(dir, claims[mount["name"].(string)]))
+				command[2] = regexp.MustCompile(`(^|[\s"=])`+path+`\b`).ReplaceAllString(command[2], "${1}"+filepath.Join(k.dir, claims[mount["name"].(string)]))
 			}
 		}
 		printed, err := exec.Command(command[0], command[1:]...).CombinedOutput()
@@ -469,7 +461,7 @@ func TestRestoreLosesNothing(t *testing.T) {
 	t.Parallel()
 	k := ready(t)
 	now := func(value string) { k.write("data/data/value", value) }
-	wait := func() { time.Sleep(1100 * time.Millisecond) } // the names go by the second
+	wait := func() { time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second))) } // the names go by the second
 
 	out, err := k.script("k8s-1", "k8s-1", testBackup)
 	k.expect("restore", err, true, out, "Back to:  2026-12-27 06:30:00 UTC", "1", "backup", "own")
@@ -517,6 +509,7 @@ func (k *fakeCluster) first(pattern string) string {
 }
 
 func TestRestoreStopsBeforeEtcd(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct{ name, answer, file, volume, says string }{
 		{"no such file", "k8s-1", "etcd-20200101T000000Z.db.gz", "2Gi", "There is no etcd-20200101T000000Z.db.gz"},
 		{"another ID", "k8s-2", testBackup, "2Gi", "That is not k8s-1."},
@@ -524,8 +517,9 @@ func TestRestoreStopsBeforeEtcd(t *testing.T) {
 		{"no room", "k8s-1", testBackup, "0Gi", "--remove k8s-1 <folder>"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			t.Setenv("FAKE_VOLUME", test.volume)
+			t.Parallel()
 			k := ready(t)
+			k.room = test.volume
 			k.write("data/data.before-20200101T000000Z/value", "old")
 			out, err := k.script(test.answer, "k8s-1", test.file)
 			k.expect(test.name, err, false, out, test.says, "1", "own", "old")
@@ -600,16 +594,19 @@ func TestRestoreLosesItsLock(t *testing.T) {
 	const question, jobs = "get sts/k8s-1-etcd -o jsonpath={.metadata.labels", "delete job k8s-1-etcd-restore k8s-1-etcd-undo"
 	for _, args := range [][]string{{"k8s-1", testBackup}, {"--undo", "k8s-1", older}, {"--undo", "k8s-1"}, {"--remove", "k8s-1", older}} {
 		for _, loses := range []string{question, jobs} {
-			k := ready(t)
-			k.write("data/"+older+"/value", "old")
-			k.loses = loses
-			out, err := k.script("k8s-1", args...)
-			k.expect(fmt.Sprint(args, loses), err, false, out, "The lock of this run was taken away", "1", "own", "old")
-			asked := k.read("asked")
-			if strings.Contains(out, "FAILED. Etcd") || strings.Contains(asked, "scale") || strings.Contains(asked, "annotate") || k.read("lock") != "another" ||
-				loses == question && strings.Contains(asked, jobs) {
-				t.Errorf("%v, lost at %q:\n%s\n%s", args, loses, out, asked)
-			}
+			t.Run(fmt.Sprint(args, loses), func(t *testing.T) {
+				t.Parallel()
+				k := ready(t)
+				k.write("data/"+older+"/value", "old")
+				k.loses = loses
+				out, err := k.script("k8s-1", args...)
+				k.expect("without its lock", err, false, out, "The lock of this run was taken away", "1", "own", "old")
+				asked := k.read("asked")
+				if strings.Contains(out, "FAILED. Etcd") || strings.Contains(asked, "scale") || strings.Contains(asked, "annotate") || k.read("lock") != "another" ||
+					loses == question && strings.Contains(asked, jobs) {
+					t.Errorf("%s\n%s", out, asked)
+				}
+			})
 		}
 	}
 
@@ -701,11 +698,14 @@ func TestRestoreTellsOfOtherChanges(t *testing.T) {
 		"|Upgrading|v1.37.4|v1.37.4":                 "is not finished",
 		"2026-12-27T01:02:03Z|Ready|v1.37.4|v1.37.4": "k8s-1 is being deleted since 2026-12-27T01:02:03Z",
 	} {
-		k := ready(t)
-		k.write("plane", plane)
-		out, err := k.script("k8s-1", "k8s-1", testBackup)
-		if err != nil || (says == "") == strings.Contains(out, "Note: ") || !strings.Contains(out, says) {
-			t.Errorf("%s: %v\n%s", plane, err, out)
-		}
+		t.Run(plane, func(t *testing.T) {
+			t.Parallel()
+			k := ready(t)
+			k.write("plane", plane)
+			out, err := k.script("k8s-1", "k8s-1", testBackup)
+			if err != nil || (says == "") == strings.Contains(out, "Note: ") || !strings.Contains(out, says) {
+				t.Errorf("%v\n%s", err, out)
+			}
+		})
 	}
 }
