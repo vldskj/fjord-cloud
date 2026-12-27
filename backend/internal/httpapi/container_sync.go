@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 )
@@ -62,7 +63,7 @@ func (s *ContainerSync) Run(ctx context.Context, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
-		s.round(ctx)
+		s.failures.round(func() { s.round(ctx) })
 		select {
 		case <-ctx.Done():
 			return
@@ -239,6 +240,7 @@ func (s *ContainerSync) replaced(c domain.Container) {
 // step takes the lock of a container's VPC and does what the container needs next, reading it again first.
 // settled is false when there is more to come.
 func (s *ContainerSync) step(ctx context.Context, listed domain.Container) (settled bool, err error) {
+	defer crash.Into(&err, "container "+listed.ID)
 	waitCtx, cancelWait := context.WithTimeout(ctx, changeTimeout)
 	defer cancelWait()
 	unlock, err := s.locks.lock(waitCtx, listed.NetworkID)

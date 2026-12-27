@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
@@ -614,7 +615,7 @@ func (s *KubernetesSync) Run(ctx context.Context, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
-		s.round(ctx)
+		s.failures.round(func() { s.round(ctx) })
 		select {
 		case <-ctx.Done():
 			return
@@ -642,7 +643,8 @@ func (s *KubernetesSync) round(ctx context.Context) {
 }
 
 // step does what a cluster needs next: first its control plane, then its workers.
-func (s *KubernetesSync) step(ctx context.Context, listed domain.KubernetesCluster) error {
+func (s *KubernetesSync) step(ctx context.Context, listed domain.KubernetesCluster) (err error) {
+	defer crash.Into(&err, "kubernetes cluster "+listed.ID)
 	lateErr := s.removeLateWorkers(ctx, listed)
 	k, state, err := s.controlPlane(ctx, listed)
 	if err == nil && state != nil && state.Ready {

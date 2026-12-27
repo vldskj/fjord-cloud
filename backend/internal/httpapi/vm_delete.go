@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 )
@@ -29,7 +30,7 @@ func (s *VMDeleteSync) Run(ctx context.Context, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
-		s.round(ctx)
+		s.failures.round(func() { s.round(ctx) })
 		select {
 		case <-ctx.Done():
 			return
@@ -101,7 +102,8 @@ func (l *leftoverLog) keepOnly(deleting map[string]bool) {
 	}
 }
 
-func (s *VMDeleteSync) finish(ctx context.Context, vm domain.VirtualMachine) error {
+func (s *VMDeleteSync) finish(ctx context.Context, vm domain.VirtualMachine) (err error) {
+	defer crash.Into(&err, "vm delete "+vm.ID)
 	ctx, cancel := context.WithTimeout(ctx, changeTimeout)
 	defer cancel()
 	unlock, err := s.vmLocks.lock(ctx, "vm/"+vm.ID)

@@ -6,6 +6,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
 
@@ -23,7 +24,7 @@ func (s *SubnetGuardSync) Run(ctx context.Context, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
-		s.round(ctx)
+		s.failures.round(func() { s.round(ctx) })
 		select {
 		case <-ctx.Done():
 			return
@@ -48,7 +49,8 @@ func (s *SubnetGuardSync) round(ctx context.Context) {
 	s.failures.log(failures)
 }
 
-func (s *SubnetGuardSync) sync(ctx context.Context, networkID, ovnVPCName string) error {
+func (s *SubnetGuardSync) sync(ctx context.Context, networkID, ovnVPCName string) (err error) {
+	defer crash.Into(&err, "subnet guard "+networkID)
 	waitCtx, cancelWait := context.WithTimeout(ctx, changeTimeout)
 	defer cancelWait()
 	unlock, err := s.locks.lock(waitCtx, networkID)

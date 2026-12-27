@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/config"
+	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/httpapi"
 	"github.com/vldskj/fjord-cloud/backend/internal/imageprobe"
@@ -229,7 +230,9 @@ func main() {
 
 	go func() {
 		for ; ; time.Sleep(24 * time.Hour) {
-			if err := db.DeleteOldAudit(context.Background(), time.Now().AddDate(-1, 0, 0)); err != nil {
+			if err := crash.Call("delete old audit log", func() error {
+				return db.DeleteOldAudit(context.Background(), time.Now().AddDate(-1, 0, 0))
+			}); err != nil {
 				log.Printf("delete old audit log: %v", err)
 			}
 		}
@@ -380,7 +383,9 @@ func securityGroupsToSync(
 func deleteLeftoverFloatingIPs(provisioner *kubevirt.NetworkProvisioner, db *store.Postgres, every time.Duration) {
 	for range time.Tick(every) {
 		ctx, cancel := context.WithTimeout(context.Background(), every)
-		if err := provisioner.DeleteLeftoverFloatingIPs(ctx, db.ListFloatingIPNetworks); err != nil {
+		if err := crash.Call("delete leftover floating ips", func() error {
+			return provisioner.DeleteLeftoverFloatingIPs(ctx, db.ListFloatingIPNetworks)
+		}); err != nil {
 			log.Printf("delete leftover floating ips: %v", err)
 		}
 		cancel()
@@ -396,6 +401,7 @@ type imageSizes interface {
 // backfillImageSizes probes images registered before sizes were recorded, so VM creation can check them.
 // One in a format that is not taken any more fails, so that no more VMs are made from it.
 func backfillImageSizes(db imageSizes, prober httpapi.ImageProber) {
+	defer crash.Log("image size backfill")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	images, err := db.ListImagesWithoutVirtualSize(ctx)

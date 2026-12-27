@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
@@ -225,7 +226,7 @@ func (s *VPCDNSSync) Run(ctx context.Context, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
-		s.round(ctx)
+		s.failures.round(func() { s.round(ctx) })
 		select {
 		case <-ctx.Done():
 			return
@@ -235,9 +236,12 @@ func (s *VPCDNSSync) Run(ctx context.Context, every time.Duration) {
 }
 
 func (s *VPCDNSSync) round(ctx context.Context) {
-	failures := map[string]error{}
-	defer func() { s.failures.log(failures) }()
+	s.failures.log(s.look(ctx))
+}
 
+// look brings every VPC's server up to date and returns what failed, by what it is about.
+func (s *VPCDNSSync) look(ctx context.Context) (failures map[string]error) {
+	failures = map[string]error{}
 	if s.dns.deps.VPCDNS {
 		without, err := withTimeout(ctx, s.dns.store.ListNetworksWithoutDNS)
 		if err != nil {
@@ -252,7 +256,7 @@ func (s *VPCDNSSync) round(ctx context.Context) {
 	servers, err := withTimeout(ctx, s.dns.store.ListVPCDNS)
 	if err != nil {
 		failures["list dns servers"] = err
-		return
+		return failures
 	}
 	type lookup struct {
 		addresses map[string]string
@@ -306,6 +310,7 @@ func (s *VPCDNSSync) round(ctx context.Context) {
 		}
 	}
 	s.asking = asking
+	return failures
 }
 
 // remove takes a VPC's server away after DNS was turned off.
@@ -338,7 +343,8 @@ func (s *VPCDNSSync) setVMDNS(ctx context.Context, vm domain.VirtualMachine, vpc
 }
 
 // locked runs change with the VPC's lock.
-func (s *VPCDNSSync) locked(ctx context.Context, networkID string, change func(context.Context) error) error {
+func (s *VPCDNSSync) locked(ctx context.Context, networkID string, change func(context.Context) error) (err error) {
+	defer crash.Into(&err, "vpc dns "+networkID)
 	waitCtx, cancelWait := context.WithTimeout(ctx, changeTimeout)
 	defer cancelWait()
 	unlock, err := s.dns.locks.lock(waitCtx, networkID)

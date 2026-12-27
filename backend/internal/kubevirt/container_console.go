@@ -19,6 +19,8 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/remotecommand"
 	"k8s.io/client-go/util/exec"
+
+	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 )
 
 // ConsoleNoShellCloseCode closes the console of a container whose image has no shell.
@@ -146,11 +148,16 @@ func (c *ContainerCluster) StreamConsole(w http.ResponseWriter, r *http.Request,
 	typed, input := io.Pipe()
 	defer typed.Close() // lets the reader below go when the shell is gone
 	go func() {
+		defer crash.Log("read the console of container " + id)
 		defer cancel()
 		defer input.Close()
 		readConsole(conn, input, sizes)
 	}()
-	go pingConsole(ctx, cancel, conn, consolePingEvery)
+	go func() {
+		defer crash.Log("ping the console of container " + id)
+		defer cancel()
+		pingConsole(ctx, cancel, conn, consolePingEvery)
+	}()
 
 	output := &socketWriter{end: cancel, conn: conn}
 	session := "fjord-console-" + rand.Text()

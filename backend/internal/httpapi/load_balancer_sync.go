@@ -7,6 +7,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 )
@@ -37,7 +38,7 @@ func (s *LoadBalancerSync) Run(ctx context.Context, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
-		s.round(ctx)
+		s.failures.round(func() { s.round(ctx) })
 		select {
 		case <-ctx.Done():
 			return
@@ -106,7 +107,8 @@ func (s *LoadBalancerSync) addresses(ctx context.Context, projectID string) (map
 
 // update writes or deletes a load balancer under the lock of its VPC, reading it again first: a request may have
 // changed or deleted it since the round began.
-func (s *LoadBalancerSync) update(ctx context.Context, listed domain.LoadBalancer) error {
+func (s *LoadBalancerSync) update(ctx context.Context, listed domain.LoadBalancer) (err error) {
+	defer crash.Into(&err, "load balancer "+listed.ID)
 	waitCtx, cancelWait := context.WithTimeout(ctx, changeTimeout)
 	defer cancelWait()
 	unlock, err := s.routes.locks.lock(waitCtx, listed.NetworkID)
@@ -148,9 +150,21 @@ func (l failureLog) log(failures map[string]error) {
 		}
 	}
 	for what, err := range failures {
-		if last, ok := l.logged[what]; !ok || time.Since(last) >= syncLogInterval {
-			log.Printf("%s: %s: %v", l.loop, what, err)
-			l.logged[what] = time.Now()
-		}
+		l.tell(what, err)
+	}
+}
+
+func (l failureLog) tell(what string, err error) {
+	if last, ok := l.logged[what]; !ok || time.Since(last) >= syncLogInterval {
+		log.Printf("%s: %s: %v", l.loop, what, err)
+		l.logged[what] = time.Now()
+	}
+}
+
+// round runs one round of the loop. One that panics has failed, whatever it had done by then, and the next comes at its
+// time. The failures it did not get to say anything of are neither over nor new.
+func (l failureLog) round(run func()) {
+	if err := crash.Call(l.loop, func() error { run(); return nil }); err != nil {
+		l.tell("round", err)
 	}
 }

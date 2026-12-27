@@ -5,6 +5,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
 
@@ -49,7 +50,10 @@ func (s *FloatingIPSync) Run(ctx context.Context, every time.Duration) {
 			return
 		case <-ticker.C:
 		}
-		s.round(ctx) // each VPC has its own time limit
+		// Each VPC has its own time limit.
+		if err := crash.Call("floating ip sync", func() error { s.round(ctx); return nil }); err != nil {
+			log.Printf("floating ip sync: %v", err)
+		}
 	}
 }
 
@@ -95,7 +99,8 @@ func hasUnready(n domain.FloatingIPNetwork, ready map[string]bool) bool {
 
 // finish attaches the VPC's addresses that do not work. It reads them again under the VPC's lock: a detach takes it
 // too, and between the two reads it may have taken one away, which must not be made again.
-func (s *FloatingIPSync) finish(ctx context.Context, networkID string, ready map[string]bool) error {
+func (s *FloatingIPSync) finish(ctx context.Context, networkID string, ready map[string]bool) (err error) {
+	defer crash.Into(&err, "floating ip sync "+networkID)
 	unlock, err := s.locks.lock(ctx, networkID)
 	if err != nil {
 		return err
