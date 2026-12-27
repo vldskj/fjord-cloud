@@ -89,10 +89,10 @@ func TestCarryOverAfterARestore(t *testing.T) {
 		UPDATE users SET created_at = '2026-02-01Z', password_hash = 'hash-other' WHERE id = 'again';
 		DELETE FROM project_members WHERE user_id = 'moved'; INSERT INTO project_members (project_id, user_id) VALUES ('data','moved');
 		INSERT INTO users (id, display_name, password_hash, role) VALUES ('late','late','hash-late','admin');
-		UPDATE audit_logs SET status = 409, target_id = 't', error_code = 'E', detail = 'd' WHERE action = 'a2';
+		UPDATE audit_logs SET status = 409, target_id = 't', target_name = 'T', error_code = 'E', detail = 'd' WHERE action = 'a2';
 		UPDATE audit_logs SET count = 57 WHERE id = (SELECT max(id) FROM audit_logs);
 		INSERT INTO audit_logs (at, user_id, action, status) VALUES ('2026-01-03Z','','login',401);
-		INSERT INTO audit_logs (at, user_id, action, status, detail) VALUES ('2026-01-04Z','late','a3',200,E'two\nlines\t\\.');`)
+		INSERT INTO audit_logs (at, user_id, action, status, target_name, detail) VALUES ('2026-01-04Z','late','a3',200,'New',E'two\nlines\t\\.');`)
 	was := read(before, `SELECT * FROM users`)
 
 	want := `again: is another account than before, with the same ID (gets disabled)
@@ -123,10 +123,10 @@ late: is not in the backup (is gone)
 		t.Errorf("members %s", got)
 	}
 	var log string
-	if err := restored.pool.QueryRow(ctx, `SELECT string_agg(action || '|' || target_id || '|' || detail || '|' || status || error_code || '|' || count, ',' ORDER BY id) FROM audit_logs`).Scan(&log); err != nil {
+	if err := restored.pool.QueryRow(ctx, `SELECT string_agg(action || '|' || target_id || target_name || '|' || detail || '|' || status || error_code || '|' || count, ',' ORDER BY id) FROM audit_logs`).Scan(&log); err != nil {
 		t.Fatal(err)
 	}
-	if want := "a1|||200|1,a2|t|d|409E|1,login|||401|1,login|||401|57,login|||401|1,a3||two\nlines\t\\.|200|1,database restore|" + beforeName + "|daily-1.sql.gz|200|1"; log != want {
+	if want := "a1|||200|1,a2|tT|d|409E|1,login|||401|1,login|||401|57,login|||401|1,a3|New|two\nlines\t\\.|200|1,database restore|" + beforeName + "|daily-1.sql.gz|200|1"; log != want {
 		t.Errorf("audit log %q, want %q", log, want)
 	}
 	if read(before, `SELECT * FROM users`) != was {
@@ -166,11 +166,11 @@ late: is not in the backup (is gone)
 	if read(restored, `SELECT count(*) FROM audit_logs`) != count {
 		t.Error("a damaged log changed the restored one")
 	}
-	// A backup from before there was a log, or deleted users.
+	// A backup from before there was a log, or deleted users, and an API from before there were names in the log.
 	if _, err := restored.pool.Exec(ctx, `DROP TABLE audit_logs; ALTER TABLE users DROP COLUMN deleted_at CASCADE`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := before.pool.Exec(ctx, `ALTER TABLE damaged RENAME TO audit_logs; ALTER TABLE users RENAME other TO password_hash; UPDATE users SET disabled = false WHERE id = 'boss'`); err != nil {
+	if _, err := before.pool.Exec(ctx, `ALTER TABLE damaged RENAME TO audit_logs; ALTER TABLE audit_logs DROP COLUMN target_name; ALTER TABLE users RENAME other TO password_hash; UPDATE users SET disabled = false WHERE id = 'boss'`); err != nil {
 		t.Fatal(err)
 	}
 	must("show", beforeName, restoredName)

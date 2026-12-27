@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
@@ -25,11 +27,17 @@ type AuditStore interface {
 	FinishAudit(ctx context.Context, id int64, end domain.AuditEntry) error
 	// CountAudit writes something that is over. The same again within a minute only raises the count.
 	CountAudit(ctx context.Context, entry domain.AuditEntry) error
+	// AuditName is the name of what a parameter of a route is the ID of, or empty.
+	AuditName(ctx context.Context, projectID, param, id string) (string, error)
 	ListAudit(ctx context.Context, filter domain.AuditFilter) ([]domain.AuditEntry, error)
 }
 
 const (
 	auditTimeout = 5 * time.Second
+	// auditNameTimeout is short, as the request waits for it.
+	auditNameTimeout = 500 * time.Millisecond
+	// auditMaxName is how many characters of a name are kept.
+	auditMaxName = 100
 	// auditMaxAnswer is how much of an answer is looked at for its ID or error code.
 	auditMaxAnswer = 64 << 10
 	auditPage      = 50
@@ -44,7 +52,7 @@ func (a *accounts) audited(w http.ResponseWriter, r *http.Request, user domain.U
 		serve(w, r)
 		return
 	}
-	entry, ok := a.auditEntry(r)
+	entry, targets, ok := a.auditEntry(r)
 	if !ok {
 		serve(w, r)
 		return
@@ -55,7 +63,7 @@ func (a *accounts) audited(w http.ResponseWriter, r *http.Request, user domain.U
 	ctx := context.WithoutCancel(r.Context())
 	if readsOnly(r) && !letsIn(entry.Action) {
 		serve(answer, r)
-		_, entry.ErrorCode = answer.read()
+		_, _, entry.ErrorCode = answer.read()
 		if entry.ErrorCode == "ADMIN_REQUIRED" || entry.ErrorCode == "PROJECT_NOT_FOUND" {
 			entry.Status = answer.status
 			a.countAudit(ctx, entry)
@@ -69,11 +77,12 @@ func (a *accounts) audited(w http.ResponseWriter, r *http.Request, user domain.U
 	if err != nil {
 		log.Printf("audit %s by %s: %v", entry.Action, entry.UserID, err)
 	}
+	answer.name = func() string { return a.auditName(ctx, entry.ProjectID, targets) }
 	serve(answer, r)
 	if err != nil {
 		return
 	}
-	made, code := answer.read()
+	made, name, code := answer.read()
 	made = cmp.Or(made, answer.target)
 	entry.Status, entry.ErrorCode, entry.Detail = answer.statusOrOK(), code, answer.detail
 	// The answer then only says that the read was cut off. A refusal stays one: leaving must not hide it. A change goes
@@ -81,10 +90,16 @@ func (a *accounts) audited(w http.ResponseWriter, r *http.Request, user domain.U
 	if readsOnly(r) && r.Context().Err() != nil && (entry.Status >= 500 || entry.Status == http.StatusNotFound && code != "PROJECT_NOT_FOUND") {
 		entry.Status = auditLeft
 	}
+	entry.TargetName = answer.targetName
 	if entry.TargetID == "" {
-		entry.TargetID = made
+		entry.TargetID, entry.TargetName = made, name
 	} else if answer.status == http.StatusCreated && made != "" {
 		entry.TargetID += "/" + made // a subnet in its VPC
+		entry.TargetName = joinNames(entry.TargetName, name)
+	}
+	// Nor does the log tell a name to go with what somebody may not do.
+	if entry.Status == http.StatusUnauthorized || entry.Status == http.StatusForbidden || entry.Status == http.StatusTooManyRequests || code == "PROJECT_NOT_FOUND" {
+		entry.TargetName = ""
 	}
 	ending, cancel := context.WithTimeout(ctx, auditTimeout)
 	defer cancel()
@@ -107,7 +122,7 @@ func (a *accounts) auditLogin(w http.ResponseWriter, r *http.Request, serve http
 	serve(answer, r)
 
 	entry := domain.AuditEntry{Action: "POST /api/v1/auth/login", Status: answer.statusOrOK()}
-	_, entry.ErrorCode = answer.read()
+	_, _, entry.ErrorCode = answer.read()
 	ctx := context.WithoutCancel(r.Context())
 	var request struct {
 		ID string `json:"id"`
@@ -130,8 +145,54 @@ func (a *accounts) countAudit(ctx context.Context, entry domain.AuditEntry) {
 	}
 }
 
+// auditParam is a parameter of a route, and the ID there.
+type auditParam struct{ name, id string }
+
+// auditName is the names of what a request is about, as far as they are known. Without them the log has the IDs.
+func (a *accounts) auditName(ctx context.Context, projectID string, targets []auditParam) string {
+	ctx, cancel := context.WithTimeout(ctx, auditNameTimeout)
+	defer cancel()
+	var names []string
+	for _, target := range targets {
+		name, err := a.options.Audit.AuditName(ctx, projectID, target.name, target.id)
+		if err != nil {
+			log.Printf("audit: read the name of %s %q: %v", target.name, target.id, err)
+			return joinNames(names...)
+		}
+		names = append(names, plainName(name))
+	}
+	return joinNames(names...)
+}
+
+func joinNames(names ...string) string {
+	return strings.Join(slices.DeleteFunc(names, func(name string) bool { return name == "" }), "/")
+}
+
+// plainName is a name as it can be shown in a line: what cannot be seen is left out, and the end of a long one.
+func plainName(name string) string {
+	name = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if r == utf8.RuneError || !unicode.IsPrint(r) {
+			return -1
+		}
+		return r
+	}, name))
+	if runes := []rune(name); len(runes) > auditMaxName {
+		return string(runes[:auditMaxName-1]) + "…"
+	}
+	return name
+}
+
+// nameTarget reads the name of what a request is about, for the audit log. It is for right before a request is served
+// that may be: a deleted thing has no name afterwards, and somebody who may not know of it gets their answer without
+// anybody having looked.
+func nameTarget(w http.ResponseWriter) {
+	if audited, ok := w.(*auditedWriter); ok && audited.name != nil {
+		audited.targetName = audited.name()
+	}
+}
+
 // auditEntry says what a request is for, by the route it takes. It is false when there is no such route.
-func (a *accounts) auditEntry(r *http.Request) (domain.AuditEntry, bool) {
+func (a *accounts) auditEntry(r *http.Request) (domain.AuditEntry, []auditParam, bool) {
 	for _, handler := range []http.Handler{a.own, a.api} {
 		routes, ok := handler.(chi.Routes)
 		if !ok {
@@ -143,19 +204,21 @@ func (a *accounts) auditEntry(r *http.Request) (domain.AuditEntry, bool) {
 		}
 		entry := domain.AuditEntry{Action: r.Method + " " + strings.TrimSuffix(found.RoutePattern(), "/")}
 		var ids []string
+		var targets []auditParam
 		for i, key := range found.URLParams.Keys {
 			switch key {
 			case "*":
 			case "projectID":
 				entry.ProjectID = auditID(found.URLParams.Values[i])
 			default:
-				ids = append(ids, auditID(found.URLParams.Values[i]))
+				id := auditID(found.URLParams.Values[i])
+				ids, targets = append(ids, id), append(targets, auditParam{key, id})
 			}
 		}
 		entry.TargetID = strings.Join(ids, "/") // the CD-ROM 0 is of a VM
-		return entry, true
+		return entry, targets, true
 	}
-	return domain.AuditEntry{}, false
+	return domain.AuditEntry{}, nil, false
 }
 
 // letsIn says whether a request that only reads opens a machine or a cluster to who asks. TestEveryChangeIsAudited
@@ -180,13 +243,16 @@ func readsOnly(r *http.Request) bool {
 }
 
 // auditedWriter remembers the status of an answer, and its start when it may hold an ID or an error code. An answer
-// can hold a password too, so only those two are taken out of it.
+// can hold a password too, so only those two are taken out of it, and the name of what was made.
 type auditedWriter struct {
 	http.ResponseWriter
 	status int
 	start  []byte
 	target string
 	detail string
+	// name reads the name of what the request is about; nil when the log does not have it.
+	name       func() string
+	targetName string
 }
 
 // auditTarget says what a request was about when neither its path nor its answer does. It must be known to exist, as
@@ -272,18 +338,20 @@ func (w *auditedWriter) statusOrOK() int {
 	return w.status
 }
 
-func (w *auditedWriter) read() (id, errorCode string) {
+func (w *auditedWriter) read() (id, name, errorCode string) {
 	var body struct {
 		Data  json.RawMessage
 		Error struct{ Code string }
 	}
 	if json.Unmarshal(w.start, &body) != nil {
-		return "", ""
+		return "", "", ""
 	}
 	var made struct {
-		ID   string
-		User struct{ ID string } // a new user comes with their temporary password
+		ID      string
+		Name    string
+		Address string              // the name of a floating IP
+		User    struct{ ID string } // a new user comes with their temporary password
 	}
 	_ = json.Unmarshal(body.Data, &made) // a list has none
-	return cmp.Or(made.ID, made.User.ID), body.Error.Code
+	return cmp.Or(made.ID, made.User.ID), plainName(cmp.Or(made.Name, made.Address)), body.Error.Code
 }
