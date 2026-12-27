@@ -15,8 +15,10 @@ import (
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
 
@@ -296,6 +298,62 @@ func TestAGrowNamesTheClaimsVersion(t *testing.T) {
 	}
 	if len(applier.patchedResources) != 1 || (&unstructured.Unstructured{Object: applier.patchedResources[0]}).GetResourceVersion() != "42" {
 		t.Fatalf("patched %v", applier.patchedResources)
+	}
+}
+
+// conflict is the cluster refusing a patch of a claim that changed since it was read.
+var conflict = apierrors.NewConflict(schema.GroupResource{Resource: "persistentvolumeclaims"}, "platform-web-rootdisk", errors.New("changed"))
+
+// growWeb asks once to grow the root disk of platform-web to 20 GiB.
+func growWeb(p *Provisioner) error {
+	return p.GrowRootDisks(context.Background(), []domain.VirtualMachine{{ID: "platform-web", RootDiskBytes: 20 << 30}}, sameVM)
+}
+
+// A claim that changes under every grow is left to the next round twice, and the third time in a row is a failure
+// that names it, so that it is logged and not left in silence.
+func TestAClaimThatKeepsChangingIsAFailure(t *testing.T) {
+	applier := &recordingApplier{existing: []map[string]any{claim("platform-web-rootdisk", "10Gi", "10Gi")}, patchErr: conflict}
+	p := NewProvisioner("fjord-vms", "fjord-sc", applier)
+	for i := range 2 {
+		if err := growWeb(p); err != nil {
+			t.Fatalf("conflict %d: %v", i+1, err)
+		}
+	}
+	if err := growWeb(p); err == nil || !strings.Contains(err.Error(), "root disk of platform-web") || !strings.Contains(err.Error(), "3 ") {
+		t.Fatalf("third conflict in a row: %v", err)
+	}
+}
+
+// The conflicts are counted again from nothing once the claim grows, or once it is not there for a round.
+func TestConflictsAreCountedAgainAfterAGrowOrAGap(t *testing.T) {
+	for _, between := range []string{"grown", "gone"} {
+		c := claim("platform-web-rootdisk", "10Gi", "10Gi")
+		applier := &recordingApplier{existing: []map[string]any{c}, patchErr: conflict}
+		p := NewProvisioner("fjord-vms", "fjord-sc", applier)
+		for range 2 {
+			if err := growWeb(p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		switch between {
+		case "grown":
+			applier.patchErr = nil
+			if err := growWeb(p); err != nil {
+				t.Fatal(err)
+			}
+			applier.patchErr = conflict
+		case "gone":
+			applier.existing = nil
+			if err := growWeb(p); err != nil {
+				t.Fatal(err)
+			}
+			applier.existing = []map[string]any{c}
+		}
+		for i := range 2 {
+			if err := growWeb(p); err != nil {
+				t.Fatalf("%s, then conflict %d: %v", between, i+1, err)
+			}
+		}
 	}
 }
 

@@ -25,10 +25,14 @@ reclaim policy and binding mode as they were. The StorageClass needs a CSI drive
    asks for the size alone, as it was made. It never asks for less than the claim has.
 3. A request that fails, or that never went out because the API stopped, is sent again by a loop every 30 seconds.
    Each claim gets 10 seconds, so one the cluster does not answer holds up no other, and each round begins one claim
-   further on, so such claims take turns in front. Just before a claim is asked, the volume or VM is read from the
+   further on, so such claims take turns in front. Volumes and root disks each have half of the round's 30 seconds,
+   so volumes the cluster does not answer for do not keep root disks from their turn. Just before a claim is asked, the volume or VM is read from the
    database again; one that cannot be read is an error, and only one that is gone is left. The patch carries the
    claim's uid, so a claim made again under the same name is refused by the cluster, and its resourceVersion, so a
-   late patch does not land on a claim asked for more since; that conflict is left for the next round.
+   late patch does not land on a claim asked for more since; that conflict is left for the next round. A claim that
+   changes under its grow three rounds in a row is a failure of that round, logged as
+   `the claim changed before each of the last 3 grows`; the count starts again once the claim grows, needs no more,
+   or is not there for a round.
 4. The volume or root disk shows as growing until the claim has been given its size. What the cluster says against it (a
    `ControllerResizeError` or `NodeResizeError` condition) is shown with it.
 5. KubeVirt grows the disk image:

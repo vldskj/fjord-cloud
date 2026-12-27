@@ -275,8 +275,11 @@ func (s *DiskGrowSync) Run(ctx context.Context, every time.Duration) {
 	}
 }
 
+// diskGrowRound is how long one round of the disk grow loop may take.
+var diskGrowRound = changeTimeout
+
 func (s *DiskGrowSync) round(ctx context.Context) {
-	ctx, cancel := context.WithTimeout(ctx, changeTimeout)
+	ctx, cancel := context.WithTimeout(ctx, diskGrowRound)
 	defer cancel()
 	failures := map[string]error{}
 	// Where disks cannot grow, nothing is asked for: a claim asking for less than now, as after the file system
@@ -284,21 +287,35 @@ func (s *DiskGrowSync) round(ctx context.Context) {
 	if !volumeGrowthAvailable(ctx, s.growth) {
 		return
 	}
-	volumes, err := s.store.ListAllVolumes(ctx)
-	if err == nil {
-		err = s.provisioner.GrowVolumeDisks(ctx, volumes, currentVolume(s.store))
-	}
-	if err != nil {
+	// Volumes and root disks each have half of the round, so claims the cluster does not answer for on one side
+	// leave the other its turn.
+	if err := s.growVolumes(ctx); err != nil {
 		failures["volumes"] = err
 	}
-	vms, err := s.store.ListAllVirtualMachines(ctx)
-	if err == nil {
-		err = s.provisioner.GrowRootDisks(ctx, vms, currentVM(s.store))
-	}
-	if err != nil {
+	if err := s.growRootDisks(ctx); err != nil {
 		failures["root disks"] = err
 	}
 	s.failures.log(failures)
+}
+
+func (s *DiskGrowSync) growVolumes(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, diskGrowRound/2)
+	defer cancel()
+	volumes, err := s.store.ListAllVolumes(ctx)
+	if err != nil {
+		return err
+	}
+	return s.provisioner.GrowVolumeDisks(ctx, volumes, currentVolume(s.store))
+}
+
+func (s *DiskGrowSync) growRootDisks(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, diskGrowRound/2)
+	defer cancel()
+	vms, err := s.store.ListAllVirtualMachines(ctx)
+	if err != nil {
+		return err
+	}
+	return s.provisioner.GrowRootDisks(ctx, vms, currentVM(s.store))
 }
 
 // writeDiskLarger refuses a grow to a size the disk has already, with how large it is in diskBytes.
