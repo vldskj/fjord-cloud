@@ -53,10 +53,17 @@ func TestLeadIsHeldByOneAtATime(t *testing.T) {
 		got <- l
 	}()
 	// Only one that found the lock taken waits for the last leader to notice, so it must have tried before that lets go.
-	for tried := false; !tried; time.Sleep(10 * time.Millisecond) {
-		if err := first.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND state = 'idle'
-			AND query LIKE 'SELECT pg_try_advisory_lock%' AND pid <> $1)`, lead.conn.PgConn().PID()).Scan(&tried); err != nil {
+	// Its first query shows as soon as it is prepared, so the one after it is waited for.
+	var began time.Time
+	for tries := 0; tries < 2; time.Sleep(10 * time.Millisecond) {
+		var last *time.Time
+		if err := first.pool.QueryRow(ctx, `SELECT max(query_start) FROM pg_stat_activity WHERE datname = current_database() AND state = 'idle'
+			AND query LIKE 'SELECT pg_try_advisory_lock%' AND pid <> $1`, lead.conn.PgConn().PID()).Scan(&last); err != nil {
 			t.Fatalf("the second API does not try: %v", err)
+		}
+		if last != nil && last.After(began) {
+			began = *last
+			tries++
 		}
 	}
 	select {

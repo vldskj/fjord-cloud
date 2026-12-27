@@ -1,6 +1,8 @@
 package kubevirt
 
 import (
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -56,7 +58,9 @@ func TestConsoleProxyRefusesHugeClientMessages(t *testing.T) {
 	case <-time.After(2 * time.Second):
 	}
 	_ = browser.SetReadDeadline(time.Now().Add(20 * time.Second))
-	if _, _, err := browser.ReadMessage(); err == nil {
-		t.Fatal("the connection stayed open")
+	_, _, err = browser.ReadMessage()
+	var late net.Error
+	if err == nil || errors.As(err, &late) && late.Timeout() {
+		t.Fatalf("the connection stayed open: %v", err)
 	}
 }
