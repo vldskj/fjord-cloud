@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -135,15 +136,15 @@ func TestALoopOutlivesAPanic(t *testing.T) {
 	}
 }
 
-// brokenFor panics at one VM's deletion.
+// brokenFor panics with value at one VM's deletion.
 type brokenFor struct {
 	*recordingProvisioner
-	id string
+	id, value string
 }
 
 func (p brokenFor) DeleteVirtualMachine(ctx context.Context, vm domain.VirtualMachine) error {
 	if vm.ID == p.id {
-		panic("broken VM")
+		panic(p.value)
 	}
 	return p.recordingProvisioner.DeleteVirtualMachine(ctx, vm)
 }
@@ -157,7 +158,8 @@ func TestOnePanicDoesNotHoldTheOthersUp(t *testing.T) {
 	for _, id := range []string{"one", "two"} {
 		f.store.vms = append(f.store.vms, domain.VirtualMachine{ID: id, ProjectID: "platform", SubnetID: "a", Status: domain.VirtualMachineDeleting})
 	}
-	f.deps.Provisioner = brokenFor{f.vms, "one"}
+	value := fmt.Sprint("broken VM ", time.Now().UnixNano()) // another each time, as the stack of the same one is logged once
+	f.deps.Provisioner = brokenFor{f.vms, "one", value}
 	f.deps.Store = &lockedStore{fakeCatalogStore: f.store} // both are tried at once
 	f.deps.StatusReader = fakeStatusReader{}
 	_, _, _, _, _, loop, _, _, _ := NewRouterWithSyncs(f.deps)
@@ -180,7 +182,7 @@ func TestOnePanicDoesNotHoldTheOthersUp(t *testing.T) {
 		unlock()
 	}
 	// It is told as a failure that goes on, with one stack.
-	if text := out.String(); strings.Count(text, "vm one: panic: broken VM") != 1 || strings.Count(text, "[running]:") != 1 || strings.Contains(text, "no longer fails") {
+	if text := out.String(); strings.Count(text, "vm one: panic: "+value) != 1 || strings.Count(text, "[running]:") != 1 || strings.Contains(text, "no longer fails") {
 		t.Errorf("logged %s", text)
 	}
 	f.deps.Provisioner.(brokenFor).recordingProvisioner.deletedVMs = nil

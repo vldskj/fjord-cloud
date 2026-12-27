@@ -99,8 +99,8 @@ func (unreadableSnapshots) SnapshotState(context.Context, string, string) (bool,
 	return false, false, false, errors.New("no connection")
 }
 
-// A failed import that could not be deleted, and a snapshot that could not be read, keep the read-only list incomplete.
-// The image of the first is not looked at again.
+// A failed import that could not be deleted, and a snapshot that could not be read, keep the read-only list incomplete
+// until a later round gets it done.
 func TestWhatTheImageCacheFailsAtIsOnTheList(t *testing.T) {
 	size := int64(1 << 30)
 	image := domain.Image{ID: "a", ProjectID: "platform", Status: "Importing", CacheVolume: "image-a", VirtualSizeBytes: &size}
@@ -121,20 +121,24 @@ func TestWhatTheImageCacheFailsAtIsOnTheList(t *testing.T) {
 		store := &fakeImageCacheStore{images: []domain.Image{c.image}}
 		applier := &recordingApplier{deleteErrs: map[string]error{"DataVolume": errors.New("no connection")}, deleteErr: errors.New("no connection")}
 		cache := NewImageCache("fjord-vms", "kv", "ReadWriteMany", applier, NewStatusReader("fjord-vms", "kv", statusesClient(c.objects...)), store, c.snapshots)
-		readonly.Round("image cache", cache.ReconcileOnce(t.Context()))
-		if name == "failed import" {
-			if store.states["a"].CacheStatus != domain.ImageCacheFailed {
-				t.Errorf("%s: %+v", name, store.states["a"])
-			}
-			store.images = nil // as the database lists no failed ones
-			readonly.Round("image cache", nil)
+		round := func() string {
+			readonly.Round("image cache", cache.ReconcileOnce(t.Context()))
+			out.Reset()
+			readonly.Summarize()
+			return out.String()
 		}
-		out.Reset()
-		readonly.Summarize()
+		if got := round(); !strings.Contains(got, "NOT complete") || !strings.Contains(got, "no connection") {
+			t.Errorf("%s: %s", name, got)
+		}
+		if name == "failed import" && store.states["a"].CacheStatus != domain.ImageCacheFailed {
+			t.Errorf("%s: %+v", name, store.states["a"])
+		}
+		applier.deleteErrs, applier.deleteErr = nil, nil
+		cache.snapshots = fakeSnapshotSource{"snap": {exists: true}}
+		if got := round(); !strings.Contains(got, "the list is complete") {
+			t.Errorf("%s, once it works: %s", name, got)
+		}
 		readonly.Disable()
 		log.SetOutput(os.Stderr)
-		if !strings.Contains(out.String(), "NOT complete") || !strings.Contains(out.String(), "no connection") {
-			t.Errorf("%s: %s", name, &out)
-		}
 	}
 }
