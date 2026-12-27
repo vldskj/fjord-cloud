@@ -30,7 +30,7 @@ export function VolumeList() {
   const [deleteError, setDeleteError] = useState("");
 
   const vmNames = new Map((vms.data ?? []).map((vm) => [vm.id, vm.name]));
-  const vmName = (vmId?: string) => (vmId ? nameOr(vmNames.get(vmId), vmId, vms, t.loading) : "");
+  const vmName = (vmId?: string) => (vmId ? vmNames.get(vmId) ?? vmId : "");
   const query = search.trim().toLowerCase();
   const all = volumes.data ?? [];
   const visible = all.filter(
@@ -128,7 +128,7 @@ export function VolumeList() {
                       <VolumeStatus volume={v} vms={vms.data} />
                     </td>
                     <td className="num">{formatBytes(v.sizeBytes)}</td>
-                    <td>{v.vmId ? <Link to={projectPath(projectId, `vms/${v.vmId}/volumes`)}>{vmName(v.vmId)}</Link> : <span className="muted">—</span>}</td>
+                    <td>{v.vmId ? <Link to={projectPath(projectId, `vms/${v.vmId}/volumes`)}>{nameOr(vmNames.get(v.vmId), v.vmId, vms, t.loading)}</Link> : <span className="muted">—</span>}</td>
                     <td className="muted">{formatDateTime(v.createdAt, language)}</td>
                   </tr>
                 ))}

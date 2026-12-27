@@ -189,7 +189,9 @@ export function useAllSubnets(projectId: string, networks: Network[] | undefined
   });
   // error is the first failed subnet request; its VPC then shows no subnets, so callers that list subnets say so.
   // missing: some have never loaded, as opposed to only their refresh having failed.
-  return { byNetwork, byId, missing: results.some((result) => result.isError && !result.data), loading: results.some((result) => result.isLoading), error: results.find((result) => result.isError)?.error };
+  // waitsFor says whether the VPC a subnet is in, whose ID its own begins with, has yet to say what subnets it has.
+  const waitsFor = (subnetId: string) => (networks ?? []).some((network, index) => subnetId.startsWith(`${network.id}-`) && firstLoad(results[index]));
+  return { byNetwork, byId, waitsFor, missing: results.some((result) => result.isError && !result.data), loading: results.some((result) => result.isLoading), error: results.find((result) => result.isError)?.error };
 }
 
 // useCustomMachineType says whether users may enter a VM size, and up to which size.
@@ -197,14 +199,19 @@ export function useCustomMachineType() {
   return useQuery({ queryKey: keys.customMachineType, queryFn: api.customMachineType, staleTime: 30000 });
 }
 
+type Loading = { isLoading: boolean; errorUpdateCount: number };
+
+// firstLoad says whether a list is loading and has not failed yet. One that failed is loading again at every refresh.
+export const firstLoad = (list: Loading) => list.isLoading && list.errorUpdateCount === 0;
+
 // nameOr is a name found in a list, else that the list is still loading, else the ID: of something deleted, or in a
-// list that did not load.
-export function nameOr(name: string | undefined, id: string, list: { isLoading: boolean }, loading: string) {
-  return name ?? (list.isLoading ? loading : id);
+// list that did not load. In a sentence the ID stands also while the list loads.
+export function nameOr(name: string | undefined, id: string, list: Loading, loading: string) {
+  return name ?? (firstLoad(list) ? loading : id);
 }
 
 // machineTypeName names a VM's machine type, or says the size was entered.
-export function machineTypeName(vm: { machineTypeId?: string }, machineTypes: { data?: MachineType[]; isLoading: boolean }, t: Messages) {
+export function machineTypeName(vm: { machineTypeId?: string }, machineTypes: Loading & { data?: MachineType[] }, t: Messages) {
   const id = vm.machineTypeId;
   return id ? nameOr(machineTypes.data?.find((type) => type.id === id)?.name, id, machineTypes, t.loading) : t.vmCustomSize;
 }
