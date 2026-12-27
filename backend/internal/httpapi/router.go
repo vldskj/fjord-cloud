@@ -97,8 +97,8 @@ type Store interface {
 	CreateSecurityGroup(ctx context.Context, projectID, networkID, name, description string) (domain.SecurityGroupDetail, error)
 	DeleteSecurityGroup(ctx context.Context, projectID, groupID string) error
 	AddSecurityGroupRules(ctx context.Context, projectID, groupID string, inputs []domain.SecurityGroupRuleInput) ([]domain.SecurityGroupRule, error)
-	DeleteSecurityGroupRule(ctx context.Context, projectID, groupID, ruleID string) (domain.SecurityGroupRule, error)
-	RestoreSecurityGroupRule(ctx context.Context, groupID string, rule domain.SecurityGroupRule) error
+	DeleteSecurityGroupRules(ctx context.Context, projectID, groupID string, ruleIDs []string) ([]domain.SecurityGroupRule, error)
+	RestoreSecurityGroupRules(ctx context.Context, groupID string, rules []domain.SecurityGroupRule) error
 	ListSecurityGroupVMs(ctx context.Context, projectID, groupID string) ([]domain.SecurityGroupVM, error)
 	ListVirtualMachineSecurityGroups(ctx context.Context, projectID, vmID string) ([]domain.SecurityGroupRef, error)
 	SetVirtualMachineSecurityGroups(ctx context.Context, projectID, vmID string, groupIDs []string) ([]domain.SecurityGroupRef, error)

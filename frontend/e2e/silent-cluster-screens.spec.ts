@@ -157,28 +157,58 @@ test("a group says while its rules are being applied", async ({ page }) => {
   await expect(unread).toBeHidden();
 });
 
-test("deleting many rules shows how far it is", async ({ page }) => {
-  const rules = Array.from({ length: 20 }, (_, i) => ({ id: `r${i}`, direction: "inbound", protocol: "tcp", portMin: 8000 + i, portMax: 8000 + i, remoteCidr: "10.0.0.0/16", description: "", createdAt }));
-  const group = { id: "g", projectId: "p", networkId: "n", networkName: "vpc-one", name: "group-one", createdAt, rules, vms: [], containers: [] };
-  await serve(page, { "/projects/p/security-groups/g": group });
-  // As the API does it: one after the other, each when the network has it.
+test("deleting many volumes shows how far it is", async ({ page }) => {
+  const volumes = Array.from({ length: 20 }, (_, i) => ({ id: `v${i}`, projectId: "p", name: `disk-${i}`, sizeBytes: 2 ** 30, status: "Available", vmId: null, createdAt }));
+  await serve(page, { "/projects/p/volumes": volumes });
+  // One after the other.
   let turn = Promise.resolve();
   let deleted = 0;
-  await page.route("**/security-groups/g/rules/*", async (route) => {
+  await page.route(/\/projects\/p\/volumes\/v\d+/, async (route) => {
     turn = turn.then(() => page.waitForTimeout(250));
     await turn;
     deleted++;
     await route.fulfill({ status: 204 });
   });
-  await page.goto("/projects/p/security-groups/g");
+  await page.goto("/projects/p/volumes");
   await page.getByRole("checkbox", { name: "모두 선택" }).check();
   await page.getByRole("button", { name: "삭제", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("button", { name: /20개/ }).click();
   await expect(dialog.getByRole("status")).toHaveText(/^([1-9]|1\d)\/20 완료$/);
-  await shot(page, "rules-progress");
+  await shot(page, "volumes-progress");
   await expect(dialog).toBeHidden({ timeout: 15_000 });
   expect(deleted).toBe(20);
+});
+
+test("rules are deleted together, and all stay when that fails", async ({ page }) => {
+  const rules = Array.from({ length: 70 }, (_, i) => ({ id: `r${i}`, direction: "inbound", protocol: "tcp", portMin: 8000 + i, portMax: 8000 + i, remoteCidr: "10.0.0.0/16", description: "", createdAt }));
+  const group = { id: "g", projectId: "p", networkId: "n", networkName: "vpc-one", name: "group-one", createdAt, rules, vms: [], containers: [] };
+  const answers: Record<string, unknown> = { "/projects/p/security-groups/g": group };
+  await serve(page, answers);
+  const asked: string[][] = [];
+  await page.route("**/security-groups/g/rules/**", async (route) => {
+    asked.push((route.request().postDataJSON() as { ruleIds: string[] }).ruleIds);
+    if (asked.length === 1) {
+      return route.fulfill({ status: 502, json: { error: { code: "SECURITY_GROUP_PROVISION_FAILED", message: "no" } } });
+    }
+    answers["/projects/p/security-groups/g"] = { ...group, rules: [] };
+    return route.fulfill({ status: 204 });
+  });
+  await page.goto("/projects/p/security-groups/g");
+  const dialog = page.getByRole("dialog");
+  const deleteAll = async () => {
+    await page.getByRole("checkbox", { name: "모두 선택" }).check();
+    await page.getByRole("button", { name: "삭제", exact: true }).click();
+    await dialog.getByRole("button", { name: /70개/ }).click();
+    await expect(dialog).toBeHidden();
+  };
+  await deleteAll();
+  await expect(page.getByRole("alert")).toContainText("8069");
+  await expect(page.getByRole("alert")).toHaveCount(1);
+  await expect(page.getByRole("row")).toHaveCount(71);
+  await deleteAll();
+  await expect(page.getByText("8069")).toHaveCount(0);
+  expect(asked.map((ids) => ids.length)).toEqual([70, 70]);
 });
 
 test("snapshots say what is not known", async ({ page }) => {

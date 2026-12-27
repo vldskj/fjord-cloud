@@ -267,7 +267,7 @@ function Rules({ projectId, group, direction }: { projectId: string; group: Grou
             name: [ruleService(t, rule), rulePort(rule)].filter(Boolean).join(" · "),
             detail: rulePeer(t, rule),
           }))}
-          remove={(pick) => api.deleteSecurityGroupRule(projectId, group.id, pick.id)}
+          removeAll={(picks) => api.deleteSecurityGroupRules(projectId, group.id, picks.map((pick) => pick.id))}
           onClose={() => setDeleting(false)}
           onDone={(failures) => {
             setDeleting(false);

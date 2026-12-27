@@ -132,7 +132,7 @@ func TestPostgresDefaultSecurityGroup(t *testing.T) {
 	}
 
 	// Rules the user removed stay removed when the schema is applied again.
-	if _, err := db.DeleteSecurityGroupRule(ctx, "platform", first.ID, first.Rules[0].ID); err != nil {
+	if _, err := db.DeleteSecurityGroupRules(ctx, "platform", first.ID, []string{first.Rules[0].ID}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.ApplySchema(ctx); err != nil {
@@ -224,22 +224,34 @@ func TestPostgresSecurityGroupLifecycle(t *testing.T) {
 	if err != nil || len(both) != 2 || both[0].Protocol != "udp" || !both[0].CreatedAt.Before(both[1].CreatedAt) {
 		t.Fatalf("add two rules: %+v %v", both, err)
 	}
-	for _, r := range both {
-		if _, err := db.DeleteSecurityGroupRule(ctx, "platform", web.ID, r.ID); err != nil {
-			t.Fatal(err)
+	if err := db.RestoreSecurityGroupRules(ctx, web.ID, []domain.SecurityGroupRule{{ID: "new", Direction: "inbound", Protocol: "all", RemoteCIDR: ptr("10.9.0.0/16")}, both[0]}); err == nil {
+		t.Error("a rule that is still there was put back")
+	}
+	if got, _ := db.GetSecurityGroup(ctx, "platform", web.ID); got.InboundRuleCount != 3 {
+		t.Errorf("rules are put back together or not at all: %+v", got.Rules)
+	}
+	for name, ids := range map[string][]string{"none": nil, "unknown": {"not-a-uuid"}, "of another group": {foreign.Rules[0].ID}} {
+		if _, err := db.DeleteSecurityGroupRules(ctx, "platform", web.ID, ids); !errors.Is(err, ErrSecurityGroupRuleNotFound) {
+			t.Errorf("delete rules, %s: %v", name, err)
 		}
 	}
-
-	removed, err := db.DeleteSecurityGroupRule(ctx, "platform", web.ID, rule.ID)
-	if err != nil || removed.ID != rule.ID {
-		t.Fatalf("delete rule: %+v %v", removed, err)
+	if _, err := db.DeleteSecurityGroupRules(ctx, "data", web.ID, []string{rule.ID}); !errors.Is(err, ErrSecurityGroupRuleNotFound) {
+		t.Errorf("delete a rule by another project: %v", err)
 	}
-	for _, id := range []string{rule.ID, "not-a-uuid"} {
-		if _, err := db.DeleteSecurityGroupRule(ctx, "platform", web.ID, id); !errors.Is(err, ErrSecurityGroupRuleNotFound) {
-			t.Errorf("delete rule %s: %v", id, err)
-		}
+	removed, err := db.DeleteSecurityGroupRules(ctx, "platform", web.ID, []string{both[1].ID, "gone", rule.ID, both[0].ID})
+	if err != nil || len(removed) != 3 {
+		t.Fatalf("delete rules: %+v %v", removed, err)
 	}
-	if err := db.RestoreSecurityGroupRule(ctx, web.ID, removed); err != nil {
+	if got, _ := db.GetSecurityGroup(ctx, "platform", web.ID); got.InboundRuleCount != 0 {
+		t.Errorf("left after deleting: %+v", got.Rules)
+	}
+	if err := db.RestoreSecurityGroupRules(ctx, web.ID, removed); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := db.GetSecurityGroup(ctx, "platform", web.ID); got.InboundRuleCount != 3 {
+		t.Errorf("restored: %+v", got.Rules)
+	}
+	if _, err := db.DeleteSecurityGroupRules(ctx, "platform", web.ID, []string{both[0].ID, both[1].ID}); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := db.GetSecurityGroup(ctx, "platform", web.ID); len(got.Rules) != 2 || got.InboundRuleCount != 1 {

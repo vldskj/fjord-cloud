@@ -63,6 +63,7 @@ func (s securityGroupRoutes) register(router chi.Router) {
 	router.Get(groups+"/{groupID}", s.get)
 	router.Delete(groups+"/{groupID}", s.delete)
 	router.Post(groups+"/{groupID}/rules", s.addRules)
+	router.Post(groups+"/{groupID}/rules/delete", s.deleteRules)
 	router.Delete(groups+"/{groupID}/rules/{ruleID}", s.deleteRule)
 	router.Put("/api/v1/projects/{projectID}/vms/{vmID}/security-groups", s.setVirtualMachineGroups)
 }
@@ -341,12 +342,12 @@ func (s securityGroupRoutes) addRules(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	state := s.applyOrUndo(ctx, w, group, func(ctx context.Context) error {
-		var errs []error
-		for _, rule := range rules {
-			_, err := s.store.DeleteSecurityGroupRule(ctx, group.ProjectID, group.ID, rule.ID)
-			errs = append(errs, err)
+		ids := make([]string, len(rules))
+		for i := range rules {
+			ids[i] = rules[i].ID
 		}
-		return errors.Join(errs...)
+		_, err := s.store.DeleteSecurityGroupRules(ctx, group.ProjectID, group.ID, ids)
+		return err
 	})
 	if state != changeFailed {
 		writeJSON(w, http.StatusCreated, map[string]any{"data": rules, "applying": state == changePending})
@@ -354,6 +355,27 @@ func (s securityGroupRoutes) addRules(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s securityGroupRoutes) deleteRule(w http.ResponseWriter, r *http.Request) {
+	s.removeRules(w, r, []string{chi.URLParam(r, "ruleID")})
+}
+
+// deleteRules deletes the request's rules together, which the network takes as long for as one. One that is gone already
+// is no reason to keep the others.
+func (s securityGroupRoutes) deleteRules(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		RuleIDs []string `json:"ruleIds"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_JSON", "request body must be valid JSON")
+		return
+	}
+	if len(request.RuleIDs) == 0 {
+		writeError(w, http.StatusBadRequest, "INVALID_SECURITY_GROUP_RULE", "ruleIds is required")
+		return
+	}
+	s.removeRules(w, r, request.RuleIDs)
+}
+
+func (s securityGroupRoutes) removeRules(w http.ResponseWriter, r *http.Request, ruleIDs []string) {
 	group, unlock := s.lockGroup(w, r)
 	if unlock == nil {
 		return
@@ -361,16 +383,16 @@ func (s securityGroupRoutes) deleteRule(w http.ResponseWriter, r *http.Request) 
 	defer unlock()
 	ctx, cancel := changeContext(r)
 	defer cancel()
-	rule, err := s.store.DeleteSecurityGroupRule(ctx, group.ProjectID, group.ID, chi.URLParam(r, "ruleID"))
+	rules, err := s.store.DeleteSecurityGroupRules(ctx, group.ProjectID, group.ID, ruleIDs)
 	if err != nil {
-		securityGroupError("delete security group rule", err).write(w)
+		securityGroupError("delete security group rules", err).write(w)
 		return
 	}
 	state := s.applyOrUndo(ctx, w, group, func(ctx context.Context) error {
-		return s.store.RestoreSecurityGroupRule(ctx, group.ID, rule)
+		return s.store.RestoreSecurityGroupRules(ctx, group.ID, rules)
 	})
 	switch state {
-	case changePending: // the rule may still be open
+	case changePending: // the rules may still be open
 		writeJSON(w, http.StatusAccepted, map[string]any{"applying": true})
 	case changeDone:
 		w.WriteHeader(http.StatusNoContent)
