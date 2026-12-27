@@ -266,6 +266,17 @@ func TestTheListIsCompleteOnceEveryLoopLooked(t *testing.T) {
 	}
 }
 
+// What no round comes back to stays on the list, whatever later rounds say.
+func TestWhatWasMissedStaysOnTheList(t *testing.T) {
+	out := enabled(t, "a")
+	Missed("give back 10.0.0.9", errors.New("timeout"))
+	Missed("give back 10.0.0.8", nil)
+	Missed("delete image-a", Impossible(errors.New("not a cache")))
+	Round("a", nil)
+	Summarize()
+	wantLines(t, out, "NOT complete: give back 10.0.0.9: timeout; it is not tried again until the API starts anew || cannot be done: delete image-a: not a cache\n")
+}
+
 // A user can break their own cluster, which must not keep the database from being restored.
 func TestAUsersBrokenClusterIsNotUnseen(t *testing.T) {
 	enabled(t, "a")

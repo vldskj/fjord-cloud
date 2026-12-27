@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 
@@ -156,6 +157,7 @@ func settleReverts(ctx context.Context, store Store, provisioner Provisioner, re
 	states, err := readVolumeStates(ctx, reader, volumes)
 	if err != nil {
 		log.Printf("read volume states: %v", err)
+		fullLookOf(ctx).couldNotRead(fmt.Errorf("read volume states: %w", err))
 		return nil, false, false
 	}
 	wait, cancel := context.WithTimeout(ctx, settleWait)
@@ -167,13 +169,16 @@ func settleReverts(ctx context.Context, store Store, provisioner Provisioner, re
 		if !reverted && len(st.StaleDisks) == 0 {
 			continue
 		}
-		if settle(wait, locks, volumeLock(projectID, v.ID), func(ctx context.Context) bool {
+		if settle(wait, locks, volumeLock(projectID, v.ID), func(ctx context.Context) (bool, error) {
 			// The revert first: a stale disk that does not go must not hold it up.
-			done := reverted && settleRevert(ctx, store, provisioner, locks, projectID, v, st)
-			if len(st.StaleDisks) > 0 {
-				removeStaleDisks(ctx, store, provisioner, locks, projectID, v.ID, st.StaleDisks)
+			done, err := false, error(nil)
+			if reverted {
+				done, err = settleRevert(ctx, store, provisioner, locks, projectID, v, st)
 			}
-			return done
+			if len(st.StaleDisks) > 0 {
+				err = errors.Join(err, removeStaleDisks(ctx, store, provisioner, locks, projectID, v.ID, st.StaleDisks))
+			}
+			return done, err
 		}) {
 			changed = true
 		}
@@ -185,62 +190,65 @@ func settleReverts(ctx context.Context, store Store, provisioner Provisioner, re
 // lock, since every disk is made under that lock: a disk a revert made after the states were read is then
 // the volume's reverting disk and is kept. Unlike a VM's, a volume's ID is not given to another one made under
 // its name (store.newVolumeID), so what was read is of this volume.
-func removeStaleDisks(ctx context.Context, store Store, provisioner Provisioner, locks *vpcLocks, projectID string, volumeID string, stale []int) {
+func removeStaleDisks(ctx context.Context, store Store, provisioner Provisioner, locks *vpcLocks, projectID string, volumeID string, stale []int) error {
 	unlock, err := locks.lock(ctx, volumeLock(projectID, volumeID))
 	if err != nil {
-		return
+		return fmt.Errorf("wait for volume %s: %w", volumeID, err)
 	}
 	defer unlock()
 	v, err := store.GetVolume(ctx, projectID, volumeID)
-	if err != nil {
-		return
+	if errors.Is(err, storepkg.ErrVolumeNotFound) {
+		return nil
 	}
+	if err != nil {
+		return fmt.Errorf("read volume %s: %w", volumeID, err)
+	}
+	var errs []error
 	for _, generation := range stale {
 		// A disk numbered past what the database knows came after it, as after a restored backup.
 		if generation == v.DiskGeneration || (v.RevertingTo != "" && generation == v.RevertDisk) || generation > max(v.DiskGeneration, v.RevertDisk) {
 			continue
 		}
 		if err := provisioner.DeleteVolumeDisk(ctx, v, generation); err != nil {
-			log.Printf("remove volume %s's stale disk %d: %v", volumeID, generation, err)
+			errs = append(errs, fmt.Errorf("remove volume %s's stale disk %d: %w", volumeID, generation, err))
 		}
 	}
+	return errors.Join(errs...)
 }
 
 // settleRevert says whether the volume is another now. It is also when another request that read the same state was
 // first, or a cancel; that is then no error.
-func settleRevert(ctx context.Context, store Store, provisioner Provisioner, locks *vpcLocks, projectID string, v domain.Volume, st kubevirt.VolumeState) bool {
+func settleRevert(ctx context.Context, store Store, provisioner Provisioner, locks *vpcLocks, projectID string, v domain.Volume, st kubevirt.VolumeState) (bool, error) {
 	unlock, err := locks.lock(ctx, volumeLock(projectID, v.ID))
 	if err != nil {
-		return false
+		return false, fmt.Errorf("wait for volume %s: %w", v.ID, err)
 	}
 	defer unlock()
 	if st.Revert == kubevirt.RevertSucceeded {
 		old, err := store.FinishRevert(ctx, projectID, v.ID, v.RevertDisk)
 		if errors.Is(err, storepkg.ErrRevertChanged) {
-			return true
+			return true, nil
 		}
 		if err != nil {
-			log.Printf("finish revert of %s: %v", v.ID, err)
-			return false
+			return false, fmt.Errorf("finish revert of %s: %w", v.ID, err)
 		}
 		// The volume is on its new disk now. If this fails, the old disk is found stale on a later read.
 		if err := provisioner.DeleteVolumeDisk(ctx, old, old.DiskGeneration); err != nil {
-			log.Printf("remove volume %s's old disk %d: %v", v.ID, old.DiskGeneration, err)
+			return true, fmt.Errorf("remove volume %s's old disk %d: %w", v.ID, old.DiskGeneration, err)
 		}
-		return true
+		return true, nil
 	}
 	message := st.Message
 	if message == "" {
 		message = "the cluster could not make the new disk"
 	}
 	if err := store.EndRevert(ctx, projectID, v.ID, v.RevertDisk, message); errors.Is(err, storepkg.ErrRevertChanged) {
-		return true
+		return true, nil
 	} else if err != nil {
-		log.Printf("end failed revert of %s: %v", v.ID, err)
-		return false
+		return false, fmt.Errorf("end failed revert of %s: %w", v.ID, err)
 	}
 	if err := provisioner.DeleteRevertDisk(ctx, v); err != nil {
-		log.Printf("remove failed revert disk of %s: %v", v.ID, err)
+		return true, fmt.Errorf("remove failed revert disk of %s: %w", v.ID, err)
 	}
-	return true
+	return true, nil
 }

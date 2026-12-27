@@ -94,6 +94,9 @@ func (s *LoadBalancerSync) look(ctx context.Context, round *syncRound) {
 				defer s.waitedMu.Unlock()
 				if errors.Is(err, errTargetAddressUnknown) {
 					s.waited[lb.ID]++
+					if readonly.On() {
+						return err // or the list would be complete without it
+					}
 					return nil
 				}
 				delete(s.waited, lb.ID)
@@ -145,6 +148,11 @@ type failureLog struct {
 // log takes the failures of one round, by what they are about.
 func (l failureLog) log(failures map[string]error) {
 	readonly.Failures(l.loop, failures)
+	l.note(failures)
+}
+
+// note is log for failures that are not those of everything the loop has to look at.
+func (l failureLog) note(failures map[string]error) {
 	for what := range l.logged {
 		if failures[what] == nil {
 			log.Printf("%s: %s: no longer fails", l.loop, what)

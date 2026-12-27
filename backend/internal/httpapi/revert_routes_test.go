@@ -372,7 +372,7 @@ func TestRevertIsFinishedOnceByReadsAtTheSameTime(t *testing.T) {
 		var out logBuffer
 		log.SetOutput(&out)
 		for range 2 {
-			if !settleRevert(context.Background(), e.store, e.prov, &vpcLocks{}, "platform", read, kubevirt.VolumeState{Revert: state}) {
+			if changed, err := settleRevert(context.Background(), e.store, e.prov, &vpcLocks{}, "platform", read, kubevirt.VolumeState{Revert: state}); !changed || err != nil {
 				t.Errorf("%s: a read answers with the volume as it was", state)
 			}
 		}

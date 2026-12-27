@@ -289,7 +289,7 @@ func (c *ImageCache) reconcileImage(ctx context.Context, image domain.Image) (er
 			ready()
 		case statusField(dv, "phase") == "Failed":
 			fail("the image import failed")
-			_ = c.deleteVolume(ctx, state.CacheVolume)
+			c.dropFailedImport(ctx, state.CacheVolume)
 		case uploading:
 			// The uploader records progress from the bytes it sends; CDI reports none, and no import events,
 			// until the file is in.
@@ -309,9 +309,7 @@ func (c *ImageCache) reconcileImage(ctx context.Context, image domain.Image) (er
 			if failure := importFailure(events); failure != "" {
 				fail(failure)
 				// CDI retries a failed import forever otherwise.
-				if err := c.deleteVolume(ctx, state.CacheVolume); err != nil {
-					log.Printf("image cache: delete failed import %s: %v", state.CacheVolume, err)
-				}
+				c.dropFailedImport(ctx, state.CacheVolume)
 			}
 		}
 	}
@@ -331,9 +329,14 @@ func (c *ImageCache) reconcileImage(ctx context.Context, image domain.Image) (er
 			}
 		case !apierrors.IsNotFound(err):
 			return err
-		case image.SourceKind == domain.ImageSourceSnapshot && !c.snapshotReady(ctx, image, fail):
-			// Waiting for the snapshot, or failed for want of it.
 		default:
+			if image.SourceKind == domain.ImageSourceSnapshot {
+				if ready, err := c.snapshotReady(ctx, image, fail); err != nil {
+					return err
+				} else if !ready {
+					break // waiting for the snapshot, or failed for want of it
+				}
+			}
 			if err := c.onlyCacheNamed(ctx, state.CacheVolume); errors.Is(err, errNotACache) {
 				// Its name will not come free by waiting: the image fails, saying why.
 				fail(notACacheMessage(err))
@@ -372,22 +375,34 @@ func (c *ImageCache) reconcileImage(ctx context.Context, image domain.Image) (er
 	return nil
 }
 
+// dropFailedImport deletes what a failed import left. The image is not looked at again, so neither is this.
+func (c *ImageCache) dropFailedImport(ctx context.Context, name string) {
+	err := c.deleteVolume(ctx, name)
+	if err == nil {
+		return
+	}
+	log.Printf("image cache: delete failed import %s: %v", name, err)
+	if errors.Is(err, errNotACache) {
+		err = readonly.Impossible(err)
+	}
+	readonly.Missed("delete failed import "+name, err)
+}
+
 // snapshotReady reports whether an image's snapshot can be copied now. A snapshot that is gone or failed fails
 // the image through fail; a snapshot still being taken is waited for.
-func (c *ImageCache) snapshotReady(ctx context.Context, image domain.Image, fail func(string)) bool {
+func (c *ImageCache) snapshotReady(ctx context.Context, image domain.Image, fail func(string)) (bool, error) {
 	exists, ready, failed, err := c.snapshots.SnapshotState(ctx, image.ProjectID, image.SourceSnapshotID)
 	switch {
 	case err != nil:
-		log.Printf("image cache: snapshot %s of image %s: %v", image.SourceSnapshotID, image.ID, err)
-		return false
+		return false, fmt.Errorf("read snapshot %s: %w", image.SourceSnapshotID, err)
 	case !exists:
 		fail("원본 스냅샷이 사라졌습니다")
-		return false
+		return false, nil
 	case failed:
 		fail("원본 스냅샷을 만들지 못했습니다")
-		return false
+		return false, nil
 	}
-	return ready
+	return ready, nil
 }
 
 // dataVolumeProgress reads a DataVolume's "42.5%" progress as a whole percentage, nil when it has none.

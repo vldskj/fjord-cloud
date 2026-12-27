@@ -585,7 +585,7 @@ type KubernetesSync struct {
 	// image is what all workers wait for; see WorkersWait.
 	image string
 	// stuck says until when a deleted cluster is left alone, as its pod did not go in time. Only the loop uses it.
-	stuck      map[string]time.Time
+	stuck      map[string]stuckDelete
 	stuckPause time.Duration
 }
 
@@ -595,7 +595,12 @@ const kubernetesStuckPause = 30 * time.Second
 func newKubernetesSync(store Store, k *Kubernetes, locks *vpcLocks) *KubernetesSync {
 	return &KubernetesSync{store: store, k: k, locks: locks, failures: failureLog{"kubernetes sync", map[string]time.Time{}},
 		woken: make(chan struct{}, 1), linked: map[string]string{}, refused: map[string]bool{},
-		stuck: map[string]time.Time{}, stuckPause: kubernetesStuckPause}
+		stuck: map[string]stuckDelete{}, stuckPause: kubernetesStuckPause}
+}
+
+type stuckDelete struct {
+	until time.Time
+	err   error
 }
 
 // wake starts a round soon.
@@ -656,8 +661,8 @@ func (s *KubernetesSync) step(ctx context.Context, listed domain.KubernetesClust
 // lock of its VPC first. It returns no state for a cluster that goes.
 func (s *KubernetesSync) controlPlane(ctx context.Context, listed domain.KubernetesCluster) (domain.KubernetesCluster, *domain.KubernetesControlPlaneState, error) {
 	none := domain.KubernetesCluster{}
-	if time.Now().Before(s.stuck[listed.ID]) {
-		return none, nil, nil
+	if stuck := s.stuck[listed.ID]; time.Now().Before(stuck.until) {
+		return none, nil, stuck.err // it still fails
 	}
 	delete(s.stuck, listed.ID)
 	waitCtx, cancelWait := context.WithTimeout(ctx, changeTimeout)
@@ -681,7 +686,7 @@ func (s *KubernetesSync) controlPlane(ctx context.Context, listed domain.Kuberne
 		defer cancel()
 		err := s.remove(ctx, k)
 		if errors.Is(err, context.DeadlineExceeded) {
-			s.stuck[k.ID] = time.Now().Add(s.stuckPause)
+			s.stuck[k.ID] = stuckDelete{time.Now().Add(s.stuckPause), err}
 		}
 		return none, nil, err
 	}

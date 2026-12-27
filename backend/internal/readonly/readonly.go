@@ -27,6 +27,7 @@ type mode struct {
 	count   map[string]int       // of noted, by verb
 	objects map[string]pretended // what the cluster would have by now, by path
 	loops   map[string]*round    // the last round of each loop; nil before its first
+	missed  map[string]*round    // what no loop looks at again, by what it is
 	summary string
 }
 
@@ -43,7 +44,7 @@ var (
 // Enable turns the mode on for the whole process. It comes before anything makes a client. loops are those that must
 // have looked at everything before the list counts as complete.
 func Enable(loops ...string) {
-	m := &mode{noted: map[string]bool{}, count: map[string]int{}, objects: map[string]pretended{}, loops: map[string]*round{}}
+	m := &mode{noted: map[string]bool{}, count: map[string]int{}, objects: map[string]pretended{}, loops: map[string]*round{}, missed: map[string]*round{}}
 	for _, loop := range loops {
 		m.loops[loop] = nil
 	}
@@ -87,6 +88,26 @@ func Round(loop string, err error) {
 	if m == nil {
 		return
 	}
+	last := newRound(err)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.loops[loop] = last
+}
+
+// Missed says that what could not be looked at or done, and that no later round tries it again: the list stays without
+// it until the API is started anew.
+func Missed(what string, err error) {
+	m := active()
+	if m == nil || err == nil {
+		return
+	}
+	last := newRound(err)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.missed[what] = last
+}
+
+func newRound(err error) *round {
 	last := &round{}
 	for _, err := range parts(err) {
 		text := strings.ReplaceAll(err.Error(), "\n", "; ") // the summary is one line
@@ -98,9 +119,7 @@ func Round(loop string, err error) {
 	}
 	slices.Sort(last.unseen)
 	slices.Sort(last.impossible)
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.loops[loop] = last
+	return last
 }
 
 // Failures is Round for a loop that keeps its failures by what they are about.
@@ -183,6 +202,15 @@ func Summarize() {
 		}
 		for _, what := range last.impossible {
 			impossible = append(impossible, loop+": "+what)
+		}
+	}
+	for _, what := range slices.Sorted(maps.Keys(m.missed)) {
+		last := m.missed[what]
+		if len(last.unseen) > 0 {
+			missing = append(missing, what+": "+strings.Join(last.unseen, "; ")+"; it is not tried again until the API starts anew")
+		}
+		for _, why := range last.impossible {
+			impossible = append(impossible, what+": "+why)
 		}
 	}
 	summary := fmt.Sprintf("the list is complete: would create %d, change %d, delete %d, call %d",

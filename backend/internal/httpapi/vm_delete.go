@@ -11,6 +11,7 @@ import (
 
 	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	"github.com/vldskj/fjord-cloud/backend/internal/readonly"
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 )
 
@@ -85,7 +86,7 @@ func (s *VMDeleteSync) Run(ctx context.Context, every time.Duration) {
 // Each round logs every VM whose last try failed, at once, however many have not been tried yet. A VM is said to fail
 // no longer only when a try at it went well or it is gone; one not tried yet was never logged, so it is not taken for
 // one that went well. reported is told only once the tries of the round before have all ended and every VM listed has
-// been tried, so that what it is told is about all of them.
+// been tried, so that what it is told is about all of them; so is the read-only list.
 func (s *VMDeleteSync) round(ctx context.Context) {
 	vms, err := s.store.ListDeletingVirtualMachines(ctx)
 	s.mu.Lock()
@@ -125,9 +126,12 @@ func (s *VMDeleteSync) round(ctx context.Context) {
 			due = append(due, vm)
 		}
 	}
-	s.failures.log(failures)
-	if (settled || err != nil) && s.reported != nil {
-		s.reported(failures)
+	s.failures.note(failures)
+	if settled || err != nil {
+		readonly.Failures(s.failures.loop, failures)
+		if s.reported != nil {
+			s.reported(failures)
+		}
 	}
 	if err != nil {
 		return // the VMs lined up before are left to go on
