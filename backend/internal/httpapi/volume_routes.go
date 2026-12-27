@@ -297,13 +297,16 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 			writeVolumeError(w, 0, err)
 			return
 		}
-		states, read, changed := settleReverts(r.Context(), store, provisioner, reader, vmLocks, projectID, volumes)
+		// One limit for all that is read of the cluster here.
+		ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
+		defer cancel()
+		states, read, changed := settleReverts(ctx, store, provisioner, reader, vmLocks, projectID, volumes)
 		if changed {
 			if volumes, err = store.ListVolumes(r.Context(), projectID); err != nil {
 				writeVolumeError(w, 0, err)
 				return
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"data": withVolumeState(r.Context(), reader, volumes)})
+			writeJSON(w, http.StatusOK, map[string]any{"data": withVolumeState(ctx, reader, volumes)})
 			return
 		}
 		volumes = applyVolumeStates(volumes, states)
@@ -320,13 +323,16 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 			writeVolumeError(w, 0, err)
 			return
 		}
-		states, read, changed := settleReverts(r.Context(), store, provisioner, reader, vmLocks, projectID, []domain.Volume{v})
+		// One limit for all that is read of the cluster here.
+		ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
+		defer cancel()
+		states, read, changed := settleReverts(ctx, store, provisioner, reader, vmLocks, projectID, []domain.Volume{v})
 		if changed {
 			if v, err = store.GetVolume(r.Context(), projectID, v.ID); err != nil {
 				writeVolumeError(w, 0, err)
 				return
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"data": withVolumeState(r.Context(), reader, []domain.Volume{v})[0]})
+			writeJSON(w, http.StatusOK, map[string]any{"data": withVolumeState(ctx, reader, []domain.Volume{v})[0]})
 			return
 		}
 		one := applyVolumeStates([]domain.Volume{v}, states)

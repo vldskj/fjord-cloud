@@ -21,12 +21,21 @@ import (
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
 )
 
-// silentRouter is the real API with a project that has one or more of everything, over the real clients of a
-// Kubernetes API that takes every request and never answers.
+// silentRouter is clusterRouter over a Kubernetes API that takes every request and never answers.
 func silentRouter(t *testing.T) http.Handler {
 	t.Helper()
+	return clusterRouter(t, func(http.ResponseWriter, *http.Request) bool { return false })
+}
+
+// clusterRouter is the real API with a project that has one or more of everything, over the real clients of a
+// Kubernetes API. What answer returns false for is never answered.
+func clusterRouter(t *testing.T, answer func(http.ResponseWriter, *http.Request) bool) http.Handler {
+	t.Helper()
 	end := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if answer(w, r) {
+			return
+		}
 		select {
 		case <-r.Context().Done():
 		case <-end:
@@ -73,7 +82,10 @@ func silentRouter(t *testing.T) http.Handler {
 		store.networks = append(store.networks, domain.Network{ID: id, ProjectID: project, OVNVPCName: id, Status: "Ready"})
 		store.subnets = append(store.subnets, domain.Subnet{ID: id, ProjectID: project, NetworkID: "one", OVNSubnetName: id, Status: "Ready", Type: "public"})
 	}
-	clusters := &fakeKubernetes{clusters: []domain.KubernetesCluster{{ID: "one", ProjectID: project, NetworkID: "one", SubnetID: "one", Version: "v1.37.4"}}}
+	clusters := &fakeKubernetes{}
+	for i := range 8 {
+		clusters.clusters = append(clusters.clusters, domain.KubernetesCluster{ID: []string{"one", fmt.Sprint("k", i)}[min(i, 1)], ProjectID: project, NetworkID: "one", SubnetID: "one", Version: "v1.37.4"})
+	}
 	return NewRouterWithDependencies(Dependencies{
 		Version: "test", Store: store, StatusReader: reader, NetworkStatusReader: reader, VolumeStateReader: reader, SnapshotStateReader: reader,
 		BootLogReader: bootLogs, Containers: containers, ConsoleStreamer: consoles, OVNExternalNetwork: "external", FloatingIPNetwork: "external", FloatingIPRanges: ips,
@@ -161,6 +173,62 @@ func TestLooksAreAnsweredWithoutTheCluster(t *testing.T) {
 			t.Errorf("%s says %s: %s", path, wrong, data[path])
 		}
 	}
+}
+
+// slowAnswer answers like a cluster in which all is well, half a second after it is asked.
+func slowAnswer(w http.ResponseWriter, r *http.Request) bool {
+	select {
+	case <-time.After(500 * time.Millisecond):
+	case <-r.Context().Done():
+	}
+	w.Header().Set("Content-Type", "application/json")
+	for part, status := range map[string]string{
+		"/virtualmachines/":         `{"printableStatus": "Running"}`,
+		"/virtualmachineinstances/": `{"phase": "Running"}`,
+		"/datavolumes/":             `{"phase": "Succeeded"}`,
+		"/persistentvolumeclaims/":  `{"phase": "Bound"}`,
+		"/subnets/":                 `{"conditions": [{"type": "Ready", "status": "True"}]}`,
+		"/tenantcontrolplanes/":     `{}`,
+	} {
+		if strings.Contains(r.URL.Path, part) {
+			fmt.Fprintf(w, `{"apiVersion": "v1", "kind": "Any", "metadata": {"name": "one", "uid": "u"}, "status": %s}`, status)
+			return true
+		}
+	}
+	fmt.Fprint(w, `{"apiVersion": "v1", "kind": "AnyList", "metadata": {}, "items": []}`)
+	return true
+}
+
+// A cluster that takes half a second for each request is slow, not silent: all of it is known within the limit.
+func TestASlowClusterIsNotUnknown(t *testing.T) {
+	router := clusterRouter(t, slowAnswer)
+	silentEvents := clusterRouter(t, func(w http.ResponseWriter, r *http.Request) bool {
+		return !strings.HasSuffix(r.URL.Path, "/events") && !strings.Contains(r.URL.Path, "/persistentvolumeclaims/") && slowAnswer(w, r)
+	})
+	var wg sync.WaitGroup
+	for _, c := range []struct {
+		router          http.Handler
+		path, want, not string
+	}{
+		{router, "/vms/one", `"runtimeStatus":"Running"`, `"stateUnread"`},
+		{router, "/vms/one/console", `"available":true`, `"error"`},
+		{router, "/networks/one/subnets", `"status":"Ready"`, `"Unknown"`},
+		{router, "/kubernetes-clusters", `"id":"k7"`, `"Unknown"`},
+		// The state is known without them, and that they are not there is not said.
+		{silentEvents, "/vms/one", `"runtimeStatus":"Running"`, `"events":[]`},
+		{silentEvents, "/vms/one", `"stateUnread":true`, `"Unknown"`},
+		{silentEvents, "/vms/one/console", `"available":true`, `"error"`},
+	} {
+		wg.Go(func() {
+			w, start := httptest.NewRecorder(), time.Now()
+			c.router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/projects/platform"+c.path, nil))
+			body := w.Body.String()
+			if took := time.Since(start); !strings.Contains(body, c.want) || strings.Contains(body, c.not) || took > 3500*time.Millisecond {
+				t.Errorf("%s in %v: want %s and not %s: %s", c.path, took, c.want, c.not, body)
+			}
+		})
+	}
+	wg.Wait()
 }
 
 func TestHealthKeepsWhatWasKnown(t *testing.T) {

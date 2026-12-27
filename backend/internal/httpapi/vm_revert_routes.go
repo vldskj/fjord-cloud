@@ -271,27 +271,34 @@ func registerVMRevertRoutes(router chi.Router, store Store, provisioner Provisio
 	})
 }
 
-// settleVMReverts reads the VMs' root disks, finishes the reverts whose new disk is ready, ends the ones
-// whose new disk failed and removes stale disks. It returns the VMs, read again if any changed.
-func settleVMReverts(ctx, readCtx context.Context, store Store, provisioner Provisioner, reader SnapshotStateReader, locks *vpcLocks, projectID string, vms []domain.VirtualMachine) []domain.VirtualMachine {
+// settleVMReverts reads the VMs' root disks until ctx ends, finishes the reverts whose new disk is ready, ends the ones
+// whose new disk failed and removes stale disks. It returns the VMs, read again if any changed. A state that was not
+// read settles nothing.
+func settleVMReverts(ctx context.Context, store Store, provisioner Provisioner, reader SnapshotStateReader, locks *vpcLocks, projectID string, vms []domain.VirtualMachine) []domain.VirtualMachine {
 	if reader == nil || len(vms) == 0 {
 		return vms
 	}
-	states, err := reader.RootDiskStates(readCtx, vms)
+	states, err := reader.RootDiskStates(ctx, vms)
 	if err != nil {
 		log.Printf("read root disk states: %v", err)
 		return vms
 	}
+	wait, cancel := context.WithTimeout(ctx, settleWait)
+	defer cancel()
 	for i, vm := range vms {
 		st := states[vm.ID]
-		changed := false
-		if len(st.StaleDisks) > 0 {
-			removeStaleRootDisks(ctx, store, provisioner, locks, projectID, vm.ID, st.StaleDisks)
+		reverted := vm.RevertingTo != "" && (st.Revert == kubevirt.RevertSucceeded || st.Revert == kubevirt.RevertFailed)
+		if !reverted && len(st.StaleDisks) == 0 {
+			continue
 		}
-		if vm.RevertingTo != "" && (st.Revert == kubevirt.RevertSucceeded || st.Revert == kubevirt.RevertFailed) {
-			changed = settleVMRevert(ctx, store, provisioner, locks, projectID, vm, st)
-		}
-		if changed {
+		if settle(wait, locks, "vm/"+vm.ID, func(ctx context.Context) bool {
+			// The revert first: a stale disk that does not go must not hold it up.
+			done := reverted && settleVMRevert(ctx, store, provisioner, locks, projectID, vm, st)
+			if len(st.StaleDisks) > 0 {
+				removeStaleRootDisks(ctx, store, provisioner, locks, projectID, vm.ID, st.StaleDisks)
+			}
+			return done
+		}) {
 			if cur, err := store.GetVirtualMachine(ctx, projectID, vm.ID); err == nil {
 				cur.Status = vm.Status
 				vms[i] = cur

@@ -49,11 +49,17 @@ export function isVMBusy(status: string) {
 }
 
 // readVM reads a VM for its pages. When the cluster did not answer it keeps what the cluster said before, with stateUnread:
-// one slow answer must not cut an open console off.
+// one slow answer must not cut an open console off. That it was reverting is not kept: the database tells that itself.
 export async function readVM(client: QueryClient, projectId: string, vmId: string): Promise<VirtualMachineDetail> {
   const now = await api.vm(projectId, vmId);
   const before = client.getQueryData<VirtualMachineDetail>(keys.vm(projectId, vmId));
-  if (!now.stateUnread || now.runtimeStatus !== "Unknown" || !before || before.virtualMachine.createdAt !== now.virtualMachine.createdAt) {
+  if (
+    !now.stateUnread ||
+    now.runtimeStatus !== "Unknown" ||
+    !before ||
+    before.virtualMachine.createdAt !== now.virtualMachine.createdAt ||
+    before.runtimeStatus === "Reverting"
+  ) {
     return now;
   }
   return {

@@ -786,7 +786,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		// One limit for all that is read of the cluster here.
 		ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
 		defer cancel()
-		vms = settleVMReverts(r.Context(), ctx, store, provisioner, deps.SnapshotStateReader, vmLocks, chi.URLParam(r, "projectID"), vms)
+		vms = settleVMReverts(ctx, store, provisioner, deps.SnapshotStateReader, vmLocks, chi.URLParam(r, "projectID"), vms)
 		showVMStatuses(ctx, statusReader, chi.URLParam(r, "projectID"), vms)
 		if len(vms) > 0 && deps.NetworkStatusReader != nil {
 			ips, err := deps.NetworkStatusReader.VirtualMachineIPs(ctx, chi.URLParam(r, "projectID"))
@@ -814,7 +814,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		}
 		readCtx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
 		defer cancel()
-		if settled := settleVMReverts(r.Context(), readCtx, store, provisioner, deps.SnapshotStateReader, vmLocks, vm.ProjectID, []domain.VirtualMachine{vm}); len(settled) == 1 {
+		if settled := settleVMReverts(readCtx, store, provisioner, deps.SnapshotStateReader, vmLocks, vm.ProjectID, []domain.VirtualMachine{vm}); len(settled) == 1 {
 			vm = settled[0]
 		}
 		detail, err := statusReader.GetVirtualMachineDetail(readCtx, vm)
@@ -1297,14 +1297,14 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
 		defer cancel()
-		detail, err := statusReader.GetVirtualMachineDetail(ctx, vm)
+		status, err := statusReader.GetVirtualMachineStatus(ctx, vm)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "VM_CONSOLE_UNAVAILABLE", "failed to read console capability")
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"data": map[string]any{
-				"available":   detail.ConsoleAvailable && detail.RuntimeStatus == "Running",
+				"available":   status == "Running",
 				"inUse":       consoleStreamer.ConsoleInUse(vm.ID),
 				"screenInUse": consoleStreamer.ScreenInUse(vm.ID),
 				"message":     "KubeVirt console streaming is available while the VM is running",
@@ -1322,12 +1322,12 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			}
 			ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
 			defer cancel()
-			detail, err := statusReader.GetVirtualMachineDetail(ctx, vm)
+			status, err := statusReader.GetVirtualMachineStatus(ctx, vm)
 			if err != nil {
 				writeError(w, http.StatusInternalServerError, "VM_CONSOLE_UNAVAILABLE", "failed to read console capability")
 				return
 			}
-			if !detail.ConsoleAvailable || detail.RuntimeStatus != "Running" {
+			if status != "Running" {
 				writeError(w, http.StatusConflict, "VM_CONSOLE_UNAVAILABLE", "virtual machine console is available only while the VM is running")
 				return
 			}
@@ -1533,7 +1533,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			writeError(w, http.StatusInternalServerError, "SUBNETS_UNAVAILABLE", "failed to list subnets")
 			return
 		}
-		showStatuses(r.Context(), deps, subnets, liveSubnetStatus)
+		showStatuses(kubevirt.ShareGatewayReads(r.Context()), deps, subnets, liveSubnetStatus)
 		writeJSON(w, http.StatusOK, map[string]any{"data": subnets})
 	})
 

@@ -344,7 +344,9 @@ func (s containerRoutes) start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !c.Stopped && !c.Deleting {
-		pod, err := s.deps.Containers.Pod(r.Context(), c.ID)
+		ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
+		defer cancel()
+		pod, err := s.deps.Containers.Pod(ctx, c.ID)
 		if err != nil {
 			log.Printf("read pod of container %s: %v", c.ID, err)
 			errContainerUnavailable.write(w)

@@ -147,6 +147,7 @@ type fakeSnapshotReader struct {
 	roots       map[string]kubevirt.RootDiskState // missing VMs read as a ready root disk
 	missing     map[string]bool                   // VMs gone from the cluster
 	err         error                             // SnapshotStates fails with it
+	rootsErr    error                             // RootDiskStates fails with it
 	reads       int
 	unserved    bool
 	unservedErr error // what asking whether snapshots are served fails with

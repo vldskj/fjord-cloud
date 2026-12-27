@@ -52,6 +52,45 @@ test("a VM keeps what was read before while the cluster does not answer", async 
   await expect(page.getByRole("button", { name: "시작", exact: true })).toBeEnabled();
 });
 
+test("a VM that was reverting does not stay so", async ({ page }) => {
+  const answers: Record<string, unknown> = { "/projects/p/vms/x": { ...read, virtualMachine: { ...vm, status: "Reverting", revertingTo: "s" }, runtimeStatus: "Reverting", vmiIp: "" } };
+  await serve(page, answers);
+  await page.goto("/projects/p/vms/x");
+  await expect(page.getByRole("button", { name: "삭제", exact: true })).toBeDisabled();
+  answers["/projects/p/vms/x"] = unread; // the revert has ended, and the cluster does not answer
+  await again(page);
+  await expect(page.getByText(stale)).toBeVisible();
+  await expect(page.getByRole("button", { name: "삭제", exact: true })).toBeEnabled();
+});
+
+test("a VM whose events alone could not be read is not without events", async ({ page }) => {
+  await serve(page, { "/projects/p/vms/x": { ...read, events: null, stateUnread: true } });
+  await page.goto("/projects/p/vms/x/events");
+  await expect(page.getByText(stale)).toBeVisible();
+  await expect(page.getByText("실행 중")).toBeVisible();
+  await expect(page.getByText("최근 이벤트가 없습니다")).toHaveCount(0);
+});
+
+test("buttons say that the state is not known, not that something is in the way", async ({ page }) => {
+  const volume = { id: "v", projectId: "p", name: "data", sizeBytes: 2 ** 30, vmId: "x", status: "InUse", statusMessage: "", createdAt, stateUnread: true };
+  const snapshot = { id: "s1", projectId: "p", name: "s1", source: "volume", volumeId: "v", volumeName: "data", sizeBytes: 2 ** 30, status: "Unknown", createdAt, stateUnread: true };
+  const answers: Record<string, unknown> = { "/health": { unread: [] }, "/projects/p/vms": [{ ...vm, status: "Unknown" }], "/projects/p/vms/x": unread,
+    "/projects/p/volumes": [volume], "/projects/p/volumes/v": volume, "/projects/p/snapshots": [snapshot] };
+  await serve(page, answers);
+  const take = page.getByRole("button", { name: "스냅샷 뜨기", exact: true });
+  await page.goto("/projects/p/volumes/v");
+  await expect(take).toBeDisabled();
+  await expect(take).toHaveAttribute("title", stale);
+  const detached = { ...volume, vmId: undefined, status: "Available" };
+  answers["/projects/p/volumes"] = [detached];
+  answers["/projects/p/volumes/v"] = detached;
+  await page.reload();
+  await expect(take).toHaveAttribute("title", stale);
+  await expect(page.getByRole("button", { name: "스냅샷으로 되돌리기", exact: true })).toHaveAttribute("title", stale);
+  await page.goto("/projects/p/vms/x/snapshots");
+  await expect(take).toHaveAttribute("title", stale);
+});
+
 test("a VM that was never read is shown with what the database has", async ({ page }) => {
   await serve(page, { "/projects/p/vms/x": unread });
   await page.goto("/projects/p/vms/x");

@@ -2,6 +2,7 @@ package kubevirt
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"time"
@@ -101,16 +102,15 @@ func (r *StatusReader) VirtualMachineStatuses(ctx context.Context, projectID str
 		return statuses, nil
 	}
 	project := "fjord-cloud.io/project=" + projectID
-	machines, err := r.list(ctx, sharedListKey{resource: schema.GroupVersionResource{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachines"}, labels: project})
-	if err != nil {
-		return statuses, err
-	}
-	instances, err := r.list(ctx, sharedListKey{resource: vmInstances, labels: project})
-	if err != nil {
-		return statuses, err
-	}
-	// Root disks that KubeVirt makes from a VM's template do not say which project they are of.
-	disks, err := r.list(ctx, sharedListKey{resource: schema.GroupVersionResource{Group: "cdi.kubevirt.io", Version: "v1beta1", Resource: "datavolumes"}})
+	var machines, instances, disks *sharedList
+	var errs [3]error
+	together(
+		func() { machines, errs[0] = r.list(ctx, sharedListKey{resource: virtualMachines, labels: project}) },
+		func() { instances, errs[1] = r.list(ctx, sharedListKey{resource: vmInstances, labels: project}) },
+		// Root disks that KubeVirt makes from a VM's template do not say which project they are of.
+		func() { disks, errs[2] = r.list(ctx, sharedListKey{resource: dataVolumes}) },
+	)
+	err := errors.Join(errs[:]...)
 	if err != nil {
 		return statuses, err
 	}

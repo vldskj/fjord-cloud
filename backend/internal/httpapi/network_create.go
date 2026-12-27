@@ -257,20 +257,25 @@ func liveSubnetStatus(ctx context.Context, deps Dependencies, subnet domain.Subn
 	return subnet
 }
 
-// statusReads is how many VPCs' or subnets' states are read at the same time.
+// statusReads is how many states are read at the same time.
 const statusReads = 8
 
 // showStatuses puts the cluster's state on each item, with one limit for them all.
 func showStatuses[T any](ctx context.Context, deps Dependencies, items []T, live func(context.Context, Dependencies, T) T) {
 	ctx, cancel := context.WithTimeout(ctx, statusReadTimeout)
 	defer cancel()
+	readTogether(items, func(item *T) { *item = live(ctx, deps, *item) })
+}
+
+// readTogether calls read for each item, for statusReads of them at the same time.
+func readTogether[T any](items []T, read func(item *T)) {
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, statusReads)
 	for i := range items {
 		wg.Go(func() {
 			slots <- struct{}{}
 			defer func() { <-slots }()
-			items[i] = live(ctx, deps, items[i])
+			read(&items[i])
 		})
 	}
 	wg.Wait()

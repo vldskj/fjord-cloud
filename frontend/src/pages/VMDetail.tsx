@@ -338,7 +338,7 @@ export function VMDetail() {
       {tab === "events" && (
         <Card title={t.detailTabEvents} flush>
           {events.length === 0 ? (
-            <Empty title={status === "Unknown" ? t.loadFailed : t.detailNoEvents} />
+            <Empty title={status === "Unknown" || (data.stateUnread && !data.events) ? t.loadFailed : t.detailNoEvents} />
           ) : (
             <ul className="events">
               {events.map((event, index) => {

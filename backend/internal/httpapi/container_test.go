@@ -684,7 +684,34 @@ func TestContainerStateUnreadable(t *testing.T) {
 		t.Errorf("a list that could not be read: %v", c)
 	}
 	f.expect("POST", apiPath+"/start", "", 502, "CONTAINER_STATUS_UNAVAILABLE")
+	if c := f.expect("POST", apiPath+"/stop", "", 202, "").(map[string]any); c["status"] != "Stopping" || c["stateUnread"] != true {
+		t.Errorf("a container just stopped: %v", c)
+	}
 	f.cluster.failNext("read", 0)
+}
+
+// Starting looks at the pod before it changes anything, and gives up like a look does.
+func TestStartGivesUpOnASilentCluster(t *testing.T) {
+	defer func(d time.Duration) { statusReadTimeout = d }(statusReadTimeout)
+	statusReadTimeout = 100 * time.Millisecond
+	f := newContainerFixture(t).withAPI()
+	f.deps.Containers = silentPods{f.cluster}
+	w, start := httptest.NewRecorder(), time.Now()
+	NewRouterWithDependencies(f.deps).ServeHTTP(w, httptest.NewRequest("POST", "/api/v1/projects/platform"+apiPath+"/start", nil))
+	if w.Code != 502 || !strings.Contains(w.Body.String(), "CONTAINER_STATUS_UNAVAILABLE") || time.Since(start) > 2*time.Second {
+		t.Errorf("%d %s", w.Code, w.Body)
+	}
+}
+
+type silentPods struct{ *fakeContainerCluster }
+
+func (silentPods) Pod(ctx context.Context, _ string) (*domain.ContainerPod, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(3 * time.Second):
+		return nil, errors.New("never answered")
+	}
 }
 
 func TestContainerLoop(t *testing.T) {

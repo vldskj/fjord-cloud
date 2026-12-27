@@ -319,9 +319,13 @@ func (c *Container) SetState(pod *ContainerPod) {
 }
 
 // SetUnread stands in for SetState when the cluster did not tell of the pod. No pod would mean that it is being made,
-// or lost.
+// or lost, or has stopped.
 func (c *Container) SetUnread() {
-	if c.SetState(nil); c.Status != ContainerDeleting && c.Status != ContainerExited {
+	switch c.SetState(nil); c.Status {
+	case ContainerDeleting, ContainerExited:
+	case ContainerStopped:
+		c.Status = ContainerStopping
+	default:
 		c.Status, c.Reason, c.Message = StatusUnknown, "", ""
 	}
 	c.StateUnread = true

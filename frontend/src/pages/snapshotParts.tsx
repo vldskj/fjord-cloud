@@ -75,12 +75,26 @@ export function storedText(snapshot: Snapshot): string {
 // takes one of a free, available volume or of one on a VM its user stopped.
 export function snapshotBlockReason(t: Messages, volume: Volume, vm?: VirtualMachine): string | undefined {
   if (!volume.vmId) {
-    return volume.status === "Available" ? undefined : fill(t.snapBlockedBusy, { status: volumeStatusText(t, volume.status) });
+    if (volume.status !== "Available") {
+      return fill(t.snapBlockedBusy, { status: volumeStatusText(t, volume.status) });
+    }
+    return volume.stateUnread ? t.loadStale : undefined;
   }
   if (volume.status !== "InUse") {
     return fill(t.snapBlockedBusy, { status: volumeStatusText(t, volume.status) });
   }
+  if (vm?.status === "Unknown" || (vm?.status === "Stopped" && volume.stateUnread)) {
+    return t.loadStale;
+  }
   return vm?.status === "Stopped" ? undefined : t.snapBlockedRunning;
+}
+
+// noReadySnapshot says why none of the snapshots can be reverted to, or nothing when one can.
+export function noReadySnapshot(t: Messages, snapshots: Snapshot[]): string | undefined {
+  if (snapshots.some((s) => s.status === "Ready")) {
+    return undefined;
+  }
+  return snapshots.some((s) => s.status === "Unknown") ? t.loadStale : t.revertNoSnapshot;
 }
 
 // defaultSnapshotName is the volume's name and the time, cut to fit a name.
@@ -106,6 +120,9 @@ export function useSnapshotRefresh(projectId: string) {
 export function rootSnapshotBlockReason(t: Messages, statusText: (status: string) => string, status: string): string | undefined {
   if (status === "Stopped") {
     return undefined;
+  }
+  if (status === "Unknown") {
+    return t.loadStale;
   }
   return status === "Running" || status === "Starting" ? t.vmRootSnapBlockedRunning : fill(t.vmRootSnapBlockedBusy, { status: statusText(status) });
 }
@@ -237,7 +254,10 @@ export function revertBlockReason(t: Messages, volume: Volume, snapshots: Snapsh
   if (volume.status !== "Available") {
     return fill(t.revertBlockedBusy, { status: volumeStatusText(t, volume.status) });
   }
-  return snapshots.some((s) => s.source !== "rootdisk" && s.volumeId === volume.id && s.status === "Ready") ? undefined : t.revertNoSnapshot;
+  if (volume.stateUnread) {
+    return t.loadStale;
+  }
+  return noReadySnapshot(t, snapshots.filter((s) => s.source !== "rootdisk" && s.volumeId === volume.id));
 }
 
 // RevertDialog reverts a volume, or a VM's root disk, to one of its ready snapshots, the newest picked first.

@@ -146,7 +146,7 @@ func TestContainerUnread(t *testing.T) {
 	}{
 		"running":          {Container{Launched: true, RestartPolicy: RestartAlways}, StatusUnknown},
 		"never runs again": {Container{Launched: true, RestartPolicy: RestartNever}, StatusUnknown}, // not lost
-		"to be stopped":    {Container{Stopped: true}, StatusUnknown},
+		"to be stopped":    {Container{Stopped: true}, ContainerStopping},                           // that it is wanted is known,
 		"ended":            {Container{Ended: &code}, ContainerExited},
 		"deleting":         {Container{Deleting: true}, ContainerDeleting},
 	} {

@@ -250,13 +250,9 @@ func (s kubernetesRoutes) list(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
 	defer cancel()
-	for i := range clusters {
-		s.readState(ctx, &clusters[i])
-	}
+	readTogether(clusters, func(k *domain.KubernetesCluster) { s.readState(ctx, k) })
 	// Last, as the list is fine without it.
-	for i := range clusters {
-		s.explainWorkers(ctx, &clusters[i])
-	}
+	readTogether(clusters, func(k *domain.KubernetesCluster) { s.explainWorkers(ctx, k) })
 	writeJSON(w, http.StatusOK, map[string]any{"data": clusters})
 }
 

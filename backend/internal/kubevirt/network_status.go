@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -170,9 +171,47 @@ func (r *StatusReader) GetSubnetStatus(ctx context.Context, subnet domain.Subnet
 	return status, message, nil
 }
 
-// egressGatewayStatus is the state of a VPC's node egress gateway, which a public subnet needs to get out. A
-// VPC without one (the eip egress mode) is Ready here; its NAT gateway is kube-ovn's to report.
+// gatewayReads are the states of VPCs' gateways that one list has asked for, by VPC.
+type gatewayReads struct {
+	mu   sync.Mutex
+	read map[string]func() (string, string, error)
+}
+
+type gatewayReadsKey struct{}
+
+// ShareGatewayReads makes GetSubnetStatus read each VPC's gateway once for all that is asked for with this context.
+func ShareGatewayReads(ctx context.Context) context.Context {
+	return context.WithValue(ctx, gatewayReadsKey{}, &gatewayReads{read: map[string]func() (string, string, error){}})
+}
+
 func (r *StatusReader) egressGatewayStatus(ctx context.Context, networkID string) (string, string, error) {
+	shared, ok := ctx.Value(gatewayReadsKey{}).(*gatewayReads)
+	if !ok {
+		return r.readEgressGateway(ctx, networkID)
+	}
+	shared.mu.Lock()
+	read := shared.read[networkID]
+	if read == nil {
+		read = onceStatus(func() (string, string, error) { return r.readEgressGateway(ctx, networkID) })
+		shared.read[networkID] = read
+	}
+	shared.mu.Unlock()
+	return read()
+}
+
+func onceStatus(read func() (string, string, error)) func() (string, string, error) {
+	var once sync.Once
+	var status, message string
+	var err error
+	return func() (string, string, error) {
+		once.Do(func() { status, message, err = read() })
+		return status, message, err
+	}
+}
+
+// readEgressGateway reads the state of a VPC's node egress gateway, which a public subnet needs to get out. A
+// VPC without one (the eip egress mode) is Ready here; its NAT gateway is kube-ovn's to report.
+func (r *StatusReader) readEgressGateway(ctx context.Context, networkID string) (string, string, error) {
 	selector := metav1.ListOptions{LabelSelector: "app.kubernetes.io/component=egress-gateway,fjord-cloud.io/network-id=" + networkID}
 	list, err := r.client.Resource(deployments).Namespace(r.namespace).List(ctx, selector)
 	if err != nil {

@@ -145,10 +145,10 @@ func registerRevertRoutes(router chi.Router, store Store, provisioner Provisione
 	})
 }
 
-// settleReverts reads the volumes' states, within statusReadTimeout, finishes the reverts whose new disk is ready,
+// settleReverts reads the volumes' states until ctx ends, finishes the reverts whose new disk is ready,
 // ends the ones whose new disk failed and removes stale disks. It returns the states it read, whether it could read
 // them (true with no reader or no volumes: nothing was left unread), and whether it changed any volume, in which case
-// the caller reads the volumes again.
+// the caller reads the volumes again. A state that was not read settles nothing.
 func settleReverts(ctx context.Context, store Store, provisioner Provisioner, reader VolumeStateReader, locks *vpcLocks, projectID string, volumes []domain.Volume) (map[string]kubevirt.VolumeState, bool, bool) {
 	if reader == nil || len(volumes) == 0 {
 		return nil, true, false
@@ -158,16 +158,23 @@ func settleReverts(ctx context.Context, store Store, provisioner Provisioner, re
 		log.Printf("read volume states: %v", err)
 		return nil, false, false
 	}
+	wait, cancel := context.WithTimeout(ctx, settleWait)
+	defer cancel()
 	changed := false
 	for _, v := range volumes {
 		st := states[v.ID]
-		if len(st.StaleDisks) > 0 {
-			removeStaleDisks(ctx, store, provisioner, locks, projectID, v.ID, st.StaleDisks)
-		}
-		if v.RevertingTo == "" || (st.Revert != kubevirt.RevertSucceeded && st.Revert != kubevirt.RevertFailed) {
+		reverted := v.RevertingTo != "" && (st.Revert == kubevirt.RevertSucceeded || st.Revert == kubevirt.RevertFailed)
+		if !reverted && len(st.StaleDisks) == 0 {
 			continue
 		}
-		if settleRevert(ctx, store, provisioner, locks, projectID, v, st) {
+		if settle(wait, locks, "volume/"+v.ID, func(ctx context.Context) bool {
+			// The revert first: a stale disk that does not go must not hold it up.
+			done := reverted && settleRevert(ctx, store, provisioner, locks, projectID, v, st)
+			if len(st.StaleDisks) > 0 {
+				removeStaleDisks(ctx, store, provisioner, locks, projectID, v.ID, st.StaleDisks)
+			}
+			return done
+		}) {
 			changed = true
 		}
 	}
