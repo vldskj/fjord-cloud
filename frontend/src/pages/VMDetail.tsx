@@ -88,6 +88,7 @@ export function VMDetail() {
   const stopped = status === "Stopped";
   const reverting = status === "Reverting";
   const deleting = status === "Deleting";
+  const paused = status === "Paused";
   // Off at once, for a guest that does not shut down when asked or holds up its deletion. A VM being deleted whose
   // guest is gone already waits only for its disks, which a force stop does nothing for.
   const forceStoppable = status === "Stopping" || (deleting && data.vmiPhase !== "");
@@ -168,7 +169,7 @@ export function VMDetail() {
         subtitle={<span className="mono">{vm.id}</span>}
         actions={
           <>
-            <Button variant="primary" icon={Terminal} disabled={!running} onClick={() => setTab("console")}>
+            <Button variant="primary" icon={Terminal} disabled={!running} title={paused ? t.vmConsolePaused : undefined} onClick={() => setTab("console")}>
               {t.vmConsole}
             </Button>
             {stopped || reverting ? (
@@ -228,6 +229,11 @@ export function VMDetail() {
       {vm.revertError && !reverting && (
         <Alert tone="warning" title={t.revertFailedTitle}>
           {vm.revertError}
+        </Alert>
+      )}
+      {paused && (
+        <Alert tone={data.pauseReason === "IOError" ? "error" : "warning"}>
+          {data.pauseReason === "IOError" ? t.vmPausedIOError : data.pauseReason === "User" ? t.vmPausedUser : t.vmPausedOther}
         </Alert>
       )}
       {(data.failureReason || data.failureMessage) && (

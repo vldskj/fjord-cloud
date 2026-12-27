@@ -55,7 +55,7 @@ export function VMList() {
   // Each power action goes only to the picked VMs it applies to.
   const targetsOf: Record<PowerAction, typeof all> = {
     start: selection.picked.filter((vm) => vm.status === "Stopped"),
-    stop: selection.picked.filter((vm) => vm.status === "Running"),
+    stop: selection.picked.filter((vm) => vm.status === "Running" || vm.status === "Paused"),
     restart: selection.picked.filter((vm) => vm.status === "Running"),
   };
 

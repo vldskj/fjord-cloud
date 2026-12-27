@@ -270,6 +270,9 @@ type VirtualMachineProvisioningPlan struct {
 type VirtualMachineDetail struct {
 	VirtualMachine   VirtualMachine `json:"virtualMachine"`
 	RuntimeStatus    string         `json:"runtimeStatus"`
+	// PauseReason says why a Paused VM is paused: IOError when KubeVirt paused it on a disk error, User when someone
+	// paused it in the cluster, Other otherwise. Empty unless the VM is Paused.
+	PauseReason      string         `json:"pauseReason,omitempty"`
 	FailureReason    string         `json:"failureReason"`
 	FailureMessage   string         `json:"failureMessage"`
 	VMIPhase         string         `json:"vmiPhase"`

@@ -1,0 +1,80 @@
+import { expect, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
+
+// A VM KubeVirt paused, on a disk error or because someone paused it in the cluster: the screens show it paused and
+// why, offer no console or restart, and stop it as any other VM, with a force stop once it is stopping.
+const createdAt = "2026-12-27T05:20:00Z";
+
+async function serve(page: Page, pauseReason: string) {
+  const state = { status: "Paused", calls: [] as string[] };
+  await page.addInitScript(() => window.localStorage.setItem("fjord-language", "ko"));
+  await page.route("**/api/v1/**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.replace("/api/v1", "").replace("/projects/p/", "");
+    const method = request.method();
+    const reply = (data: unknown, code = 200) => route.fulfill({ status: code, json: { data } });
+    const vm = () => ({ id: "p-web-01", projectId: "p", name: "web-01", imageId: "p-ubuntu", machineTypeId: "small", subnetId: "",
+      status: state.status, createdAt, cpu: 1, memoryBytes: 1024 ** 3, rootDiskBytes: 10 * 1024 ** 3, osType: "linux", firmware: "bios" });
+    if (method !== "GET") {
+      state.calls.push(`${method} ${path}`);
+      if (path.endsWith("/stop")) {
+        state.status = "Stopping";
+      }
+      return route.fulfill({ status: 202 });
+    }
+    if (path === "/health") {
+      return route.fulfill({ json: { status: "ok", vpcNetworking: true } });
+    }
+    if (path === "/auth/me") {
+      return reply({ id: "minji", displayName: "김민지", role: "user", mustChangePassword: false });
+    }
+    if (path === "/projects") {
+      return reply([{ id: "p", name: "Platform" }]);
+    }
+    if (path === "vms") {
+      return reply([vm()]);
+    }
+    if (path === "vms/p-web-01") {
+      return reply({ virtualMachine: vm(), runtimeStatus: state.status, pauseReason: state.status === "Paused" ? pauseReason : undefined,
+        failureReason: "", failureMessage: "", vmiPhase: "Running", vmiIp: "", nodeName: "", dataVolumePhase: "", dataVolumeStatus: "",
+        pvcPhase: "", pvcCapacity: "", consoleAvailable: false, events: [], volumes: [], securityGroups: [] });
+    }
+    return reply([]);
+  });
+  return state;
+}
+
+for (const [reason, text] of [
+  ["IOError", "디스크 오류로 멈췄습니다"],
+  ["User", "클러스터에서 일시 정지했습니다"],
+  ["Other", "일시 정지됐습니다"],
+]) {
+  test(`a VM paused (${reason}) shows why, and stops with a force stop to follow`, async ({ page }) => {
+    const state = await serve(page, reason);
+    await page.goto("/projects/p/vms/p-web-01");
+    await expect(page.getByText("일시 정지됨").first()).toBeVisible();
+    await expect(page.getByText(text, { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "콘솔" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "콘솔" })).toHaveAttribute("title", "일시 정지된 가상 머신은 콘솔을 열 수 없습니다");
+    await expect(page.getByRole("button", { name: "다시 시작" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "강제 중지" })).toHaveCount(0);
+
+    await page.getByRole("button", { name: "중지", exact: true }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "중지", exact: true }).click();
+    await expect.poll(() => state.calls).toEqual(["POST vms/p-web-01/stop"]);
+    await expect(page.getByText("중지 중").first()).toBeVisible();
+    await expect(page.getByText(text, { exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "강제 중지" })).toBeVisible();
+  });
+}
+
+test("a paused VM is stopped from the list", async ({ page }) => {
+  const state = await serve(page, "IOError");
+  await page.goto("/projects/p/vms");
+  await expect(page.getByRole("row", { name: /web-01/ }).getByText("일시 정지됨")).toBeVisible();
+  await page.getByRole("checkbox", { name: /web-01/ }).check();
+  await page.getByRole("button", { name: "작업" }).click();
+  await page.getByRole("menuitem", { name: /^중지/ }).click();
+  await page.getByRole("dialog").getByRole("button", { name: /중지/ }).click();
+  await expect.poll(() => state.calls).toEqual(["POST vms/p-web-01/stop"]);
+});

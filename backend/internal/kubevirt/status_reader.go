@@ -329,6 +329,11 @@ func runtimeStatus(vm *unstructured.Unstructured, vmi *unstructured.Unstructured
 	if strings.Contains(strings.ToLower(vmStatus), "error") || strings.Contains(strings.ToLower(vmStatus), "failed") {
 		return "Failed"
 	}
+	// KubeVirt's own order puts Stopping before Paused and Paused before Running
+	// (kubevirt v1.9.1 pkg/virt-controller/watch/vm/vm.go setPrintableStatus).
+	if vmStatus == "Stopping" || vmStatus == "Paused" {
+		return vmStatus
+	}
 	if vmiPhase == "Running" || vmStatus == "Running" {
 		return "Running"
 	}
@@ -370,6 +375,9 @@ func runtimeDetail(vm domain.VirtualMachine, kubeVM *unstructured.Unstructured, 
 	}
 	if vmi == nil {
 		return detail
+	}
+	if runtime == "Paused" {
+		detail.PauseReason = pauseReason(vmi)
 	}
 	detail.VMIIP = instanceIP(vmi)
 	return detail

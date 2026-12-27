@@ -217,6 +217,8 @@ export type RuntimeEvent = {
 export type VirtualMachineDetail = {
   virtualMachine: VirtualMachine;
   runtimeStatus: string;
+  // Why a Paused VM is paused: IOError (a disk error), User (paused in the cluster) or Other.
+  pauseReason?: "IOError" | "User" | "Other";
   failureReason: string;
   failureMessage: string;
   vmiPhase: string;

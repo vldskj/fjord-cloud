@@ -238,6 +238,7 @@ const ko = {
   statusUploading: "업로드 중",
   statusStarting: "시작 중",
   statusStopping: "중지 중",
+  statusPaused: "일시 정지됨",
   statusDeleting: "삭제 중",
   statusReady: "사용 가능",
   statusFailed: "실패",
@@ -323,6 +324,10 @@ const ko = {
   vmForceStopConfirmTitle: "가상 머신 강제 중지",
   vmForceStopConfirm: "{name}의 전원을 바로 끕니다.",
   vmForceStopWarning: "디스크에 쓰지 않은 데이터가 사라지거나 파일 시스템이 손상될 수 있습니다.",
+  vmPausedIOError: "디스크 오류로 멈췄습니다",
+  vmPausedUser: "클러스터에서 일시 정지했습니다",
+  vmPausedOther: "일시 정지됐습니다",
+  vmConsolePaused: "일시 정지된 가상 머신은 콘솔을 열 수 없습니다",
   vmRestartConfirmTitle: "가상 머신 다시 시작",
   vmRestartConfirm: "{name} 을(를) 다시 시작합니다. 콘솔 연결이 끊어집니다.",
   vmBulkFailed: "{n}개 작업이 실패했습니다: {reason}",
@@ -1463,6 +1468,7 @@ const en: Messages = {
   statusUploading: "Uploading",
   statusStarting: "Starting",
   statusStopping: "Stopping",
+  statusPaused: "Paused",
   statusDeleting: "Deleting",
   statusReady: "Available",
   statusFailed: "Failed",
@@ -1548,6 +1554,10 @@ const en: Messages = {
   vmForceStopConfirmTitle: "Force stop virtual machine",
   vmForceStopConfirm: "{name} is powered off at once.",
   vmForceStopWarning: "Data not yet written to disk may be lost, or the file system damaged.",
+  vmPausedIOError: "Paused on a disk error",
+  vmPausedUser: "Paused in the cluster",
+  vmPausedOther: "Paused",
+  vmConsolePaused: "A paused virtual machine has no console",
   vmRestartConfirmTitle: "Restart virtual machine",
   vmRestartConfirm: "Restart {name}? The console session is dropped.",
   vmBulkFailed: "{n} actions failed: {reason}",
@@ -2585,6 +2595,7 @@ const statusKeys: Record<string, keyof Messages> = {
   uploading: "statusUploading",
   starting: "statusStarting",
   stopping: "statusStopping",
+  paused: "statusPaused",
   deleting: "statusDeleting",
   reverting: "statusReverting",
   ready: "statusReady",
@@ -2624,6 +2635,7 @@ export function statusTone(status: string): Tone {
     case "reverting":
     case "pending":
       return "info";
+    case "paused":
     case "degraded":
     case "unavailable":
     case "warning":
