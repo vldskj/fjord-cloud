@@ -34,13 +34,17 @@ func (s *KubernetesSync) see(w *domain.KubernetesWorker, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	seen, ok := s.seen[w.ID]
-	if !ok || seen.ready != w.Ready || now.Sub(seen.last) > kubernetesUnseen {
+	if !ok || seen.ready != w.Ready || now.Sub(seen.last) > s.unseen() {
 		seen = workerSeen{ready: w.Ready, since: now}
 	}
 	seen.last = now
 	s.seen[w.ID] = seen
 	setSeen(w, seen)
 }
+
+// unseen is kubernetesUnseen, or more while a round takes long, as when many clusters do not answer: a worker is only
+// looked at once in each. s.mu is held.
+func (s *KubernetesSync) unseen() time.Duration { return max(kubernetesUnseen, 2*s.roundTook) }
 
 func setSeen(w *domain.KubernetesWorker, seen workerSeen) {
 	w.ReadySince, w.NotReadySince = time.Time{}, time.Time{}
@@ -71,7 +75,7 @@ func (s *KubernetesSync) explainAlone(k *domain.KubernetesCluster) {
 	seen, ok := s.seen[k.Workers[0].ID]
 	s.mu.Unlock()
 	w := k.Workers[0]
-	if !ok || seen.ready != w.Ready || time.Since(seen.last) > kubernetesUnseen {
+	if !ok || seen.ready != w.Ready || time.Since(seen.last) > s.unseen() {
 		return
 	}
 	if setSeen(&w, seen); w.Broken(time.Now()) {

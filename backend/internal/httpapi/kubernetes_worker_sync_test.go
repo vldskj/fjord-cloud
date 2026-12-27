@@ -453,6 +453,21 @@ func TestKubernetesWorkersAreNotReplacedForTimeNobodyLooked(t *testing.T) {
 	}
 }
 
+// With many clusters that do not answer a round takes minutes, which is no time that nobody looked.
+func TestKubernetesBrokenWorkerIsReplacedThoughRoundsAreSlow(t *testing.T) {
+	f := newKubernetesFixture(t).up().withTwoWorkers()
+	f.k.nodes["w2"] = false
+	f.loop.round(t.Context())
+	f.longAgo("w2")
+	for id, seen := range f.loop.seen {
+		seen.last = seen.last.Add(-5 * time.Minute)
+		f.loop.seen[id] = seen
+	}
+	f.loop.roundTook = 5 * time.Minute
+	f.k.calls = nil
+	f.wantWorkerCalls("it is replaced", "token w3", "vm w3 v1.36.0")
+}
+
 func TestKubernetesWorkersThatAreOnTheirWayBackStay(t *testing.T) {
 	f := newKubernetesFixture(t).up().withTwoWorkers()
 	f.k.nodes["w1"], f.k.nodes["w2"] = false, false

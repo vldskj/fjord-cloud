@@ -385,7 +385,7 @@ test("the page says what to do when the only worker is broken", async ({ page })
   const prod = cluster("prod", { workerCount: 1, workers: [broken] });
   const state = await serve(page, [prod]);
   await page.goto("/projects/p/kubernetes/k8s-prod");
-  const notice = page.getByText("워커 수를 2로 늘리면 새 워커가 준비된 뒤 이 워커가 교체됩니다.");
+  const notice = page.getByText("워커 수를 2로 늘리면 새 워커가 준비되고 10분 뒤에 이 워커가 교체됩니다. 그 뒤 1로 줄일 수 있습니다.");
   await expect(notice).toBeVisible();
   await shot(page, "worker-alone");
   // Not while the count cannot change, nor for one that may come back.

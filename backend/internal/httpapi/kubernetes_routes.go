@@ -664,6 +664,8 @@ type KubernetesSync struct {
 	storageErr map[string]error
 	// seen has how the workers' nodes were.
 	seen map[string]workerSeen
+	// roundTook is how long the last round took.
+	roundTook time.Duration
 	// certificates has by when those that nobody renews have to be.
 	certificates map[string]certificatesDue
 	// certificatesLook is what came of the last look at them. Only the loop uses it.
@@ -722,6 +724,12 @@ func (s *KubernetesSync) Run(ctx context.Context, every time.Duration) {
 
 // round takes a step for every cluster. One that fails does not stop the others.
 func (s *KubernetesSync) round(ctx context.Context) {
+	began := time.Now()
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.roundTook = time.Since(began)
+	}()
 	failures := map[string]error{}
 	listCtx, cancel := context.WithTimeout(ctx, changeTimeout)
 	clusters, err := s.k.Store.ListAllKubernetesClusters(listCtx)
