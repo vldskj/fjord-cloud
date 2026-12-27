@@ -180,31 +180,36 @@ func (p *Postgres) DeleteImage(ctx context.Context, projectID string, imageID st
 // deleteCache, if any, runs once the image is sure to go and before its row does: the cache is named after the ID, so the
 // name stays taken until the cache has gone. No VM can be made from the image meanwhile (imageForVM).
 func (p *Postgres) deleteImage(ctx context.Context, owned, owner, imageID string, createdAt time.Time, deleteCache func()) error {
-	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
-		var created time.Time
-		err := tx.QueryRow(ctx, `SELECT created_at FROM images WHERE `+owned+` AND id = $2 FOR UPDATE`, owner, imageID).Scan(&created)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrImageNotFound
-		}
-		if err != nil {
-			return err
-		}
-		if !createdAt.IsZero() && !createdAt.Equal(created) {
-			return ErrRecreated
-		}
-		var inUse bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM virtual_machines WHERE image_id = $1 OR driver_iso_image_id = $1)`, imageID).Scan(&inUse); err != nil {
-			return err
-		}
-		if inUse {
-			return ErrImageInUse
-		}
-		if deleteCache != nil {
-			deleteCache()
-		}
-		_, err = tx.Exec(ctx, `DELETE FROM images WHERE id = $1`, imageID)
+	tx, end, err := p.beginForCluster(ctx)
+	if err != nil {
 		return err
-	})
+	}
+	defer end()
+	var created time.Time
+	err = tx.QueryRow(ctx, `SELECT created_at FROM images WHERE `+owned+` AND id = $2 FOR UPDATE`, owner, imageID).Scan(&created)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrImageNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if !createdAt.IsZero() && !createdAt.Equal(created) {
+		return ErrRecreated
+	}
+	var inUse bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM virtual_machines WHERE image_id = $1 OR driver_iso_image_id = $1)`, imageID).Scan(&inUse); err != nil {
+		return err
+	}
+	if inUse {
+		return ErrImageInUse
+	}
+	if deleteCache != nil {
+		deleteCache()
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM images WHERE id = $1`, imageID); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // imageSelectColumns is the column list imageColumns scans. A public image has no project; it reads as "".

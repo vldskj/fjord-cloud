@@ -16,6 +16,8 @@ var vmNameSanitizer = regexp.MustCompile(`[^a-z0-9-]+`)
 
 type Postgres struct {
 	pool *pgxpool.Pool
+	// inCluster has room for the transactions that may be open while the cluster works (beginForCluster).
+	inCluster chan struct{}
 }
 
 func NewPostgres(databaseURL string) (*Postgres, error) {
@@ -26,7 +28,27 @@ func NewPostgres(databaseURL string) (*Postgres, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Postgres{pool: pool}, nil
+	return &Postgres{pool: pool, inCluster: make(chan struct{}, max(1, pool.Config().MaxConns/2))}, nil
+}
+
+// beginForCluster begins a transaction that stays open while something is deleted from the cluster, which may not
+// answer. At most half the connections do that at once, so that the others are there for all else; more wait here,
+// without one. Call end when done with the transaction.
+func (p *Postgres) beginForCluster(ctx context.Context) (tx pgx.Tx, end func(), err error) {
+	select {
+	case p.inCluster <- struct{}{}:
+	case <-ctx.Done():
+		return nil, nil, ctx.Err()
+	}
+	tx, err = p.pool.Begin(ctx)
+	if err != nil {
+		<-p.inCluster
+		return nil, nil, err
+	}
+	return tx, func() {
+		_ = tx.Rollback(ctx) // does nothing once committed
+		<-p.inCluster
+	}, nil
 }
 
 func (p *Postgres) Close() {

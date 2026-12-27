@@ -160,7 +160,7 @@ func deleteImageCache(ctx context.Context, cache ImageCache, imageID string) {
 	}
 	// Not tied to the request: a client hanging up must not leave the cache behind. The reconciler also
 	// sweeps caches whose image is gone.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	if err := cache.Delete(ctx, imageID); err != nil {
 		log.Printf("delete cache of image %s: %v", imageID, err)

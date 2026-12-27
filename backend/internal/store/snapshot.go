@@ -128,11 +128,11 @@ func (p *Postgres) MarkSnapshotReady(ctx context.Context, id string) error {
 // DeleteSnapshot deletes a snapshot. clusterDelete removes it from the cluster while the row stays locked;
 // the row goes only if clusterDelete succeeds.
 func (p *Postgres) DeleteSnapshot(ctx context.Context, projectID string, id string, clusterDelete func(domain.Snapshot) error) error {
-	tx, err := p.pool.Begin(ctx)
+	tx, end, err := p.beginForCluster(ctx)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx)
+	defer end()
 	s, err := scanSnapshot(tx.QueryRow(ctx, `SELECT `+snapshotSelectColumns+` FROM snapshots WHERE project_id = $1 AND id = $2 FOR UPDATE`, projectID, id))
 	if err != nil {
 		return err
