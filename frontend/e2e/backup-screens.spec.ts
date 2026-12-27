@@ -227,7 +227,7 @@ test("a volume that may hold other data is kept until its owner keeps it as it i
   const state = await serve(page);
   await page.goto("/projects/p/volumes/p-held");
   await expect(page.getByText("확인 필요").first()).toBeVisible();
-  await expect(page.getByRole("status").filter({ hasText: "백업과 다른 데이터가 있을 수 있습니다" })).toContainText("nothing was written");
+  await expect(page.getByRole("status").filter({ hasText: "백업과 다른 데이터가 있거나 일부만 채워졌을 수 있습니다" })).toContainText("nothing was written");
   await expect(page.getByRole("button", { name: "가상 머신에 붙이기" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "복원 취소" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "삭제", exact: true })).toBeEnabled();
@@ -254,7 +254,7 @@ test("a failed backup cannot be deleted while the store is unknown", async ({ pa
 test("a held volume whose disk is in use still says it needs a look, and is not deleted", async ({ page }) => {
   await serve(page);
   await page.goto("/projects/p/volumes/p-held-used");
-  await expect(page.getByRole("status").filter({ hasText: "백업과 다른 데이터가 있을 수 있습니다" })).toContainText("found attached");
+  await expect(page.getByRole("status").filter({ hasText: "백업과 다른 데이터가 있거나 일부만 채워졌을 수 있습니다" })).toContainText("found attached");
   await expect(page.getByRole("button", { name: "그대로 쓰기" })).toBeVisible();
   await expect(page.getByRole("button", { name: "삭제", exact: true })).toBeDisabled();
 });
