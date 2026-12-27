@@ -1,3 +1,4 @@
+import { RefreshCw } from "lucide-react";
 import { type ReactNode, useRef, useState } from "react";
 import { fill } from "../format";
 import { useSlow, useTellElsewhere } from "../app/leaving";
@@ -43,6 +44,24 @@ export function NotLoaded({
 export function SlowNote({ pending }: { pending: boolean }) {
   const { t } = useI18n();
   return useSlow(pending) ? <Alert tone="info">{t.slowChange}</Alert> : null;
+}
+
+// PartNotLoaded is for a file of the console that did not load, e.g. as a new version replaced it: the page has to load
+// again, as the browser does not ask for the file a second time.
+export function PartNotLoaded() {
+  const { t } = useI18n();
+  return (
+    <Alert
+      tone="error"
+      action={
+        <Button size="sm" icon={RefreshCw} onClick={() => window.location.reload()}>
+          {t.screenReload}
+        </Button>
+      }
+    >
+      {t.screenLoadFailed}
+    </Alert>
+  );
 }
 
 // useFirstSeen tells when something was made, as it was when a dialog first showed it. The list behind the dialog goes on

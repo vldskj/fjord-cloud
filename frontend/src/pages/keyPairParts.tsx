@@ -4,11 +4,12 @@ import type { FormEvent } from "react";
 import { api } from "../api";
 import type { KeyPair } from "../api";
 import { keys } from "../app/queries";
-import { makeSSHKey, publicKeyProblem } from "../app/sshKey";
+import { makeSSHKey, PartMissing, publicKeyProblem } from "../app/sshKey";
 import type { NewSSHKey } from "../app/sshKey";
 import { fill } from "../format";
 import { useI18n } from "../i18n";
 import { Alert, Button, DescriptionList, Field, Input, Modal, Segmented, Textarea } from "../ui";
+import { PartNotLoaded } from "./listParts";
 
 const keyPairName = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
 
@@ -174,7 +175,7 @@ export function CreateKeyPairDialog({ onMade, onClose }: { onMade?: (key: KeyPai
               )}
             </Field>
           )}
-          {create.isError && <Alert tone="error">{errorText(create.error)}</Alert>}
+          {create.error instanceof PartMissing ? <PartNotLoaded /> : create.isError && <Alert tone="error">{errorText(create.error)}</Alert>}
         </fieldset>
       </form>
     </Modal>

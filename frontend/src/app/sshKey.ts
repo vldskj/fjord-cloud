@@ -29,9 +29,14 @@ export type NewSSHKey = {
   privateFile: (name: string) => string;
 };
 
+// PartMissing says that a file of the console did not load.
+export class PartMissing extends Error {}
+
 // makeSSHKey makes an Ed25519 key.
 export async function makeSSHKey(): Promise<NewSSHKey> {
-  const { ed25519 } = await import("@noble/curves/ed25519.js");
+  const { ed25519 } = await import("@noble/curves/ed25519.js").catch(() => {
+    throw new PartMissing();
+  });
   const seed = crypto.getRandomValues(new Uint8Array(32));
   const point = ed25519.getPublicKey(seed);
   const publicBlob = join(field("ssh-ed25519"), field(point));
