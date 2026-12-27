@@ -157,5 +157,5 @@ test("a detaching volume says which virtual machine still has it", async ({ page
   });
   await page.goto("/projects/p/volumes/x");
   await expect(page.getByRole("heading", { name: /thing-one/ })).toBeVisible();
-  await expect(page.getByText("virtual machine p-db still has it")).toBeVisible();
+  await expect(page.getByText("아직 가상 머신 p-db에 연결되어 있습니다")).toBeVisible();
 });

@@ -4,11 +4,11 @@ import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { api } from "../api";
 import { projectPath, useProject } from "../app/Layout";
-import { BUSY_REFRESH_MS, isVolumeBusy, keys, LIST_REFRESH_MS, untilLost, useSnapshots, useSnapshotsOn, useVMs, useVolumes } from "../app/queries";
+import { BUSY_REFRESH_MS, isVolumeBusy, keys, LIST_REFRESH_MS, nameOr, untilLost, useSnapshots, useSnapshotsOn, useVMs, useVolumes } from "../app/queries";
 import { fill, formatBytes, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
 import { revertBlockReason, RevertDialog, snapshotBlockReason, SnapshotStatus, storedText, TakeSnapshotDialog, useSnapshotRefresh } from "./snapshotParts";
-import { AttachToVMDialog, DetachDialog, useVolumeRefresh, VolumeStatus, volumeStatusText } from "./volumeParts";
+import { AttachToVMDialog, DetachDialog, useVolumeRefresh, volumeMessage, VolumeStatus, volumeStatusText } from "./volumeParts";
 import { Alert, Button, Card, DescriptionList, Empty, PageHeader, Spinner, useConfirm } from "../ui";
 import { StaleAlert } from "./listParts";
 
@@ -60,7 +60,7 @@ export function VolumeDetail() {
   }
   const volume = shown;
   const vm = vms.data?.find((item) => item.id === volume.vmId);
-  const vmName = vm?.name ?? volume.vmId ?? "";
+  const vmName = nameOr(vm?.name, volume.vmId ?? "", vms, t.loading);
   const own = (snapshots.data ?? []).filter((s) => s.volumeId === volume.id);
   const unknown = (query: { isLoading: boolean }) => (query.isLoading ? t.loading : t.loadFailed);
   const loadError = [vms, ...(snapshotsOn ? [snapshots] : [])].find((query) => query.isError && !query.data)?.error;
@@ -90,7 +90,7 @@ export function VolumeDetail() {
             <HardDrive size={22} aria-hidden /> {volume.name}
           </span>
         }
-        badge={<VolumeStatus volume={volume} />}
+        badge={<VolumeStatus volume={volume} vms={vms.data} />}
         subtitle={<span className="mono">{volume.id}</span>}
         actions={
           <>
@@ -153,7 +153,7 @@ export function VolumeDetail() {
       )}
       {volume.statusMessage &&
         (volume.status === "Failed" || volume.status === "Attaching" || volume.status === "Detaching" || volume.status === "Reverting") && (
-        <Alert tone={volume.status === "Failed" ? "error" : "info"}>{volume.statusMessage}</Alert>
+        <Alert tone={volume.status === "Failed" ? "error" : "info"}>{volumeMessage(t, volume, vms.data)}</Alert>
       )}
       <div className="grid-2">
         <Card title={t.volInfo}>

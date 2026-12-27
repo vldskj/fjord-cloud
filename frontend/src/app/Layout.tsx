@@ -31,7 +31,7 @@ import type { Language } from "../i18n";
 import { NotLoaded } from "../pages/listParts";
 import { ActionMenu, Alert, Badge, Empty, Select, Spinner, Switch } from "../ui";
 import { Logo } from "../ui/Logo";
-import { neverLoaded, useContainersOn, useHealth, useKubernetesClusters, useKubernetesOn, useProjects, useSnapshotsOn } from "./queries";
+import { nameOr, neverLoaded, useContainersOn, useHealth, useKubernetesClusters, useKubernetesOn, useProjects, useSnapshotsOn } from "./queries";
 import { useSession, useSetMe, withNext } from "./session";
 
 const LAST_PROJECT_KEY = "fjord-project";
@@ -91,7 +91,7 @@ export function Layout() {
   const projectId = urlProjectId || fallbackProjectId;
   // Clusters that are there stay in reach where no new ones can be made.
   const clusters = useKubernetesClusters(projectId ?? "", kubernetesOn === false).data;
-  const projectName = projects.data?.find((project) => project.id === projectId)?.name ?? projectId;
+  const projectName = nameOr(projects.data?.find((project) => project.id === projectId)?.name, projectId, projects, t.loading);
 
   useEffect(() => {
     if (urlProjectId) {

@@ -1,6 +1,7 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { api, ApiError } from "../api";
 import type { MachineType, Image, KubernetesCluster, Network, Subnet, Snapshot, VirtualMachine, Volume } from "../api";
+import type { Messages } from "../i18n";
 
 // How often lists that reflect cluster state are refreshed.
 export const LIST_REFRESH_MS = 15000;
@@ -142,16 +143,16 @@ export function useCustomMachineType() {
   return useQuery({ queryKey: keys.customMachineType, queryFn: api.customMachineType, staleTime: 30000 });
 }
 
-// machineTypeName names a VM's machine type, or says the size was entered (customLabel).
-export function machineTypeName(vm: VirtualMachine, machineTypes: Map<string, MachineType>, customLabel: string) {
-  if (!vm.machineTypeId) {
-    return customLabel;
-  }
-  return machineTypes.get(vm.machineTypeId)?.name ?? vm.machineTypeId;
+// nameOr is a name found in a list, else that the list is still loading, else the ID: of something deleted, or in a
+// list that did not load.
+export function nameOr(name: string | undefined, id: string, list: { isLoading: boolean }, loading: string) {
+  return name ?? (list.isLoading ? loading : id);
 }
 
-export function machineTypeMap(machineTypes: MachineType[] | undefined) {
-  return new Map((machineTypes ?? []).map((machineType) => [machineType.id, machineType]));
+// machineTypeName names a VM's machine type, or says the size was entered.
+export function machineTypeName(vm: { machineTypeId?: string }, machineTypes: { data?: MachineType[]; isLoading: boolean }, t: Messages) {
+  const id = vm.machineTypeId;
+  return id ? nameOr(machineTypes.data?.find((type) => type.id === id)?.name, id, machineTypes, t.loading) : t.vmCustomSize;
 }
 
 // useVPCNetworking says whether this cluster can put VMs in VPCs. Until the API answers it says yes, as the API

@@ -5,7 +5,7 @@ import { Link, useNavigate, useParams } from "react-router";
 import { api } from "../api";
 import type { VirtualMachineDetail } from "../api";
 import { projectPath, useProject } from "../app/Layout";
-import { BUSY_REFRESH_MS, isVMBusy, keys, LIST_REFRESH_MS, machineTypeMap, machineTypeName, untilLost, useAllMachineTypes, useFloatingIPs, useFloatingIPsOn, useImages, useSecurityGroups, useSnapshotsOn, useVPCNetworking } from "../app/queries";
+import { BUSY_REFRESH_MS, isVMBusy, keys, LIST_REFRESH_MS, machineTypeName, nameOr, untilLost, useAllMachineTypes, useFloatingIPs, useFloatingIPsOn, useImages, useSecurityGroups, useSnapshotsOn, useVPCNetworking } from "../app/queries";
 import { fill, formatBytes, formatQuantity, formatDateTime, formatRelative } from "../format";
 import { statusTone, useI18n } from "../i18n";
 import { Alert, Badge, Button, Card, DescriptionList, Empty, PageHeader, Segmented, Spinner, Tabs, useConfirm } from "../ui";
@@ -91,12 +91,12 @@ export function VMDetail() {
   // Off at once, for a guest that does not shut down when asked or holds up its deletion. A VM being deleted whose
   // guest is gone already waits only for its disks, which a force stop does nothing for.
   const forceStoppable = status === "Stopping" || (deleting && data.vmiPhase !== "");
-  const machineTypeLabel = machineTypeName(vm, machineTypeMap(machineTypes.data), t.vmCustomSize);
+  const machineTypeLabel = machineTypeName(vm, machineTypes, t);
   const image = images.data?.find((item) => item.id === vm.imageId);
   const fromIso = image?.format === "iso";
-  const imageLabel = fromIso ? fill(t.vmIsoInstall, { name: image.name }) : image?.name ?? vm.imageId;
+  const nameOf = (id: string) => nameOr(images.data?.find((item) => item.id === id)?.name, id, images, t.loading);
+  const imageLabel = fromIso ? fill(t.vmIsoInstall, { name: image.name }) : nameOf(vm.imageId);
   const consoleView: ConsoleView = pickedConsoleView ?? (fromIso ? "screen" : "serial");
-  const nameOf = (id: string) => images.data?.find((item) => item.id === id)?.name ?? id;
   const cdroms = [
     ...(vm.installIsoAttached ? [{ index: 0 as const, name: nameOf(vm.imageId), sizeBytes: image?.virtualSizeBytes }] : []),
     ...(vm.driverIsoImageId
@@ -291,7 +291,7 @@ export function VMDetail() {
           projectId={projectId}
           vm={vm}
           rootSize={formatQuantity(data.pvcCapacity) || formatBytes(vm.rootDiskBytes)}
-          imageName={image?.name ?? vm.imageId}
+          imageName={nameOf(vm.imageId)}
           fromIso={fromIso}
           cdroms={cdroms}
           stopped={stopped}

@@ -1,7 +1,7 @@
 import { AlertCircle, Image as ImageIcon, Loader, Network, Plus } from "lucide-react";
 import { Link, useNavigate } from "react-router";
 import { projectPath, useProject } from "../app/Layout";
-import { machineTypeMap, machineTypeName, isVMBusy, useAllMachineTypes, useContainers, useContainersOn, useImages, useNetworks, useAllSubnets, useSnapshots, useSnapshotsOn, useVMs, useVolumes } from "../app/queries";
+import { machineTypeName, nameOr, isVMBusy, useAllMachineTypes, useContainers, useContainersOn, useImages, useNetworks, useAllSubnets, useSnapshots, useSnapshotsOn, useVMs, useVolumes } from "../app/queries";
 import { fill, formatBytes, formatRelative } from "../format";
 import { statusTone, useI18n } from "../i18n";
 import { Alert, Badge, Button, Card, Empty, PageHeader, Spinner } from "../ui";
@@ -15,7 +15,7 @@ export function Dashboard() {
   const images = useImages(projectId);
   const networks = useNetworks(projectId);
   const subnets = useAllSubnets(projectId, networks.data);
-  const machineTypes = machineTypeMap(useAllMachineTypes().data);
+  const machineTypes = useAllMachineTypes();
   const volumes = useVolumes(projectId);
   const volumeBytes = (volumes.data ?? []).reduce((sum, v) => sum + v.sizeBytes, 0);
   const containersOn = useContainersOn();
@@ -181,7 +181,7 @@ export function Dashboard() {
                         </Badge>
                       </span>
                       <span className="cell-sub">
-                        {imageNames.get(vm.imageId) ?? vm.imageId} · {machineTypeName(vm, machineTypes, t.vmCustomSize)} · {formatRelative(vm.createdAt, language)}
+                        {nameOr(imageNames.get(vm.imageId), vm.imageId, images, t.loading)} · {machineTypeName(vm, machineTypes, t)} · {formatRelative(vm.createdAt, language)}
                       </span>
                     </div>
                   </li>

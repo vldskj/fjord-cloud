@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { ApiError } from "../api";
 import { projectPath, useProject } from "../app/Layout";
-import { machineTypeMap, useAllMachineTypes, useKubernetesClusters, useKubernetesOn, useVPCNetworking } from "../app/queries";
+import { machineTypeName, useAllMachineTypes, useKubernetesClusters, useKubernetesOn, useVPCNetworking } from "../app/queries";
 import { fill } from "../format";
 import { useI18n } from "../i18n";
 import { Alert, Breadcrumbs, Button, Empty, Input, ListCard, Select, Spinner, useSelection } from "../ui";
@@ -19,7 +19,7 @@ export function KubernetesClusters() {
   const on = useKubernetesOn();
   const navigate = useNavigate();
   const clusters = useKubernetesClusters(projectId);
-  const machineTypes = machineTypeMap(useAllMachineTypes().data);
+  const machineTypes = useAllMachineTypes();
   const refresh = useRefreshClusters(projectId);
   const failureText = useDeleteFailureText();
   const [search, setSearch] = useState("");
@@ -132,7 +132,7 @@ export function KubernetesClusters() {
                       </td>
                       <td className="mono">{k.version}</td>
                       <td className="cell-nowrap">{workersText(t, k)}</td>
-                      <td>{machineTypes.get(k.machineTypeId)?.name ?? k.machineTypeId}</td>
+                      <td>{machineTypeName(k, machineTypes, t)}</td>
                       <td>
                         <Link to={projectPath(projectId, `vpcs/${k.networkId}`)}>{k.networkName}</Link> / {k.subnetName}
                       </td>
