@@ -29,9 +29,10 @@ data:
     trap 'rm -f "$file.part"' EXIT
     find /backup -name '*.part' -mmin +60 -exec rm -f {} +
     ls -1 /backup | grep "^$1-.*\.sql\.gz\$" | sort -r | tail -n "+$2" | sed 's|^|/backup/|' | xargs -r rm -f --
+    # What the VMs used is of no use a day later. The tables are there all the same, empty.
+    without='--exclude-table-data=vm_usage --exclude-table-data=vm_usage_rounds'
     # The audit log grows without end and an API start does not change what is in it. The scheduled backups have it.
-    without=
-    [ "$1" != before-start ] || without=--exclude-table-data=audit_logs
+    [ "$1" != before-start ] || without="$without --exclude-table-data=audit_logs"
     pg_dump --no-password $without > /tmp/dump.sql
     gzip -c /tmp/dump.sql > "$file.part"
     mv "$file.part" "$file"
