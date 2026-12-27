@@ -535,15 +535,19 @@ func TestConsolesEndWithTheirBrowser(t *testing.T) {
 		for range busy.out {
 		}
 	}()
+	const most = 32 << 20 // more than all the buffers on the way take
 	pasted := 0
 	// Whole lines: a terminal drops what is too much of one, and holds the sender back for them.
-	for piece := bytes.Repeat([]byte("pasted\n"), 9000); pasted < 8<<20; pasted += len(piece) {
+	for piece := bytes.Repeat([]byte("pasted\n"), 9000); pasted < most; pasted += len(piece) {
 		_ = busy.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		if err := busy.conn.WriteMessage(websocket.BinaryMessage, piece); err != nil {
 			break // no more is taken
 		}
 	}
 	t.Logf("pasted %d KiB", pasted>>10)
+	if pasted >= most {
+		t.Error("all that was pasted was taken, so this was no console that nothing reads")
+	}
 	_ = busy.conn.UnderlyingConn().Close()
 	t.Logf("the busy console ended after %s", within(t, 30*time.Second, "the busy console to end", left("2")))
 
@@ -552,7 +556,7 @@ func TestConsolesEndWithTheirBrowser(t *testing.T) {
 	_ = quiet.conn.Close()
 	t.Logf("the quiet console ended after %s", within(t, 30*time.Second, "the quiet console to end", left("1")))
 
-	time.Sleep(5 * time.Second)
+	time.Sleep(12 * time.Second) // client-go pings every 5 seconds, and would go on doing so for a console that is gone
 	pods, err := c.core.CoreV1().Pods("fjord-system").List(t.Context(), metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=fjord-api"})
 	if err != nil || len(pods.Items) == 0 {
 		t.Fatalf("the API's pods: %v", err)
@@ -563,7 +567,7 @@ func TestConsolesEndWithTheirBrowser(t *testing.T) {
 			t.Fatalf("the API's log: %v", err)
 		}
 		for _, line := range strings.Split(string(log), "\n") {
-			if strings.Contains(line, "console of container "+web.ID) || strings.Contains(line, "forbidden") {
+			if strings.Contains(line, "console of container "+web.ID) || strings.Contains(line, "Websocket Ping failed") || strings.Contains(line, "forbidden") {
 				t.Errorf("the API logged: %s", line)
 			}
 		}

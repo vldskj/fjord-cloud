@@ -30,16 +30,15 @@ func TestVMOperations(t *testing.T) {
 	t.Cleanup(func() { e.deleteUntilGone(t, "/admin/machine-types/"+machineTypeID) })
 	e.mustCall(t, http.MethodPatch, "/admin/machine-types/"+machineTypeID, map[string]any{"name": "E2E " + suffix}, http.StatusOK, nil)
 
-	var vm struct {
-		Data vmView `json:"data"`
-	}
+	subnet := e.someSubnet(t, project, "private")
+	// Before the request, as the VM can be left behind when that fails.
+	vmID := project + "-ops-" + suffix
+	t.Cleanup(func() { e.deleteVM(t, project, vmID) })
 	e.mustCall(t, http.MethodPost, "/projects/"+project+"/vms", map[string]any{
 		"name": "ops-" + suffix, "imageId": "platform-cirros", "machineTypeId": machineTypeID,
-		"subnetId":  e.someSubnet(t, project, "private"),
+		"subnetId":  subnet,
 		"cloudInit": map[string]string{"username": "cirros", "password": "gocubsgo"},
-	}, http.StatusCreated, &vm)
-	vmID := vm.Data.ID
-	t.Cleanup(func() { e.deleteVM(t, project, vmID) })
+	}, http.StatusCreated, nil)
 	vmPath := "/projects/" + project + "/vms/" + vmID
 
 	if code := e.call(t, http.MethodPatch, "/admin/machine-types/"+machineTypeID, map[string]any{"cpu": 2}, nil); code != http.StatusConflict {

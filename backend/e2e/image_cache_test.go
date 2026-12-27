@@ -81,15 +81,13 @@ func TestImageCache(t *testing.T) {
 		return false, "image not listed"
 	})
 
-	var vm struct {
-		Data vmView `json:"data"`
-	}
+	// Before the request, as the VM can be left behind when that fails.
+	vmID := project + "-cache-" + suffix
+	t.Cleanup(func() { e.deleteVM(t, project, vmID) })
 	e.mustCall(t, http.MethodPost, "/projects/"+project+"/vms", map[string]any{
 		"name": "cache-" + suffix, "imageId": imageID, "machineTypeId": "small", "subnetId": subnet,
 		"cloudInit": map[string]string{"username": "cirros", "password": "gocubsgo"},
-	}, http.StatusCreated, &vm)
-	vmID := vm.Data.ID
-	t.Cleanup(func() { e.deleteVM(t, project, vmID) })
+	}, http.StatusCreated, nil)
 
 	dv, err := e.get(t, gvrDV, vmNamespace, vmID+"-rootdisk")
 	if err != nil {
