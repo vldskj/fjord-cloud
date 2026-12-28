@@ -466,7 +466,6 @@ func TestVMRestoreJobWritesEveryDisk(t *testing.T) {
 	}
 }
 
-// A Job of the same name left from other work, as after the database was put back, is not taken for this one: the
 // targetClaim is a disk's claim as the cluster has it, with the UID that tells it from an earlier claim of its name.
 func targetClaim(name, uid string) *corev1.PersistentVolumeClaim {
 	return &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "fjord-vms", UID: types.UID(uid)}}
@@ -500,6 +499,44 @@ func TestAJobOfAnotherBackupIsReplaced(t *testing.T) {
 	// The same work asked for again takes its own Job.
 	if _, err := m.StartRestore(ctx, testBackup, v, "store-a"); err != nil {
 		t.Fatalf("its own Job: %v", err)
+	}
+	// But not while it is being deleted: it is on its way out, and a new one is made once it is gone.
+	job, _ = client.BatchV1().Jobs("fjord-vms").Get(ctx, name, metav1.GetOptions{})
+	now := metav1.Now()
+	job.DeletionTimestamp = &now
+	client.BatchV1().Jobs("fjord-vms").Update(ctx, job, metav1.UpdateOptions{})
+	if _, err := m.StartRestore(ctx, testBackup, v, "store-a"); !errors.Is(err, ErrOldJobGoing) {
+		t.Fatalf("a Job being deleted was taken: %v", err)
+	}
+}
+
+// The Job start finds of another backup is deleted only as it was read: one made again under the name in between is
+// not taken with it.
+func TestAnOldJobIsDeletedAsItWasRead(t *testing.T) {
+	v := domain.Volume{ID: "platform-new-112233", ProjectID: "platform"}
+	m, client := testMover(targetClaim(VolumeClaimName(v.ID, 0), "uid-1"))
+	ctx := context.Background()
+	other := testBackup
+	other.ID = "platform-bk-ffffff"
+	name, err := m.StartRestore(ctx, other, v, "store-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, _ := client.BatchV1().Jobs("fjord-vms").Get(ctx, name, metav1.GetOptions{})
+	job.UID = "job-uid-1"
+	client.BatchV1().Jobs("fjord-vms").Update(ctx, job, metav1.UpdateOptions{})
+	var asked []types.UID
+	client.PrependReactor("delete", "jobs", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if p := a.(k8stesting.DeleteActionImpl).GetDeleteOptions().Preconditions; p != nil && p.UID != nil {
+			asked = append(asked, *p.UID)
+		}
+		return false, nil, nil
+	})
+	if _, err := m.StartRestore(ctx, testBackup, v, "store-a"); !errors.Is(err, ErrOldJobGoing) {
+		t.Fatalf("the other backup's Job: %v", err)
+	}
+	if len(asked) != 1 || asked[0] != "job-uid-1" {
+		t.Fatalf("deleted with %v, not the UID compared", asked)
 	}
 }
 

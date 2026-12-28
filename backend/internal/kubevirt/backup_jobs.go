@@ -177,12 +177,14 @@ func (m *MoverJobs) start(ctx context.Context, job *batchv1.Job) (string, error)
 	if err != nil {
 		return job.Name, err
 	}
-	if there.Annotations[backupIDMark] == job.Annotations[backupIDMark] && there.Annotations[targetUIDsMark] == job.Annotations[targetUIDsMark] {
+	if there.DeletionTimestamp == nil && there.Annotations[backupIDMark] == job.Annotations[backupIDMark] &&
+		there.Annotations[targetUIDsMark] == job.Annotations[targetUIDsMark] {
 		return job.Name, nil
 	}
 	log.Printf("mover Job %s was made for backup %q and disks %q, not %q and %q; removing it", job.Name,
 		there.Annotations[backupIDMark], there.Annotations[targetUIDsMark], job.Annotations[backupIDMark], job.Annotations[targetUIDsMark])
-	if _, err := m.Remove(ctx, job.Name); err != nil {
+	// Only the Job compared: one made again under the name since is not taken with it.
+	if _, err := m.remove(ctx, job.Name, there); err != nil {
 		return job.Name, err
 	}
 	return job.Name, ErrOldJobGoing
@@ -515,23 +517,35 @@ func (m *MoverJobs) readLog(ctx context.Context, pod string) (string, error) {
 // does not wait: a pod that does not stop, as on an NFS server that does not answer, keeps it from being gone, and the
 // caller asks again later.
 func (m *MoverJobs) Remove(ctx context.Context, name string) (bool, error) {
-	jobs := m.client.BatchV1().Jobs(m.namespace)
-	there, err := jobs.Get(ctx, name, metav1.GetOptions{})
+	there, err := m.client.BatchV1().Jobs(m.namespace).Get(ctx, name, metav1.GetOptions{})
 	switch {
-	case err == nil:
-		// Only the Job read: one made again under the name in between is not taken with it.
+	case apierrors.IsNotFound(err):
+		return m.remove(ctx, name, nil)
+	case err != nil:
+		return false, err
+	}
+	return m.remove(ctx, name, there)
+}
+
+// remove deletes the Job of the name that was read, there, and only that one when it has a UID, and says whether a
+// Job of the name and its pod are gone. With no Job read it only looks.
+func (m *MoverJobs) remove(ctx context.Context, name string, there *batchv1.Job) (bool, error) {
+	jobs := m.client.BatchV1().Jobs(m.namespace)
+	if there != nil {
 		foreground := metav1.DeletePropagationForeground
-		err = jobs.Delete(ctx, name, metav1.DeleteOptions{PropagationPolicy: &foreground, Preconditions: &metav1.Preconditions{UID: &there.UID}})
+		options := metav1.DeleteOptions{PropagationPolicy: &foreground}
+		if there.UID != "" {
+			options.Preconditions = &metav1.Preconditions{UID: &there.UID}
+		}
+		err := jobs.Delete(ctx, name, options)
 		if apierrors.IsConflict(err) {
-			return false, nil
+			return false, nil // another Job of the name is there now
 		}
 		if err != nil && !apierrors.IsNotFound(err) {
 			return false, err
 		}
-	case !apierrors.IsNotFound(err):
-		return false, err
 	}
-	if _, err := m.client.BatchV1().Jobs(m.namespace).Get(ctx, name, metav1.GetOptions{}); err == nil {
+	if _, err := jobs.Get(ctx, name, metav1.GetOptions{}); err == nil {
 		return false, nil
 	} else if !apierrors.IsNotFound(err) {
 		return false, err
