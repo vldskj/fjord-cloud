@@ -59,8 +59,7 @@ type MoverJobs interface {
 	StartDelete(ctx context.Context, b domain.Backup, storeID string) (string, error)
 	StartCheck(ctx context.Context, mark bool) (string, error)
 	State(ctx context.Context, name string) (kubevirt.MoverState, error)
-	// Remove takes away the Job made for the backup, leaving one of its name made for another.
-	Remove(ctx context.Context, name, backupID string) (bool, error)
+	Remove(ctx context.Context, name string) (bool, error)
 	StoreStorage(ctx context.Context, diskClaim string) string
 }
 
@@ -469,7 +468,7 @@ func (l *BackupLine) follow(ctx context.Context, cur storepkg.LineWork) error {
 			return err
 		}
 	}
-	gone, err := l.jobs.Remove(ctx, name, cur.Backup.ID)
+	gone, err := l.jobs.Remove(ctx, name)
 	if err != nil {
 		return err
 	}

@@ -10,9 +10,12 @@ import (
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
@@ -99,7 +102,7 @@ func TestBackupJobIsConfined(t *testing.T) {
 // A restore reads the backup's folder read-only and writes the new volume's disk; a delete sees only the backup's
 // folder; a check sees the whole store, read-only unless it is to mark it.
 func TestOtherJobsMountWhatTheyNeed(t *testing.T) {
-	m, client := testMover()
+	m, client := testMover(targetClaim("platform-new-112233-volume", "uid-1"))
 	ctx := context.Background()
 	mountsOf := func(name string) (string, map[string]corev1.VolumeMount, map[string]string) {
 		t.Helper()
@@ -211,12 +214,12 @@ func TestJobState(t *testing.T) {
 	if s, _ := m.State(ctx, name); !s.Failed || !strings.Contains(s.Message, "DeadlineExceeded") {
 		t.Fatalf("failed without a log %+v", s)
 	}
-	gone, err := m.Remove(ctx, name, testBackup.ID)
+	gone, err := m.Remove(ctx, name)
 	if err != nil || gone {
 		t.Fatalf("removed while its pod is there: %v %v", gone, err)
 	}
 	client.CoreV1().Pods("fjord-vms").Delete(ctx, name+"-x", metav1.DeleteOptions{})
-	if gone, err := m.Remove(ctx, name, testBackup.ID); err != nil || !gone {
+	if gone, err := m.Remove(ctx, name); err != nil || !gone {
 		t.Fatalf("gone: %v %v", gone, err)
 	}
 	if s, _ := m.State(ctx, name); !s.Gone {
@@ -283,7 +286,7 @@ func TestCheckListIsWhole(t *testing.T) {
 // A mover that finds data on the volume it is to fill says so apart from other failures, and so does one that finds
 // another store.
 func TestJobStateTellsRefusals(t *testing.T) {
-	m, client := testMover()
+	m, client := testMover(targetClaim("platform-new-112233-volume", "uid-1"))
 	ctx := context.Background()
 	name, _ := m.StartRestore(ctx, testBackup, domain.Volume{ID: "platform-new-112233", ProjectID: "platform"}, "store-a")
 	client.CoreV1().Pods("fjord-vms").Create(ctx, moverPod(name, corev1.PodFailed), metav1.CreateOptions{})
@@ -421,7 +424,7 @@ func TestVMBackupJobReadsEveryDisk(t *testing.T) {
 
 // A VM's restore writes every disk of the new VM, in the backup's order: its root disk, then each volume.
 func TestVMRestoreJobWritesEveryDisk(t *testing.T) {
-	m, client := testMover()
+	m, client := testMover(targetClaim("platform-web2-rootdisk", "uid-1"), targetClaim("platform-data-web2-1a2b3c-volume", "uid-2"))
 	b := domain.Backup{ID: "platform-vbk-1a2b3c", ProjectID: "platform", Kind: domain.BackupKindVM, SourceID: "platform-web", SizeBytes: 12 << 30}
 	vm := domain.VirtualMachine{ID: "platform-web2", RootDiskBytes: 10 << 30}
 	volumes := []domain.Volume{{ID: "platform-data-web2-1a2b3c", SizeBytes: 2 << 30}}
@@ -464,32 +467,129 @@ func TestVMRestoreJobWritesEveryDisk(t *testing.T) {
 }
 
 // A Job of the same name left from other work, as after the database was put back, is not taken for this one: the
-// backup it was made for is compared, and one for another backup stops the start.
-func TestAJobLeftForAnotherBackupIsNotTaken(t *testing.T) {
-	m, client := testMover()
-	ctx := context.Background()
+// targetClaim is a disk's claim as the cluster has it, with the UID that tells it from an earlier claim of its name.
+func targetClaim(name, uid string) *corev1.PersistentVolumeClaim {
+	return &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "fjord-vms", UID: types.UID(uid)}}
+}
+
+// A Job of the name left from another backup, as after the database was put back, is not taken: it goes, and once it
+// is gone the work's own is made.
+func TestAJobOfAnotherBackupIsReplaced(t *testing.T) {
 	v := domain.Volume{ID: "platform-new-112233", ProjectID: "platform"}
+	m, client := testMover(targetClaim(VolumeClaimName(v.ID, 0), "uid-1"))
+	ctx := context.Background()
 	other := testBackup
 	other.ID = "platform-bk-ffffff"
+	name := MoverJobName("restore", v.ID)
 	if _, err := m.StartRestore(ctx, other, v, "store-a"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.StartRestore(ctx, testBackup, v, "store-a"); !errors.Is(err, ErrJobOfOtherWork) {
-		t.Fatalf("a Job for another backup taken: %v", err)
+	if _, err := m.StartRestore(ctx, testBackup, v, "store-a"); !errors.Is(err, ErrOldJobGoing) {
+		t.Fatalf("a Job for another backup: %v", err)
 	}
-	job, _ := client.BatchV1().Jobs("fjord-vms").Get(ctx, MoverJobName("restore", v.ID), metav1.GetOptions{})
-	if job.Annotations["fjord-cloud.io/backup-id"] != other.ID {
-		t.Fatalf("the Job left was changed: %v", job.Annotations)
+	if _, err := client.BatchV1().Jobs("fjord-vms").Get(ctx, name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("the other backup's Job is still there: %v", err)
 	}
-	// Given up, the work removes what it made: the other backup's Job is not its own, and stays.
-	if gone, err := m.Remove(ctx, MoverJobName("restore", v.ID), testBackup.ID); err != nil || !gone {
-		t.Fatalf("removing for this backup: %v %v", gone, err)
+	if _, err := m.StartRestore(ctx, testBackup, v, "store-a"); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := client.BatchV1().Jobs("fjord-vms").Get(ctx, MoverJobName("restore", v.ID), metav1.GetOptions{}); err != nil {
-		t.Fatalf("the other backup's Job was removed: %v", err)
+	job, _ := client.BatchV1().Jobs("fjord-vms").Get(ctx, name, metav1.GetOptions{})
+	if job.Annotations["fjord-cloud.io/backup-id"] != testBackup.ID {
+		t.Fatalf("the Job made: %v", job.Annotations)
 	}
 	// The same work asked for again takes its own Job.
-	if _, err := m.StartRestore(ctx, other, v, "store-a"); err != nil {
+	if _, err := m.StartRestore(ctx, testBackup, v, "store-a"); err != nil {
 		t.Fatalf("its own Job: %v", err)
+	}
+}
+
+// A Job that filled an earlier disk of the same name from the same backup, and succeeded, is not taken for the new,
+// blank one: the new disk would be told filled while empty.
+func TestAJobOfAnEarlierDiskIsNotTaken(t *testing.T) {
+	vm := domain.VirtualMachine{ID: "platform-db2", RootDiskBytes: 10 << 30}
+	v := domain.Volume{ID: "platform-data-db2-1a2b3c", SizeBytes: 1 << 30}
+	root, data := RootDiskName(vm.ID, 0), VolumeClaimName(v.ID, 0)
+	m, client := testMover(targetClaim(root, "root-1"), targetClaim(data, "data-1"))
+	ctx := context.Background()
+	jobs := client.BatchV1().Jobs("fjord-vms")
+	name, err := m.StartVMRestore(ctx, testBackup, vm, []domain.Volume{v}, "store-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, _ := jobs.Get(ctx, name, metav1.GetOptions{})
+	if got := job.Annotations["fjord-cloud.io/target-uids"]; got != "root-1,data-1" {
+		t.Fatalf("its disks' UIDs: %q", got)
+	}
+	job.Status.Succeeded = 1
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+	if _, err := jobs.UpdateStatus(ctx, job, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	// The VM is made again: its root disk is a new claim of the same name.
+	claims := client.CoreV1().PersistentVolumeClaims("fjord-vms")
+	if err := claims.Delete(ctx, root, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := claims.Create(ctx, targetClaim(root, "root-2"), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.StartVMRestore(ctx, testBackup, vm, []domain.Volume{v}, "store-a"); !errors.Is(err, ErrOldJobGoing) {
+		t.Fatalf("the earlier disk's Job: %v", err)
+	}
+	if _, err := m.StartVMRestore(ctx, testBackup, vm, []domain.Volume{v}, "store-a"); err != nil {
+		t.Fatal(err)
+	}
+	job, _ = jobs.Get(ctx, name, metav1.GetOptions{})
+	if job.Annotations["fjord-cloud.io/target-uids"] != "root-2,data-1" || job.Status.Succeeded != 0 {
+		t.Fatalf("the Job now: %v, succeeded %d", job.Annotations, job.Status.Succeeded)
+	}
+	if s, err := m.State(ctx, name); err != nil || s.Done {
+		t.Fatalf("the new Job is told done: %+v %v", s, err)
+	}
+}
+
+// A Job is not made for a disk whose claim cannot be read: what it would fill is not known.
+func TestNoJobForADiskNotRead(t *testing.T) {
+	m, client := testMover()
+	v := domain.Volume{ID: "platform-new-112233", ProjectID: "platform"}
+	if _, err := m.StartRestore(context.Background(), testBackup, v, "store-a"); err == nil {
+		t.Fatal("started without its disk's claim")
+	}
+	if list, _ := client.BatchV1().Jobs("fjord-vms").List(context.Background(), metav1.ListOptions{}); len(list.Items) != 0 {
+		t.Fatalf("a Job was made: %d", len(list.Items))
+	}
+}
+
+// Remove takes the Job of the name whatever backup it was made for: work given up holds a VM that may then start, so
+// nothing may still write its disks.
+func TestRemoveTakesAJobOfAnyBackup(t *testing.T) {
+	v := domain.Volume{ID: "platform-new-112233", ProjectID: "platform"}
+	m, client := testMover(targetClaim(VolumeClaimName(v.ID, 0), "uid-1"))
+	ctx := context.Background()
+	other := testBackup
+	other.ID = "platform-bk-ffffff"
+	name, err := m.StartRestore(ctx, other, v, "store-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, _ := client.BatchV1().Jobs("fjord-vms").Get(ctx, name, metav1.GetOptions{})
+	job.UID = "job-uid-1"
+	client.BatchV1().Jobs("fjord-vms").Update(ctx, job, metav1.UpdateOptions{})
+	// It deletes only the Job it read: one made again in between under the name is not taken with it.
+	var asked *types.UID
+	client.PrependReactor("delete", "jobs", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if p := a.(k8stesting.DeleteActionImpl).GetDeleteOptions().Preconditions; p != nil {
+			asked = p.UID
+		}
+		return false, nil, nil
+	})
+	if gone, err := m.Remove(ctx, name); err != nil || !gone {
+		t.Fatalf("remove: %v %v", gone, err)
+	}
+	if asked == nil || *asked != "job-uid-1" {
+		t.Fatalf("deleted without the UID it read: %v", asked)
+	}
+	if _, err := client.BatchV1().Jobs("fjord-vms").Get(ctx, name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("the Job is still there: %v", err)
 	}
 }
