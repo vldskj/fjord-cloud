@@ -29,6 +29,7 @@ func main() {
 	src := fs.String("source", "/source/disk.img", "the disks to back up, in order, split by commas")
 	store := fs.String("store", "/store", "the backup's folder in the store, or for check the store itself")
 	target := fs.String("target", "/target/disk.img", "the blank disks to fill, in the backup's order, split by commas")
+	targetBytes := fs.String("target-bytes", "", "restore: the sizes of the volumes the disks are on, split by commas")
 	reserve := fs.Int64("reserve-percent", 20, "percent of the store to keep free")
 	readMiBps := fs.Int64("read-mibps", 40, "MiB read each second at most; 0 is no limit")
 	mark := fs.Bool("mark", false, "check: write a mark when the store has none")
@@ -47,7 +48,9 @@ func main() {
 	case "backup":
 		result, err = mover.BackupDisks(ctx, strings.Split(*src, ","), *store, o)
 	case "restore":
-		err = mover.RestoreDisks(ctx, *store, strings.Split(*target, ","), o)
+		if o.TargetBytes, err = mover.ParseSizes(*targetBytes); err == nil {
+			err = mover.RestoreDisks(ctx, *store, strings.Split(*target, ","), o)
+		}
 	case "delete":
 		err = mover.Delete(*store)
 	case "check":

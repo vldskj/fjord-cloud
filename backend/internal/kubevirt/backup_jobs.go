@@ -242,7 +242,7 @@ func (m *MoverJobs) StartRestore(ctx context.Context, b domain.Backup, v domain.
 	}
 	name := MoverJobName("restore", v.ID)
 	return m.start(ctx, m.job(name, "restore", b, 3*m.deadline(b.SizeBytes),
-		append([]string{"--store", "/store", "--target", "/target/disk.img", "--read-mibps", m.rate()}, args...),
+		append([]string{"--store", "/store", "--target", "/target/disk.img", "--target-bytes", strconv.FormatInt(v.SizeBytes, 10), "--read-mibps", m.rate()}, args...),
 		moverMount{name: "store", claim: m.settings.StoreClaim, path: "/store", subPath: folder, readOnly: true},
 		moverMount{name: "target", claim: VolumeClaimName(v.ID, v.DiskGeneration), path: "/target"}, mark))
 }
@@ -256,9 +256,12 @@ func (m *MoverJobs) StartVMRestore(ctx context.Context, b domain.Backup, vm doma
 	}
 	claims := []string{RootDiskName(vm.ID, vm.RootDiskGeneration)}
 	ids := []string{vm.ID}
+	// The size each disk's volume was asked for, which the mover makes no target larger than.
+	sizes := []string{strconv.FormatInt(vm.RootDiskBytes, 10)}
 	for _, v := range volumes {
 		claims = append(claims, VolumeClaimName(v.ID, v.DiskGeneration))
 		ids = append(ids, v.ID)
+		sizes = append(sizes, strconv.FormatInt(v.SizeBytes, 10))
 	}
 	for _, id := range ids {
 		if !safeID.MatchString(id) {
@@ -278,7 +281,7 @@ func (m *MoverJobs) StartVMRestore(ctx context.Context, b domain.Backup, vm doma
 	}
 	name := MoverJobName("restorevm", vm.ID)
 	return m.start(ctx, m.job(name, "restore", b, 3*m.deadline(b.SizeBytes),
-		append([]string{"--store", "/store", "--target", strings.Join(files, ","), "--read-mibps", m.rate()}, args...),
+		append([]string{"--store", "/store", "--target", strings.Join(files, ","), "--target-bytes", strings.Join(sizes, ","), "--read-mibps", m.rate()}, args...),
 		append(mounts, mark)...))
 }
 

@@ -124,7 +124,7 @@ func TestOtherJobsMountWhatTheyNeed(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd, mounts, claims := mountsOf(name)
-	if cmd != "/fjord-mover restore --store /store --target /target/disk.img --read-mibps 40 --mark-dir /mark --store-id store-a" || !mounts["store"].ReadOnly || !mounts["mark"].ReadOnly ||
+	if cmd != "/fjord-mover restore --store /store --target /target/disk.img --target-bytes 10737418240 --read-mibps 40 --mark-dir /mark --store-id store-a" || !mounts["store"].ReadOnly || !mounts["mark"].ReadOnly ||
 		mounts["store"].SubPath != "platform/platform-bk-1a2b3c" || mounts["target"].ReadOnly || claims["target"] != "platform-new-112233-volume" {
 		t.Fatalf("restore %s %+v %+v", cmd, mounts, claims)
 	}
@@ -414,8 +414,8 @@ func TestVMBackupJobReadsEveryDisk(t *testing.T) {
 func TestVMRestoreJobWritesEveryDisk(t *testing.T) {
 	m, client := testMover()
 	b := domain.Backup{ID: "platform-vbk-1a2b3c", ProjectID: "platform", Kind: domain.BackupKindVM, SourceID: "platform-web", SizeBytes: 12 << 30}
-	vm := domain.VirtualMachine{ID: "platform-web2"}
-	volumes := []domain.Volume{{ID: "platform-data-web2-1a2b3c"}}
+	vm := domain.VirtualMachine{ID: "platform-web2", RootDiskBytes: 10 << 30}
+	volumes := []domain.Volume{{ID: "platform-data-web2-1a2b3c", SizeBytes: 2 << 30}}
 	name, err := m.StartVMRestore(context.Background(), b, vm, volumes, "store-a")
 	if err != nil {
 		t.Fatal(err)
@@ -429,7 +429,7 @@ func TestVMRestoreJobWritesEveryDisk(t *testing.T) {
 	}
 	pod := job.Spec.Template.Spec
 	c := pod.Containers[0]
-	if got := strings.Join(c.Command, " "); !strings.HasPrefix(got, "/fjord-mover restore --store /store --target /target-0/disk.img,/target-1/disk.img ") {
+	if got := strings.Join(c.Command, " "); !strings.HasPrefix(got, "/fjord-mover restore --store /store --target /target-0/disk.img,/target-1/disk.img --target-bytes 10737418240,2147483648 ") {
 		t.Fatalf("command %s", got)
 	}
 	claims := map[string]*corev1.PersistentVolumeClaimVolumeSource{}

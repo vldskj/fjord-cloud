@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -72,6 +73,20 @@ func TestRestoreDisksRefusesWhenAnyHasData(t *testing.T) {
 	}
 }
 
+// The sizes of the volumes to fill come as numbers split by commas; none given is none known.
+func TestParseSizes(t *testing.T) {
+	for in, want := range map[string][]int64{"": nil, "10737418240": {10 << 30}, "10737418240,2147483648": {10 << 30, 2 << 30}} {
+		if got, err := ParseSizes(in); err != nil || !slices.Equal(got, want) {
+			t.Errorf("%q: %v %v", in, got, err)
+		}
+	}
+	for _, in := range []string{"x", "1,,2", "-1", "0"} {
+		if _, err := ParseSizes(in); err == nil {
+			t.Errorf("%q: no error", in)
+		}
+	}
+}
+
 // A restore takes as many disks as the backup has, each of its disk's size.
 func TestRestoreDisksWantsEachDisk(t *testing.T) {
 	root, _ := disk(t, t.TempDir(), 2*mib)
@@ -83,8 +98,17 @@ func TestRestoreDisksWantsEachDisk(t *testing.T) {
 	if err := RestoreDisks(context.Background(), store, []string{blank(t, 2*mib)}, Options{Progress: &bytes.Buffer{}}); err == nil {
 		t.Fatal("one target for two disks")
 	}
-	if err := RestoreDisks(context.Background(), store, []string{blank(t, 2*mib), blank(t, 2*mib)}, Options{Progress: &bytes.Buffer{}}); !errors.Is(err, ErrTargetSize) {
-		t.Fatalf("a target of another size: %v", err)
+	o := Options{Progress: &bytes.Buffer{}, TargetBytes: []int64{2 * mib, mib / 2}}
+	if err := RestoreDisks(context.Background(), store, []string{blank(t, 2*mib), blank(t, mib/2)}, o); !errors.Is(err, ErrTargetSize) {
+		t.Fatalf("a disk past its volume: %v", err)
+	}
+	o.TargetBytes = []int64{2 * mib}
+	if err := RestoreDisks(context.Background(), store, []string{blank(t, 2*mib), blank(t, mib)}, o); err == nil {
+		t.Fatal("one volume size for two disks")
+	}
+	o.TargetBytes = []int64{2 * mib, 2 * mib}
+	if err := RestoreDisks(context.Background(), store, []string{blank(t, mib), blank(t, 2*mib)}, o); err != nil {
+		t.Fatalf("disks of other sizes their volumes hold: %v", err)
 	}
 }
 
