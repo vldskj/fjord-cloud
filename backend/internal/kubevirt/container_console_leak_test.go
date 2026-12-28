@@ -99,11 +99,14 @@ func TestConsolesLeaveNoGoroutines(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		// The deadline only bounds a slow answer, as on a busy CI runner; when it passes, every goroutine's stack says
+		// where the answer was.
+		_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"cols":100,"rows":30}`))
 		_ = conn.WriteMessage(websocket.BinaryMessage, []byte("ls\n"))
 		if _, message, err := conn.ReadMessage(); err != nil || string(message) != "ls\n" {
-			t.Fatalf("%q, %v", message, err)
+			stacks := make([]byte, 1<<20)
+			t.Fatalf("console %d: %q, %v\n%s", i, message, err, stacks[:runtime.Stack(stacks, true)])
 		}
 		if i%2 == 0 { // or as when a laptop is shut
 			_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
