@@ -197,6 +197,11 @@ export type VirtualMachine = {
   // driverIsoImageId the driver ISO in CD-ROM 1.
   installIsoAttached: boolean;
   driverIsoImageId?: string;
+  // A VM made from a backup: the backup, and until its disks are filled, where that is (Queued, Running, Cancelling,
+  // Held, Failed) and why it failed or is held.
+  sourceBackupId?: string;
+  restoreState?: string;
+  restoreError?: string;
 };
 
 export type MachineSize = {
@@ -475,9 +480,12 @@ export type Backup = {
   id: string;
   projectId: string;
   name: string;
-  kind: "volume";
+  kind: "volume" | "vm";
   sourceId: string;
-  sourceName: string; // kept after the volume is deleted
+  sourceName: string; // kept after the volume or VM is deleted
+  // For a VM's backup: its disks in order, the root disk first, and what it keeps of the VM.
+  parts?: BackupPart[];
+  vm?: BackupVM;
   sizeBytes: number;
   storedBytes?: number; // the size of its files, once copied
   // Queued | Running | Ready | Failed | Cancelling | Deleting
@@ -489,6 +497,24 @@ export type Backup = {
   createdAt: string;
   startedAt?: string;
   finishedAt?: string;
+};
+
+export type BackupPart = {
+  kind: "rootdisk" | "volume";
+  volumeId?: string;
+  name: string;
+  sizeBytes: number;
+};
+
+export type BackupVM = {
+  imageId: string;
+  machineTypeId?: string;
+  cpu: number;
+  memoryBytes: number;
+  rootDiskBytes: number;
+  subnetId?: string;
+  osType: string;
+  firmware: string;
 };
 
 // BackupStoreView is the backup store as the console sees it. known is false until a check found this cloud's mark.
@@ -749,7 +775,16 @@ export const api = {
   backups: (projectId: string) => request<{ data: Backup[]; store: BackupStoreView }>("GET", `/projects/${projectId}/backups`),
   backup: (projectId: string, backupId: string) =>
     request<{ data: Backup; volumes: Volume[] }>("GET", `/projects/${projectId}/backups/${backupId}`),
-  createBackup: (projectId: string, input: { name: string; volumeId: string }) => data<Backup>("POST", `/projects/${projectId}/backups`, input),
+  // Backs up a volume, or a stopped VM with its attached volumes: give one of volumeId and vmId.
+  createBackup: (projectId: string, input: { name: string; volumeId?: string; vmId?: string }) =>
+    data<Backup>("POST", `/projects/${projectId}/backups`, input),
+  // Makes a VM from a VM's backup, stopped, with blank disks the backup line fills.
+  createVMFromBackup: (projectId: string, backupId: string, input: { name: string; subnetId?: string }) =>
+    data<VirtualMachine>("POST", `/projects/${projectId}/backups/${backupId}/vms`, input),
+  vmBackupEstimate: (projectId: string, vmId: string) => data<{ seconds: number }>("GET", `/projects/${projectId}/vms/${vmId}/backup-estimate`),
+  cancelVMRestore: (projectId: string, vmId: string) => request<void>("POST", `/projects/${projectId}/vms/${vmId}/restore/cancel`),
+  acceptVMRestore: (projectId: string, vmId: string) =>
+    request<{ data: VirtualMachine }>("POST", `/projects/${projectId}/vms/${vmId}/restore/accept`).then((r) => r.data),
   // Cancels a backup that waits or is being made; deletes the files of a ready or failed one.
   deleteBackup: (projectId: string, backupId: string) => request<void>("DELETE", `/projects/${projectId}/backups/${backupId}`),
   createVolumeFromBackup: (projectId: string, backupId: string, input: { name: string }) =>
