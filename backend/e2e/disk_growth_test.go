@@ -5,6 +5,7 @@ package e2e
 import (
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -219,10 +220,20 @@ func TestVolumeRevertedAfterGrowingKeepsItsSize(t *testing.T) {
 		if path == "" {
 			t.Fatal("the attached volume has no device path")
 		}
-		if rc, out := c.run("for i in $(seq 60); do [ -e "+path+" ] && break; sleep 2; done; [ -e "+path+" ]", 3*time.Minute); rc != 0 {
-			t.Fatalf("%s did not show up in the guest:\n%s", path, out)
+		// CirrOS makes no links under /dev/disk, so the disk is found by the serial that ends the path. The quotes split
+		// the marker in the echoed command line, so only the real output matches it.
+		serial := path[strings.LastIndex(path, "_")+1:]
+		var out string
+		for start := time.Now(); time.Since(start) < 2*time.Minute; time.Sleep(5 * time.Second) {
+			_, out = c.run("for d in /sys/block/sd*; do grep -qs "+serial+" $d/device/vpd_pg80 && echo \"DI\"\"SK=/dev/${d##*/}=\"; done", 30*time.Second)
+			if found := regexp.MustCompile(`DISK=(/dev/sd[a-z]+)=`).FindAllStringSubmatch(out, -1); len(found) == 1 {
+				return found[0][1]
+			} else if len(found) > 1 {
+				t.Fatalf("more than one disk has the serial %s: %v", serial, found)
+			}
 		}
-		return path
+		t.Fatalf("no disk with the serial %s in the guest:\n%s", serial, out)
+		return ""
 	}
 	detach := func() {
 		t.Helper()

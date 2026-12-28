@@ -1,7 +1,7 @@
 # Growing volumes and root disks
 
 A volume, or a VM's root disk, grows by asking its disk's claim (PVC) for more. Kubernetes lets a claim grow only when its StorageClass
-says `allowVolumeExpansion: true`. The API reads that from the StorageClass named by `FJORD_STORAGE_CLASS`.
+says `allowVolumeExpansion: true`. The API reads that from the StorageClass named by `FJORD_KUBEVIRT_STORAGE_CLASS`.
 `/api/v1/health` reports the result as `volumeGrowth`. The console offers to grow volumes and root disks only when it
 is true.
 With the setting off, nothing changes: growing is refused with `409 VOLUME_GROWTH_UNAVAILABLE`.
