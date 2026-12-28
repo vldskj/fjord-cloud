@@ -5,7 +5,7 @@ import { formatCidr, parseCidr } from "../cidr";
 import { fill } from "../format";
 import { statusTone, useI18n } from "../i18n";
 import type { Messages } from "../i18n";
-import { Badge, Field, Input, Select, Spinner } from "../ui";
+import { Badge, Field, Input, Select, Spinner, TableWrap } from "../ui";
 import { ContainerStatus } from "./containerParts";
 
 // What the API takes.
@@ -285,7 +285,7 @@ export function ListenerEditor({
       ) : rows.length === 0 ? (
         <div className="card-body muted">{failed ? t.loadFailed : t.lbNoVms}</div>
       ) : (
-        <div className="table-wrap listener-targets">
+        <TableWrap className="listener-targets">
           <table className="table">
             <thead>
               <tr>
@@ -335,7 +335,7 @@ export function ListenerEditor({
               })}
             </tbody>
           </table>
-        </div>
+        </TableWrap>
       )}
       {footer && <div className="card-body">{footer}</div>}
     </section>

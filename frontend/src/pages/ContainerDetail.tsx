@@ -11,7 +11,7 @@ import { useContainer, useFloatingIPsOn, useSecurityGroups } from "../app/querie
 import { joinCommand } from "../command";
 import { fill, formatBytes, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
-import { Alert, Button, Card, DescriptionList, Empty, Field, Input, Modal, PageHeader, Spinner, Tabs } from "../ui";
+import { Alert, Button, Card, DescriptionList, Empty, Field, Input, Modal, PageHeader, Spinner, TableWrap, Tabs } from "../ui";
 import { ContainerConsole, ContainerLogs } from "./ContainerConsole";
 import {
   canStart,
@@ -277,7 +277,7 @@ function Overview({ projectId, c }: { projectId: string; c: Container }) {
         {c.env.length === 0 ? (
           <Empty title={t.ctrEnvNone} />
         ) : (
-          <div className="table-wrap">
+          <TableWrap>
             <table className="table">
               <thead>
                 <tr>
@@ -294,7 +294,7 @@ function Overview({ projectId, c }: { projectId: string; c: Container }) {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         )}
       </Card>
       {dialog === "image" && <ImageDialog projectId={projectId} c={c} onClose={() => setDialog(undefined)} />}

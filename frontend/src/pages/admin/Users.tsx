@@ -9,7 +9,7 @@ import { useTellElsewhere } from "../../app/leaving";
 import { useSession } from "../../app/session";
 import { fill, formatDateTime } from "../../format";
 import { useI18n } from "../../i18n";
-import { ActionMenu, Alert, Badge, Breadcrumbs, Button, Empty, Field, Input, ListCard, Modal, Select, Spinner, useSelection } from "../../ui";
+import { ActionMenu, Alert, Badge, Breadcrumbs, Button, Empty, Field, Input, ListCard, Modal, Select, Spinner, TableWrap, useSelection } from "../../ui";
 import { BulkDeleteDialog, useDeleteFailureText, StaleAlert } from "../listParts";
 import { CheckList, TemporaryPassword } from "./accountParts";
 
@@ -88,7 +88,7 @@ export function Users() {
         ) : visible.length === 0 ? (
           <Empty title={t.noMatch} />
         ) : (
-          <div className="table-wrap">
+          <TableWrap>
             <table className="table">
               <thead>
                 <tr>
@@ -167,7 +167,7 @@ export function Users() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         )}
       </ListCard>
 

@@ -76,12 +76,15 @@ func grewTo(t *testing.T, what string, before, got, want int64) {
 
 func grownTo(before, got, want int64) bool { return got > before && got >= want*9/10 }
 
+// vmState is what the tests read of a VM's detail; what the database has of the VM is one level down.
 type vmState struct {
 	RuntimeStatus   string `json:"runtimeStatus"`
-	RootDiskBytes   int64  `json:"rootDiskBytes"`
 	RootDiskGrowing bool   `json:"rootDiskGrowing"`
-	RevertingTo     string `json:"revertingTo"`
-	RevertError     string `json:"revertError"`
+	VirtualMachine  struct {
+		RootDiskBytes int64  `json:"rootDiskBytes"`
+		RevertingTo   string `json:"revertingTo"`
+		RevertError   string `json:"revertError"`
+	} `json:"virtualMachine"`
 }
 
 func (e *env) vm(t *testing.T, project, id string) vmState {
@@ -291,7 +294,7 @@ func TestRootDiskRevertedAfterGrowingKeepsItsSize(t *testing.T) {
 	e.stopVM(t, project, id)
 	snapshot := e.snapshot(t, project, map[string]any{"name": fmt.Sprintf("e2e-growroot-%d-snap", n), "vmId": id})
 
-	sizeGiB := int(e.vm(t, project, id).RootDiskBytes>>30) + 1
+	sizeGiB := int(e.vm(t, project, id).VirtualMachine.RootDiskBytes>>30) + 1
 	e.mustCall(t, http.MethodPost, vmPath+"/grow-root-disk", map[string]any{"sizeGiB": sizeGiB}, http.StatusAccepted, nil)
 	eventually(t, 2*time.Minute, "the root disk to grow", func() (bool, string) {
 		vm := e.vm(t, project, id)
@@ -307,10 +310,10 @@ func TestRootDiskRevertedAfterGrowingKeepsItsSize(t *testing.T) {
 	e.mustCall(t, http.MethodPost, vmPath+"/revert", map[string]any{"snapshotId": snapshot}, http.StatusAccepted, nil)
 	eventually(t, 10*time.Minute, "the revert to finish", func() (bool, string) {
 		vm := e.vm(t, project, id)
-		if vm.RevertError != "" {
-			t.Fatalf("the revert failed: %s", vm.RevertError)
+		if vm.VirtualMachine.RevertError != "" {
+			t.Fatalf("the revert failed: %s", vm.VirtualMachine.RevertError)
 		}
-		return vm.RevertingTo == "", vm.RuntimeStatus
+		return vm.VirtualMachine.RevertingTo == "", vm.RuntimeStatus
 	})
 	e.logCloneTypes(t, id)
 	e.startVM(t, project, id)
@@ -333,7 +336,7 @@ func TestRootDiskGrowsWhileTheVMRuns(t *testing.T) {
 	c := e.openConsole(t, project, id)
 	c.login()
 	before := guestBytes(t, c, "/dev/vda")
-	sizeGiB := int(e.vm(t, project, id).RootDiskBytes>>30) + 1
+	sizeGiB := int(e.vm(t, project, id).VirtualMachine.RootDiskBytes>>30) + 1
 	e.mustCall(t, http.MethodPost, "/projects/"+project+"/vms/"+id+"/grow-root-disk", map[string]any{"sizeGiB": sizeGiB}, http.StatusAccepted, nil)
 	eventually(t, 2*time.Minute, "the root disk to grow", func() (bool, string) {
 		vm := e.vm(t, project, id)
@@ -415,7 +418,7 @@ func TestLargerRootDiskFromASnapshotImage(t *testing.T) {
 	e.waitRunning(t, project, id)
 	c = e.openConsole(t, project, id)
 	c.login()
-	want := e.vm(t, project, id).RootDiskBytes
+	want := e.vm(t, project, id).VirtualMachine.RootDiskBytes
 	got := guestBytes(t, c, "/dev/vda")
 	// The root disk claim is asked for at the machine type's size; the guest gets it less the file system overhead.
 	if got <= small || got < want*9/10 {

@@ -63,6 +63,7 @@ func registerRevertRoutes(router chi.Router, store Store, provisioner Provisione
 			writeError(w, http.StatusBadRequest, "SNAPSHOT_OF_OTHER_VOLUME", "a volume reverts only to its own snapshots")
 			return
 		}
+		auditDetail(w, "snapshot:"+detailName(s.Name))
 		if v.VMID != "" {
 			writeError(w, http.StatusConflict, "VOLUME_ATTACHED", "detach the volume before reverting it")
 			return

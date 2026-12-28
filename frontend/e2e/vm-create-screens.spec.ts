@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { shot } from "./shot";
 
 // The network part of the page that creates a VM, with the API answered here.
 const network = (id: string) => ({ id, projectId: "platform", name: id, cidr: "10.1.0.0/16", status: "Ready", createdAt: "2026-12-26T00:00:00Z" });
@@ -59,9 +60,7 @@ test("a VM starts on the first subnet that works, and needs one", async ({ page 
   await expect(page.getByRole("radio", { name: /one-a/ })).toBeChecked();
   await expect(page.locator(".create-summary")).toContainText("one / one-a");
   await expect(create(page)).toBeEnabled();
-  if (process.env.SHOTS) {
-    await page.screenshot({ path: `${process.env.SHOTS}/vm-create.png`, fullPage: true });
-  }
+  await shot(page, "vm-create");
 
   await vpc.selectOption("empty");
   await expect(page.getByText("이 VPC에 서브넷이 없습니다")).toBeVisible();
@@ -77,9 +76,7 @@ test("a project without a VPC is told to make one first", async ({ page }) => {
   await serve(page, { networks: [] });
   await expect(page.getByText("이 프로젝트에 아직 VPC가 없습니다")).toBeVisible();
   await expect(create(page)).toBeDisabled();
-  if (process.env.SHOTS) {
-    await page.screenshot({ path: `${process.env.SHOTS}/vm-create-none.png`, fullPage: true });
-  }
+  await shot(page, "vm-create-none");
   await page.getByRole("link", { name: "VPC 만들기" }).click();
   await expect(page).toHaveURL(/\/vpcs\/new$/);
 });
@@ -97,9 +94,7 @@ test("new volumes are mounted at first boot unless the image cannot", async ({ p
   await page.getByRole("button", { name: "볼륨 추가" }).click();
   const mount = page.getByRole("switch", { name: "포맷하고 /mnt/<볼륨 이름>에 마운트" });
   await expect(mount).toBeChecked();
-  if (process.env.SHOTS) {
-    await page.screenshot({ path: `${process.env.SHOTS}/vm-create-volumes.png`, fullPage: true });
-  }
+  await shot(page, "vm-create-volumes");
   await create(page).click();
   await page.locator(".choice").filter({ hasText: "Windows Server" }).click();
   await expect(mount).toBeDisabled();
@@ -128,9 +123,7 @@ test("an SSH key that cannot be read is an error of its field", async ({ page })
   await expect(error).toBeInViewport();
   await expect(key).toBeFocused();
   await expect(page.getByRole("alert")).toHaveCount(0);
-  if (process.env.SHOTS) {
-    await page.screenshot({ path: `${process.env.SHOTS}/vm-create-ssh.png` });
-  }
+  await shot(page, "vm-create-ssh");
   await key.press("End");
   await key.press("x");
   await expect(error).toHaveCount(0);
@@ -150,9 +143,7 @@ test("the form says whom a password makes, and that some images take no user", a
   await expect(page.getByLabel("사용자 이름")).toBeDisabled();
   await expect(page.getByLabel("사용자 이름")).toHaveValue("");
   await expect(page.getByLabel("비밀번호")).toBeDisabled();
-  if (process.env.SHOTS) {
-    await page.screenshot({ path: `${process.env.SHOTS}/vm-create-no-accounts.png`, fullPage: true });
-  }
+  await shot(page, "vm-create-no-accounts");
   await create(page).click();
   await expect.poll(() => sent.length).toBe(1);
   expect(sent[0].cloudInit).toEqual({});

@@ -7,7 +7,7 @@ import type { ProjectMember, ProjectSummary } from "../../api";
 import { keys, untilRead } from "../../app/queries";
 import { fill, formatDateTime } from "../../format";
 import { quotaText, useI18n } from "../../i18n";
-import { Alert, Badge, Button, Card, DescriptionList, Empty, Modal, PageHeader, Spinner, useSelection } from "../../ui";
+import { Alert, Badge, Button, Card, DescriptionList, Empty, Modal, PageHeader, Spinner, TableWrap, useSelection } from "../../ui";
 import { Limited } from "../quotaParts";
 import { CheckList, usageTexts } from "./accountParts";
 import { ProjectDialog } from "./Projects";
@@ -127,7 +127,7 @@ export function ProjectDetail() {
         ) : all.length === 0 ? (
           <Empty title={t.prjNoMembers} />
         ) : (
-          <div className="table-wrap">
+          <TableWrap>
             <table className="table">
               <thead>
                 <tr>
@@ -163,7 +163,7 @@ export function ProjectDetail() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         )}
       </Card>
       {dialog === "edit" && <ProjectDialog project={shown} onClose={close} />}

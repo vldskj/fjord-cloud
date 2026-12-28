@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page, Route } from "@playwright/test";
+import { shot } from "./shot";
 
 // Changes that end after the user went to another page.
 const createdAt = "2026-12-28T00:00:00Z";
@@ -110,9 +111,7 @@ for (const { what, name, path, method, at, run, to, made } of changes) {
     await expect(notices(page)).toHaveCount(1);
     await expect(notices(page)).toContainText(`${what} 실패: ${name}`);
     await expect(notices(page)).not.toContainText("hunter2");
-    if (process.env.SHOTS) {
-      await page.screenshot({ path: `${process.env.SHOTS}/notice-${name}.png` });
-    }
+    await shot(page, `notice-${name}`);
     await notices(page).getByRole("link", { name: "목록 보기" }).click();
     await expect(page).toHaveURL(to);
     await expect(notices(page)).toHaveCount(1);

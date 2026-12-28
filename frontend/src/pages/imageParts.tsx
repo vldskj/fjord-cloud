@@ -4,7 +4,7 @@ import { useState } from "react";
 import type { CreateImageRequest, Image } from "../api";
 import { fill, formatBytes } from "../format";
 import { statusTone, useI18n } from "../i18n";
-import { Alert, Badge, Button, Empty, Field, Input, Modal, Segmented, Select, Spinner } from "../ui";
+import { Alert, Badge, Button, Empty, Field, Input, Modal, Segmented, Select, Spinner, TableWrap } from "../ui";
 
 // Public images to start from: cloud images that boot with cloud-init on KubeVirt, and the Windows driver ISO.
 export const imagePresets: ReadonlyArray<{
@@ -271,7 +271,7 @@ export function ImageTable({
   }
 
   return (
-    <div className="table-wrap">
+    <TableWrap>
       <table className="table">
         <thead>
           <tr>
@@ -337,6 +337,6 @@ export function ImageTable({
           ))}
         </tbody>
       </table>
-    </div>
+    </TableWrap>
   );
 }

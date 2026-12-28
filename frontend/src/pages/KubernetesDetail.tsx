@@ -10,7 +10,7 @@ import { useNavigateHere } from "../app/leaving";
 import { machineTypeName, useAllMachineTypes, useKubernetesCluster, useKubernetesVersions } from "../app/queries";
 import { fill, formatBytes, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
-import { Alert, Button, Card, DescriptionList, Empty, Field, Input, Modal, PageHeader, Select, Spinner } from "../ui";
+import { Alert, Button, Card, DescriptionList, Empty, Field, Input, Modal, PageHeader, Select, Spinner, TableWrap } from "../ui";
 import {
   clusterFailure,
   ClusterStatus,
@@ -172,7 +172,7 @@ function ClusterPage({ id }: { id: string }) {
         {k.workers.length === 0 ? (
           <Empty title={k.workerCount === 0 || deleting ? t.k8sWorkersNone : fill(t.k8sWorkersReady, { n: k.workerCount, m: 0 })} />
         ) : (
-          <div className="table-wrap">
+          <TableWrap>
             <table className="table">
               <thead>
                 <tr>
@@ -200,7 +200,7 @@ function ClusterPage({ id }: { id: string }) {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         )}
       </Card>
       {dialog === "upgrade" && <UpgradeDialog projectId={projectId} k={k} upgrades={upgrades} onClose={close} />}

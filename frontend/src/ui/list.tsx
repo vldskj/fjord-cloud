@@ -2,7 +2,7 @@
 // table whose rows can be checked.
 import { ChevronDown } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import type { CSSProperties, ReactNode } from "react";
+import type { CSSProperties, HTMLAttributes, ReactNode, RefObject } from "react";
 import { useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router";
 
@@ -261,6 +261,40 @@ export function ActionMenu({
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+// useOverflow tells whether there is more in an element than it shows. It then has to take the focus: without that only
+// a mouse can move it.
+export function useOverflow(ref: RefObject<HTMLElement>) {
+  const [over, setOver] = useState(false);
+  useEffect(() => {
+    const element = ref.current!;
+    const observer = new ResizeObserver(() =>
+      setOver(element.scrollWidth > element.clientWidth + 1 || element.scrollHeight > element.clientHeight + 1),
+    );
+    [element, ...element.children].forEach((part) => observer.observe(part));
+    return () => observer.disconnect();
+  });
+  return over;
+}
+
+// TableWrap lets a table that is wider than its place be moved sideways, with the arrow keys too.
+export function TableWrap({ className, children, ...rest }: HTMLAttributes<HTMLDivElement>) {
+  const ref = useRef<HTMLDivElement>(null);
+  const over = useOverflow(ref);
+  const title = over ? ref.current?.closest(".card")?.querySelector("h1, h2")?.textContent?.trim() : undefined;
+  return (
+    <div
+      ref={ref}
+      className={`table-wrap${className ? ` ${className}` : ""}`}
+      tabIndex={over ? 0 : undefined}
+      role={title ? "group" : undefined}
+      aria-label={title || undefined}
+      {...rest}
+    >
+      {children}
     </div>
   );
 }

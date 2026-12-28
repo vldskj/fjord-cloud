@@ -6,7 +6,7 @@ import { projectPath, useProject } from "../app/Layout";
 import { machineTypeName, useAllMachineTypes, useKubernetesClusters, useKubernetesOn, useVPCNetworking } from "../app/queries";
 import { fill } from "../format";
 import { useI18n } from "../i18n";
-import { Alert, Breadcrumbs, Button, Empty, Input, ListCard, Select, Spinner, useSelection } from "../ui";
+import { Alert, Breadcrumbs, Button, Empty, Input, ListCard, Select, Spinner, TableWrap, useSelection } from "../ui";
 import { clusterFailure, ClusterStatus, clusterStatuses, clusterStatusText, DeleteClustersDialog, useRefreshClusters, waitsForRoom, workersText } from "./kubernetesParts";
 import { useDeleteFailureText, StaleAlert } from "./listParts";
 import { NetworkingOffNotice } from "./networkingOff";
@@ -91,7 +91,7 @@ export function KubernetesClusters() {
         ) : visible.length === 0 ? (
           <Empty title={t.noMatch} />
         ) : (
-          <div className="table-wrap">
+          <TableWrap>
             <table className="table">
               <thead>
                 <tr>
@@ -143,7 +143,7 @@ export function KubernetesClusters() {
                 })}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         )}
       </ListCard>
       {deleting && (

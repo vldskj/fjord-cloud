@@ -7,11 +7,14 @@ addEventListener(
     try {
       english = localStorage.getItem("fjord-language") === "en";
     } catch (e) {}
+    var main = document.createElement(document.querySelector("main") ? "div" : "main");
+    main.id = "not-loaded";
     var box = document.createElement("div");
-    box.id = "not-loaded";
     box.setAttribute("role", "alert");
     box.style.cssText = "padding:32px;font:14px/1.5 system-ui,sans-serif";
-    box.textContent = english
+    var text = document.createElement(main.tagName === "MAIN" ? "h1" : "span");
+    text.style.cssText = "display:inline;margin:0;font:inherit";
+    text.textContent = english
       ? "The screen could not be loaded. A new version may have been deployed "
       : "화면을 불러오지 못했습니다. 새 버전이 배포되었을 수 있습니다 ";
     var again = document.createElement("button");
@@ -19,9 +22,10 @@ addEventListener(
     again.onclick = function () {
       location.reload();
     };
-    box.append(again);
+    box.append(text, again);
+    main.append(box);
     var show = function () {
-      document.body.prepend(box);
+      document.body.prepend(main);
     };
     if (document.body) show();
     else addEventListener("DOMContentLoaded", show);

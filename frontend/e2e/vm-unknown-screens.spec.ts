@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { shot } from "./shot";
 
 // VMs of a cluster that did not answer in time, with the API answered here.
 test("a VM whose status could not be read is called neither running nor being made", async ({ page }) => {
@@ -23,9 +24,7 @@ test("a VM whose status could not be read is called neither running nor being ma
   await expect(page.getByRole("row").filter({ hasText: "p-web" })).toContainText("확인 안 됨");
   await expect(page.getByRole("row").filter({ hasText: "p-db" })).toContainText("실행 중");
   await expect(warning).toBeVisible();
-  if (process.env.SHOTS) {
-    await page.screenshot({ path: `${process.env.SHOTS}/vm-unknown.png` });
-  }
+  await shot(page, "vm-unknown");
   await page.goto("/projects/p");
   await expect(warning).toBeVisible();
   await expect(page.locator(".stat-value").nth(0)).toHaveText("2");

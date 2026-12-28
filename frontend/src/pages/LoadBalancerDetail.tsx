@@ -10,7 +10,7 @@ import { keys, useAllSubnets, useContainers, useFloatingIPsOn, useLoadBalancer, 
 import { fill, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
 import type { Messages } from "../i18n";
-import { Alert, Badge, Button, Card, DescriptionList, Empty, PageHeader, Select, Spinner, useSelection } from "../ui";
+import { Alert, Badge, Button, Card, DescriptionList, Empty, PageHeader, Select, Spinner, TableWrap, useSelection } from "../ui";
 import type { Tone } from "../ui";
 import { AttachedAddress, AttachToThisDialog, useDetachFloatingIP } from "./floatingIPParts";
 import { BulkDeleteDialog, StaleAlert, useDeleteFailureText } from "./listParts";
@@ -239,7 +239,7 @@ function Listeners({ projectId, lb }: { projectId: string; lb: LoadBalancer }) {
         }
         flush
       >
-        <div className="table-wrap">
+        <TableWrap>
           <table className="table">
             <thead>
               <tr>
@@ -288,7 +288,7 @@ function Listeners({ projectId, lb }: { projectId: string; lb: LoadBalancer }) {
               })}
             </tbody>
           </table>
-        </div>
+        </TableWrap>
       </Card>
       {deleting && (
         <BulkDeleteDialog
@@ -356,7 +356,7 @@ function Targets({ projectId, lb }: { projectId: string; lb: LoadBalancer }) {
       {rows.length === 0 ? (
         <Empty title={t.lbNoTargets} />
       ) : (
-        <div className="table-wrap">
+        <TableWrap>
           <table className="table">
             <thead>
               <tr>
@@ -387,7 +387,7 @@ function Targets({ projectId, lb }: { projectId: string; lb: LoadBalancer }) {
               ))}
             </tbody>
           </table>
-        </div>
+        </TableWrap>
       )}
     </Card>
   );

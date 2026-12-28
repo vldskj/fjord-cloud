@@ -7,7 +7,7 @@ import { projectPath, useProject } from "../app/Layout";
 import { keys, neverLoaded, useContainersOn, useNetworks, useSecurityGroups, useVPCNetworking } from "../app/queries";
 import { fill, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
-import { Alert, Badge, Breadcrumbs, Button, Empty, Input, ListCard, Select, Spinner, useSelection } from "../ui";
+import { Alert, Badge, Breadcrumbs, Button, Empty, Input, ListCard, Select, Spinner, TableWrap, useSelection } from "../ui";
 import { BulkDeleteDialog, useDeleteFailureText, StaleAlert } from "./listParts";
 import { NetworkingOffNotice } from "./networkingOff";
 import { SecurityGroupCreateDialog, usedBy } from "./securityGroupParts";
@@ -105,7 +105,7 @@ export function SecurityGroups() {
         ) : visible.length === 0 ? (
           <Empty title={t.noMatch} />
         ) : (
-          <div className="table-wrap">
+          <TableWrap>
             <table className="table">
               <thead>
                 <tr>
@@ -155,7 +155,7 @@ export function SecurityGroups() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         )}
       </ListCard>
 

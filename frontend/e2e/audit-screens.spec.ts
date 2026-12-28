@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { shot } from "./shot";
 
 // The audit log with the API answered here: what it asks for, and how it says what happened.
 const entry = (id: number, fields: object) => ({
@@ -21,7 +22,7 @@ const entries = [
 
 async function serve(page: Page) {
   const asked: URLSearchParams[] = [];
-  const state = { asked, fail: false };
+  const state = { asked, fail: false, entries: entries as object[] };
   await page.addInitScript(() => window.localStorage.setItem("fjord-language", "ko"));
   await page.route("**/api/v1/**", (route) => {
     const url = new URL(route.request().url());
@@ -42,7 +43,7 @@ async function serve(page: Page) {
         if (url.searchParams.get("q") === "nothing") {
           return reply({ entries: [], more: false });
         }
-        return url.searchParams.has("before") ? reply({ entries: [entry(12, { action: `POST ${P}/vms`, targetId: "platform-old" })], more: false }) : reply({ entries, more: true });
+        return url.searchParams.has("before") ? reply({ entries: [entry(12, { action: `POST ${P}/vms`, targetId: "platform-old" })], more: false }) : reply({ entries: state.entries, more: true });
       }
     }
     return reply([]);
@@ -61,16 +62,14 @@ test("the audit log says who did what, and how it went", async ({ page }) => {
   await expect(row(page, "가상 머신 삭제")).toContainText(/:10.*minji.*Shop frontplatform-web-1.*Platform.*성공/);
   await expect(row(page, "조회")).toContainText(/jun.*거절.*관리자만 할 수 있습니다 · 3번/);
   await expect(row(page, "설치 CD 빼기")).toContainText(/platform-web-1\/0.*실패NOT_IN_THE_TEXTS/);
-  await expect(row(page, "사용자 수정")).toContainText("이름, 역할: 관리자");
-  await expect(page.locator("tr", { hasText: "vCPU 한도 1.5, 디스크 한도 10 GiB" })).toHaveCount(1);
+  await expect(row(page, "사용자 수정")).toContainText("이름 · 역할: 관리자");
+  await expect(page.locator("tr", { hasText: "vCPU 한도 1.5 · 디스크 한도 10 GiB" })).toHaveCount(1);
   await expect(row(page, "로그인")).toContainText(/없는 아이디.*거절.*27번/);
   await expect(row(page, "POST /api/v1/something/new")).toContainText(/Old name.*알 수 없음/);
   await expect(row(page, "가상 머신 콘솔 연결")).toContainText(/취소끝나기 전에 연결이 끊겼습니다$/);
   // It cannot be deleted.
   await expect(page.getByRole("main").getByRole("checkbox")).toHaveCount(0);
-  if (process.env.SHOTS) {
-    await page.screenshot({ path: `${process.env.SHOTS}/audit.png` });
-  }
+  await shot(page, "audit");
 
   await page.getByRole("button", { name: "조회" }).click();
   const dialog = page.getByRole("dialog", { name: "조회" });
@@ -78,13 +77,33 @@ test("the audit log says who did what, and how it went", async ({ page }) => {
   await expect(dialog).toContainText("거절 (403)");
   await expect(dialog).toContainText("ADMIN_REQUIRED");
   await expect(dialog).toContainText("1분 동안 3번");
-  if (process.env.SHOTS) {
-    await page.screenshot({ path: `${process.env.SHOTS}/audit-detail.png` });
-  }
+  await shot(page, "audit-detail");
   await dialog.getByRole("button", { name: "닫기" }).click();
   await expect(dialog).toBeHidden();
   await page.getByRole("button", { name: "가상 머신 삭제" }).click();
   await expect(page.getByRole("dialog", { name: "가상 머신 삭제" })).toContainText("Shop frontplatform-web-1");
+});
+
+test("the audit log says what a change was to", async ({ page }) => {
+  const state = await serve(page);
+  state.entries = [
+    ["volumes/{volumeID}/attach", "vm:web\u00a01", "가상 머신: web 1"],
+    ["volumes/{volumeID}/grow", "sizeGiB:40", "크기: 40 GiB"],
+    ["volumes/{volumeID}/revert", "snapshot:before", "스냅샷: before"],
+    ["volumes", "vm:web snapshot:before", "가상 머신: web · 스냅샷: before"],
+    ["load-balancers", "ports:80>8080,443>8443 targets:web,api", "포트: 80 → 8080, 443 → 8443 · 대상: web, api"],
+    ["vms/{vmID}/moves", "from:kvm1 to:any how:running", "앞 호스트: kvm1 · 받을 호스트: 자동 · 켜 둔 채"],
+    ["something/new", "constructor:x plain", "constructor:x · plain"],
+  ].map(([path, detail, shown], i) => ({ ...entry(50 - i, { action: `POST ${P}/${path}`, targetId: `thing-${i}`, detail }), shown }));
+  state.entries.push({ ...entry(40, { action: `PUT ${P}/vms/{vmID}/cdrom`, targetId: "thing-7", detail: "iso:Ubuntu\u00a026.04" }), shown: "ISO: Ubuntu 26.04" });
+  state.entries.push({ ...entry(39, { action: `DELETE ${P}/vms/{vmID}`, targetId: "thing-8", detail: "volumes:data,logs" }), shown: "볼륨: data, logs" });
+  await page.goto("/admin/audit");
+  for (const { targetId, shown } of state.entries as Array<{ targetId: string; shown: string }>) {
+    await expect(row(page, targetId)).toContainText(shown);
+  }
+  if (process.env.SHOTS) {
+    await page.screenshot({ path: `${process.env.SHOTS}/audit-changes.png` });
+  }
 });
 
 test("the audit log asks for what is picked, and for older entries", async ({ page }) => {

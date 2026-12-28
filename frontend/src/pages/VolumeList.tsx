@@ -8,7 +8,7 @@ import { fill, formatBytes, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
 import { BulkDeleteDialog, useDeleteFailureText, StaleAlert } from "./listParts";
 import { CreateVolumeDialog, useVolumeRefresh, VolumeStatus, volumeStatusText } from "./volumeParts";
-import { Alert, Breadcrumbs, Button, Empty, Input, ListCard, Select, Spinner, useSelection } from "../ui";
+import { Alert, Breadcrumbs, Button, Empty, Input, ListCard, Select, Spinner, TableWrap, useSelection } from "../ui";
 
 const statuses = ["InUse", "Available", "Creating", "Attaching", "Detaching", "Reverting", "Failed", "Missing"];
 
@@ -96,7 +96,7 @@ export function VolumeList() {
         ) : visible.length === 0 ? (
           <Empty title={t.noMatch} />
         ) : (
-          <div className="table-wrap">
+          <TableWrap>
             <table className="table">
               <thead>
                 <tr>
@@ -134,7 +134,7 @@ export function VolumeList() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         )}
       </ListCard>
 
