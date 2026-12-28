@@ -1,6 +1,7 @@
 package kubevirt
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -137,6 +138,46 @@ func TestContainerConsoleEndsWithTheBrowserWhileTheShellTakesNoInput(t *testing.
 	time.Sleep(50 * time.Millisecond) // until the server waits for the shell to take it
 	_ = conn.Close()
 	waitDone(t, done)
+}
+
+// A proxy in between may take the pings for a browser that is gone without a word.
+func TestContainerConsoleEndsWhenTheShellTakesNoInput(t *testing.T) {
+	consoleStuckAfter = 200 * time.Millisecond
+	defer func() { consoleStuckAfter = consoleSilence }()
+	slow := bytes.Repeat([]byte("pasted\n"), 100_000) // in one message
+	conn, done := openTestConsole(t, func(ctx context.Context, _ string, _ []string, s remotecommand.StreamOptions) error {
+		time.Sleep(2 * consoleStuckAfter) // no input to take is no reason to end
+		some := make([]byte, 32<<10)      // as client-go
+		for left := len(slow); left > 0; {
+			n, err := s.Stdin.Read(some)
+			if err != nil || ctx.Err() != nil {
+				t.Errorf("ended while a slow shell read, %d bytes before the end: %v", left, err)
+				return err
+			}
+			left -= n
+			time.Sleep(consoleStuckAfter / 20)
+		}
+		_, _ = s.Stdout.Write([]byte("read"))
+		<-ctx.Done() // reads no more
+		return ctx.Err()
+	})
+	time.Sleep(3 * consoleStuckAfter / 2)
+	if err := conn.WriteMessage(websocket.BinaryMessage, slow); err != nil {
+		t.Fatal(err)
+	}
+	if _, message, err := conn.ReadMessage(); string(message) != "read" {
+		t.Fatalf("%q %v", message, err)
+	}
+	if err := conn.WriteMessage(websocket.BinaryMessage, []byte("ls\n")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := conn.ReadMessage(); !websocket.IsCloseError(err, ConsoleStuckCloseCode) {
+		t.Errorf("close %v", err)
+	}
+	waitDone(t, done)
+	if !hungUp.Load() {
+		t.Error("the shell goes on")
+	}
 }
 
 func TestContainerConsoleEndsWhenOutputCannotBeSent(t *testing.T) {
