@@ -82,3 +82,50 @@ test("a table that is too wide takes the focus and moves with the arrow keys", a
   await page.setViewportSize({ width: 1440, height: 900 });
   await expect(table).not.toHaveAttribute("tabindex");
 });
+
+// What has the focus, by its label; "outside" when it is not in a dialog.
+const focused = (page: Page) => page.evaluate(() => {
+  const at = document.activeElement as HTMLInputElement;
+  return !at.closest('[role="dialog"]') ? "outside" : at.getAttribute("aria-label") || (at.labels?.[0] ?? at).textContent;
+});
+
+test("Tab goes round inside a dialog, both ways, and leaves it with the dialog", async ({ page }) => {
+  await open(page, "/projects/p/volumes", "user");
+  const opener = page.getByRole("button", { name: "볼륨 만들기" });
+  await opener.focus(); // Safari gives a button that is clicked no focus to come back to
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog");
+  const close = dialog.getByRole("button", { name: "close" });
+  const last = dialog.getByRole("button", { name: "만들기" });
+  await expect(last).toBeDisabled(); // no stop on the way until there is a name
+  await dialog.getByLabel("이름").fill("data-2");
+  await last.focus();
+  await page.keyboard.press("Tab");
+  await expect(close).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(last).toBeFocused();
+  // The same way in every browser, and back; what is behind the dialog is never on it.
+  await page.keyboard.press("Tab");
+  const way = [await focused(page)];
+  for (let i = 0; i < 5; i++) {
+    await page.keyboard.press("Tab");
+    way.push(await focused(page));
+  }
+  expect(way).toEqual(["close", "이름", "크기 (GiB)", "붙일 가상 머신", "취소", "만들기"]);
+  await page.keyboard.press("Tab");
+  await expect(close).toBeFocused();
+  for (const name of way.slice().reverse()) {
+    await page.keyboard.press("Shift+Tab");
+    expect(await focused(page)).toBe(name);
+  }
+  // From the dialog itself, where a click on its text puts the focus, and from nowhere.
+  await dialog.evaluate((element) => element.focus());
+  await page.keyboard.press("Shift+Tab");
+  await expect(last).toBeFocused();
+  await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+  await page.keyboard.press("Tab");
+  await expect(close).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(opener).toBeFocused();
+});
