@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -34,8 +35,19 @@ type StatusReader struct {
 	podNamespaces []string // see UsePodsIn
 	leases        leaseWatch
 	names         hostNames
+	shares        storageShares
 	// shared are the listings that requests of the same moment share.
 	shared sharedLists
+
+	// What growthSettings read last, and when.
+	settingsMu   sync.Mutex
+	settingsRead time.Time
+	// settingsReading is closed when the read under way ends; nil when none is.
+	settingsReading chan struct{}
+	settingsErr     error
+	growable        bool
+	overhead        float64
+	overheadErr     error
 }
 
 // UseBackups names the CronJob that backs up the database, as "namespace/name", for GetPreflight.
@@ -185,6 +197,7 @@ func (r *StatusReader) GetVirtualMachineDetail(ctx context.Context, vm domain.Vi
 	together(copies...)
 
 	detail := runtimeDetail(vm, found.vm, found.vmi, found.dv, pvc, events, importEvents)
+	r.rootDiskGrowthWhereDisksGrow(ctx, &detail)
 	for i := range names {
 		applyCDROMState(&detail, cdroms[i], cdromEvents[i])
 	}
@@ -521,6 +534,9 @@ func runtimeDetail(vm domain.VirtualMachine, kubeVM *unstructured.Unstructured, 
 		PVCCapacity:      pvcCapacity(pvc),
 		ConsoleAvailable: consoleOpen(runtime, statusField(vmi, "phase")),
 		Events:           runtimeEvents(events),
+	}
+	if pvc != nil {
+		detail.RootDiskGrowing, detail.RootDiskGrowMessage = claimGrowth(claimBytes(vm.RootDiskBytes, 0), pvc.Object)
 	}
 	if vmi == nil {
 		return detail

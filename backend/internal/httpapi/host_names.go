@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
 
 // What members read in place of a host's name, and in place of the cluster's words while the names are not known.
@@ -18,7 +20,8 @@ const (
 )
 
 // clusterWords are the fields that may have the cluster's own words. None has something that a user wrote.
-var clusterWords = map[string]bool{"message": true, "statusMessage": true, "failureMessage": true, "revertError": true, "reason": true}
+var clusterWords = map[string]bool{"message": true, "statusMessage": true, "failureMessage": true, "revertError": true, "restoreError": true,
+	"growMessage": true, "rootDiskGrowMessage": true, "reason": true}
 
 // memberWriter answers somebody who is no admin: which hosts there are is only for admins to know. The answers of all
 // routes go through writeJSON, so a route that is added is covered too.
@@ -26,6 +29,8 @@ type memberWriter struct {
 	http.ResponseWriter
 	// hosts has the names and addresses of the hosts, and whether these are all; nil when there is no cluster.
 	hosts func() (names []string, known bool)
+	// shares has where the disks are kept; nil when that is not known.
+	shares func() []domain.StorageShare
 }
 
 func (w *memberWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -67,30 +72,37 @@ func (w *memberWriter) withoutHosts(value any) (any, error) {
 		names = slices.Clone(names)
 		slices.SortFunc(names, func(a, b string) int { return len(b) - len(a) })
 	}
-	hideHosts(plain, names, known)
+	var shares []domain.StorageShare
+	if w.shares != nil {
+		shares = w.shares()
+	}
+	hideHosts(plain, names, known, shares)
 	return plain, nil
 }
 
-func hideHosts(value any, names []string, known bool) {
+func hideHosts(value any, names []string, known bool, shares []domain.StorageShare) {
 	switch value := value.(type) {
 	case []any:
 		for _, item := range value {
-			hideHosts(item, names, known)
+			hideHosts(item, names, known, shares)
 		}
 	case map[string]any:
 		_, code := value["code"] // an error of this API, in its own words
+		program, _ := value["messageFromProgram"].(bool)
 		for key, item := range value {
 			text, isText := item.(string)
 			switch {
 			case key == "nodeName":
 				value[key] = ""
 			case !isText:
-				hideHosts(item, names, known)
-			case !clusterWords[key]:
+				hideHosts(item, names, known, shares)
+			case !clusterWords[key] || program && key == "message":
 			case !known && !code && strings.Contains(text, " "): // a single word is a reason such as BackOff
 				value[key] = wordsUnknown
+			case code:
+				value[key] = hideHostNames(hideShares(text, shares), names) // an address in it is one that the user gave
 			default:
-				value[key] = hideHostNames(text, names)
+				value[key] = hideServers(hideHostNames(hideShares(hideStorage(text), shares), names))
 			}
 		}
 	}

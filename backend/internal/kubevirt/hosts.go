@@ -395,7 +395,8 @@ func (r *StatusReader) HostNames() (names []string, known bool) {
 	return slices.Sorted(maps.Keys(r.names.names)), time.Since(r.names.readAt) < hostNamesAge
 }
 
-// WatchHosts keeps up to date what the hosts are called and when each was last heard of, until ctx ends.
+// WatchHosts keeps up to date what the hosts are called, when each was last heard of, and where the disks are kept,
+// until ctx ends.
 func (r *StatusReader) WatchHosts(ctx context.Context) {
 	for wait := hostsAgain; ; wait = hostsEvery {
 		_ = crash.Call("look at the hosts", func() error {
@@ -403,6 +404,14 @@ func (r *StatusReader) WatchHosts(ctx context.Context) {
 			defer cancel()
 			if _, err := r.hosts(ctx); err != nil {
 				log.Printf("look at the hosts: %v", err)
+			}
+			return nil
+		})
+		_ = crash.Call("look at the storage", func() error {
+			ctx, cancel := context.WithTimeout(ctx, sharedListTimeout)
+			defer cancel()
+			if err := r.lookAtStorage(ctx); err != nil {
+				log.Printf("look at the storage: %v", err)
 			}
 			return nil
 		})

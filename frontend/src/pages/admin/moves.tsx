@@ -101,6 +101,7 @@ const reasons: Record<string, keyof Messages> = {
   NOT_STARTED: "moveNotStarted",
   MOVE_FAILED: "moveBroken",
   NOT_STARTED_THERE: "moveNotStartedThere",
+  NOT_ON_AGAIN: "moveNotOnAgain",
   LEFT_OFF: "moveLeftOff",
 };
 

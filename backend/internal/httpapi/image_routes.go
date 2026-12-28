@@ -113,7 +113,7 @@ func createImage(w http.ResponseWriter, r *http.Request, prober ImageProber, cac
 			writeError(w, http.StatusBadRequest, "IMAGE_FORMAT_UNSUPPORTED", err.Error())
 			return
 		case errors.Is(err, imageprobe.ErrUnreachable):
-			writeError(w, http.StatusBadRequest, "IMAGE_SOURCE_UNREACHABLE", "the image url cannot be fetched: "+err.Error())
+			writeError(w, http.StatusBadRequest, "IMAGE_SOURCE_UNREACHABLE", "the image url cannot be fetched: "+hideServers(err.Error()))
 			return
 		default:
 			log.Printf("image %q: virtual size unknown: %v", input.Name, err)

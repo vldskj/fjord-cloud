@@ -134,6 +134,7 @@ var projectCalls = map[string][]projectCall{
 	"GET /vms/{vmID}/usage":             {{path: "/vms/<vm>/usage?range=1h"}, {path: "/vms/<vm>/usage?range=24h"}},
 	"GET /vms/{vmID}/console/stream":    {{path: "/vms/<vm>/console/stream"}},
 	"POST /vms/{vmID}/force-stop":       {{path: "/vms/<vm>/force-stop"}},
+	"POST /vms/{vmID}/grow-root-disk":   {{path: "/vms/<vm>/grow-root-disk", body: `{"sizeGiB":900}`}},
 	"POST /vms/{vmID}/restart":          {{path: "/vms/<vm>/restart"}},
 	"POST /vms/{vmID}/revert":           {{path: "/vms/<vm>/revert", body: `{"snapshotId":"<rootSnapshot>"}`}},
 	"DELETE /vms/{vmID}/revert":         {{path: "/vms/<vm>/revert", own: http.StatusConflict}},
@@ -146,6 +147,7 @@ var projectCalls = map[string][]projectCall{
 	"DELETE /volumes/{volumeID}":        {{path: "/volumes/<volume>"}},
 	"POST /volumes/{volumeID}/attach":   {{path: "/volumes/<volume>/attach", body: `{"vmId":"<vm>"}`}},
 	"POST /volumes/{volumeID}/detach":   {{path: "/volumes/<usedVolume>/detach"}},
+	"POST /volumes/{volumeID}/grow":     {{path: "/volumes/<volume>/grow", body: `{"sizeGiB":900}`}},
 	"POST /volumes/{volumeID}/revert":   {{path: "/volumes/<volume>/revert", body: `{"snapshotId":"<snapshot>"}`}},
 	"DELETE /volumes/{volumeID}/revert": {{path: "/volumes/<volume>/revert", own: http.StatusConflict}},
 	"POST /volumes": {
@@ -207,7 +209,7 @@ func newTwoProjects(t *testing.T, database string, before *twoProjects) *twoProj
 		StatusReader: running{}, ConsoleStreamer: w.console, NetworkStatusReader: w.reader, BootLogReader: &fakeBootLogReader{log: "log"},
 		ImageCache: w.cache, ImageUploader: &fakeUploader{}, ImageUploads: NewUploadTable(), ImageUploadMaxBytes: 1 << 30,
 		FloatingIPNetwork: "external", FloatingIPRanges: []domain.IPRange{{First: netip.MustParseAddr("192.0.2.10"), Last: netip.MustParseAddr("192.0.2.40")}},
-		VolumeStateReader: w.volumes, SnapshotStateReader: w.halted, Containers: w.pods, VMUsage: store,
+		VolumeStateReader: w.volumes, VolumeGrowth: fakeGrowth(true), SnapshotStateReader: w.halted, Containers: w.pods, VMUsage: store,
 		Kubernetes: &Kubernetes{Store: store, ControlPlanes: w.k8s, Tenants: w.k8s, Workers: fakeWorkers{w.k8s}, Links: w.k8s,
 			Versions: []string{"v1.37.0", "v1.36.0"}, MaxClusters: 9}}
 	w.router = NewRouterWithDependencies(w.deps)
@@ -226,7 +228,7 @@ func (running) GetVirtualMachineStatus(context.Context, domain.VirtualMachine) (
 }
 
 func (running) GetVirtualMachineDetail(_ context.Context, vm domain.VirtualMachine) (domain.VirtualMachineDetail, error) {
-	return domain.VirtualMachineDetail{VirtualMachine: vm, RuntimeStatus: "Running", ConsoleAvailable: true}, nil
+	return domain.VirtualMachineDetail{VirtualMachine: vm, RuntimeStatus: "Running", DataVolumePhase: "Succeeded", ConsoleAvailable: true}, nil
 }
 
 func (w *twoProjects) ask(method, project, path, body string) (int, string) {

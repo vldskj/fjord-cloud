@@ -17,6 +17,12 @@ from a backup, clear it in this order:
 
 The revert can then be started again.
 
+## Disks larger than the database says
+
+A restored database can also be older than a disk it knows: the disk was grown after the backup. The API leaves the
+size as the database has it, and logs once that the disk asks for more. See
+[growing volumes and root disks](volume-growth.md#a-database-older-than-the-disks).
+
 ## Background
 
 Fjord Cloud never deletes a disk the database does not know. This happens after the database is restored from a
