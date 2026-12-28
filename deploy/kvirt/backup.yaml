@@ -99,10 +99,10 @@ rules:
     resources: ["cronjobs"]
     resourceNames: ["fjord-postgres-backup"]
     verbs: ["get"]
-  # Which storage classes the volumes are of (FJORD_STORAGE_CLAIMS). Not what is in them.
+  # Which storage class the volume is of (FJORD_STORAGE_CLAIMS). Not what is in it.
   - apiGroups: [""]
     resources: ["persistentvolumeclaims"]
-    resourceNames: ["fjord-postgres-backup", "fjord-postgres"]
+    resourceNames: ["fjord-postgres-backup"]
     verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
