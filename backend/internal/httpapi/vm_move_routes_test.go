@@ -213,6 +213,21 @@ func TestVolumesStayPutWhileAVMMoves(t *testing.T) {
 	}
 }
 
+func TestNoVolumeIsMadeForAVMThatMoves(t *testing.T) {
+	const volumes = "/api/v1/projects/mine/volumes"
+	const body = `{"name":"new","sizeGiB":1,"vmId":"mine-web"}`
+	f := newMoveFixture(t, "Running", moveHost("kvm2", "", 4<<30))
+	f.moves.move.State = domain.VMMoveMoving
+	f.want(f.send("root", "POST", volumes, body), http.StatusConflict, "VM_MOVING")
+	if w := f.send("root", "GET", volumes, ""); strings.Contains(w.Body.String(), `"new"`) {
+		t.Errorf("made all the same: %s", w.Body)
+	}
+	f.moves.move.EndedAt = &time.Time{}
+	if w := f.send("root", "POST", volumes, body); w.Code != http.StatusCreated {
+		t.Errorf("once it is there: %d %s", w.Code, w.Body)
+	}
+}
+
 func TestTheISOStaysPutWhileAVMMoves(t *testing.T) {
 	const cdrom = "/api/v1/projects/mine/vms/mine-web/cdrom"
 	f := newMoveFixture(t, "Running", moveHost("kvm2", "", 4<<30))

@@ -398,6 +398,11 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 			if refuseOtherVM(w, r, "vmCreatedAt", vm) {
 				return
 			}
+			// Without the lock a move can still begin after this, so it is asked again below; but one that goes on
+			// already leaves no volume behind that is attached to nothing.
+			if !moves.refuse(w, r, vm.ID) {
+				return
+			}
 		}
 		var v domain.Volume
 		if request.SnapshotID != "" {
