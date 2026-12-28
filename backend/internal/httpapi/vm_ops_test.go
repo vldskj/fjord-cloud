@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
@@ -134,5 +135,55 @@ func TestForceStopVirtualMachine(t *testing.T) {
 	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/projects/platform/vms/nope/force-stop", nil))
 	if rec.Code != http.StatusNotFound || errorCode(t, rec) != "VM_NOT_FOUND" {
 		t.Fatalf("expected 404 VM_NOT_FOUND, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// stuckStart starts a VM only once it is let go.
+type stuckStart struct {
+	*recordingProvisioner
+	started, letGo chan struct{}
+}
+
+func (p stuckStart) StartVirtualMachine(context.Context, domain.VirtualMachine) error {
+	close(p.started)
+	<-p.letGo
+	return nil
+}
+
+// What starts and stops a VM waits for the change of it that is under way, so none acts on what is no longer so.
+func TestStopsWaitForTheChangeUnderWay(t *testing.T) {
+	vm := domain.VirtualMachine{ID: "platform-web-01", ProjectID: "platform", Name: "web-01", Status: "Running"}
+	provisioner := stuckStart{&recordingProvisioner{}, make(chan struct{}), make(chan struct{})}
+	router := NewRouterWithDependencies(Dependencies{Store: &fakeCatalogStore{vms: []domain.VirtualMachine{vm}},
+		Provisioner: provisioner, StatusReader: fakeStatusReader{statuses: map[string]string{vm.ID: "Running"}}})
+	type answer struct {
+		action string
+		code   int
+	}
+	answers := make(chan answer, 4)
+	ask := func(action string) {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/projects/platform/vms/platform-web-01/"+action, nil))
+		answers <- answer{action, rec.Code}
+	}
+	go ask("start")
+	<-provisioner.started
+	for _, action := range []string{"stop", "force-stop", "restart"} {
+		go ask(action)
+	}
+	select {
+	case a := <-answers:
+		t.Errorf("%s did not wait: %d", a.action, a.code)
+		answers <- a
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(provisioner.letGo)
+	for range 4 {
+		if a := <-answers; a.code != http.StatusAccepted {
+			t.Errorf("%s: %d", a.action, a.code)
+		}
+	}
+	if len(provisioner.stoppedVMs) != 1 || len(provisioner.forceStoppedVMs) != 1 || len(provisioner.restartedVMs) != 1 {
+		t.Errorf("reached the cluster: %+v", provisioner.recordingProvisioner)
 	}
 }

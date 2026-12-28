@@ -1228,7 +1228,13 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		if !ok {
 			return
 		}
-		vm, err := store.GetVirtualMachine(r.Context(), chi.URLParam(r, "projectID"), chi.URLParam(r, "vmID"))
+		projectID, vmID := chi.URLParam(r, "projectID"), chi.URLParam(r, "vmID")
+		unlockVM, ok := lockVM(w, r, vmLocks, projectID, vmID)
+		if !ok {
+			return
+		}
+		defer unlockVM()
+		vm, err := store.GetVirtualMachine(r.Context(), projectID, vmID)
 		if err != nil {
 			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
 			return
@@ -1252,7 +1258,13 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		if !ok {
 			return
 		}
-		vm, err := store.GetVirtualMachine(r.Context(), chi.URLParam(r, "projectID"), chi.URLParam(r, "vmID"))
+		projectID, vmID := chi.URLParam(r, "projectID"), chi.URLParam(r, "vmID")
+		unlockVM, ok := lockVM(w, r, vmLocks, projectID, vmID)
+		if !ok {
+			return
+		}
+		defer unlockVM()
+		vm, err := store.GetVirtualMachine(r.Context(), projectID, vmID)
 		if err != nil {
 			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
 			return
@@ -1273,7 +1285,13 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		if !ok {
 			return
 		}
-		vm, err := store.GetVirtualMachine(r.Context(), chi.URLParam(r, "projectID"), chi.URLParam(r, "vmID"))
+		projectID, vmID := chi.URLParam(r, "projectID"), chi.URLParam(r, "vmID")
+		unlockVM, ok := lockVM(w, r, vmLocks, projectID, vmID)
+		if !ok {
+			return
+		}
+		defer unlockVM()
+		vm, err := store.GetVirtualMachine(r.Context(), projectID, vmID)
 		if err != nil {
 			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
 			return
