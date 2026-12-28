@@ -2,6 +2,7 @@ package domain
 
 import (
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -78,6 +79,15 @@ type Image struct {
 	Firmware string `json:"firmware"`
 	// Progress is the percentage of an image being filled, while the cluster reports one.
 	Progress *int `json:"progress,omitempty"`
+	// NoCloudInit is set for an image that makes no users and takes no passwords or keys; see IgnoresCloudInit.
+	NoCloudInit bool `json:"noCloudInit,omitempty"`
+}
+
+// IgnoresCloudInit says whether an image is known to go by none of a VM's cloud-init settings. CirrOS runs user data
+// only when it is a script (cirros-dev/cirros@0.6.2:src/sbin/cirros-userdata). It is known by what it was made from, so
+// one under another name is not found.
+func (i Image) IgnoresCloudInit() bool {
+	return strings.Contains(strings.ToLower(i.SourceURL+" "+i.SourceName), "cirros")
 }
 
 // Image cache states.
@@ -255,6 +265,9 @@ type CustomMachineTypeSettings struct {
 	MaxMemoryBytes   int64 `json:"maxMemoryBytes"`
 	MaxRootDiskBytes int64 `json:"maxRootDiskBytes"`
 }
+
+// DefaultUsername is the user made in a VM for a password or key that comes without a user name.
+const DefaultUsername = "cloudia"
 
 type CloudInitConfig struct {
 	Username string `json:"username"`

@@ -109,24 +109,21 @@ func TestBuildResourcesAddsCloudInitNoCloudWhenProvided(t *testing.T) {
 	}
 }
 
-func TestBuildResourcesUsesCirrOSDefaultUserWithoutDuplicateUserBlock(t *testing.T) {
-	plan := domain.VirtualMachineProvisioningPlan{
-		VirtualMachine: domain.VirtualMachine{ID: "platform-web-01", ProjectID: "platform", Name: "web-01", CPU: 1, MemoryBytes: 512 * 1024 * 1024, RootDiskBytes: 2 * 1024 * 1024 * 1024},
-		Image:          domain.Image{ID: "platform-cirros", SourceURL: "https://example.invalid/cirros.img"},
-		CloudInit: &domain.CloudInitConfig{
-			Username: "cirros",
-			Password: "gocubsgo",
-		},
-	}
-
-	resources := BuildResources("fjord-vms", "test-delete", plan)
-
-	userData := firstBootData(t, resources)
-	if strings.Contains(userData, "name: cirros") {
-		t.Fatalf("expected CirrOS default user to avoid duplicate user block, got:\n%s", userData)
-	}
-	if !strings.Contains(userData, "    cirros:$6$") {
-		t.Fatalf("expected userData to set CirrOS password, got:\n%s", userData)
+// Whatever the user is called, the password and the key get to them.
+func TestCloudInitGivesEveryUserTheirKey(t *testing.T) {
+	for username, want := range map[string]string{"cirros": "cirros", "ubuntu": "ubuntu", "": "cloudia"} {
+		var parsed struct {
+			Users []any
+		}
+		text := buildCloudInitUserData(domain.CloudInitConfig{Username: username, Password: "pw", SSHPublicKey: "ssh-ed25519 AAAA a"})
+		if err := yaml.Unmarshal([]byte(text), &parsed); err != nil || len(parsed.Users) != 2 {
+			t.Fatalf("%q: %v\n%s", username, err, text)
+		}
+		user, _ := parsed.Users[1].(map[string]any)
+		keys, _ := user["ssh_authorized_keys"].([]any)
+		if user["name"] != want || len(keys) != 1 || keys[0] != "ssh-ed25519 AAAA a" || !strings.Contains(text, "    "+want+":$6$") {
+			t.Errorf("%q:\n%s", username, text)
+		}
 	}
 }
 
@@ -214,9 +211,6 @@ func TestCloudInitSwitchesLoginShellToBashWhenPresent(t *testing.T) {
 	}
 	if got := comma["runcmd"].([]any)[0].([]any)[4]; got != "a, b" {
 		t.Fatalf("username arg = %#v", got)
-	}
-	if cirros := buildCloudInitUserData(domain.CloudInitConfig{Username: "cirros", Password: "pw"}); strings.Contains(cirros, "runcmd") {
-		t.Fatalf("CirrOS default user needs no shell change:\n%s", cirros)
 	}
 }
 

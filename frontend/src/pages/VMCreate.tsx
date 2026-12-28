@@ -154,9 +154,11 @@ export function VMCreate() {
   }, [minDisk, maxDisk, customDiskEdited]);
 
   const windows = image?.osType === "windows";
+  const noAccounts = Boolean(image?.noCloudInit);
+  const noCloudInit = windows || noAccounts;
   // Undefined until it is known whether there are saved keys: a VM must not end up without one because they did not load.
   const sshUnpicked = keyPairs.data && (keyPairs.data.length ? "saved" : "none");
-  const sshMode = fromIso || windows ? "none" : health.isLoading ? undefined : !keyPairsOn ? "typed" : sshPick ?? sshUnpicked;
+  const sshMode = fromIso || noCloudInit ? "none" : health.isLoading ? undefined : !keyPairsOn ? "typed" : sshPick ?? sshUnpicked;
   const keyPair = keyPairs.data?.find((pair) => pair.id === keyPairId);
   const newestKeyPair = keyPairs.data?.[0]?.id;
   useEffect(() => {
@@ -164,6 +166,7 @@ export function VMCreate() {
       setKeyPairId(newestKeyPair);
     }
   }, [keyPairId, newestKeyPair]);
+  const needsUser = Boolean(password || (sshMode === "saved" && keyPair) || (sshMode === "typed" && sshKey.trim()));
   const sshProblem = sshMode === "typed" ? publicKeyProblem(sshKey) : undefined;
 
   const create = useMutation({
@@ -180,8 +183,8 @@ export function VMCreate() {
           cloudInit: fromIso
             ? undefined
             : {
-                username: username.trim() || undefined,
-                password: password || undefined,
+                username: (!noAccounts && username.trim()) || undefined,
+                password: (!noAccounts && password) || undefined,
                 sshPublicKey: sshMode === "typed" ? sshKey.trim() || undefined : undefined,
                 keyPairId: sshMode === "saved" ? keyPair?.id : undefined,
               },
@@ -215,7 +218,7 @@ export function VMCreate() {
     subnet !== undefined && privateIp.trim() !== "" && (privateIp.trim() === subnet.gateway || !isHostOf(privateIp.trim(), parseCidr(subnet.cidr)));
   const groupsMissing = network !== undefined && groupIds !== undefined && pickedGroups.length === 0;
   // The first boot formats and mounts them through cloud-init, which an ISO install and a Windows image do not run.
-  const volumesMountable = !fromIso && !windows;
+  const volumesMountable = !fromIso && !noCloudInit;
   const volumeNames = newVolumes.map((v) => v.name.trim());
   const volumesValid = newVolumes.every(
     (v, i) => v.name.trim() !== "" && !volumeNameError(t, v.name) && !volumeSizeError(t, v.size) && volumeNames.indexOf(v.name.trim()) === i,
@@ -580,16 +583,22 @@ export function VMCreate() {
 
           {!fromIso && (
           <Card title={<Step n={6}>{t.createStepAccess}</Step>}>
+            {noAccounts && (
+              <div style={{ marginBottom: 14 }}>
+                <Alert tone="info">{t.createNoAccounts}</Alert>
+              </div>
+            )}
             <div className="form-grid">
-              <Field label={t.createUsername} hint={t.createUsernameHint}>
-                {(id) => <Input id={id} value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="off" />}
+              <Field label={t.createUsername} hint={noAccounts ? undefined : needsUser ? t.createUsernameDefault : t.createUsernameHint}>
+                {(id) => <Input id={id} disabled={noAccounts} value={noAccounts ? "" : username} onChange={(event) => setUsername(event.target.value)} autoComplete="off" />}
               </Field>
               <Field label={t.createPassword}>
                 {(id) => (
                   <Input
                     id={id}
                     type="password"
-                    value={password}
+                    disabled={noAccounts}
+                    value={noAccounts ? "" : password}
                     maxLength={128}
                     onChange={(event) => setPassword(event.target.value)}
                     autoComplete="new-password"
@@ -606,9 +615,9 @@ export function VMCreate() {
                   value={sshMode}
                   onChange={setSshPick}
                   options={[
-                    { value: "saved", label: t.createSshSaved, disabled: windows },
-                    { value: "typed", label: t.createSshTyped, disabled: windows },
-                    { value: "none", label: t.none, disabled: windows },
+                    { value: "saved", label: t.createSshSaved, disabled: noCloudInit },
+                    { value: "typed", label: t.createSshTyped, disabled: noCloudInit },
+                    { value: "none", label: t.none, disabled: noCloudInit },
                   ]}
                 />
                 {windows && <span className="field-hint">{t.createSshWindows}</span>}

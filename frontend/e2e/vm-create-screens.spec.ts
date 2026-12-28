@@ -27,6 +27,7 @@ async function serve(page: Page, { networking = true, networks = ["one", "two", 
       case "/images":
         return reply([
           { id: "cirros", name: "CirrOS", scope: "public", status: "Ready", osType: "linux", minRootDiskBytes: 1 },
+          { id: "tiny", name: "Tiny", scope: "public", status: "Ready", osType: "linux", minRootDiskBytes: 1, noCloudInit: true },
           { id: "win", name: "Windows Server", scope: "public", status: "Ready", osType: "windows", minRootDiskBytes: 1 },
         ]);
       case "/machine-types":
@@ -103,7 +104,7 @@ test("new volumes are mounted at first boot unless the image cannot", async ({ p
   await page.locator(".choice").filter({ hasText: "Windows Server" }).click();
   await expect(mount).toBeDisabled();
   await expect(mount).not.toBeChecked();
-  await expect(page.getByText("ISO 설치와 Windows 이미지는 자동으로 마운트하지 못합니다.")).toBeVisible();
+  await expect(page.getByText("ISO 설치, Windows, CirrOS는 자동으로 마운트하지 못합니다.")).toBeVisible();
   await create(page).click();
   await page.locator(".choice").filter({ hasText: "CirrOS" }).click();
   await page.getByText("포맷하고 /mnt/<볼륨 이름>에 마운트").click();
@@ -136,4 +137,23 @@ test("an SSH key that cannot be read is an error of its field", async ({ page })
   await create(page).click();
   await expect(error).toBeVisible();
   expect(sent).toHaveLength(2);
+});
+
+test("the form says whom a password makes, and that some images take no user", async ({ page }) => {
+  const sent = await serve(page);
+  await expect(page.getByText("비워 두면 계정을 새로 만들지 않습니다")).toBeVisible();
+  await page.getByLabel("비밀번호").fill("pw");
+  await expect(page.getByText("비워 두면 cloudia 계정을 만듭니다")).toBeVisible();
+  await page.getByLabel("사용자 이름").fill("me");
+  await page.locator(".choice").filter({ hasText: "Tiny" }).click();
+  await expect(page.getByText("cirros / gocubsgo로 로그인하세요")).toBeVisible();
+  await expect(page.getByLabel("사용자 이름")).toBeDisabled();
+  await expect(page.getByLabel("사용자 이름")).toHaveValue("");
+  await expect(page.getByLabel("비밀번호")).toBeDisabled();
+  if (process.env.SHOTS) {
+    await page.screenshot({ path: `${process.env.SHOTS}/vm-create-no-accounts.png`, fullPage: true });
+  }
+  await create(page).click();
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0].cloudInit).toEqual({});
 });

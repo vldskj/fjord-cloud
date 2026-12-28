@@ -239,6 +239,7 @@ func scanImage(row pgx.Row, image *domain.Image) error {
 		return err
 	}
 	setMinRootDisk(image)
+	image.NoCloudInit = image.IgnoresCloudInit()
 	return nil
 }
 
