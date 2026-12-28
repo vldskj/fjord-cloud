@@ -124,7 +124,7 @@ export function HostDetail() {
                     <td>{formatBytes(vm.memoryBytes)}</td>
                     {moves.on && (
                       <td>
-                        <MoveState moves={moves} vmId={vm.id} />
+                        <MoveState moves={moves} vmId={vm.id} hostDown={host.status === "NoAnswer"} />
                       </td>
                     )}
                   </tr>
@@ -134,7 +134,7 @@ export function HostDetail() {
           </div>
         )}
       </Card>
-      <RecentMoves moves={moves} host={host.name} />
+      <RecentMoves moves={moves} listed={vms} />
       <Card title={t.detailEssentials}>
         <DescriptionList
           items={[

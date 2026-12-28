@@ -217,6 +217,8 @@ function changeOf(detail: string, t: Messages) {
     "disabled:true": t.usrDisable,
     "disabled:false": t.usrEnable,
     "quota:none": t.dashQuotaUnset,
+    "how:running": t.moveLive,
+    "how:restart": t.moveRestart,
     "to:any": `${t.audToHost}: ${t.audAnyHost}`,
   };
   return detail

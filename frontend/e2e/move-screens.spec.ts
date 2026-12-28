@@ -13,7 +13,7 @@ const vm = (id: string, fields: object = {}) => ({
 });
 const move = (id: string, fields: object = {}) => ({
   id: `move-${id}`, projectId: "platform", vmId: `platform-${id}`, vmName: id, fromHost: "host-1", chosenHost: "", toHost: "", state: "Moving", reason: "", detail: "",
-  requestedBy: "me", createdAt: ago(60), endedAt: null, stopping: "", ...fields,
+  restarts: false, requestedBy: "me", createdAt: ago(60), endedAt: null, stopping: "", ...fields,
 });
 const hosts = [host("host-1"), host("host-2"), host("host-3", { freeMemoryBytes: GiB }), host("control-1", { whyNoVms: "ControlPlane", freeMemoryBytes: 0 })];
 const vms = [
@@ -94,7 +94,7 @@ test("one VM is moved to a chosen host", async ({ page }) => {
   await expect(page.getByText("옮기는 중 → host-2")).toBeVisible();
   await expect(pick(page, "web")).toBeDisabled();
   await expect(pick(page, "web")).not.toBeChecked();
-  expect(sent(state, "POST")).toEqual(['platform/platform-web {"host":"host-2"}']);
+  expect(sent(state, "POST")).toEqual(['platform/platform-web {"host":"host-2","restart":false}']);
   expect(new URL(state.asked.find((r) => r.method() === "POST")!.url()).searchParams.get("createdAt")).toBe("2026-12-01T00:00:00Z");
 });
 
@@ -117,7 +117,7 @@ test("several VMs are moved, and those that cannot be are said", async ({ page }
   await confirm(page).click();
   await expect(dialog).toHaveCount(0);
   await expect(pick(page, "db")).not.toBeChecked();
-  expect(sent(state, "POST")).toEqual(['platform/platform-web {"host":""}', 'platform/platform-db {"host":""}', 'platform/platform-db {"host":""}']);
+  expect(sent(state, "POST")).toEqual(['platform/platform-web {"host":"","restart":false}', 'platform/platform-db {"host":"","restart":false}', 'platform/platform-db {"host":"","restart":false}']);
 });
 
 test("there is nothing to confirm where nothing can be moved", async ({ page }) => {
@@ -130,8 +130,40 @@ test("there is nothing to confirm where nothing can be moved", async ({ page }) 
   await pick(page, "web").uncheck();
   await pick(page, "win").check();
   await begin(page).click();
-  await expect(page.getByRole("dialog")).toContainText("켜 둔 채 옮길 수 없는 가상 머신입니다");
+  await expect(page.getByRole("radio", { name: /켜 둔 채 옮기기.*옮길 수 없는 가상 머신/ })).toBeDisabled();
   await expect(confirm(page)).toBeDisabled();
+});
+
+test("one that cannot be moved as it runs is turned off only when the admin says so", async ({ page }) => {
+  const state = await open(page);
+  await pick(page, "win").check();
+  await begin(page).click();
+  await expect(page.getByRole("dialog").getByRole("radio", { name: /켜 둔 채/ })).toBeDisabled();
+  await expect(page.getByRole("dialog").getByRole("radio", { name: /껐다가/ })).not.toBeChecked();
+  await expect(confirm(page)).toBeDisabled();
+  await page.getByRole("dialog").getByText("껐다가 다른 호스트에서 켜기").click();
+  await expect(page.getByRole("dialog")).toContainText("강제로 끕니다");
+  await shot(page, "move-restart");
+  await confirm(page).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(sent(state, "POST")).toEqual(['platform/platform-win {"host":"","restart":true}']);
+});
+
+test("a VM that is off on its way is still seen", async ({ page }) => {
+  await open(page, {
+    moves: [
+      move("web", { restarts: true, state: "Stopping", chosenHost: "host-2" }), move("db", { restarts: true, state: "Returning", stopping: "NOT_STARTED_THERE" }),
+      move("gone", { restarts: true, state: "Starting" }),
+      move("old", { restarts: true, state: "Failed", reason: "NOT_STARTED_THERE", endedAt: ago(100) }),
+    ],
+  });
+  await expect(page.getByRole("row").filter({ hasText: "끄는 중 → host-2" })).toContainText("web");
+  await expect(page.getByRole("row").filter({ hasText: "원래대로 켜는 중" })).toContainText("db");
+  await expect(page.getByRole("button", { name: "db 옮기기 취소" })).toHaveCount(0);
+  const recent = page.getByRole("table", { name: "옮기기 기록" });
+  await expect(recent.getByRole("row")).toHaveText([/가상 머신/, /gone.*껐다가 켜기.*켜는 중/, /old.*껐다가 켜기.*다른 호스트에서 켜지 못해 원래대로 켰습니다/]);
+  await expect(page.getByRole("button", { name: "gone 옮기기 취소" })).toBeVisible();
+  await shot(page, "moves-restart");
 });
 
 test("moves that go on can be canceled, and those that ended say how", async ({ page }) => {
@@ -148,7 +180,7 @@ test("moves that go on can be canceled, and those that ended say how", async ({ 
     ],
   });
   await expect(page.getByText("기다리는 중")).toBeVisible();
-  const recent = page.getByRole("table", { name: "최근에 옮긴 것" });
+  const recent = page.getByRole("table", { name: "옮기기 기록" });
   await expect(recent.getByRole("row")).toHaveText([/가상 머신/, /api-2.*옮기지 못함.*받을 호스트에 자리가 없습니다/, /api-1.*host-2.*옮김/, /api-3.*제때 시작하지 못했습니다.*in-flight/, /api-4.*취소됨/, /back.*host-2host-1/]);
   await shot(page, "moves");
   await page.getByRole("button", { name: "db 옮기기 취소" }).click();
@@ -165,3 +197,22 @@ test("moves that did not load are not shown as none", async ({ page }) => {
   await expect(page.getByRole("alert")).toContainText("옮기기 기록을 읽지 못했습니다", { timeout: 60_000 });
   await expect(page.getByRole("row").filter({ hasText: "web" })).toContainText("확인 안 됨");
 });
+
+for (const moving of [true, false]) {
+  test(`the user of a VM ${moving ? "reads that it is being moved" : "reads nothing of a move otherwise"}`, async ({ page }) => {
+    await page.addInitScript(() => window.localStorage.setItem("fjord-language", "ko"));
+    const virtualMachine = { id: "web", projectId: "platform", name: "web", imageId: "i", status: "Stopping", cpu: 1, memoryBytes: GiB, rootDiskBytes: GiB, subnetId: "", createdAt: ago(9999) };
+    const all: Record<string, unknown> = {
+      "/auth/me": { id: "me", displayName: "나", role: "user", mustChangePassword: false },
+      "/projects": [{ id: "platform", name: "Platform", description: "", createdAt: ago(9999) }],
+      "/projects/platform/vms/web": { virtualMachine, runtimeStatus: "Stopping", events: [], securityGroups: [], ...(moving ? { moving } : {}) },
+    };
+    await page.route("**/api/v1/**", (route) => {
+      const path = new URL(route.request().url()).pathname.replace("/api/v1", "");
+      return path === "/health" ? route.fulfill({ json: { status: "ok", vmMoves: true } }) : route.fulfill({ json: { data: all[path] ?? [] } });
+    });
+    await page.goto("/projects/platform/vms/web");
+    await expect(page.getByRole("heading", { name: "네트워크" })).toBeVisible();
+    await expect(page.getByText("관리자가 가상 머신을 다른 호스트로 옮기는 중입니다")).toHaveCount(moving ? 1 : 0);
+  });
+}

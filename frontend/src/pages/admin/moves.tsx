@@ -1,4 +1,4 @@
-// Moving running VMs to other hosts, on the page of the host that they are on.
+// Moving VMs to other hosts, on the page of the host that they are on.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router";
@@ -32,6 +32,7 @@ export function useMoves(host: string) {
     on,
     query,
     busy: under.length > 0,
+    goingOn: under,
     under: (vmId: string) => under.find((move) => move.vmId === vmId),
     ended: (query.data ?? [])
       .filter((move) => move.endedAt && ofHost(move))
@@ -49,8 +50,16 @@ export function MovesNotLoaded({ moves }: { moves: Moves }) {
   ) : null;
 }
 
-// MoveState is what a VM's row says of its move.
-export function MoveState({ moves, vmId }: { moves: Moves; vmId: string }) {
+const states: Record<string, keyof Messages> = {
+  Waiting: "moveWaiting",
+  Moving: "moveMoving",
+  Stopping: "moveTurnsOff",
+  Starting: "moveTurnsOn",
+  Returning: "moveReturns",
+};
+
+// MoveState is what a VM's row says of its move. Its host may be down, and then a VM that is turned off never goes off.
+export function MoveState({ moves, vmId, hostDown }: { moves: Moves; vmId: string; hostDown?: boolean }) {
   const { t, errorText } = useI18n();
   const queryClient = useQueryClient();
   const move = moves.under(vmId);
@@ -61,19 +70,21 @@ export function MoveState({ moves, vmId }: { moves: Moves; vmId: string }) {
   if (!move) {
     return moves.query.data ? "—" : moves.query.isError ? t.statusUnknown : "";
   }
-  const to = move.chosenHost && ` → ${move.chosenHost}`;
+  const canceling = move.stopping !== "" && move.state !== "Returning";
+  const to = move.chosenHost && move.state !== "Returning" ? ` → ${move.chosenHost}` : "";
   return (
     <div className="cell-main">
       <span className="row">
         <Badge tone="info" dot>
-          {move.stopping ? t.moveStopping : `${move.state === "Waiting" ? t.moveWaiting : t.moveMoving}${to}`}
+          {canceling ? t.moveStopping : `${String(t[states[move.state] ?? "moveMoving"])}${to}`}
         </Badge>
-        {!move.stopping && (
+        {!move.stopping && move.state !== "Returning" && (
           <Button size="sm" variant="ghost" aria-label={fill(t.moveCancelOf, { name: move.vmName })} loading={cancel.isPending} onClick={() => cancel.mutate(move)}>
             {t.cancel}
           </Button>
         )}
       </span>
+      {hostDown && move.state === "Stopping" && <span className="cell-sub">{t.moveHostDown}</span>}
       {cancel.isError && (
         <span className="field-error" role="alert">
           {errorText(cancel.error)}
@@ -89,12 +100,15 @@ const reasons: Record<string, keyof Messages> = {
   NOT_MOVABLE: "moveNotMovable",
   NOT_STARTED: "moveNotStarted",
   MOVE_FAILED: "moveBroken",
+  NOT_STARTED_THERE: "moveNotStartedThere",
 };
 
-// RecentMoves are the moves from and to a host that ended, the last one first.
-export function RecentMoves({ moves, host }: { moves: Moves; host: string }) {
+// RecentMoves are the moves from and to a host that ended, the last one first. Before them are those that go on of VMs
+// that are not among the host's now, listed: a VM is on no host between being turned off and on.
+export function RecentMoves({ moves, listed }: { moves: Moves; listed: HostVirtualMachine[] }) {
   const { t, language } = useI18n();
-  if (!moves.on || moves.ended.length === 0) {
+  const between = moves.goingOn.filter((move) => !listed.some((vm) => vm.id === move.vmId));
+  if (!moves.on || moves.ended.length + between.length === 0) {
     return null;
   }
   const results = { Done: ["success", t.moveDone], Failed: ["error", t.moveFailed], Canceled: ["warning", t.moveCanceled] } as const;
@@ -105,6 +119,7 @@ export function RecentMoves({ moves, host }: { moves: Moves; host: string }) {
           <thead>
             <tr>
               <th>{t.nounVm}</th>
+              <th>{t.moveMethod}</th>
               <th>{t.audFromHost}</th>
               <th>{t.moveToHost}</th>
               <th>{t.moveResult}</th>
@@ -112,6 +127,20 @@ export function RecentMoves({ moves, host }: { moves: Moves; host: string }) {
             </tr>
           </thead>
           <tbody>
+            {between.map((move) => (
+              <tr key={move.id}>
+                <td>
+                  <Link to={projectPath(move.projectId, `vms/${move.vmId}`)}>{move.vmName}</Link>
+                </td>
+                <td>{move.restarts ? t.moveRestart : t.moveLive}</td>
+                <td>{move.fromHost}</td>
+                <td>—</td>
+                <td>
+                  <MoveState moves={moves} vmId={move.vmId} />
+                </td>
+                <td>—</td>
+              </tr>
+            ))}
             {moves.ended.map((move) => {
               const [tone, text] = results[move.state as keyof typeof results];
               const reason = move.state === "Failed" && reasons[move.reason];
@@ -120,6 +149,7 @@ export function RecentMoves({ moves, host }: { moves: Moves; host: string }) {
                   <td>
                     <Link to={projectPath(move.projectId, `vms/${move.vmId}`)}>{move.vmName}</Link>
                   </td>
+                  <td>{move.restarts ? t.moveRestart : t.moveLive}</td>
                   <td>{move.fromHost}</td>
                   <td>{move.toHost || "—"}</td>
                   <td>
@@ -151,26 +181,29 @@ export function MoveDialog({ host, vms, onClose }: { host: string; vms: HostVirt
   const { tell } = useTellElsewhere();
   // Fixed when the dialog opens, so a refresh behind it does not change what is confirmed.
   const [picks] = useState(vms);
-  const [left, setLeft] = useState(() => picks.filter((vm) => vm.movable));
+  const [pending, setPending] = useState(picks);
+  // The admin chooses to turn a VM off: that is never done because it cannot be moved as it runs.
+  const [method, setMethod] = useState(picks.some((vm) => vm.movable) ? "live" : "");
+  const left = pending.filter((vm) => method === "restart" || (method === "live" && vm.movable));
   const [failed, setFailed] = useState<Record<string, unknown>>({});
   const [target, setTarget] = useState("");
   const [running, setRunning] = useState(false);
   const [moved, setMoved] = useState(false);
-  const skipped = picks.filter((vm) => !vm.movable);
+  const skipped = method === "live" ? pending.filter((vm) => !vm.movable) : [];
   const only = picks.length === 1 ? picks[0] : undefined;
   const hosts = useQuery({ queryKey: keys.adminHosts, queryFn: ({ signal }) => api.admin.hosts(signal) });
   const others = (hosts.data ?? []).filter((other) => other.name !== host);
   const why = (other: Host, memory: number) =>
     other.whyNoVms ? whyNoVms(other, t) : other.load && other.freeMemoryBytes < memory ? t.moveTooSmall : "";
-  const smallest = Math.min(...left.map((vm) => vm.memoryBytes));
-  const none = hosts.isSuccess && left.length > 0 && others.every((other) => why(other, smallest));
+  const smallest = Math.min(...pending.map((vm) => vm.memoryBytes));
+  const none = hosts.isSuccess && others.every((other) => why(other, smallest));
 
   async function run() {
     setRunning(true);
     const errors: Record<string, unknown> = {};
     for (const vm of left) {
       try {
-        await api.admin.moveVM(vm, target);
+        await api.admin.moveVM(vm, target, method === "restart");
         setMoved(true);
       } catch (error) {
         errors[vm.id] = error;
@@ -185,13 +218,13 @@ export function MoveDialog({ host, vms, onClose }: { host: string; vms: HostVirt
       onClose(true);
       return;
     }
-    setLeft(failures);
+    setPending(failures);
     setFailed(errors);
   }
 
-  const option = (value: string, title: string, sub?: string, disabled?: boolean) => (
+  const option = (value: string, title: string, sub?: string, disabled?: boolean, picked = target, pick = setTarget, name = "move-target") => (
     <label className="choice" key={value}>
-      <input type="radio" name="move-target" checked={target === value} disabled={disabled || running} onChange={() => setTarget(value)} />
+      <input type="radio" name={name} checked={picked === value} disabled={disabled || running} onChange={() => pick(value)} />
       <span className="choice-title">{title}</span>
       {sub && <span className="choice-sub">{sub}</span>}
     </label>
@@ -239,25 +272,29 @@ export function MoveDialog({ host, vms, onClose }: { host: string; vms: HostVirt
         {only && failed[only.id] !== undefined && <Alert tone="error">{errorText(failed[only.id])}</Alert>}
         {skipped.length > 0 && (
           <div>
-            {!only && <div className="choice-group-label">{fill(t.moveSkipped, { n: skipped.length })}</div>}
-            {only ? (
-              <Alert tone="warning">{t.moveNotMovable}</Alert>
-            ) : (
-              <ul className="pick-list">
-                {skipped.map((vm) => (
-                  <li key={vm.id} className="is-skipped">
-                    <span className="cell-main">
-                      <strong>{vm.name}</strong>
-                      <span className="cell-sub">{t.moveNotMovable}</span>
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
+            <div className="choice-group-label">{fill(t.moveSkipped, { n: skipped.length })}</div>
+            <ul className="pick-list">
+              {skipped.map((vm) => (
+                <li key={vm.id} className="is-skipped">
+                  <span className="cell-main">
+                    <strong>{vm.name}</strong>
+                    <span className="cell-sub">{t.moveNotMovable}</span>
+                  </span>
+                </li>
+              ))}
+            </ul>
           </div>
         )}
+        <div role="radiogroup" aria-label={t.moveMethod}>
+          <div className="choice-group-label">{t.moveMethod}</div>
+          <div className="stack" style={{ gap: 8 }}>
+            {option("live", t.moveLiveLong, pending.some((vm) => vm.movable) ? undefined : t.moveNotMovable, !pending.some((vm) => vm.movable), method, setMethod, "move-method")}
+            {option("restart", t.moveRestartLong, t.moveRestartSub, false, method, setMethod, "move-method")}
+          </div>
+        </div>
+        {method === "restart" && <Alert tone="warning">{t.moveRestartWarning}</Alert>}
         {none && <Alert tone="warning">{t.errorHOST_UNAVAILABLE}</Alert>}
-        {only && left.length > 0 && (
+        {only && (
           <div role="radiogroup" aria-label={t.audToHost}>
             <div className="choice-group-label">{t.audToHost}</div>
             <div className="stack" style={{ gap: 8 }}>

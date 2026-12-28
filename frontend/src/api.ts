@@ -265,6 +265,7 @@ export type VirtualMachineDetail = {
   floatingIp?: { id: string; address: string };
   internalName?: string; // the VM's name inside its VPC
   events: RuntimeEvent[] | null; // null when the cluster reported none
+  moving?: boolean; // an admin moves it to another host by turning it off and on
   stateUnread?: boolean; // the cluster did not answer in time: what only it knows is left out
 };
 
@@ -503,8 +504,9 @@ export type VMMove = {
   vmName: string;
   fromHost: string;
   chosenHost: string; // empty for any
+  restarts: boolean; // it is turned off and started there, not moved as it runs
   toHost: string; // where it went
-  state: "Waiting" | "Moving" | "Done" | "Failed" | "Canceled";
+  state: "Waiting" | "Moving" | "Stopping" | "Starting" | "Returning" | "Done" | "Failed" | "Canceled";
   reason: string;
   detail: string; // in the cluster's words
   createdAt: string;
@@ -864,8 +866,8 @@ export const api = {
     host: (name: string, signal?: AbortSignal) => readData<HostDetail>(`/admin/hosts/${encodeURIComponent(name)}`, signal),
     moves: (signal?: AbortSignal) => readData<VMMove[]>("/admin/moves", signal),
     // To any host that can take it when host is empty.
-    moveVM: (vm: { projectId: string; id: string; createdAt?: string }, host: string) =>
-      request<void>("POST", `/admin/moves/${vm.projectId}/${vm.id}${vm.createdAt ? only(vm.createdAt) : ""}`, { host }),
+    moveVM: (vm: { projectId: string; id: string; createdAt?: string }, host: string, restart: boolean) =>
+      request<void>("POST", `/admin/moves/${vm.projectId}/${vm.id}${vm.createdAt ? only(vm.createdAt) : ""}`, { host, restart }),
     cancelMove: (projectId: string, vmId: string) => request<void>("DELETE", `/admin/moves/${projectId}/${vmId}`),
     machineTypes: (signal?: AbortSignal) => readData<MachineType[]>("/admin/machine-types", signal),
     createMachineType: (machineType: MachineTypeInput) => data<MachineType>("POST", "/admin/machine-types", machineType),
