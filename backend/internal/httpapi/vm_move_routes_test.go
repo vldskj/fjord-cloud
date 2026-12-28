@@ -4,8 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/go-chi/chi/v5"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
@@ -42,16 +46,17 @@ type moveFixture struct {
 	accountTest
 	moves       *fakeMoves
 	provisioner *recordingProvisioner
+	audit       *fakeAudit
 }
 
 func newMoveFixture(t *testing.T, status string, hosts ...domain.Host) moveFixture {
 	vm := domain.VirtualMachine{ID: "mine-web", ProjectID: "mine", Name: "web", Status: "Running", MemoryBytes: 2 << 30, CreatedAt: time.Unix(1000, 0).UTC()}
 	f := &fakeMoves{look: domain.VMMoveLook{Running: true, Host: "kvm1", Movable: true}}
-	provisioner := &recordingProvisioner{}
+	provisioner, audit := &recordingProvisioner{}, &fakeAudit{}
 	store := &fakeCatalogStore{vms: []domain.VirtualMachine{vm}, volumes: []domain.Volume{{ID: "mine-v", ProjectID: "mine", VMID: vm.ID}, {ID: "mine-free", ProjectID: "mine"}}}
 	return moveFixture{newAccountTest(t, NewRouterWithDependencies(Dependencies{Store: store, Provisioner: provisioner,
 		StatusReader: fakeStatusReader{statuses: map[string]string{vm.ID: status}},
-		Hosts:        fakeHosts{hosts: append([]domain.Host{moveHost("kvm1", "", 0)}, hosts...)}, VMMoves: &VMMoves{f, f}}), AccountOptions{}), f, provisioner}
+		Hosts:        fakeHosts{hosts: append([]domain.Host{moveHost("kvm1", "", 0)}, hosts...)}, VMMoves: &VMMoves{f, f}}), AccountOptions{Audit: audit}), f, provisioner, audit}
 }
 
 const movePath = "/api/v1/admin/moves/mine/mine-web"
@@ -115,6 +120,67 @@ func TestMoveVMRefuses(t *testing.T) {
 	f := newMoveFixture(t, "Running", room)
 	f.moves.fails = "look"
 	f.want(f.send("root", "POST", movePath, `{}`), http.StatusServiceUnavailable, "VM_STATUS_UNAVAILABLE")
+}
+
+// The log, which only admins read, says from where to where. Nothing else tells a member.
+func TestMovesAreAudited(t *testing.T) {
+	for body, want := range map[string]string{`{"host":"kvm2"}`: "from:kvm1 to:kvm2", `{}`: "from:kvm1 to:any", `{"host":"hunter2"}`: ""} {
+		f := newMoveFixture(t, "Running", moveHost("kvm2", "", 4<<30))
+		f.send("root", "POST", movePath, body)
+		if got := f.audit.take(); len(got) != 1 || got[0].Detail != want || got[0].TargetID != "mine-web" || got[0].ProjectID != "mine" {
+			t.Errorf("%s: %+v, want %q", body, got, want)
+		}
+		f.audit.listed = []domain.AuditEntry{{Detail: want}}
+		f.want(f.send("member", "GET", "/api/v1/admin/audit-logs", ""), http.StatusForbidden, "ADMIN_REQUIRED")
+		for _, path := range []string{"/vms", "/vms/mine-web", "/volumes"} {
+			if w := f.send("member", "GET", "/api/v1/projects/mine"+path, ""); w.Code != http.StatusOK || strings.Contains(w.Body.String(), "kvm") {
+				t.Errorf("%s: %d %s", path, w.Code, w.Body)
+			}
+		}
+		if w := f.send("member", "POST", "/api/v1/projects/mine/volumes/mine-v/detach", ""); strings.Contains(w.Body.String(), "kvm") {
+			t.Errorf("a member reads %s", w.Body)
+		}
+	}
+}
+
+func TestMoveVMFromAHostThatIsGone(t *testing.T) {
+	for _, status := range []string{domain.HostNoAnswer, domain.HostNotReady} {
+		f := newMoveFixture(t, "Running", moveHost("kvm2", "", 4<<30))
+		f.moves.look.Host = "kvm3"
+		f.want(f.send("root", "POST", movePath, `{}`), http.StatusConflict, "VM_HOST_NOT_READY") // no such host any more
+		f = newMoveFixture(t, "Running", moveHost("kvm2", "", 4<<30), domain.Host{Name: "kvm3", Status: status, WhyNoVMs: status})
+		f.moves.look.Host = "kvm3"
+		f.want(f.send("root", "POST", movePath, `{}`), http.StatusConflict, "VM_HOST_NOT_READY")
+		if f.moves.move.State != "" {
+			t.Errorf("recorded: %+v", f.moves.move)
+		}
+	}
+}
+
+// While another change of the VM is stuck, a move is refused soon and one that goes on can still be given up.
+func TestMovesDoNotWaitLong(t *testing.T) {
+	old := briefWait
+	briefWait = 20 * time.Millisecond
+	t.Cleanup(func() { briefWait = old })
+	vm := domain.VirtualMachine{ID: "mine-web", ProjectID: "mine"}
+	f, locks := &fakeMoves{move: domain.VMMove{State: domain.VMMoveMoving}}, &vpcLocks{}
+	unlock, err := locks.lock(t.Context(), vmLock("mine", "mine-web"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	router := chi.NewRouter()
+	registerVMMoveRoutes(router, vmMoveRoutes{&fakeCatalogStore{vms: []domain.VirtualMachine{vm}}, fakeStatusReader{}, fakeHosts{}, &VMMoves{f, f}, locks})
+	for method, want := range map[string]int{http.MethodPost: http.StatusConflict, http.MethodDelete: http.StatusAccepted} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(method, movePath, nil))
+		if w.Code != want || method == http.MethodPost && errorCode(t, w) != "VM_BUSY" {
+			t.Errorf("%s: %d %s", method, w.Code, w.Body)
+		}
+	}
+	if f.move.Stopping != domain.VMMoveByAdmin {
+		t.Errorf("%+v", f.move)
+	}
 }
 
 func TestVolumesStayPutWhileAVMMoves(t *testing.T) {

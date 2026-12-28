@@ -11,6 +11,8 @@ func TestVMMoveNext(t *testing.T) {
 	moving := VMMove{FromHost: "a", State: VMMoveMoving, CreatedAt: now.Add(-24 * time.Hour)}
 	old := waiting
 	old.CreatedAt = now.Add(-VMMoveOverdueAfter - time.Second)
+	refused := old
+	refused.Detail = "in-flight migration detected"
 	with := func(m VMMove, stopping string) VMMove { m.Stopping = stopping; return m }
 	onA := VMMoveLook{Running: true, Host: "a", Movable: true}
 	asked := func(change func(*VMMoveLook)) VMMoveLook {
@@ -28,6 +30,7 @@ func TestVMMoveNext(t *testing.T) {
 		{"asks", waiting, onA, VMMoveStep{Ask: true, State: VMMoveMoving}},
 		{"asked, but not written down", waiting, asked(func(*VMMoveLook) {}), VMMoveStep{State: VMMoveMoving}},
 		{"not begun in time", old, onA, VMMoveStep{State: VMMoveFailed, Reason: VMMoveOverdue}},
+		{"refused until too late", refused, onA, VMMoveStep{State: VMMoveFailed, Reason: VMMoveOverdue, Detail: "in-flight migration detected"}},
 		{"asked in time, but not written down", old, asked(func(*VMMoveLook) {}), VMMoveStep{State: VMMoveMoving}},
 		{"stopped before it was asked", waiting, VMMoveLook{}, VMMoveStep{State: VMMoveFailed, Reason: VMMoveStopped}},
 		{"restarted elsewhere before it was asked", waiting, VMMoveLook{Running: true, Host: "b", Movable: true}, VMMoveStep{State: VMMoveFailed, Reason: VMMoveStopped}},

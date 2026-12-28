@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -127,6 +128,7 @@ func (s vmMoveRoutes) start(w http.ResponseWriter, r *http.Request) {
 	if !refuseHost(w, hosts, look.Host, request.Host, vm.MemoryBytes) {
 		return
 	}
+	auditDetail(w, "from:"+look.Host, "to:"+cmp.Or(request.Host, "any"))
 	user, _ := CurrentUser(r.Context())
 	move, err := s.moves.Store.StartVMMove(r.Context(), vm, look.Host, request.Host, user.ID)
 	switch {
@@ -144,9 +146,14 @@ func (s vmMoveRoutes) start(w http.ResponseWriter, r *http.Request) {
 
 // refuseHost answers the request and returns false when a VM on a host cannot go to the chosen one, or to any when none
 // is chosen. Whether there is room is only refused when that is known: the cluster has the last word.
+// A VM whose host does not answer cannot leave it.
 func refuseHost(w http.ResponseWriter, hosts []domain.Host, from, chosen string, memory int64) bool {
 	if chosen == from {
 		writeError(w, http.StatusBadRequest, "HOST_IS_THE_SAME", "the virtual machine is on that host already")
+		return false
+	}
+	if !slices.ContainsFunc(hosts, func(h domain.Host) bool { return h.Name == from && h.Status == domain.HostReady }) {
+		writeError(w, http.StatusConflict, "VM_HOST_NOT_READY", "the host that the virtual machine is on does not answer or does not work")
 		return false
 	}
 	others := slices.DeleteFunc(slices.Clone(hosts), func(h domain.Host) bool {
@@ -168,12 +175,12 @@ func refuseHost(w http.ResponseWriter, hosts []domain.Host, from, chosen string,
 	return true
 }
 
+// cancel takes no lock: it only writes down that the move is to be given up, which must not wait for a stuck change.
 func (s vmMoveRoutes) cancel(w http.ResponseWriter, r *http.Request) {
-	vm, unlock, ok := s.lockedVM(w, r)
+	vm, ok := s.readVM(w, r)
 	if !ok {
 		return
 	}
-	defer unlock()
 	move, err := s.moves.Store.StopVMMoveOf(r.Context(), vm.ID, domain.VMMoveByAdmin)
 	if errors.Is(err, storepkg.ErrNotFound) {
 		writeError(w, http.StatusConflict, "VM_NOT_MOVING", "the virtual machine is not being moved")
@@ -190,20 +197,24 @@ func (s vmMoveRoutes) cancel(w http.ResponseWriter, r *http.Request) {
 // lockedVM reads the VM a request is about under its lock, or answers the request and returns false.
 func (s vmMoveRoutes) lockedVM(w http.ResponseWriter, r *http.Request) (domain.VirtualMachine, func(), bool) {
 	projectID, vmID := chi.URLParam(r, "projectID"), chi.URLParam(r, "vmID")
-	unlock, ok := lockVM(w, r, s.vmLocks, projectID, vmID)
+	unlock, ok := lockVMBriefly(w, r, s.vmLocks, projectID, vmID)
 	if !ok {
 		return domain.VirtualMachine{}, nil, false
 	}
-	kept := false
-	defer unlockUnless(&kept, unlock)
-	vm, err := s.store.GetVirtualMachine(r.Context(), projectID, vmID)
+	vm, ok := s.readVM(w, r)
+	if !ok {
+		unlock()
+		return domain.VirtualMachine{}, nil, false
+	}
+	return vm, unlock, true
+}
+
+// readVM reads the VM a request is about, or answers the request and returns false.
+func (s vmMoveRoutes) readVM(w http.ResponseWriter, r *http.Request) (domain.VirtualMachine, bool) {
+	vm, err := s.store.GetVirtualMachine(r.Context(), chi.URLParam(r, "projectID"), chi.URLParam(r, "vmID"))
 	if err != nil {
 		writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
-		return domain.VirtualMachine{}, nil, false
+		return domain.VirtualMachine{}, false
 	}
-	if refuseOtherVM(w, r, "createdAt", vm) {
-		return domain.VirtualMachine{}, nil, false
-	}
-	kept = true
-	return vm, unlock, true
+	return vm, !refuseOtherVM(w, r, "createdAt", vm)
 }

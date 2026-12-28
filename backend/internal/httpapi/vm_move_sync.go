@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
@@ -81,6 +82,15 @@ func (s *VMMoveSync) step(ctx context.Context, m domain.VMMove) error {
 	switch {
 	case step.Ask:
 		if err := s.mover.Ask(ctx, m); err != nil {
+			// Kept for the admin, who sees it if the cluster refuses until it is too late to begin. The cluster may have
+			// taken all of ctx's time.
+			if m.Detail != err.Error() {
+				keep, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditTimeout)
+				defer cancel()
+				if err := s.store.RecordVMMove(keep, m.ID, domain.VMMoveStep{State: m.State, Detail: err.Error()}); err != nil {
+					log.Printf("record why %s is not moved yet: %v", m.VMID, err)
+				}
+			}
 			return fmt.Errorf("ask: %w", err)
 		}
 	case step.TakeBack:

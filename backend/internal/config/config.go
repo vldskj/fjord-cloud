@@ -82,7 +82,8 @@ type Config struct {
 	// BackupCronJob is the CronJob that backs up the database, as "namespace/name", whose last success the cluster page
 	// shows. Empty shows none.
 	BackupCronJob string
-	// VMMoves is "on" to let admins move running VMs to other hosts, or "off".
+	// VMMoves is "on" to let admins move running VMs to other hosts, or "off". Before turning it off see that no move
+	// goes on (SELECT id, vm_id FROM vm_moves WHERE ended_at IS NULL): nothing would carry it through or give it up.
 	VMMoves string
 }
 

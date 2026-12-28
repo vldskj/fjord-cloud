@@ -122,6 +122,10 @@ FJORD_VPC_DNS_ADDRESS=198.18.0.53
 # KubeVirt live-migrate VMs; the default is ReadWriteOnce. Draining a node migrates VMs only if KubeVirt's
 # eviction strategy is LiveMigrate.
 FJORD_KUBEVIRT_DISK_ACCESS_MODE=ReadWriteOnce
+# "on" lets admins move running VMs to other hosts; the default is "off". The disks need ReadWriteMany for it. Before
+# turning it off see that no move goes on, as nothing would carry it through or give it up:
+# SELECT id, vm_id FROM vm_moves WHERE ended_at IS NULL;
+FJORD_VM_MOVES=off
 # Image uploads: the largest file one may register (bytes, default 1 TiB), and CDI's upload proxy, whose
 # certificate is checked against the CA in ConfigMap cdi/cdi-uploadproxy-signer-bundle. The API does not check
 # the storage's free space before an upload: storage classes such as NFS report no capacity to Kubernetes. Keep

@@ -44,8 +44,8 @@ func (f *fakeMoves) RecordVMMove(_ context.Context, _ string, step domain.VMMove
 	if err := f.do("record " + step.State); err != nil {
 		return err
 	}
-	f.move.State, f.move.Reason, f.move.ToHost = step.State, step.Reason, step.ToHost
-	if step.State != domain.VMMoveMoving {
+	f.move.State, f.move.Reason, f.move.ToHost, f.move.Detail = step.State, step.Reason, step.ToHost, step.Detail
+	if step.State != domain.VMMoveMoving && step.State != domain.VMMoveWaiting {
 		f.move.EndedAt = &time.Time{}
 	}
 	return nil
@@ -129,5 +129,21 @@ func TestVMMoveSyncSaysNothingOfAClusterThatDoesNotAnswer(t *testing.T) {
 	NewVMMoveSync(f, f).round(context.Background())
 	if !slices.Equal(f.did, []string{"look"}) || f.move.EndedAt != nil {
 		t.Fatalf("did %v; %+v", f.did, f.move)
+	}
+}
+
+// Why the cluster refuses is written down once, and forgotten when it takes the move after all.
+func TestVMMoveSyncKeepsWhyTheClusterRefuses(t *testing.T) {
+	f := newMove()
+	f.fails = "ask"
+	NewVMMoveSync(f, f).round(context.Background())
+	NewVMMoveSync(f, f).round(context.Background())
+	if want := []string{"look", "ask", "record Waiting", "look", "ask"}; !slices.Equal(f.did, want) || f.move.Detail != "ask failed" || f.move.EndedAt != nil {
+		t.Fatalf("did %v, want %v; %+v", f.did, want, f.move)
+	}
+	f.fails = ""
+	NewVMMoveSync(f, f).round(context.Background())
+	if f.move.State != domain.VMMoveMoving || f.move.Detail != "" {
+		t.Fatalf("%+v", f.move)
 	}
 }

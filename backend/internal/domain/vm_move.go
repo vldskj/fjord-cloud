@@ -100,7 +100,7 @@ func (m VMMove) Next(look VMMoveLook, now time.Time) VMMoveStep {
 		case !look.Movable:
 			return end(VMMoveNotMovable, look.NotMovable)
 		case now.Sub(m.CreatedAt) > VMMoveOverdueAfter:
-			return end(VMMoveOverdue, "")
+			return end(VMMoveOverdue, m.Detail) // why the cluster refused, if it did
 		}
 		return VMMoveStep{Ask: true, State: VMMoveMoving}
 	}
