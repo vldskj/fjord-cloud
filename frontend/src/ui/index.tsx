@@ -293,6 +293,29 @@ export function Tabs<T extends string>({
   );
 }
 
+// The stops of the Tab key in a dialog. Of radio buttons that belong together only the chosen one is a stop.
+function tabStops(dialog: HTMLElement) {
+  const isRadio = (element: Element): element is HTMLInputElement => element instanceof HTMLInputElement && element.type === "radio";
+  const all = [...dialog.querySelectorAll<HTMLElement>("a[href], button, input, select, textarea, summary, [contenteditable], [tabindex]")]
+    .filter((element) => element.tabIndex >= 0 && !element.matches(":disabled") && element.getClientRects().length > 0);
+  return all.filter((element) => !isRadio(element) || element.checked || !all.some((other) => isRadio(other) && other.checked && other.name === element.name));
+}
+
+// tabInside moves the focus to the next stop of a dialog, round from its end to its start. Every step is made here and
+// not only the last one: Safari passes over buttons, so there the browser's own step leaves from the last field.
+function tabInside(dialog: HTMLElement, back: boolean) {
+  const stops = back ? tabStops(dialog).reverse() : tabStops(dialog);
+  const at = document.activeElement;
+  const ahead = back ? Node.DOCUMENT_POSITION_PRECEDING : Node.DOCUMENT_POSITION_FOLLOWING;
+  // From the dialog itself, or from outside of it, on to the first one.
+  const next = at && at !== dialog && dialog.contains(at) ? stops.find((stop) => stop !== at && at.compareDocumentPosition(stop) & ahead) : undefined;
+  const to = next ?? stops[0] ?? dialog;
+  to.focus();
+  if (to instanceof HTMLInputElement) {
+    to.select(); // as Tab does; nothing for one without text
+  }
+}
+
 export function Modal({
   title,
   onClose,
@@ -320,6 +343,13 @@ export function Modal({
     const onKey = (event: globalThis.KeyboardEvent) => {
       if (event.key === "Escape") {
         closeRef.current();
+      }
+      // What uses Tab itself, as a console does, has taken the event by now. Of dialogs over each other the last is on top.
+      const dialog = ref.current;
+      const tab = event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.defaultPrevented;
+      if (tab && dialog && [...document.querySelectorAll('[aria-modal="true"]')].pop() === dialog) {
+        event.preventDefault();
+        tabInside(dialog, event.shiftKey);
       }
     };
     window.addEventListener("keydown", onKey);
