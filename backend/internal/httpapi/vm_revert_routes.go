@@ -58,6 +58,22 @@ func refuseWhileRootSnapshotting(w http.ResponseWriter, r *http.Request, store S
 
 // refuseUnlessHalted answers the request and returns false unless the VM is stopped by its user, so its root
 // disk is not being written.
+// refuseWhileVMBackedUp answers the request and returns false while a backup of the VM waits or is copied: the VM stays
+// as the backup will read it. The caller holds the VM's lock.
+func refuseWhileVMBackedUp(w http.ResponseWriter, r *http.Request, store Store, vm domain.VirtualMachine) bool {
+	err := store.CheckVMFree(r.Context(), vm.ProjectID, vm.ID)
+	if errors.Is(err, storepkg.ErrBackupInProgress) {
+		writeError(w, http.StatusConflict, "BACKUP_IN_PROGRESS", err.Error())
+		return false
+	}
+	if err != nil {
+		log.Printf("vm %s: look for its backups: %v", vm.ID, err)
+		writeError(w, http.StatusInternalServerError, "BACKUP_LOOKUP_FAILED", "could not tell whether a backup of the virtual machine is being made; try again")
+		return false
+	}
+	return true
+}
+
 func refuseUnlessHalted(w http.ResponseWriter, r *http.Request, reader SnapshotStateReader, vm domain.VirtualMachine) bool {
 	halted, err := reader.VirtualMachineHalted(r.Context(), vm.ID)
 	if err != nil {
@@ -221,6 +237,10 @@ func registerVMRevertRoutes(router chi.Router, store Store, provisioner Provisio
 			}
 			if errors.Is(err, storepkg.ErrVMReverting) {
 				writeError(w, http.StatusConflict, "VM_REVERTING", "the virtual machine's root disk is being reverted to a snapshot")
+				return
+			}
+			if errors.Is(err, storepkg.ErrBackupInProgress) {
+				writeError(w, http.StatusConflict, "BACKUP_IN_PROGRESS", err.Error())
 				return
 			}
 			log.Printf("revert VM %s to %s: %v", vmID, s.ID, err)

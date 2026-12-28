@@ -204,8 +204,13 @@ func writeVolumeError(w http.ResponseWriter, code int, err error) {
 		writeError(w, http.StatusConflict, "VOLUME_ATTACHED", "detach the volume before deleting it")
 	case errors.Is(err, storepkg.ErrVolumeReverting):
 		writeError(w, http.StatusConflict, "VOLUME_REVERTING", "the volume is being reverted to a snapshot")
+	case errors.Is(err, storepkg.ErrBackupInProgress) && err != storepkg.ErrBackupInProgress:
+		// One of a VM, which names the backup.
+		writeError(w, http.StatusConflict, "BACKUP_IN_PROGRESS", err.Error())
 	case errors.Is(err, storepkg.ErrBackupInProgress):
 		writeError(w, http.StatusConflict, "BACKUP_IN_PROGRESS", "a backup of the volume waits or is being made; wait for it, or cancel it")
+	case errors.Is(err, storepkg.ErrVMReverting):
+		writeError(w, http.StatusConflict, "VM_REVERTING", err.Error())
 	case errors.Is(err, storepkg.ErrVolumeRestoring):
 		writeError(w, http.StatusConflict, "VOLUME_RESTORING", "the volume is still being made from its backup")
 	case errors.Is(err, storepkg.ErrVolumeOtherVM):
@@ -509,7 +514,7 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 			return
 		}
 		// A VM being deleted may still run on it; the volume comes free with the VM's record.
-		if vm, err := store.GetVirtualMachine(r.Context(), projectID, v.VMID); err == nil && !refuseWhileVMDeleting(w, vm) {
+		if vm, err := store.GetVirtualMachine(r.Context(), projectID, v.VMID); err == nil && (!refuseWhileVMDeleting(w, vm) || !refuseWhileVMBackedUp(w, r, store, vm)) {
 			return
 		}
 		if err := provisioner.DetachVolume(r.Context(), v.VMID, v.ID); err != nil {

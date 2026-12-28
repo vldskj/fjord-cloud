@@ -62,6 +62,8 @@ type Store interface {
 	ListVolumes(ctx context.Context, projectID string) ([]domain.Volume, error)
 	// CheckVolumeFree says whether a volume may be changed in the cluster: not while a backup of it waits or runs.
 	CheckVolumeFree(ctx context.Context, projectID string, volumeID string) error
+	// CheckVMFree says whether a VM may be started or changed: not while a backup of it waits or runs.
+	CheckVMFree(ctx context.Context, projectID string, vmID string) error
 	GetVolume(ctx context.Context, projectID string, id string) (domain.Volume, error)
 	DeleteVolume(ctx context.Context, projectID string, id string, clusterDelete func(domain.Volume) error) error
 	AttachVolume(ctx context.Context, projectID string, volumeID string, vmID string) error
@@ -1043,7 +1045,8 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		if refuseRecreated(w, createdAt, vm.CreatedAt) {
 			return
 		}
-		if vm.Status != domain.VirtualMachineDeleting && (!refuseWhileVMReverting(w, vm) || !refuseWhileRootSnapshotting(w, r, store, deps.SnapshotStateReader, vm)) {
+		if vm.Status != domain.VirtualMachineDeleting && (!refuseWhileVMReverting(w, vm) || !refuseWhileRootSnapshotting(w, r, store, deps.SnapshotStateReader, vm) ||
+			!refuseWhileVMBackedUp(w, r, store, vm)) {
 			return
 		}
 		// The load balancers go first, as taking the VM out of them can be undone when a later step fails.
@@ -1128,7 +1131,8 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		if refuseRecreated(w, createdAt, vm.CreatedAt) {
 			return
 		}
-		if !refuseWhileVMReverting(w, vm) || !refuseWhileRootSnapshotting(w, r, store, deps.SnapshotStateReader, vm) {
+		if !refuseWhileVMReverting(w, vm) || !refuseWhileRootSnapshotting(w, r, store, deps.SnapshotStateReader, vm) ||
+			!refuseWhileVMBackedUp(w, r, store, vm) {
 			return
 		}
 		if err := provisioner.StartVirtualMachine(r.Context(), vm); err != nil {
@@ -1197,6 +1201,14 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			return
 		}
 		if !refuseWhileVMDeleting(w, vm) {
+			return
+		}
+		unlockVM, ok := lockVM(w, r, vmLocks, vm.ID)
+		if !ok {
+			return
+		}
+		defer unlockVM()
+		if !refuseWhileVMBackedUp(w, r, store, vm) {
 			return
 		}
 		status, err := statusReader.GetVirtualMachineStatus(r.Context(), vm)
