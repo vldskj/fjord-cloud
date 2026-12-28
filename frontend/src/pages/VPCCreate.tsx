@@ -107,7 +107,6 @@ export function VPCCreate() {
           { label: t.vpcCreate },
         ]}
         title={t.vpcCreate}
-        subtitle={t.vpcCreateSubtitle}
       />
       {!networking && <NetworkingOffNotice />}
       <div className="create-layout">
@@ -182,7 +181,7 @@ export function VPCCreate() {
                 </Alert>
               )}
               {publicAllowed ? (
-                <Alert tone="info" title={t.vpcTypesTitle}>
+                <Alert tone="info">
                   {t.vpcTypesNote}
                 </Alert>
               ) : (
@@ -224,7 +223,6 @@ export function VPCCreate() {
               <Button variant="ghost" disabled={create.isPending} onClick={() => navigate(projectPath(projectId, "vpcs"))}>
                 {t.cancel}
               </Button>
-              <p className="muted small">{t.vpcRollbackNote}</p>
             </div>
           </Card>
         </div>

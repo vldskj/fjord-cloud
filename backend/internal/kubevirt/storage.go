@@ -46,7 +46,7 @@ type Storages struct {
 // claimKey is a volume claim.
 type claimKey struct{ namespace, name string }
 
-// sharedVolume is what a volume claim asked for. The one of the lowest rank tells of its storage.
+// sharedVolume is what a volume claim asked for, or got when that is more. The one of the lowest rank tells of its storage.
 type sharedVolume struct {
 	class string
 	size  int64
@@ -103,7 +103,13 @@ func volumeOf(claim *unstructured.Unstructured, rank int) (sharedVolume, bool) {
 	class, _, _ := unstructured.NestedString(claim.Object, "spec", "storageClassName")
 	size, _, _ := unstructured.NestedString(claim.Object, "spec", "resources", "requests", "storage")
 	quantity, err := resource.ParseQuantity(size)
-	return sharedVolume{class, quantity.Value(), rank}, err == nil && class != ""
+	bytes := quantity.Value()
+	// A volume may be made bigger than was asked for.
+	given, _, _ := unstructured.NestedString(claim.Object, "status", "capacity", "storage")
+	if capacity, err := resource.ParseQuantity(given); err == nil {
+		bytes = max(bytes, capacity.Value())
+	}
+	return sharedVolume{class, bytes, rank}, err == nil && class != ""
 }
 
 // Storages returns the storages, that of VMs' disks first and the others by name. They are there also with an error: as

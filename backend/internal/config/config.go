@@ -88,6 +88,9 @@ type Config struct {
 	// KubeletInsecureTLS reads the hosts' use from kubelets whose certificate is not the cluster CA's, without checking
 	// it. Off, such hosts are not read.
 	KubeletInsecureTLS bool
+	// VMMoves is "on" to let admins move running VMs to other hosts, or "off". Before turning it off see that no move
+	// goes on (SELECT id, vm_id FROM vm_moves WHERE ended_at IS NULL): nothing would carry it through or give it up.
+	VMMoves string
 }
 
 func Load() Config {
@@ -130,19 +133,25 @@ func Load() Config {
 		BackupCronJob:          env("FJORD_BACKUP_CRONJOB", ""),
 		StorageClaims:          env("FJORD_STORAGE_CLAIMS", ""),
 		KubeletInsecureTLS:     env("FJORD_KUBELET_INSECURE_TLS", "false") == "true",
+		VMMoves:                env("FJORD_VM_MOVES", "off"),
 	}
 }
 
 // ReadOnly tells whether the API may change nothing. Anything but "on" and "off" is an error: somebody who writes
 // "true" must not find out by what is gone.
-func (c Config) ReadOnly() (bool, error) {
-	switch c.ReadOnlyMode {
+func (c Config) ReadOnly() (bool, error) { return onOrOff("FJORD_READ_ONLY", c.ReadOnlyMode) }
+
+// MoveVMs tells whether admins may move running VMs to other hosts.
+func (c Config) MoveVMs() (bool, error) { return onOrOff("FJORD_VM_MOVES", c.VMMoves) }
+
+func onOrOff(name, value string) (bool, error) {
+	switch value {
 	case "on":
 		return true, nil
 	case "off":
 		return false, nil
 	}
-	return false, fmt.Errorf("FJORD_READ_ONLY: %q is neither on nor off", c.ReadOnlyMode)
+	return false, fmt.Errorf("%s: %q is neither on nor off", name, value)
 }
 
 // VPCDNS returns the image and address of the VPCs' DNS servers. The image is empty when they are turned off; the

@@ -20,6 +20,8 @@ export type HealthResponse = {
   // True when the cluster can run Kubernetes clusters, of these versions, newest first. Absent from older APIs.
   kubernetes?: boolean;
   kubernetesVersions?: string[];
+  // True when admins can move running VMs to other hosts. Absent from older APIs, which means false.
+  vmMoves?: boolean;
 };
 
 // KeyPair is the public half of an SSH key that a user keeps. Each user has their own, in every project the same.
@@ -264,7 +266,20 @@ export type VirtualMachineDetail = {
   floatingIp?: { id: string; address: string };
   internalName?: string; // the VM's name inside its VPC
   events: RuntimeEvent[] | null; // null when the cluster reported none
+  moving?: boolean; // an admin moves it to another host by turning it off and on
   stateUnread?: boolean; // the cluster did not answer in time: what only it knows is left out
+  // The disk that keeps the VM from starting, as it could not be made. A volume has its name.
+  failedDisk?: { kind: "root" | "volume" | "installIso" | "driverIso" | "media"; name?: string };
+  media?: MediaDrive; // the VM's own CD-ROM drive; missing when it could not be read
+};
+
+// MediaDrive is a VM's own CD-ROM drive, which an ISO goes in and out of also while the VM runs. A VM made before it
+// has no drive until an ISO is put in while it is stopped.
+export type MediaDrive = {
+  drive: boolean;
+  imageId?: string;
+  status: "Empty" | "Inserting" | "Inserted" | "Ejecting" | "Failed";
+  message?: string;
 };
 
 export type SecurityGroupRef = { id: string; name: string };
@@ -506,6 +521,28 @@ export type HostVirtualMachine = {
   status: string;
   vcpus: number;
   memoryBytes: number;
+  // Whether it can be moved to another host while it runs.
+  movable: boolean;
+  createdAt?: string;
+};
+
+// A move of a running VM to another host.
+export type VMMove = {
+  id: string;
+  projectId: string;
+  vmId: string;
+  vmName: string;
+  vmCreatedAt: string;
+  fromHost: string;
+  chosenHost: string; // empty for any
+  restarts: boolean; // it is turned off and started there, not moved as it runs
+  toHost: string; // where it went
+  state: "Waiting" | "Moving" | "Stopping" | "Starting" | "Returning" | "Done" | "Failed" | "Canceled";
+  reason: string;
+  detail: string; // in the cluster's words
+  createdAt: string;
+  endedAt: string | null; // null while it goes on
+  stopping: string; // why it is being given up, while it still goes on
 };
 
 export type HostDetail = Host & { virtualMachines: HostVirtualMachine[]; virtualMachinesUnread?: boolean };
@@ -760,7 +797,9 @@ export const api = {
     readData<VMUsage>(`${vmPath(projectId, vmId)}/usage?range=${range}`, signal),
   createVM: (projectId: string, vm: CreateVirtualMachineRequest) =>
     data<VirtualMachine>("POST", `/projects/${projectId}/vms`, vm),
-  deleteVM: (projectId: string, vmId: string, createdAt: string) => request<void>("DELETE", `${vmPath(projectId, vmId)}${only(createdAt)}`),
+  // volumeIds are the attached volumes the delete takes with the VM.
+  deleteVM: (projectId: string, vmId: string, createdAt: string, volumeIds?: string[]) =>
+    request<void>("DELETE", `${vmPath(projectId, vmId)}${only(createdAt)}${volumeIds?.length ? `&volumes=${volumeIds.map(encodeURIComponent).join(",")}` : ""}`),
   startVM: (projectId: string, vmId: string, createdAt: string) =>
     request<void>("POST", `${vmPath(projectId, vmId)}/start${only(createdAt)}`),
   stopVM: (projectId: string, vmId: string, createdAt: string) =>
@@ -773,6 +812,10 @@ export const api = {
   // Takes an ISO out of a stopped VM: CD-ROM 0 holds the install ISO, 1 the driver ISO.
   ejectCdrom: (projectId: string, vmId: string, index: 0 | 1, createdAt: string) =>
     request<void>("DELETE", `${vmPath(projectId, vmId)}/cdroms/${index}${only(createdAt)}`),
+  // Puts an ISO in the VM's own drive, in place of any there, or takes it out.
+  insertMedia: (projectId: string, vmId: string, imageId: string, createdAt: string) =>
+    request<void>("PUT", `${vmPath(projectId, vmId)}/cdrom${only(createdAt)}`, { imageId }),
+  ejectMedia: (projectId: string, vmId: string, createdAt: string) => request<void>("DELETE", `${vmPath(projectId, vmId)}/cdrom${only(createdAt)}`),
   console: (projectId: string, vmId: string, signal?: AbortSignal) => readData<ConsoleCapability>(`${vmPath(projectId, vmId)}/console`, signal),
   bootLog: (projectId: string, vmId: string, signal?: AbortSignal) => readData<{ log: string }>(`${vmPath(projectId, vmId)}/console/log`, signal),
 
@@ -862,6 +905,11 @@ export const api = {
       readData<HostUsage>(`/admin/hosts/${encodeURIComponent(name)}/usage?range=${range}`, signal),
     // null while nothing told of it.
     storage: (signal?: AbortSignal) => readData<StorageUsage | null>("/admin/storage", signal),
+    moves: (signal?: AbortSignal) => readData<VMMove[]>("/admin/moves", signal),
+    // To any host that can take it when host is empty.
+    moveVM: (vm: { projectId: string; id: string; createdAt?: string }, host: string, restart: boolean) =>
+      request<void>("POST", `/admin/moves/${vm.projectId}/${vm.id}${vm.createdAt ? only(vm.createdAt) : ""}`, { host, restart }),
+    cancelMove: (move: VMMove) => request<void>("DELETE", `/admin/moves/${move.projectId}/${move.vmId}${only(move.vmCreatedAt)}`),
     machineTypes: (signal?: AbortSignal) => readData<MachineType[]>("/admin/machine-types", signal),
     createMachineType: (machineType: MachineTypeInput) => data<MachineType>("POST", "/admin/machine-types", machineType),
     updateMachineType: (id: string, update: Partial<MachineTypeInput> & { enabled?: boolean }) =>
@@ -915,3 +963,5 @@ export const containerConsoleURL = (projectId: string, id: string) => streamURL(
 export const CONSOLE_REPLACED_CLOSE_CODE = 4001;
 // The API closes a container's console with this code when its image has no shell.
 export const CONSOLE_NO_SHELL_CLOSE_CODE = 4404;
+// The API closes a container's console with this code when nothing in it has long read what was typed.
+export const CONSOLE_STUCK_CLOSE_CODE = 4408;

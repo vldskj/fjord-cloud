@@ -26,6 +26,8 @@ type SnapshotStateReader interface {
 	VirtualMachineExists(ctx context.Context, vmID string) (bool, error)
 	// RootDiskStates says, per VM, whether its root disk is ready and how a revert of it is going.
 	RootDiskStates(ctx context.Context, vms []domain.VirtualMachine) (map[string]kubevirt.RootDiskState, error)
+	// MediaStates says, per VM, how its own CD-ROM drive is, and which old copies of ISOs nothing has any more.
+	MediaStates(ctx context.Context, vms []domain.VirtualMachine) (map[string]kubevirt.MediaState, error)
 }
 
 func snapshotsAvailable(ctx context.Context, reader SnapshotStateReader) bool {
@@ -340,10 +342,17 @@ func registerSnapshotRoutes(router chi.Router, store Store, provisioner Provisio
 		switch {
 		case v.VMID == "" && state == kubevirt.VolumeAvailable:
 		case v.VMID != "" && state == kubevirt.VolumeInUse:
+			// A VM being deleted may take the volume with it, and its delete waits for the volume's snapshots.
+			if vm, err := store.GetVirtualMachine(r.Context(), projectID, v.VMID); err != nil && !errors.Is(err, storepkg.ErrNotFound) {
+				writeSnapshotError(w, err)
+				return
+			} else if err == nil && !refuseWhileVMDeleting(w, vm) {
+				return
+			}
 			halted, err := reader.VirtualMachineHalted(r.Context(), v.VMID)
 			if err != nil {
 				log.Printf("snapshot of %s: read VM %s: %v", v.ID, v.VMID, err)
-				writeError(w, http.StatusServiceUnavailable, "VM_STATUS_UNAVAILABLE", "could not tell whether the virtual machine is stopped; try again")
+				haltedUnknown(w, err)
 				return
 			}
 			if !halted {

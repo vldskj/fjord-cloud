@@ -7,13 +7,18 @@ import (
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
 
+// A connection that a target does not take goes on to another one.
 func TestLoadBalancerConfigAlgorithms(t *testing.T) {
 	for algorithm, balance := range map[string]string{
-		domain.AlgorithmRoundRobin: "roundrobin", domain.AlgorithmLeastConnections: "leastconn", domain.AlgorithmSourceIP: "source",
+		domain.AlgorithmRoundRobin: "roundrobin\n  option redispatch 1", domain.AlgorithmLeastConnections: "leastconn\n  option redispatch 1", domain.AlgorithmSourceIP: "source\n  hash-type consistent\n  option redispatch 1",
 	} {
 		lb := testLoadBalancer()
 		lb.Listeners[0].Algorithm = algorithm
-		want := "\nlisten l80-8080\n  bind 10.0.0.252:80\n  balance " + balance + "\n  server data-vm-a 10.0.0.5:8080 check inter 5s fall 3 rise 2 init-state down tcp-ut 1m\n"
+		want := "\nlisten l80-8080\n  bind 10.0.0.252:80\n  balance " + balance + "\n  server data-vm-a 10.0.0.5:8080 check inter 5s fall 3 rise 2 init-state down tcp-ut 1m"
+		if algorithm == domain.AlgorithmSourceIP {
+			want += " hash-key addr weight 20"
+		}
+		want += "\n"
 		if got := BuildLoadBalancerConfig(lb); !strings.HasSuffix(got, want) {
 			t.Errorf("%s:\n%s\nwant the end to be%s", algorithm, got, want)
 		}
@@ -26,7 +31,7 @@ func TestLoadBalancerConfigWithoutTargets(t *testing.T) {
 	lb.Listeners = append(lb.Listeners, domain.LoadBalancerListener{Port: 443, TargetPort: 8443, Algorithm: domain.AlgorithmRoundRobin,
 		Targets: []domain.LoadBalancerTarget{{VMID: "data-vm-off"}}}) // a VM that is off has no address
 	got := BuildLoadBalancerConfig(lb)
-	if strings.Contains(got, "server data") || !strings.HasSuffix(got, "\nlisten l80-8080\n  bind 10.0.0.252:80\n  balance roundrobin\n\nlisten l443-8443\n  bind 10.0.0.252:443\n  balance roundrobin\n") {
+	if strings.Contains(got, "server data") || !strings.HasSuffix(got, "\nlisten l80-8080\n  bind 10.0.0.252:80\n  balance roundrobin\n  option redispatch 1\n\nlisten l443-8443\n  bind 10.0.0.252:443\n  balance roundrobin\n  option redispatch 1\n") {
 		t.Errorf("config\n%s", got)
 	}
 }

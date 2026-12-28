@@ -42,11 +42,18 @@ type Store interface {
 	CreateVirtualMachine(ctx context.Context, projectID string, input domain.CreateVirtualMachineInput) (domain.VirtualMachineProvisioningPlan, error)
 	GetVirtualMachine(ctx context.Context, projectID string, vmID string) (domain.VirtualMachine, error)
 	DeleteVirtualMachine(ctx context.Context, projectID string, vmID string) error
-	// MarkVirtualMachineDeleting records that a VM's deletion was asked for; ErrNotFound if it has no row.
-	MarkVirtualMachineDeleting(ctx context.Context, projectID string, vmID string) error
+	// MarkVirtualMachineDeleting records that a VM's deletion was asked for, and which of its volumes the delete takes
+	// with it, in place of those any delete before marked; ErrNotFound if it has no row.
+	MarkVirtualMachineDeleting(ctx context.Context, projectID string, vmID string, volumeIDs []string) error
 	ListDeletingVirtualMachines(ctx context.Context) ([]domain.VirtualMachine, error)
 	// EjectCDROM records that a VM's CD-ROM (0 install ISO, 1 driver ISO) is empty; ErrNotFound if it was.
 	EjectCDROM(ctx context.Context, projectID, vmID string, index int) error
+	// InsertMedia records an ISO in a VM's own drive with a new copy number, before the copy is made; UndoMediaInsert
+	// puts back what the drive held when the copy could not be made, and EjectMedia records the drive empty.
+	InsertMedia(ctx context.Context, projectID, vmID, imageID string) (storepkg.MediaInsert, error)
+	UndoMediaInsert(ctx context.Context, projectID, vmID string, in storepkg.MediaInsert, inTheWay bool) error
+	MarkMediaCleared(ctx context.Context, read domain.VirtualMachine) error
+	EjectMedia(ctx context.Context, projectID, vmID string) error
 	ListNetworks(ctx context.Context, projectID string) ([]domain.Network, error)
 	GetNetwork(ctx context.Context, projectID string, networkID string) (domain.Network, error)
 	CreateNetwork(ctx context.Context, projectID string, name string, cidr string) (domain.Network, error)
@@ -63,6 +70,11 @@ type Store interface {
 	ListVolumes(ctx context.Context, projectID string) ([]domain.Volume, error)
 	GetVolume(ctx context.Context, projectID string, id string) (domain.Volume, error)
 	DeleteVolume(ctx context.Context, projectID string, id string, clusterDelete func(domain.Volume) error) error
+	// ListVolumesGoingWithVM lists the volumes a VM's delete under way takes with it, DeleteVolumeWithVM deletes one
+	// though it is still attached to the VM, and KeepVolumeFromVMDelete has the delete leave one.
+	ListVolumesGoingWithVM(ctx context.Context, projectID, vmID string) ([]domain.Volume, error)
+	DeleteVolumeWithVM(ctx context.Context, projectID, id, vmID string, clusterDelete func(domain.Volume) error) error
+	KeepVolumeFromVMDelete(ctx context.Context, projectID, id string) error
 	AttachVolume(ctx context.Context, projectID string, volumeID string, vmID string) error
 	DetachVolume(ctx context.Context, projectID string, volumeID string) error
 	ListVolumesOfVM(ctx context.Context, projectID string, vmID string) ([]domain.Volume, error)
@@ -192,6 +204,12 @@ type Provisioner interface {
 	UseRootDisk(ctx context.Context, vm domain.VirtualMachine, generation int) error
 	// EjectCDROM takes a CD-ROM out of a stopped VM and deletes the copy of the ISO in it.
 	EjectCDROM(ctx context.Context, vm domain.VirtualMachine, index int) error
+	// MediaDrive says whether the VM has its own drive; InsertMedia copies an ISO into it as the copy of this
+	// generation, adding the drive when it is missing; EjectMedia empties it; DeleteMedia deletes an old copy.
+	MediaDrive(ctx context.Context, vm domain.VirtualMachine) (drive bool, holds int, err error)
+	InsertMedia(ctx context.Context, vm domain.VirtualMachine, iso domain.Image, generation int) error
+	EjectMedia(ctx context.Context, vm domain.VirtualMachine) error
+	DeleteMedia(ctx context.Context, vm domain.VirtualMachine, generations []int) error
 }
 
 // ImageCache keeps registered images imported in the cluster so VMs clone them instead of downloading.
@@ -213,6 +231,8 @@ type StatusReader interface {
 	// could not read is left out.
 	VirtualMachineStatuses(ctx context.Context, projectID string, vms []domain.VirtualMachine) (map[string]string, error)
 	GetVirtualMachineDetail(ctx context.Context, vm domain.VirtualMachine) (domain.VirtualMachineDetail, error)
+	// FailedDisk is a disk that keeps the VM from starting, as it could not be made; nil when there is none.
+	FailedDisk(ctx context.Context, vmID string) (*domain.FailedDisk, error)
 	GetPreflight(ctx context.Context) (domain.PreflightResult, error)
 	// VirtualMachineLeft tells what the cluster still holds of a deleted VM, as "kind name": nothing once it has let it go.
 	VirtualMachineLeft(ctx context.Context, vm domain.VirtualMachine) ([]string, error)
@@ -296,6 +316,14 @@ func (noopProvisioner) CreateRootRevertDisk(context.Context, domain.VirtualMachi
 func (noopProvisioner) DeleteRootDisk(context.Context, domain.VirtualMachine, int) error  { return nil }
 func (noopProvisioner) UseRootDisk(context.Context, domain.VirtualMachine, int) error     { return nil }
 func (noopProvisioner) EjectCDROM(context.Context, domain.VirtualMachine, int) error      { return nil }
+func (noopProvisioner) MediaDrive(context.Context, domain.VirtualMachine) (bool, int, error) {
+	return true, 0, nil
+}
+func (noopProvisioner) InsertMedia(context.Context, domain.VirtualMachine, domain.Image, int) error {
+	return nil
+}
+func (noopProvisioner) EjectMedia(context.Context, domain.VirtualMachine) error         { return nil }
+func (noopProvisioner) DeleteMedia(context.Context, domain.VirtualMachine, []int) error { return nil }
 
 type noopStatusReader struct{}
 
@@ -313,6 +341,10 @@ func (noopStatusReader) VirtualMachineStatuses(context.Context, string, []domain
 
 func (noopStatusReader) GetVirtualMachineDetail(_ context.Context, vm domain.VirtualMachine) (domain.VirtualMachineDetail, error) {
 	return domain.VirtualMachineDetail{VirtualMachine: vm, RuntimeStatus: vm.Status}, nil
+}
+
+func (noopStatusReader) FailedDisk(context.Context, string) (*domain.FailedDisk, error) {
+	return nil, nil
 }
 
 func (noopStatusReader) VirtualMachineLeft(context.Context, domain.VirtualMachine) ([]string, error) {
@@ -572,6 +604,8 @@ type Dependencies struct {
 	Containers ContainerCluster
 	// Kubernetes runs users' Kubernetes clusters; nil turns them off.
 	Kubernetes *Kubernetes
+	// VMMoves moves running VMs between hosts; nil turns that off.
+	VMMoves *VMMoves
 	// VMUsage has what VMs used, which VMUsageSync writes; nil turns monitoring off.
 	VMUsage VMUsageStore
 	// Hosts tells admins of the servers that VMs run on; nil without a cluster.
@@ -635,6 +669,12 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 	}
 	locks := &vpcLocks{}
 	vmLocks := &vpcLocks{}
+	if deps.VMMoves != nil {
+		deps.VMMoves.locks = vmLocks
+		if deps.SnapshotStateReader != nil {
+			deps.SnapshotStateReader = movesAware{deps.SnapshotStateReader, deps.VMMoves}
+		}
+	}
 	floatingIPs := floatingIPRoutes{deps, store, networkProvisioner, locks}
 	loadBalancers := loadBalancerRoutes{deps, store, networkProvisioner, locks, &sync.Map{}}
 	dns := vpcDNS{deps, store, networkProvisioner, locks, &sync.Map{}}
@@ -685,6 +725,8 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			// The console hides Kubernetes clusters when this is false, and offers these versions.
 			"kubernetes":         has["kubernetes"],
 			"kubernetesVersions": kubernetesVersions(deps),
+			// The console offers admins to move VMs between hosts only when this is true.
+			"vmMoves": deps.VMMoves != nil,
 			// Those of the above that the cluster did not tell of and never did before. They are true, so that nothing is
 			// hidden that may be there.
 			"unread": unread,
@@ -784,6 +826,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 	registerHostRoutes(router, store, deps.Hosts, deps.HostUsage)
 	registerHostUsageRoutes(router, deps.HostUsage)
 	registerStorageRoutes(router, deps.Storage, deps.Storages)
+	registerVMMoveRoutes(router, vmMoveRoutes{store, statusReader, deps.SnapshotStateReader, deps.Hosts, deps.VMMoves, vmLocks})
 
 	router.Get("/api/v1/admin/images", func(w http.ResponseWriter, r *http.Request) {
 		images, err := store.ListPublicImages(r.Context())
@@ -827,6 +870,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
 		defer cancel()
 		vms = settleVMReverts(ctx, store, provisioner, deps.SnapshotStateReader, vmLocks, chi.URLParam(r, "projectID"), vms)
+		settleMedia(ctx, store, provisioner, deps.SnapshotStateReader, vmLocks, withMediaCopies(vms))
 		showVMStatuses(ctx, statusReader, chi.URLParam(r, "projectID"), vms)
 		if len(vms) > 0 && deps.NetworkStatusReader != nil {
 			ips, err := deps.NetworkStatusReader.VirtualMachineIPs(ctx, chi.URLParam(r, "projectID"))
@@ -870,6 +914,12 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		if vm.Status == domain.VirtualMachineDeleting {
 			detail.RuntimeStatus, detail.VirtualMachine.Status = vm.Status, vm.Status
 		}
+		if deps.VMMoves != nil {
+			if _, detail.Moving, err = deps.VMMoves.Store.VMMoving(r.Context(), vm.ID); err != nil {
+				log.Printf("vm %s: read whether it is being moved: %v", vm.ID, err)
+			}
+		}
+		nameFailedDisk(r.Context(), store, vm, detail.FailedDisk)
 		attachVirtualMachineNetwork(r.Context(), store, dns, vm, &detail)
 		detail.SecurityGroups, err = store.ListVirtualMachineSecurityGroups(r.Context(), vm.ProjectID, vm.ID)
 		if err != nil {
@@ -878,6 +928,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			writeError(w, http.StatusInternalServerError, "VM_DETAIL_UNAVAILABLE", "failed to read virtual machine detail")
 			return
 		}
+		detail.Media = mediaOf(vm, settleMedia(readCtx, store, provisioner, deps.SnapshotStateReader, vmLocks, []domain.VirtualMachine{vm}))
 		if f, err := store.GetFloatingIPOfTarget(r.Context(), vm.ProjectID, domain.FloatingIPTargetVM, vm.ID); err == nil {
 			detail.FloatingIP = &domain.FloatingIPRef{ID: f.ID, Address: f.Address}
 		} else if !errors.Is(err, storepkg.ErrNotFound) {
@@ -1149,6 +1200,10 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		if vm.Status != domain.VirtualMachineDeleting && (!refuseWhileVMReverting(w, vm) || !refuseWhileRootSnapshotting(w, r, store, deps.SnapshotStateReader, vm)) {
 			return
 		}
+		going, ok := volumesGoingWithVM(w, r, store, deps.SnapshotStateReader, vm)
+		if !ok {
+			return
+		}
 		// The load balancers go first, as taking the VM out of them can be undone when a later step fails.
 		unlock, keepVM, apiErr := floatingIPs.lockForDelete(r.Context(), vm, loadBalancers)
 		if apiErr != nil {
@@ -1172,7 +1227,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		// has time of its own: a disk delete may have used all of ctx, and a VM left unmarked has no loop to finish it.
 		markCtx, cancelMark := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancelMark()
-		if err := store.MarkVirtualMachineDeleting(markCtx, projectID, vmID); err != nil {
+		if err := store.MarkVirtualMachineDeleting(markCtx, projectID, vmID, going); err != nil {
 			writeError(w, http.StatusInternalServerError, "VM_RECORD_DELETE_FAILED", "failed to delete virtual machine record")
 			return
 		}
@@ -1183,7 +1238,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			w.WriteHeader(http.StatusAccepted)
 			return
 		}
-		left, err := finishVMDelete(ctx, store, statusReader, networkProvisioner, vm)
+		left, err := vmDeleteParts{store, statusReader, networkProvisioner, provisioner, deps.SnapshotStateReader, deps.VolumeStateReader}.finish(ctx, vm)
 		gone := err == nil && len(left) == 0
 		if err != nil {
 			log.Printf("vm %s: finish delete: %v", vm.ID, err) // the loop tries again
@@ -1234,6 +1289,14 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		if !refuseWhileVMReverting(w, vm) || !refuseWhileRootSnapshotting(w, r, store, deps.SnapshotStateReader, vm) {
 			return
 		}
+		if !deps.VMMoves.refuseRestarting(w, r, vm.ID) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
+		defer cancel()
+		if !refuseStart(ctx, w, store, statusReader, vm) {
+			return
+		}
 		if err := provisioner.StartVirtualMachine(r.Context(), vm); err != nil {
 			writeError(w, http.StatusBadGateway, "VM_START_FAILED", "failed to start virtual machine")
 			return
@@ -1246,7 +1309,13 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		if !ok {
 			return
 		}
-		vm, err := store.GetVirtualMachine(r.Context(), chi.URLParam(r, "projectID"), chi.URLParam(r, "vmID"))
+		projectID, vmID := chi.URLParam(r, "projectID"), chi.URLParam(r, "vmID")
+		unlockVM, ok := lockVMBriefly(w, r, vmLocks, projectID, vmID)
+		if !ok {
+			return
+		}
+		defer unlockVM()
+		vm, err := store.GetVirtualMachine(r.Context(), projectID, vmID)
 		if err != nil {
 			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
 			return
@@ -1255,6 +1324,9 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			return
 		}
 		if !refuseWhileVMDeleting(w, vm) {
+			return
+		}
+		if !deps.VMMoves.userStops(w, r, vm.ID) {
 			return
 		}
 		if err := provisioner.StopVirtualMachine(r.Context(), vm); err != nil {
@@ -1270,12 +1342,25 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		if !ok {
 			return
 		}
-		vm, err := store.GetVirtualMachine(r.Context(), chi.URLParam(r, "projectID"), chi.URLParam(r, "vmID"))
+		projectID, vmID := chi.URLParam(r, "projectID"), chi.URLParam(r, "vmID")
+		vm, err := store.GetVirtualMachine(r.Context(), projectID, vmID)
+		// One being deleted waits for nothing: the delete holds the lock time and again, and may only end by this.
+		if err == nil && vm.Status != domain.VirtualMachineDeleting {
+			unlockVM, ok := lockVMBriefly(w, r, vmLocks, projectID, vmID)
+			if !ok {
+				return
+			}
+			defer unlockVM()
+			vm, err = store.GetVirtualMachine(r.Context(), projectID, vmID)
+		}
 		if err != nil {
 			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
 			return
 		}
 		if refuseRecreated(w, createdAt, vm.CreatedAt) {
+			return
+		}
+		if !deps.VMMoves.userStops(w, r, vm.ID) {
 			return
 		}
 		if err := provisioner.ForceStopVirtualMachine(r.Context(), vm); err != nil {
@@ -1291,7 +1376,13 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		if !ok {
 			return
 		}
-		vm, err := store.GetVirtualMachine(r.Context(), chi.URLParam(r, "projectID"), chi.URLParam(r, "vmID"))
+		projectID, vmID := chi.URLParam(r, "projectID"), chi.URLParam(r, "vmID")
+		unlockVM, ok := lockVMBriefly(w, r, vmLocks, projectID, vmID)
+		if !ok {
+			return
+		}
+		defer unlockVM()
+		vm, err := store.GetVirtualMachine(r.Context(), projectID, vmID)
 		if err != nil {
 			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
 			return
@@ -1302,6 +1393,9 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		if !refuseWhileVMDeleting(w, vm) {
 			return
 		}
+		if !deps.VMMoves.refuseRestarting(w, r, vm.ID) {
+			return
+		}
 		status, err := statusReader.GetVirtualMachineStatus(r.Context(), vm)
 		if err != nil {
 			log.Printf("restart %s: read status: %v", vm.ID, err)
@@ -1310,6 +1404,11 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		}
 		if status != "Running" {
 			writeError(w, http.StatusConflict, "VM_NOT_RUNNING", "only a running virtual machine can be restarted")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
+		defer cancel()
+		if !refuseTurningOff(ctx, w, store, statusReader, vm) {
 			return
 		}
 		if err := provisioner.RestartVirtualMachine(r.Context(), vm); err != nil {
@@ -1398,12 +1497,13 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 	router.With(ownPages).Get("/api/v1/projects/{projectID}/vms/{vmID}/console/stream", streamWhileRunning(consoleStreamer.StreamVirtualMachineConsole))
 	router.With(ownPages).Get("/api/v1/projects/{projectID}/vms/{vmID}/vnc", streamWhileRunning(consoleStreamer.StreamVirtualMachineScreen))
 
-	registerVolumeRoutes(router, store, provisioner, deps.VolumeStateReader, deps.SnapshotStateReader, vmLocks)
+	registerVolumeRoutes(router, store, provisioner, deps.VolumeStateReader, deps.SnapshotStateReader, deps.VMMoves, vmLocks)
 	registerSnapshotRoutes(router, store, provisioner, deps.SnapshotStateReader, deps.VolumeStateReader, vmLocks)
 	registerRevertRoutes(router, store, provisioner, deps.VolumeStateReader, deps.SnapshotStateReader, vmLocks)
 	registerVMRevertRoutes(router, store, provisioner, deps.SnapshotStateReader, vmLocks)
 	registerCDROMRoutes(router, store, provisioner, deps.SnapshotStateReader, vmLocks)
 	registerVMUsageRoutes(router, store, deps.VMUsage)
+	registerMediaRoutes(router, store, provisioner, deps.SnapshotStateReader, deps.VMMoves, vmLocks)
 
 	router.Get("/api/v1/projects/{projectID}/networks", func(w http.ResponseWriter, r *http.Request) {
 		networks, err := store.ListNetworks(r.Context(), chi.URLParam(r, "projectID"))
@@ -1734,8 +1834,9 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		&VPCDNSSync{dns: dns, vms: provisioner, failures: failureLog{"dns sync", map[string]time.Time{}}},
 		containers,
 		kubernetes,
-		&VMDeleteSync{leftovers: leftoverLog{now: time.Now, printf: log.Printf}, store: store, provisioner: provisioner, reader: statusReader, network: networkProvisioner, vmLocks: vmLocks, locks: locks,
-			failures: failureLog{"vm delete sync", map[string]time.Time{}}},
+		&VMDeleteSync{leftovers: leftoverLog{now: time.Now, printf: log.Printf}, store: store, provisioner: provisioner, reader: statusReader, snapshots: deps.SnapshotStateReader, volumes: deps.VolumeStateReader, network: networkProvisioner, vmLocks: vmLocks, locks: locks,
+			sweepMedia: func(ctx context.Context) { sweepMedia(ctx, store, provisioner, deps.SnapshotStateReader, vmLocks) },
+			failures:   failureLog{"vm delete sync", map[string]time.Time{}}},
 		&SubnetGuardSync{store: store, provisioner: networkProvisioner, locks: locks, failures: failureLog{"subnet guard sync", map[string]time.Time{}}},
 		&FloatingIPSync{list: deps.FloatingIPNetworks, ready: deps.NetworkStatusReader, network: networkProvisioner, locks: locks},
 		&SecurityGroupSync{store: store, provisioner: networkProvisioner, locks: locks, failures: failureLog{"security group sync", map[string]time.Time{}},

@@ -311,6 +311,8 @@ func (a *DynamicApplier) List(ctx context.Context, apiVersion string, kind strin
 	return out, nil
 }
 
+// Delete deletes a resource by name. Given with metadata.uid, it deletes it only while the name is still that object,
+// and an object put in its place meanwhile is refused with a Conflict.
 func (a *DynamicApplier) Delete(ctx context.Context, resource map[string]any) error {
 	if a == nil || a.client == nil {
 		return fmt.Errorf("dynamic client is not configured")
@@ -332,7 +334,11 @@ func (a *DynamicApplier) Delete(ctx context.Context, resource map[string]any) er
 		}
 		resourceClient = a.client.Resource(gvr).Namespace(namespace)
 	}
-	err = resourceClient.Delete(ctx, name, v1.DeleteOptions{})
+	var options v1.DeleteOptions
+	if uid := obj.GetUID(); uid != "" {
+		options.Preconditions = &v1.Preconditions{UID: &uid}
+	}
+	err = resourceClient.Delete(ctx, name, options)
 	if apierrors.IsNotFound(err) {
 		return nil
 	}

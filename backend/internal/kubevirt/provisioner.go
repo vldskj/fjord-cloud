@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
@@ -116,7 +118,9 @@ func (p *Provisioner) CreateVirtualMachine(ctx context.Context, plan domain.Virt
 		return errors.New("kubevirt applier is not configured")
 	}
 	plan.NetworkGuard = p.networkGuard
-	return p.create(ctx, BuildResources(p.namespace, p.storageClassName, plan), plan.Subnet != nil, plan.VPCDNS)
+	resources := BuildResources(p.namespace, p.storageClassName, plan)
+	addMediaDrive(resources.VirtualMachine)
+	return p.create(ctx, resources, plan.Subnet != nil, plan.VPCDNS)
 }
 
 // create makes the objects of a VM; inSubnet and vpcDNS say where it is and what it asks for names.
@@ -159,6 +163,8 @@ func (p *Provisioner) DeleteVirtualMachine(ctx context.Context, vm domain.Virtua
 	for _, name := range vmDiskNames(vm) {
 		errs = append(errs, p.deleteDisk(ctx, name))
 	}
+	// The drive's copies go only when they say they are this VM's: another disk of their name is left, and logged.
+	errs = append(errs, p.deleteMediaCopies(ctx, vm, vmMediaGenerations(vm)))
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("%w: %w", domain.ErrVMDisksLeft, err)
 	}
@@ -180,6 +186,18 @@ func vmDiskNames(vm domain.VirtualMachine) []string {
 		names = append(names, CDROMName(vm.ID, 1))
 	}
 	return names
+}
+
+// vmMediaGenerations number every copy the VM's own drive has had: an old one goes only once the VM has let it go,
+// which may not have come. A disk that was in the way of a copy is not the VM's.
+func vmMediaGenerations(vm domain.VirtualMachine) []int {
+	var generations []int
+	for generation := 1; generation <= vm.MediaNewest; generation++ {
+		if !slices.Contains(vm.MediaLeft, generation) {
+			generations = append(generations, generation)
+		}
+	}
+	return generations
 }
 
 // EjectCDROM takes a CD-ROM out of a stopped VM and deletes the copy of the ISO in it. Doing it again changes
@@ -205,6 +223,20 @@ func (p *Provisioner) EjectCDROM(ctx context.Context, vm domain.VirtualMachine, 
 func (p *Provisioner) StartVirtualMachine(ctx context.Context, vm domain.VirtualMachine) error {
 	if p == nil || p.applier == nil {
 		return errors.New("kubevirt applier is not configured")
+	}
+	// A move may have ended without clearing up after itself, as when the API was set back to one that knows no moves.
+	var untied error
+	err := p.applier.MutateVirtualMachine(ctx, p.namespace, vm.ID, func(resource map[string]any) bool {
+		_, tied, _ := unstructured.NestedString(resource, "metadata", "annotations", tieAnnotation)
+		_, halted, _ := unstructured.NestedString(resource, "metadata", "annotations", haltedAnnotation)
+		if tied {
+			untied = untieVM(resource)
+		}
+		unstructured.RemoveNestedField(resource, "metadata", "annotations", haltedAnnotation)
+		return (tied || halted) && untied == nil
+	})
+	if err = errors.Join(err, untied); err != nil && !errors.Is(err, ErrVirtualMachineNotFound) {
+		return err
 	}
 	return p.applier.SetVirtualMachineRunStrategy(ctx, p.namespace, vm.ID, "Always")
 }

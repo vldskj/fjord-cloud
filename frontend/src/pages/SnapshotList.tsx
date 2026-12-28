@@ -44,11 +44,7 @@ export function SnapshotList() {
       <ListCard
         title={t.snapTitle}
         count={snapshots.data ? all.length : undefined}
-        description={
-          <>
-            {t.snapSubtitle} <Link to={projectPath(projectId, "volumes")}>{t.snapTakeFromVolume}</Link>
-          </>
-        }
+        description={<Link to={projectPath(projectId, "volumes")}>{t.snapTakeFromVolume}</Link>}
         actions={
           <Button
             icon={Trash2}

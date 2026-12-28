@@ -177,10 +177,14 @@ func hostVMI(t *testing.T, name, node, phase string) *unstructured.Unstructured 
 }
 
 func TestHostLoad(t *testing.T) {
+	movable := hostVMI(t, "one", "a", "Running")
+	if err := unstructured.SetNestedSlice(movable.Object, []any{map[string]any{"type": "LiveMigratable", "status": "True"}}, "status", "conditions"); err != nil {
+		t.Fatal(err)
+	}
 	client := hostsClient(
 		testNode{name: "a", labels: canRunVMs, kvm: "1k"}.object(t), testNode{name: "b", labels: canRunVMs, kvm: "1k", cordoned: true}.object(t),
 		leaseOf(t, "a", time.Second), leaseOf(t, "b", time.Second),
-		hostVMI(t, "one", "a", "Running"), hostVMI(t, "two", "a", "Running"), hostVMI(t, "ended", "a", "Succeeded"), hostVMI(t, "waits", "", "Pending"),
+		movable, hostVMI(t, "two", "a", "Running"), hostVMI(t, "ended", "a", "Succeeded"), hostVMI(t, "waits", "", "Pending"),
 		hostPod(t, "fjord-vms", "launcher-one", "a", "Running", "200m", "2300Mi"), hostPod(t, "fjord-vms", "launcher-two", "a", "Running", "200m", "2300Mi"),
 		hostPod(t, "fjord-vms", "launcher-ended", "a", "Succeeded", "200m", "2300Mi"), hostPod(t, "fjord-vms", "launcher-waits", "", "Pending", "200m", "2300Mi"),
 		hostPod(t, "fjord-containers", "web", "a", "Running", "250m", "512Mi"), hostPod(t, "fjord-containers", "db", "a", "Running", "250m", "168Mi"),
@@ -204,7 +208,7 @@ func TestHostLoad(t *testing.T) {
 	}
 
 	vms, err := r.HostVMs(t.Context(), "a")
-	if err != nil || len(vms) != 2 || vms[0] != (domain.HostVM{ID: "one", Name: "one", ProjectID: "data", Status: "Running", VCPUs: 2, MemoryBytes: 2 << 30}) {
+	if err != nil || len(vms) != 2 || vms[0] != (domain.HostVM{ID: "one", Name: "one", ProjectID: "data", Status: "Running", VCPUs: 2, MemoryBytes: 2 << 30, Movable: true}) || vms[1].Movable {
 		t.Errorf("%+v %v", vms, err)
 	}
 

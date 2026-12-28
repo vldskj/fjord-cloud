@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -156,6 +157,38 @@ func TestVirtualMachineUsageSaysWhenThereIsNone(t *testing.T) {
 	reader := usageReader(t, server, handlerPod("n1", "127.0.0.1"), runningVMI("p-web", "n1", "Running"))
 	if samples, unread, err := reader.VirtualMachineUsage(context.Background()); err != nil || len(samples) != 1 || unread["n1"] == nil {
 		t.Errorf("%v %v %v", samples, unread, err)
+	}
+}
+
+// A VM that is being stopped may be gone by the time its node is asked, which is no failure.
+func TestVirtualMachineUsageOfOneThatStops(t *testing.T) {
+	status := http.StatusOK
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte("go_goroutines 9\n"))
+	}))
+	defer server.Close()
+	stopping := func(node string) *unstructured.Unstructured {
+		vmi := runningVMI("p-stopping", node, "Running")
+		now := metav1.Now()
+		vmi.SetDeletionTimestamp(&now)
+		return vmi
+	}
+	for _, test := range []struct {
+		name   string
+		status int
+		vms    []runtime.Object
+		unread bool
+	}{
+		{"alone", 200, []runtime.Object{stopping("n1")}, false},
+		{"beside one that runs", 200, []runtime.Object{stopping("n1"), runningVMI("p-web", "n1", "Running")}, true},
+		{"on a node that fails", 500, []runtime.Object{stopping("n1")}, true},
+	} {
+		status = test.status
+		samples, unread, err := usageReader(t, server, append(test.vms, handlerPod("n1", "127.0.0.1"))...).VirtualMachineUsage(context.Background())
+		if err != nil || len(samples) != len(test.vms) || (unread["n1"] != nil) != test.unread {
+			t.Errorf("%s: %v %v %v", test.name, samples, unread, err)
+		}
 	}
 }
 

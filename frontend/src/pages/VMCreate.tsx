@@ -255,7 +255,6 @@ export function VMCreate() {
           { label: t.createTitle },
         ]}
         title={t.createTitle}
-        subtitle={t.createSubtitle}
       />
       {loadError && <Alert tone="error">{errorText(loadError)}</Alert>}
       <div className="create-layout">

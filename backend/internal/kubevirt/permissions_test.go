@@ -1,7 +1,9 @@
 package kubevirt
 
 import (
+	"io/fs"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -10,8 +12,8 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// apiNeeds are the calls of this package, by namespace ("" is the whole cluster): "group/resource: verbs". A new call
-// belongs here and in deploy/dev/fjord.yaml.
+// apiNeeds are the calls of this package, by namespace ("" is the whole cluster): "group/resource: verbs", or
+// "group/resource name: verbs" where the role has to name the one object. A new call belongs here and in the manifests.
 //
 // Apply also reads and updates what exists, but the API may not do that to a Secret, which it must not read, nor to a
 // VolumeSnapshot, which is made once. DeleteAndWait patches what does not go.
@@ -19,6 +21,7 @@ var apiNeeds = map[string][]string{
 	"fjord-vms": {
 		"kubevirt.io/virtualmachines: get list create update patch delete",
 		"kubevirt.io/virtualmachineinstances: get list patch",
+		"kubevirt.io/virtualmachineinstancemigrations: get create delete",
 		"subresources.kubevirt.io/virtualmachines/stop: update",
 		"subresources.kubevirt.io/virtualmachines/restart: update",
 		"subresources.kubevirt.io/virtualmachineinstances/console: get",
@@ -46,10 +49,14 @@ var apiNeeds = map[string][]string{
 		"/pods: list",
 		"/secrets: get",
 	},
-	"cdi":             {"/configmaps: get"},
-	"kubevirt":        {"/pods: list", "/configmaps: get"},
+	"cdi":             {"/configmaps cdi-uploadproxy-signer-bundle: get"},
+	"kubevirt":        {"/pods: list", "/configmaps kubevirt-ca: get"},
 	"kube-node-lease": {"coordination.k8s.io/leases: list"},
-	"fjord-system":    {"/serviceaccounts/token: create"},
+	"fjord-system": {
+		"/serviceaccounts/token fjord-host-stats: create",
+		"batch/cronjobs fjord-postgres-backup: get",
+		"/persistentvolumeclaims fjord-postgres-backup: get",
+	},
 	"": {
 		"kubeovn.io/vpcs: get list create update patch delete",
 		"kubeovn.io/subnets: get list create update patch delete",
@@ -67,52 +74,120 @@ var apiNeeds = map[string][]string{
 	},
 }
 
-// apiRules reads the rules the manifests give the API, by namespace.
+// apiRules reads the rules the manifests give the API, by namespace. What is given on one cluster only counts too.
 func apiRules(t *testing.T) map[string][]rbacv1.PolicyRule {
 	t.Helper()
-	raw, err := os.ReadFile("../../../deploy/dev/fjord.yaml")
+	var manifests []string
+	err := filepath.WalkDir("../../../deploy", func(path string, _ fs.DirEntry, err error) error {
+		if err != nil || filepath.Ext(path) != ".yaml" {
+			return err
+		}
+		raw, err := os.ReadFile(path)
+		manifests = append(manifests, string(raw))
+		return err
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	roles, bindings := map[string][]rbacv1.PolicyRule{}, map[string][]rbacv1.PolicyRule{}
+	return apiRulesIn(t, strings.Join(manifests, "\n---\n"))
+}
+
+func apiRulesIn(t *testing.T, manifests string) map[string][]rbacv1.PolicyRule {
+	t.Helper()
+	roles, rules := map[string][]rbacv1.PolicyRule{}, map[string][]rbacv1.PolicyRule{}
 	var bound []rbacv1.RoleBinding
-	for _, document := range strings.Split(string(raw), "\n---\n") {
-		var role rbacv1.Role // a ClusterRole has the same fields and no namespace
-		if err := yaml.Unmarshal([]byte(document), &role); err != nil {
+	for _, document := range strings.Split(manifests, "\n---\n") {
+		var is struct{ Kind string }
+		if err := yaml.Unmarshal([]byte(document), &is); err != nil {
 			t.Fatal(err)
 		}
-		switch role.Kind {
+		var role rbacv1.Role // a ClusterRole has the same fields and no namespace
+		var binding rbacv1.RoleBinding
+		var err error
+		switch is.Kind {
 		case "Role", "ClusterRole":
+			err = yaml.Unmarshal([]byte(document), &role)
 			roles[role.Namespace+"/"+role.Name] = role.Rules
 		case "RoleBinding", "ClusterRoleBinding":
-			var binding rbacv1.RoleBinding
-			if err := yaml.Unmarshal([]byte(document), &binding); err != nil {
-				t.Fatal(err)
-			}
+			err = yaml.Unmarshal([]byte(document), &binding)
 			bound = append(bound, binding)
+		}
+		if err != nil {
+			t.Fatal(err)
 		}
 	}
 	for _, b := range bound {
-		if len(b.Subjects) == 1 && b.Subjects[0].Name == "fjord-api" && b.Subjects[0].Namespace == "fjord-system" {
-			bindings[b.Namespace] = append(bindings[b.Namespace], roles[b.Namespace+"/"+b.RoleRef.Name]...)
+		if !slices.ContainsFunc(b.Subjects, func(s rbacv1.Subject) bool { return s.Name == "fjord-api" && s.Namespace == "fjord-system" }) {
+			continue
+		}
+		of := b.Namespace
+		if b.RoleRef.Kind == "ClusterRole" {
+			of = ""
+		}
+		role, ok := roles[of+"/"+b.RoleRef.Name]
+		if !ok {
+			t.Errorf("namespace %q: the API is given the %s %s, which is not in deploy", b.Namespace, b.RoleRef.Kind, b.RoleRef.Name)
+		}
+		rules[b.Namespace] = append(rules[b.Namespace], role...)
+	}
+	return rules
+}
+
+// rights are what rules allow, written as in apiNeeds but with one verb each.
+func rights(rules []rbacv1.PolicyRule) map[string]bool {
+	all := map[string]bool{}
+	for _, rule := range rules {
+		names := []string{""}
+		if len(rule.ResourceNames) > 0 {
+			names = nil
+			for _, name := range rule.ResourceNames {
+				names = append(names, " "+name)
+			}
+		}
+		for _, url := range rule.NonResourceURLs {
+			all[url+": "+strings.Join(rule.Verbs, " ")] = true
+		}
+		for _, group := range rule.APIGroups {
+			for _, resource := range rule.Resources {
+				for _, name := range names {
+					for _, verb := range rule.Verbs {
+						all[group+"/"+resource+name+": "+verb] = true
+					}
+				}
+			}
 		}
 	}
-	return bindings
+	return all
+}
+
+func neededRights(namespace string) map[string]bool {
+	all := map[string]bool{}
+	for _, need := range apiNeeds[namespace] {
+		what, verbs, _ := strings.Cut(need, ": ")
+		for _, verb := range strings.Fields(verbs) {
+			all[what+": "+verb] = true
+		}
+	}
+	return all
+}
+
+// notIn returns the rights that are not in others.
+func notIn(others, rights map[string]bool) []string {
+	var found []string
+	for right := range rights {
+		if !others[right] {
+			found = append(found, right)
+		}
+	}
+	slices.Sort(found)
+	return found
 }
 
 func TestAPIMayDoWhatItDoes(t *testing.T) {
 	rules := apiRules(t)
-	for namespace, needs := range apiNeeds {
-		for _, need := range needs {
-			kind, verbs, _ := strings.Cut(need, ": ")
-			group, resource, _ := strings.Cut(kind, "/")
-			for _, verb := range strings.Fields(verbs) {
-				if !slices.ContainsFunc(rules[namespace], func(r rbacv1.PolicyRule) bool {
-					return slices.Contains(r.APIGroups, group) && slices.Contains(r.Resources, resource) && slices.Contains(r.Verbs, verb)
-				}) {
-					t.Errorf("namespace %q: the API may not %s %s", namespace, verb, kind)
-				}
-			}
+	for namespace := range apiNeeds {
+		for _, right := range notIn(rights(rules[namespace]), neededRights(namespace)) {
+			t.Errorf("namespace %q: the API may not %s", namespace, right)
 		}
 	}
 }
@@ -120,21 +195,45 @@ func TestAPIMayDoWhatItDoes(t *testing.T) {
 // Rights that no call uses do not belong in a role.
 func TestAPIMayDoNoMore(t *testing.T) {
 	for namespace, rules := range apiRules(t) {
-		needs := map[string][]string{}
-		for _, need := range apiNeeds[namespace] {
-			kind, verbs, _ := strings.Cut(need, ": ")
-			needs[kind] = strings.Fields(verbs)
+		for _, right := range notIn(neededRights(namespace), rights(rules)) {
+			t.Errorf("namespace %q: the API need not %s", namespace, right)
 		}
-		for _, rule := range rules {
-			for _, group := range rule.APIGroups {
-				for _, resource := range rule.Resources {
-					for _, verb := range rule.Verbs {
-						if !slices.Contains(needs[group+"/"+resource], verb) {
-							t.Errorf("namespace %q: the API need not %s %s/%s", namespace, verb, group, resource)
-						}
-					}
-				}
-			}
+	}
+}
+
+// The test above is of use only if it sees a role that got wider, in whatever way.
+func TestWiderRightsAreSeen(t *testing.T) {
+	const manifests = `kind: Role
+metadata: {name: r, namespace: cdi}
+rules:
+  - {apiGroups: [""], resources: [configmaps], resourceNames: [cdi-uploadproxy-signer-bundle], verbs: [get]}
+---
+kind: RoleBinding
+metadata: {name: r, namespace: cdi}
+roleRef: {kind: Role, name: r}
+subjects: [{kind: ServiceAccount, name: fjord-api, namespace: fjord-system}]`
+	const signer = "/configmaps cdi-uploadproxy-signer-bundle: "
+	for _, c := range []struct {
+		from, to string
+		more     []string
+	}{
+		{"", "", nil},
+		{"resourceNames: [cdi-uploadproxy-signer-bundle], ", "", []string{"/configmaps: get"}},
+		{"signer-bundle]", "signer-bundle, other]", []string{"/configmaps other: get"}},
+		{"verbs: [get]", "verbs: [get, patch]", []string{signer + "patch"}},
+		{"verbs: [get]", `verbs: ["*"]`, []string{signer + "*"}},
+		{"[configmaps]", "[configmaps, secrets]", []string{"/secrets cdi-uploadproxy-signer-bundle: get"}},
+		{"subjects: [", "subjects: [{kind: ServiceAccount, name: other, namespace: cdi}, ", nil},
+	} {
+		if !strings.Contains(manifests, c.from) {
+			t.Fatalf("no %q to change", c.from)
+		}
+		rules := apiRulesIn(t, strings.Replace(manifests, c.from, c.to, 1))["cdi"]
+		if len(rules) == 0 {
+			t.Errorf("%q: no rules found", c.to)
+		}
+		if more := notIn(neededRights("cdi"), rights(rules)); !slices.Equal(more, c.more) {
+			t.Errorf("%q: sees %q, want %q", c.to, more, c.more)
 		}
 	}
 }

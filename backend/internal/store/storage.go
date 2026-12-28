@@ -23,7 +23,10 @@ func (p *Postgres) DeleteOldStorageUsage(ctx context.Context, before time.Time) 
 	return p.storageBatch(ctx, func(batch *pgx.Batch) {
 		batch.Queue(`DELETE FROM storage_usage WHERE at < $1`, before)
 		batch.Queue(`DELETE FROM storage_readings WHERE at < $1`, before)
-		batch.Queue(`DELETE FROM storage_answers WHERE at < $1`, before)
+		// The last answer of each stays: without it, one that is gone for longer would be taken for one that never answered.
+		batch.Queue(`
+DELETE FROM storage_answers a WHERE at < $1
+  AND NOT (answered AND at = (SELECT max(at) FROM storage_answers b WHERE b.storage = a.storage AND b.answered))`, before)
 	})
 }
 
@@ -70,7 +73,8 @@ func (p *Postgres) ListStorageAnswers(ctx context.Context, storage string, since
 }
 
 // StorageSilences returns how long the storages have not answered that do not, by name. One that never did is not
-// silent: it may be out of the API's reach and well.
+// silent: it may be out of the API's reach and well. Only the rounds that came one after the other count: while the API is
+// off nobody asks.
 func (p *Postgres) StorageSilences(ctx context.Context) (map[string]domain.StorageSilence, error) {
 	silences := map[string]domain.StorageSilence{}
 	_, err := queryAll(ctx, p.pool, func(row pgx.CollectableRow) (struct{}, error) {
@@ -80,10 +84,16 @@ func (p *Postgres) StorageSilences(ctx context.Context) (map[string]domain.Stora
 		silences[storage] = s
 		return struct{}{}, err
 	}, `
-SELECT a.storage, count(*), min(a.at), max(a.at)
-FROM storage_answers a
-JOIN (SELECT storage, max(at) AS at FROM storage_answers WHERE answered GROUP BY storage) heard ON heard.storage = a.storage AND a.at > heard.at
-GROUP BY a.storage`)
+SELECT storage, count(*), min(at), max(at) FROM (
+  SELECT storage, at, sum(apart::int) OVER (PARTITION BY storage ORDER BY at DESC ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS later
+  FROM (
+    SELECT a.storage, a.at, COALESCE(a.at - lag(a.at) OVER (PARTITION BY a.storage ORDER BY a.at) > $1, false) AS apart
+    FROM storage_answers a
+    JOIN (SELECT storage, max(at) AS at FROM storage_answers WHERE answered GROUP BY storage) heard ON heard.storage = a.storage AND a.at > heard.at
+  ) missed
+) runs
+WHERE COALESCE(later, 0) = 0
+GROUP BY storage`, domain.StorageAnswerGap)
 	return silences, err
 }
 

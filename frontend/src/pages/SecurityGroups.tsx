@@ -50,7 +50,6 @@ export function SecurityGroups() {
       <ListCard
         title={t.navSecurityGroups}
         count={groups.data ? all.length : undefined}
-        description={t.sgSubtitle}
         actions={
           <>
             <Button

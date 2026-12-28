@@ -38,6 +38,12 @@ VALUES ('k', 'data', $1, 'shop', 'v1.37.0', '10.77.1.250', 'medium', 2, 1, 1, 1)
 		"platform-web": {ID: "platform-web", Name: "platform-web", ProjectID: "platform", ProjectName: called["platform"]},
 		"shop-w1":      {ID: "shop-w1", Name: "shop", ProjectID: "data", ProjectName: called["data"], ClusterID: "k"},
 	}
+	vm := got["platform-web"]
+	if vm.CreatedAt == nil || time.Since(*vm.CreatedAt).Abs() > time.Minute {
+		t.Errorf("made at %v", vm.CreatedAt)
+	}
+	vm.CreatedAt = nil
+	got["platform-web"] = vm
 	if err != nil || !maps.Equal(got, want) {
 		t.Errorf("got %+v %v, want %+v", got, err, want)
 	}

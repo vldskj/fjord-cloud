@@ -288,6 +288,8 @@ func TestHostUsageOfStorages(t *testing.T) {
 		c.SetNamespace("fjord-system")
 		return c
 	}
+	given := own("given", "fast") // 2 GiB were asked for
+	_ = unstructured.SetNestedField(given.Object, "1000G", "status", "capacity", "storage")
 	vm := volume("fjord-vms", "web", 300e9, 1000e9)
 	backup, small := volume("fjord-system", "backup", 400e9, 1000e9), volume("fjord-system", "backup", gib, 2*gib)
 	db := volume("fjord-system", "db", 100e9, 900e9)
@@ -304,12 +306,13 @@ func TestHostUsageOfStorages(t *testing.T) {
 		{"not mounted", vm, "fjord-system/backup", "fast", "fast", "fast=700", false},
 		{"three storages", vm + "," + backup + "," + db, "fjord-system/backup,fjord-system/db", "slow", "ssd", "fast=700 slow=600 ssd=800", false},
 		{"a volume of its own", small, "fjord-system/backup", "fast", "fast", "", false},
+		{"given more than asked for", volume("fjord-system", "given", 300e9, 1000e9), "fjord-system/given", "fast", "fast", "", false},
 		{"one is not there", backup + "," + vm, "fjord-system/other,fjord-system/db", "fast", "fast", "fast=700", true},
 		{"none is named", backup, "", "fast", "fast", "", false},
 	} {
 		var tokens atomic.Int32
 		pods = test.pods
-		reader := hostUsageReader(t, server, true, false, &tokens, usedNode("n1", "127.0.0.1"), claim("web", "fast"), own("backup", test.backupClass), own("db", test.databaseIn))
+		reader := hostUsageReader(t, server, true, false, &tokens, usedNode("n1", "127.0.0.1"), claim("web", "fast"), own("backup", test.backupClass), own("db", test.databaseIn), given)
 		var err error
 		if reader.storages, err = NewStorages(reader.status, test.claims); err != nil {
 			t.Fatal(err)

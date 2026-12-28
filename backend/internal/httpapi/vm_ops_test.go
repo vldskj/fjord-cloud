@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
@@ -134,5 +135,92 @@ func TestForceStopVirtualMachine(t *testing.T) {
 	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/projects/platform/vms/nope/force-stop", nil))
 	if rec.Code != http.StatusNotFound || errorCode(t, rec) != "VM_NOT_FOUND" {
 		t.Fatalf("expected 404 VM_NOT_FOUND, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// stuckStart starts a VM only once it is let go.
+type stuckStart struct {
+	*recordingProvisioner
+	started, letGo chan struct{}
+}
+
+func (p stuckStart) StartVirtualMachine(context.Context, domain.VirtualMachine) error {
+	close(p.started)
+	<-p.letGo
+	return nil
+}
+
+func stuckStartRouter() (http.Handler, stuckStart, *fakeCatalogStore) {
+	vm := domain.VirtualMachine{ID: "platform-web-01", ProjectID: "platform", Name: "web-01", Status: "Running"}
+	provisioner := stuckStart{&recordingProvisioner{}, make(chan struct{}), make(chan struct{})}
+	store := &fakeCatalogStore{vms: []domain.VirtualMachine{vm}}
+	return NewRouterWithDependencies(Dependencies{Store: store,
+		Provisioner: provisioner, StatusReader: fakeStatusReader{statuses: map[string]string{vm.ID: "Running"}}}), provisioner, store
+}
+
+// What starts and stops a VM waits for the change of it that is under way, so none acts on what is no longer so.
+func TestStopsWaitForTheChangeUnderWay(t *testing.T) {
+	router, provisioner, _ := stuckStartRouter()
+	type answer struct {
+		action string
+		code   int
+	}
+	answers := make(chan answer, 4)
+	ask := func(action string) {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/projects/platform/vms/platform-web-01/"+action, nil))
+		answers <- answer{action, rec.Code}
+	}
+	go ask("start")
+	<-provisioner.started
+	for _, action := range []string{"stop", "force-stop", "restart"} {
+		go ask(action)
+	}
+	select {
+	case a := <-answers:
+		t.Errorf("%s did not wait: %d", a.action, a.code)
+		answers <- a
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(provisioner.letGo)
+	for range 4 {
+		if a := <-answers; a.code != http.StatusAccepted {
+			t.Errorf("%s: %d", a.action, a.code)
+		}
+	}
+	if len(provisioner.stoppedVMs) != 1 || len(provisioner.forceStoppedVMs) != 1 || len(provisioner.restartedVMs) != 1 {
+		t.Errorf("reached the cluster: %+v", provisioner.recordingProvisioner)
+	}
+}
+
+// What stops a VM says that something else is under way instead of waiting on, and does nothing afterwards.
+func TestStopsDoNotWaitLong(t *testing.T) {
+	defer func(wait time.Duration) { briefWait = wait }(briefWait)
+	briefWait = 20 * time.Millisecond
+	router, provisioner, store := stuckStartRouter()
+	started := make(chan struct{})
+	go func() {
+		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/v1/projects/platform/vms/platform-web-01/start", nil))
+		close(started)
+	}()
+	<-provisioner.started
+	for _, action := range []string{"stop", "restart", "force-stop"} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/projects/platform/vms/platform-web-01/"+action, nil))
+		if rec.Code != http.StatusConflict || errorCode(t, rec) != "VM_BUSY" {
+			t.Errorf("%s: %d %s", action, rec.Code, rec.Body)
+		}
+	}
+	// Of one being deleted it is what ends the delete, which holds the lock.
+	store.vms[0].Status = domain.VirtualMachineDeleting
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/projects/platform/vms/platform-web-01/force-stop", nil))
+	if rec.Code != http.StatusAccepted || len(provisioner.forceStoppedVMs) != 1 {
+		t.Errorf("while it is deleted: %d %s, %d force stops", rec.Code, rec.Body, len(provisioner.forceStoppedVMs))
+	}
+	close(provisioner.letGo)
+	<-started
+	if len(provisioner.stoppedVMs) != 0 || len(provisioner.restartedVMs) != 0 || len(provisioner.forceStoppedVMs) != 1 {
+		t.Errorf("what was refused happened later: %+v", provisioner.recordingProvisioner)
 	}
 }

@@ -127,6 +127,8 @@ var projectCalls = map[string][]projectCall{
 	"GET /vms/{vmID}":                   {{path: "/vms/<vm>"}},
 	"DELETE /vms/{vmID}":                {{path: "/vms/<vm>"}},
 	"DELETE /vms/{vmID}/cdroms/{index}": {{path: "/vms/<isoVM>/cdroms/0"}},
+	"PUT /vms/{vmID}/cdrom":             {{path: "/vms/<vm>/cdrom", body: `{"imageId":"<iso>"}`}},
+	"DELETE /vms/{vmID}/cdrom":          {{path: "/vms/<vm>/cdrom"}},
 	"GET /vms/{vmID}/console":           {{path: "/vms/<vm>/console"}},
 	"GET /vms/{vmID}/console/log":       {{path: "/vms/<vm>/console/log"}},
 	"GET /vms/{vmID}/usage":             {{path: "/vms/<vm>/usage?range=1h"}, {path: "/vms/<vm>/usage?range=24h"}},

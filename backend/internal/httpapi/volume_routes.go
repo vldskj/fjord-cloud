@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -304,10 +305,26 @@ func lockVM(w http.ResponseWriter, r *http.Request, vmLocks *vpcLocks, projectID
 	return takeLock(w, r, vmLocks, vmLock(projectID, vmID))
 }
 
+// briefWait is how long lockVMBriefly waits. Tests change it.
+var briefWait = 5 * time.Second
+
+// lockVMBriefly is lockVM for what stops a VM. A change goes on without its client, so one that waited long would turn
+// the VM off when nobody expects it any more; and forcing a VM off is the way out when the other change is stuck.
+func lockVMBriefly(w http.ResponseWriter, r *http.Request, vmLocks *vpcLocks, projectID, vmID string) (func(), bool) {
+	wait, cancel := context.WithTimeout(r.Context(), briefWait)
+	defer cancel()
+	unlock, err := vmLocks.lock(wait, vmLock(projectID, vmID))
+	if err != nil {
+		writeError(w, http.StatusConflict, "VM_BUSY", "another change of the virtual machine is under way; try again")
+		return nil, false
+	}
+	return unlock, true
+}
+
 // registerVolumeRoutes serves volumes. Attach, detach and VM delete hold the VM's lock across their store
 // and cluster steps, so two requests for one VM cannot interleave and leave the store and the VM spec
 // disagreeing about which volumes are attached.
-func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisioner, reader VolumeStateReader, snapshots SnapshotStateReader, vmLocks *vpcLocks) {
+func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisioner, reader VolumeStateReader, snapshots SnapshotStateReader, moves *VMMoves, vmLocks *vpcLocks) {
 	const base = "/api/v1/projects/{projectID}/volumes"
 
 	router.Get(base, func(w http.ResponseWriter, r *http.Request) {
@@ -381,6 +398,11 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 			if refuseOtherVM(w, r, "vmCreatedAt", vm) {
 				return
 			}
+			// Without the lock a move can still begin after this, so it is asked again below; but one that goes on
+			// already leaves no volume behind that is attached to nothing.
+			if !moves.refuse(w, r, vm.ID) {
+				return
+			}
 		}
 		var v domain.Volume
 		if request.SnapshotID != "" {
@@ -411,6 +433,9 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 			}
 			if meant, _ := timeParam(w, r, "vmCreatedAt"); !meant.IsZero() && !meant.Equal(vm.CreatedAt) {
 				writeError(w, http.StatusConflict, "VOLUME_VM_RECREATED", "the volume was created but not attached: "+storepkg.ErrRecreated.Error())
+				return
+			}
+			if !moves.refuse(w, r, vm.ID) {
 				return
 			}
 			if err := store.AttachVolume(r.Context(), projectID, v.ID, request.VMID); err != nil {
@@ -515,6 +540,9 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 			writeVolumeError(w, 0, storepkg.ErrVolumeOtherVM)
 			return
 		}
+		if !moves.refuse(w, r, vm.ID) {
+			return
+		}
 		if attachVolume(r.Context(), w, store, provisioner, reader, v, request.VMID) {
 			w.WriteHeader(http.StatusNoContent)
 		}
@@ -557,6 +585,9 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 		}
 		// A VM being deleted may still run on it; the volume comes free with the VM's record.
 		if vm, err := store.GetVirtualMachine(r.Context(), projectID, v.VMID); err == nil && !refuseWhileVMDeleting(w, vm) {
+			return
+		}
+		if !moves.refuse(w, r, v.VMID) {
 			return
 		}
 		if err := provisioner.DetachVolume(r.Context(), v.VMID, v.ID); err != nil {

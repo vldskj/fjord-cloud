@@ -264,7 +264,7 @@ func (s kubeletSummary) into(sample *domain.HostUsageSample, memory int64) {
 }
 
 // storages finds how full the storages under the volumes of shared are. On a file server every volume is as big as the
-// whole; on others a volume is only itself, which says nothing of the rest, so only one far bigger than was asked for counts.
+// whole; on others a volume is only itself, which says nothing of the rest, so only one far bigger than was asked for and given counts.
 func (s kubeletSummary) storages(shared map[claimKey]sharedVolume) (told []toldStorage) {
 	for _, pod := range s.Pods {
 		for _, volume := range pod.Volumes {

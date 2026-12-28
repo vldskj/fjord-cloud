@@ -123,10 +123,10 @@ test("a change is not cut off, however long it takes", async ({ page }) => {
   await expect(page).not.toHaveURL(/new$/);
 });
 
-for (const [what, path, url] of [
-  ["users", "/admin/users", "/admin/users"],
-  ["machine types", "/admin/machine-types", "/admin/machine-types"],
-  ["audit log", "/admin/audit-logs", "/admin/audit"],
+for (const [what, path, url, empty] of [
+  ["users", "/admin/users", "/admin/users", "조건에 맞는 항목이 없습니다"],
+  ["machine types", "/admin/machine-types", "/admin/machine-types", "머신 타입이 없습니다"],
+  ["audit log", "/admin/audit-logs", "/admin/audit", "조건에 맞는 기록이 없습니다."],
 ]) {
   test(`the ${what} that did not load are asked for until they have, and then no more`, async ({ page }) => {
     let [asked, answering] = [0, false];
@@ -141,6 +141,8 @@ for (const [what, path, url] of [
     await expect(page.getByRole("alert").filter({ hasText: failure }).first()).toBeVisible();
     answering = true;
     await page.clock.runFor(16_000);
+    // The failure goes when the list is asked for again. Until the answer is shown, a minute on the clock would give it up.
+    await expect(page.getByText(empty)).toBeVisible();
     await expect(page.getByText(failure)).toHaveCount(0);
     const loaded = asked;
     await page.clock.runFor(60_000);

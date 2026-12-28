@@ -50,12 +50,26 @@ func TestStorageAnswers(t *testing.T) {
 	if u, err := db.ListStorageUsage(ctx, "nfs", minute(1)); err != nil || len(u) != 2 || u[0].UsedBytes != 1 || u[1].TotalBytes != 10 || !u[0].At.Equal(minute(1)) {
 		t.Errorf("%+v %v", u, err)
 	}
+	// ssd answered at 0 only, which is kept however old it is: it is still gone, not one that never answered.
+	defer func() {
+		if err := db.DeleteOldStorageUsage(ctx, minute(5)); err != nil {
+			t.Fatal(err)
+		}
+		silences("long gone", map[string][3]int{"ssd": {2, 5, 6}})
+		// The API was off for ten hours: what it missed before does not go on with what it misses now.
+		for _, n := range []int{606, 607} {
+			if err := db.SaveStorageAnswers(ctx, minute(n), map[string]bool{"ssd": false}); err != nil {
+				t.Fatal(err)
+			}
+			silences("after a pause", map[string][3]int{"ssd": {n - 605, 606, n}})
+		}
+	}()
 	// The version before wrote without a name. It can again when it comes back, and what it left goes with the rest.
 	old := `INSERT INTO storage_usage (at, used, total) VALUES ($1, 1, 2)`
 	exec(t, db, old, minute(0))
 	exec(t, db, hostUsageSchema)
 	exec(t, db, old, minute(2))
-	if err := db.DeleteOldStorageUsage(ctx, minute(2)); err != nil || rowsIn(t, db, "storage_usage") != 1 || rowsIn(t, db, "storage_readings") != 2 || rowsIn(t, db, "storage_answers") != 15 {
+	if err := db.DeleteOldStorageUsage(ctx, minute(2)); err != nil || rowsIn(t, db, "storage_usage") != 1 || rowsIn(t, db, "storage_readings") != 2 || rowsIn(t, db, "storage_answers") != 16 {
 		t.Errorf("after deleting: %v", err)
 	}
 }
@@ -75,7 +89,11 @@ func TestStorageAllocation(t *testing.T) {
 	if _, before, err = db.StorageAllocation(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.CreateVirtualMachine(ctx, "web", domain.CreateVirtualMachineInput{Name: "a", MachineTypeID: machineType, Boot: &domain.BootFromISO{ISO: public.ID, OSType: "windows"}}); err != nil {
+	vm, err := db.CreateVirtualMachine(ctx, "web", domain.CreateVirtualMachineInput{Name: "a", MachineTypeID: machineType, Boot: &domain.BootFromISO{ISO: public.ID, OSType: "windows"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.InsertMedia(ctx, "web", vm.VirtualMachine.ID, public.ID); err != nil {
 		t.Fatal(err)
 	}
 	web := "web"
@@ -105,7 +123,8 @@ func TestStorageAllocation(t *testing.T) {
 			t.Errorf("%+v, but the quota counts %v %v", p, u.Usage, err)
 		}
 	}
-	if p := projects[0]; p.ProjectID != "web" || p.ProjectName == "" || p.RootDiskBytes <= 6*gib || p.VolumeBytes != 7*gib || p.ImageBytes != 3*gib || p.SnapshotBytes != 3*gib {
+	if p := projects[0]; p.ProjectID != "web" || p.ProjectName == "" || p.RootDiskBytes != (20+6+6)*gib || // the root disk, the ISO it is installed from, and the one put in
+		p.VolumeBytes != 7*gib || p.ImageBytes != 3*gib || p.SnapshotBytes != 3*gib {
 		t.Errorf("%+v", p)
 	}
 }

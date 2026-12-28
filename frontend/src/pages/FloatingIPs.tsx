@@ -48,7 +48,6 @@ export function FloatingIPs() {
       <ListCard
         title={t.navFloatingIps}
         count={ips.data ? all.length : undefined}
-        description={t.fipSubtitle}
         actions={
           <>
             <Button

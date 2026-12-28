@@ -118,6 +118,16 @@ func (p *Postgres) GetVolume(ctx context.Context, projectID string, id string) (
 // DeleteVolume deletes a detached volume. clusterDelete removes it from the cluster while the row stays
 // locked, so no attach can slip in between; the row goes only if clusterDelete succeeds.
 func (p *Postgres) DeleteVolume(ctx context.Context, projectID string, id string, clusterDelete func(domain.Volume) error) error {
+	return p.deleteVolume(ctx, projectID, id, "", clusterDelete)
+}
+
+// DeleteVolumeWithVM deletes a volume marked to go with the VM vmID, attached to it or not. One not marked is refused
+// with ErrVolumeAttached while it is attached.
+func (p *Postgres) DeleteVolumeWithVM(ctx context.Context, projectID, id, vmID string, clusterDelete func(domain.Volume) error) error {
+	return p.deleteVolume(ctx, projectID, id, vmID, clusterDelete)
+}
+
+func (p *Postgres) deleteVolume(ctx context.Context, projectID, id, withVM string, clusterDelete func(domain.Volume) error) error {
 	tx, end, err := p.beginForCluster(ctx)
 	if err != nil {
 		return err
@@ -128,7 +138,15 @@ func (p *Postgres) DeleteVolume(ctx context.Context, projectID string, id string
 		return err
 	}
 	if v.VMID != "" {
-		return ErrVolumeAttached
+		going := false
+		if withVM != "" && v.VMID == withVM {
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM volumes WHERE id = $1 AND `+goingWithItsVM+`)`, id).Scan(&going); err != nil {
+				return err
+			}
+		}
+		if !going {
+			return ErrVolumeAttached
+		}
 	}
 	if v.RevertingTo != "" {
 		return ErrVolumeReverting
@@ -180,7 +198,7 @@ func (p *Postgres) AttachVolume(ctx context.Context, projectID string, volumeID 
 	if count >= domain.MaxVolumesPerVM {
 		return ErrVolumeLimitReached
 	}
-	if _, err := tx.Exec(ctx, `UPDATE volumes SET vm_id = $2 WHERE id = $1`, volumeID, vmID); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE volumes SET vm_id = $2, going_with_vm = NULL WHERE id = $1`, volumeID, vmID); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -188,7 +206,7 @@ func (p *Postgres) AttachVolume(ctx context.Context, projectID string, volumeID 
 
 // DetachVolume records a volume as detached. Detaching a detached volume succeeds.
 func (p *Postgres) DetachVolume(ctx context.Context, projectID string, volumeID string) error {
-	result, err := p.pool.Exec(ctx, `UPDATE volumes SET vm_id = NULL WHERE project_id = $1 AND id = $2`, projectID, volumeID)
+	result, err := p.pool.Exec(ctx, `UPDATE volumes SET vm_id = NULL, going_with_vm = NULL WHERE project_id = $1 AND id = $2`, projectID, volumeID)
 	if err != nil {
 		return err
 	}
@@ -196,4 +214,31 @@ func (p *Postgres) DetachVolume(ctx context.Context, projectID string, volumeID 
 		return ErrVolumeNotFound
 	}
 	return nil
+}
+
+// goingWithItsVM holds for a volume whose VM is being deleted by the delete that marked the volume to go with it.
+const goingWithItsVM = `going_with_vm = (SELECT delete_token FROM virtual_machines WHERE id = volumes.vm_id AND status = 'Deleting')`
+
+// KeepVolumeFromVMDelete takes back a volume's mark to go with its VM, so the VM's delete leaves it.
+func (p *Postgres) KeepVolumeFromVMDelete(ctx context.Context, projectID, id string) error {
+	_, err := p.pool.Exec(ctx, `UPDATE volumes SET going_with_vm = NULL WHERE project_id = $1 AND id = $2`, projectID, id)
+	return err
+}
+
+// ListVolumesGoingWithVM lists the volumes still attached to a VM that its delete takes with it.
+func (p *Postgres) ListVolumesGoingWithVM(ctx context.Context, projectID, vmID string) ([]domain.Volume, error) {
+	rows, err := p.pool.Query(ctx, `SELECT `+volumeSelectColumns+` FROM volumes WHERE project_id = $1 AND vm_id = $2 AND `+goingWithItsVM+` ORDER BY name`, projectID, vmID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	volumes := []domain.Volume{}
+	for rows.Next() {
+		v, err := scanVolume(rows)
+		if err != nil {
+			return nil, err
+		}
+		volumes = append(volumes, v)
+	}
+	return volumes, rows.Err()
 }

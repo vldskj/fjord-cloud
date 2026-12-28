@@ -140,7 +140,7 @@ test("custom VM size", async ({ page, request }) => {
     await form.getByLabel("메모리 최대 (GiB)").fill("8");
     await form.getByLabel("루트 디스크 최대 (GiB)").fill("50");
     await page.getByRole("switch", { name: "허용" }).check({ force: true });
-    await expect(form.getByText("프로젝트 전체의 한도는 프로젝트 상세에서 정합니다")).toBeVisible();
+    await expect(form.getByText("상한이 호스트의 남은 자원보다 크면 가상 머신이 시작되지 않고 대기합니다")).toBeVisible();
     await form.getByRole("button", { name: "저장" }).click();
     await expect(form.getByRole("button", { name: "저장" })).toBeDisabled();
     await expect
@@ -227,7 +227,7 @@ test("VPC and subnet lifecycle", async ({ page, request }) => {
   await submit.click();
   try {
     await expect(page.getByRole("heading", { name })).toBeVisible({ timeout: 60000 });
-    await expect(page.getByText(`172.${octet}.0.0/16 · 다른 VPC와 격리된 가상 라우터`)).toBeVisible();
+    await expect(page.getByText(`172.${octet}.0.0/16`, { exact: true })).toBeVisible();
     const row = page.getByRole("row", { name: /pub/ });
     await expect(row).toContainText(`172.${octet}.1.1`);
     await expect(row).toContainText(pub ? "아웃바운드 허용 (NAT)" : "차단");

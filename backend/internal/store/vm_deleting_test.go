@@ -16,7 +16,7 @@ func TestDeletingVirtualMachineStaysCounted(t *testing.T) {
 		t.Fatal(err)
 	}
 	vm := createTestVM(t, db, ctx, "web", "gone")
-	if err := db.MarkVirtualMachineDeleting(ctx, "web", vm.ID); err != nil {
+	if err := db.MarkVirtualMachineDeleting(ctx, "web", vm.ID, nil); err != nil {
 		t.Fatalf("mark deleting: %v", err)
 	}
 	got, err := db.GetVirtualMachine(ctx, "web", vm.ID)
@@ -44,7 +44,7 @@ func TestDeletingVirtualMachineStaysCounted(t *testing.T) {
 	if left, err := db.DeleteProject(ctx, "web", inNoCluster); !errors.Is(err, ErrProjectInUse) || left.VMs != 1 {
 		t.Fatalf("delete project: %+v %v", left, err)
 	}
-	if err := db.MarkVirtualMachineDeleting(ctx, "web", vm.ID); err != nil {
+	if err := db.MarkVirtualMachineDeleting(ctx, "web", vm.ID, nil); err != nil {
 		t.Fatalf("mark again: %v", err)
 	}
 	if err := db.DeleteVirtualMachine(ctx, "web", vm.ID); err != nil {
@@ -53,7 +53,7 @@ func TestDeletingVirtualMachineStaysCounted(t *testing.T) {
 	if _, err := db.GetVirtualMachine(ctx, "web", vm.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("get a gone VM: %v", err)
 	}
-	if err := db.MarkVirtualMachineDeleting(ctx, "web", vm.ID); !errors.Is(err, ErrNotFound) {
+	if err := db.MarkVirtualMachineDeleting(ctx, "web", vm.ID, nil); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("mark a gone VM: %v", err)
 	}
 	if deleting, _ := db.ListDeletingVirtualMachines(ctx); len(deleting) != 0 {

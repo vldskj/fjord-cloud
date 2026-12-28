@@ -51,7 +51,6 @@ const formatOf = (path: string): Format => (/\.iso$/i.test(path.split(/[?#]/)[0]
 // once the image is saved, and with the file to upload when the image comes from one.
 export function ImageRegisterDialog({
   title,
-  description,
   submitLabel,
   pending,
   error,
@@ -59,7 +58,6 @@ export function ImageRegisterDialog({
   onClose,
 }: {
   title: string;
-  description: string;
   submitLabel: string;
   pending: boolean;
   error: unknown;
@@ -139,9 +137,6 @@ export function ImageRegisterDialog({
       }
     >
       <form id="image-form" className="stack" onSubmit={submit}>
-        <p className="muted small" style={{ margin: 0 }}>
-          {description}
-        </p>
         <Field label={t.imgSourcePick}>
           {() => (
             <Segmented<Source>

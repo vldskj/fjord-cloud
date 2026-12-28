@@ -68,7 +68,6 @@ export function Images() {
       <ListCard
         title={t.imgTitle}
         count={images.isSuccess ? all.length : undefined}
-        description={t.imgSubtitle}
         actions={
           <>
             {/* Whether an image is in use is only known once the VM list is in. */}
@@ -131,7 +130,6 @@ export function Images() {
       {registering && (
         <ImageRegisterDialog
           title={t.imgRegisterProject}
-          description={fill(t.imgRegisterProjectDesc, { project: projectName })}
           submitLabel={t.register}
           pending={create.isPending}
           error={create.error}

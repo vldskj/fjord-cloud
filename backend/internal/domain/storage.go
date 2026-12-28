@@ -9,6 +9,8 @@ const (
 	// storageStale is when a usage is too old to go by. A storage driver may tell the same for ten minutes, and a
 	// kubelet may take some more.
 	storageStale = 15 * time.Minute
+	// StorageAnswerGap is how far apart two rounds are at the most that come one after the other.
+	StorageAnswerGap = vmUsageGap
 	// storageMissed is how many times in a row the server must not answer: one can be missed on the way.
 	storageMissed = 2
 

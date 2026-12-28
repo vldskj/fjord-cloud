@@ -86,7 +86,10 @@ type storageSQL struct{ rootDisks, volumes, images, snapshots string }
 
 func storageAmounts(id string) storageSQL {
 	of := ofProject(id)
-	cdroms := `virtual_machines v JOIN images i ON (i.id = v.image_id AND v.install_iso_attached) OR i.id = v.driver_iso_image_id WHERE v.project_id = ` + id
+	// One row a CD-ROM: the same ISO in two of a VM's CD-ROMs is copied twice.
+	cdroms := `(SELECT CASE WHEN v.install_iso_attached THEN v.image_id END AS iso FROM virtual_machines v WHERE v.project_id = ` + id + `
+    UNION ALL SELECT v.driver_iso_image_id FROM virtual_machines v WHERE v.project_id = ` + id + `
+    UNION ALL SELECT v.media_image_id FROM virtual_machines v WHERE v.project_id = ` + id + `) c JOIN images i ON i.id = c.iso`
 	return storageSQL{
 		rootDisks: sumOf("root_disk_bytes", of("virtual_machines")) + ` + ` + sumOf(imageVolumeBytes, cdroms) + ` + ` + sumOf("k.root_disk_bytes * k.n", quotaWorkers(id)),
 		volumes:   sumOf("size_bytes", of("volumes")),

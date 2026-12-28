@@ -11,6 +11,7 @@ import type { Messages } from "../i18n";
 import { Alert, Badge, Button, Field, Input, Modal, Segmented, Select, Spinner } from "../ui";
 import type { Tone } from "../ui";
 import { NotLoaded, useFirstSeen } from "./listParts";
+import { quotaExcess, QuotaNote, useProjectUsage } from "./quotaParts";
 
 export const MAX_VOLUMES_PER_VM = 8;
 
@@ -262,7 +263,8 @@ export function AttachVolumeDialog({
   const refresh = useVolumeRefresh(projectId);
   const seenAt = useFirstSeen([vm]);
   const free = volumes.filter((v) => !v.vmId && v.status === "Available");
-  const [mode, setMode] = useState<"existing" | "new">(free.length > 0 ? "existing" : "new");
+  const [mode, setMode] = useState<"existing" | "new">("new");
+  const usage = useProjectUsage(projectId);
   const [volumeId, setVolumeId] = useState(free[0]?.id ?? "");
   const [name, setName] = useState("");
   const [size, setSize] = useState("20");
@@ -303,8 +305,8 @@ export function AttachVolumeDialog({
           value={mode}
           onChange={setMode}
           options={[
-            { value: "existing", label: t.volModeExisting },
             { value: "new", label: t.volModeNew },
+            { value: "existing", label: t.volModeExisting, disabled: free.length === 0, title: free.length === 0 ? t.volNoFreeShort : undefined },
           ]}
         />
         {mode === "existing" ? (
@@ -324,7 +326,21 @@ export function AttachVolumeDialog({
             </Field>
           )
         ) : (
-          <NewVolumeFields name={name} size={size} onName={setName} onSize={setSize} showErrors={false} />
+          <>
+            <NewVolumeFields name={name} size={size} onName={setName} onSize={setSize} showErrors={false} />
+            {usage.data?.quota.diskBytes !== undefined && (
+              <span className="muted small">
+                {fill(t.volDiskUsage, {
+                  used: formatBytes(usage.data.usage.diskBytes ?? 0),
+                  limit: formatBytes(usage.data.quota.diskBytes),
+                  after: formatBytes((usage.data.usage.diskBytes ?? 0) + (Number(size) || 0) * 1024 ** 3),
+                })}
+              </span>
+            )}
+            {usage.data && (
+              <QuotaNote exceeded={quotaExcess(usage.data.usage, usage.data.quota, { diskBytes: (Number(size) || 0) * 1024 ** 3 })} />
+            )}
+          </>
         )}
         {run.isError && <Alert tone="error">{errorText(run.error)}</Alert>}
       </div>

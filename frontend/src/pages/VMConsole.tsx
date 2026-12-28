@@ -272,7 +272,6 @@ export function BootLog({ projectId, vmId, running }: { projectId: string; vmId:
   return (
     <Card
       title={t.bootLogTitle}
-      description={t.bootLogDescription}
       actions={
         <>
           <Button size="sm" icon={RefreshCw} disabled={!running} loading={log.isFetching} onClick={() => log.refetch()}>

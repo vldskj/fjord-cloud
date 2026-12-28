@@ -133,6 +133,16 @@ FJORD_STORAGE_CLAIMS=
 # KubeVirt live-migrate VMs; the default is ReadWriteOnce. Draining a node migrates VMs only if KubeVirt's
 # eviction strategy is LiveMigrate.
 FJORD_KUBEVIRT_DISK_ACCESS_MODE=ReadWriteOnce
+# "on" lets admins move VMs to other hosts, as they run or by turning them off and on; the default is "off". Moving one
+# as it runs needs disks with ReadWriteMany. Before turning it off see that no move goes on, as nothing would carry it
+# through or give it up, and a VM that a move has turned off would stay off until its user starts it:
+# SELECT id, vm_id FROM vm_moves WHERE ended_at IS NULL;
+# One cut short may leave a VM that starts on some hosts only, with the annotation fjord-cloud.io/tied-by-move, which
+# holds the nodeSelector and affinity its template had before. This version undoes that when the VM is next started, on
+# or off; before going back to one without moves, put them back by hand:
+# kubectl -n fjord-vms get vm -o json | jq -r '.items[] | select(.metadata.annotations["fjord-cloud.io/tied-by-move"]) | .metadata.name'
+# The annotation fjord-cloud.io/halted-by-move does nothing by itself and may stay.
+FJORD_VM_MOVES=off
 # Image uploads: the largest file one may register (bytes, default 1 TiB), and CDI's upload proxy, whose
 # certificate is checked against the CA in ConfigMap cdi/cdi-uploadproxy-signer-bundle. The API does not check
 # the storage's free space before an upload: storage classes such as NFS report no capacity to Kubernetes. Keep

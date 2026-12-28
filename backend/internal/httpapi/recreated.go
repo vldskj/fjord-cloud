@@ -33,7 +33,7 @@ func timeParam(w http.ResponseWriter, r *http.Request, name string) (time.Time, 
 }
 
 // refuseRecreated answers a request that means another than the one there is, and reports whether it did. A delete calls
-// it with what was read under the lock it holds. Stopping holds none, as a force stop must not wait for a delete.
+// it with what was read under the lock it holds, and so does stopping, except the force stop of one being deleted.
 func refuseRecreated(w http.ResponseWriter, meant, createdAt time.Time) bool {
 	if meant.IsZero() || meant.Equal(createdAt) {
 		return false

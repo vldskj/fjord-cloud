@@ -115,6 +115,19 @@ func BuildLoadBalancerConfig(lb domain.LoadBalancer) string {
 		// The target port is in the name so that changing it starts with fresh states: HAProxy finds a server's
 		// saved state by name, and takes the port from there over the one in the config.
 		fmt.Fprintf(&b, "\nlisten l%d-%d\n  bind %s:%d\n  balance %s\n", l.Port, l.TargetPort, lb.PrivateIP, l.Port, haproxyAlgorithms[l.Algorithm])
+		// A target that is turned off or dies counts as up until three checks have failed. A connection it does not take
+		// goes to another target after "timeout connect", or at once when it is refused; nothing the client sent has gone
+		// out by then.
+		//
+		// source would pick the same target again, but for a consistent hash. That also leaves the clients of the other
+		// targets where they are when one comes or goes. The place of a target follows from its address, not from where
+		// it is in the list, and the weight gives each enough places for even shares.
+		placed := ""
+		if l.Algorithm == domain.AlgorithmSourceIP {
+			b.WriteString("  hash-type consistent\n")
+			placed = " hash-key addr weight 20"
+		}
+		b.WriteString("  option redispatch 1\n")
 		for _, t := range l.Targets {
 			// An address must not lead back into the pod.
 			addr, err := netip.ParseAddr(t.PrivateIP)
@@ -123,7 +136,7 @@ func BuildLoadBalancerConfig(lb domain.LoadBalancer) string {
 			}
 			// It starts down until a first check succeeds. tcp-ut ends a connection whose target has taken no data
 			// for a minute: HAProxy does not notice when the client of such a connection leaves.
-			fmt.Fprintf(&b, "  server %s %s:%d check inter 5s fall 3 rise 2 init-state down tcp-ut 1m\n", t.ID(), addr, l.TargetPort)
+			fmt.Fprintf(&b, "  server %s %s:%d check inter 5s fall 3 rise 2 init-state down tcp-ut 1m%s\n", t.ID(), addr, l.TargetPort, placed)
 		}
 	}
 	return b.String()

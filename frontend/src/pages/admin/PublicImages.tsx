@@ -64,7 +64,6 @@ export function PublicImages() {
       <ListCard
         title={t.adminPublicTitle}
         count={images.isSuccess ? all.length : undefined}
-        description={t.adminPublicSubtitle}
         actions={
           <>
             <Button
@@ -109,7 +108,6 @@ export function PublicImages() {
       {registering && (
         <ImageRegisterDialog
           title={t.imgRegisterPublic}
-          description={t.imgRegisterPublicDesc}
           submitLabel={t.register}
           pending={create.isPending}
           error={create.error}
