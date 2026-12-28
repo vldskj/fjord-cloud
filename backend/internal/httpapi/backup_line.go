@@ -130,7 +130,8 @@ func (l *BackupLine) WatchVMs(vms vmHaltedReader) { l.vms = vms }
 
 // vmStillStopped says how a VM's backup goes on. Its copy starts only once the VM is seen stopped (wait is true
 // until then), and is given up when that is not seen for a while. Once started, a VM found running fails it, as the
-// copy may hold disks read while they changed; a VM that cannot be read then is read again next round.
+// copy may hold disks read while they changed; a VM that cannot be read then is read again next round, and fails it
+// once that has gone on for the stall time.
 func (l *BackupLine) vmStillStopped(ctx context.Context, cur storepkg.LineWork, stalled bool) (failure string, ended, wait bool, err error) {
 	halted, err := false, errors.New("the line cannot tell whether VMs are stopped")
 	if l.vms != nil {
@@ -141,10 +142,10 @@ func (l *BackupLine) vmStillStopped(ctx context.Context, cur storepkg.LineWork, 
 		return "", false, false, nil
 	case err == nil && cur.Started:
 		return "the virtual machine was found running while it was backed up", true, false, nil
-	case cur.Started:
-		return "", false, false, err
 	case stalled && err != nil:
 		return fmt.Sprintf("whether the virtual machine is stopped could not be read for %s: %v", backupStallAfter, err), true, false, nil
+	case cur.Started:
+		return "", false, false, err
 	case stalled:
 		return "the virtual machine was not stopped for " + backupStallAfter.String(), true, false, nil
 	}
@@ -551,10 +552,16 @@ func (l *BackupLine) watchRestore(ctx context.Context, cur storepkg.LineWork) (f
 			return "", "", false, errors.New("the line cannot tell whether VMs are stopped")
 		}
 		halted, err := l.vms.VirtualMachineHalted(ctx, cur.VM.ID)
-		if err != nil {
+		switch {
+		case err != nil && cancelling:
+			log.Printf("restore of VM %s, cancelled: read whether it is stopped: %v", cur.VM.ID, err)
+			return hold("it was cancelled while whether the virtual machine is stopped could not be read")
+		case err != nil && stalled:
+			log.Printf("restore of VM %s: read whether it is stopped: %v", cur.VM.ID, err)
+			return hold("whether the virtual machine is stopped could not be read for " + backupStallAfter.String())
+		case err != nil:
 			return "", "", false, err
-		}
-		if !halted {
+		case !halted:
 			return hold("the virtual machine was found running while its disks were filled")
 		}
 	}
