@@ -148,3 +148,28 @@ func TestAVolumeAVMUsesIsNotMissing(t *testing.T) {
 		t.Errorf("nobody's: %+v", st)
 	}
 }
+
+// The disks of a VM made from a backup are told in the backup's order: made, being made, failed, or not there.
+func TestVMDiskStates(t *testing.T) {
+	root := dvObject("x", "Succeeded")
+	root.SetName(RootDiskName("platform-web2", 0))
+	failed := dvObject("platform-b", "Failed")
+	failed.Object["status"].(map[string]any)["conditions"] = []any{map[string]any{"type": "Ready", "status": "False", "message": "no space"}}
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), volumeLists, root,
+		dvObject("platform-a", "ImportInProgress"), failed)
+	r := NewStatusReader("fjord-vms", "kvirt", client)
+	states, err := r.VMDiskStates(context.Background(), domain.VirtualMachine{ID: "platform-web2"},
+		[]domain.Volume{{ID: "platform-a"}, {ID: "platform-b"}, {ID: "platform-c"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{VolumeAvailable, VolumeCreating, VolumeFailed, VolumeMissing}
+	if len(states) != len(want) {
+		t.Fatalf("states %+v", states)
+	}
+	for i, w := range want {
+		if states[i].Status != w {
+			t.Errorf("disk %d: %+v, want %s", i, states[i], w)
+		}
+	}
+}

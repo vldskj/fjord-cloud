@@ -247,6 +247,41 @@ func (m *MoverJobs) StartRestore(ctx context.Context, b domain.Backup, v domain.
 		moverMount{name: "target", claim: VolumeClaimName(v.ID, v.DiskGeneration), path: "/target"}, mark))
 }
 
+// StartVMRestore starts the Job that fills the blank disks of a VM made from a VM's backup: its root disk, then each
+// of volumes, in the backup's order.
+func (m *MoverJobs) StartVMRestore(ctx context.Context, b domain.Backup, vm domain.VirtualMachine, volumes []domain.Volume, storeID string) (string, error) {
+	folder, err := backupFolder(b)
+	if err != nil {
+		return "", err
+	}
+	claims := []string{RootDiskName(vm.ID, vm.RootDiskGeneration)}
+	ids := []string{vm.ID}
+	for _, v := range volumes {
+		claims = append(claims, VolumeClaimName(v.ID, v.DiskGeneration))
+		ids = append(ids, v.ID)
+	}
+	for _, id := range ids {
+		if !safeID.MatchString(id) {
+			return "", fmt.Errorf("disk of %q cannot be filled", id)
+		}
+	}
+	args, mark, err := m.markArgs(storeID)
+	if err != nil {
+		return "", err
+	}
+	mounts := []moverMount{{name: "store", claim: m.settings.StoreClaim, path: "/store", subPath: folder, readOnly: true}}
+	files := make([]string, len(claims))
+	for i, claim := range claims {
+		target := fmt.Sprintf("target-%d", i)
+		files[i] = "/" + target + "/disk.img"
+		mounts = append(mounts, moverMount{name: target, claim: claim, path: "/" + target})
+	}
+	name := MoverJobName("restorevm", vm.ID)
+	return m.start(ctx, m.job(name, "restore", b, 3*m.deadline(b.SizeBytes),
+		append([]string{"--store", "/store", "--target", strings.Join(files, ","), "--read-mibps", m.rate()}, args...),
+		append(mounts, mark)...))
+}
+
 // StartDelete starts the Job that empties a backup's folder in the store marked storeID.
 func (m *MoverJobs) StartDelete(ctx context.Context, b domain.Backup, storeID string) (string, error) {
 	folder, err := backupFolder(b)

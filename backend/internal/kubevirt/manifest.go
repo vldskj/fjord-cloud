@@ -65,7 +65,7 @@ func BuildResources(namespace string, storageClassName string, plan domain.Virtu
 			"labels":    labels(plan),
 		},
 		"spec": map[string]any{
-			"runStrategy": "Always",
+			"runStrategy": runStrategy(plan),
 			"template": map[string]any{
 				"metadata": map[string]any{
 					"labels": labels(plan),
@@ -114,7 +114,7 @@ func BuildResources(namespace string, storageClassName string, plan domain.Virtu
 		}
 	}
 	var firstBoot map[string]any
-	if plan.CloudInit != nil && plan.InstallISO == nil {
+	if plan.CloudInit != nil && plan.InstallISO == nil && !plan.FromBackup {
 		firstBoot = map[string]any{
 			"apiVersion": "v1",
 			"kind":       "Secret",
@@ -391,8 +391,16 @@ func applyDNSServers(vm map[string]any, servers []string, search ...string) {
 }
 
 // rootDiskSource clones the image's cache when it is ready and downloads the image URL otherwise.
+// runStrategy starts a new VM at once, but for one made from a backup: its disks are filled before it may start.
+func runStrategy(plan domain.VirtualMachineProvisioningPlan) string {
+	if plan.FromBackup {
+		return "Halted"
+	}
+	return "Always"
+}
+
 func rootDiskSource(namespace string, plan domain.VirtualMachineProvisioningPlan) map[string]any {
-	if plan.InstallISO != nil {
+	if plan.InstallISO != nil || plan.FromBackup {
 		return map[string]any{"blank": map[string]any{}}
 	}
 	image := plan.Image

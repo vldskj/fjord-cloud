@@ -409,3 +409,47 @@ func TestVMBackupJobReadsEveryDisk(t *testing.T) {
 		t.Fatal("a volume ID shaped like a path")
 	}
 }
+
+// A VM's restore writes every disk of the new VM, in the backup's order: its root disk, then each volume.
+func TestVMRestoreJobWritesEveryDisk(t *testing.T) {
+	m, client := testMover()
+	b := domain.Backup{ID: "platform-vbk-1a2b3c", ProjectID: "platform", Kind: domain.BackupKindVM, SourceID: "platform-web", SizeBytes: 12 << 30}
+	vm := domain.VirtualMachine{ID: "platform-web2"}
+	volumes := []domain.Volume{{ID: "platform-data-web2-1a2b3c"}}
+	name, err := m.StartVMRestore(context.Background(), b, vm, volumes, "store-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name != MoverJobName("restorevm", vm.ID) {
+		t.Fatalf("name %s", name)
+	}
+	job, err := client.BatchV1().Jobs("fjord-vms").Get(context.Background(), name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod := job.Spec.Template.Spec
+	c := pod.Containers[0]
+	if got := strings.Join(c.Command, " "); !strings.HasPrefix(got, "/fjord-mover restore --store /store --target /target-0/disk.img,/target-1/disk.img ") {
+		t.Fatalf("command %s", got)
+	}
+	claims := map[string]*corev1.PersistentVolumeClaimVolumeSource{}
+	for _, v := range pod.Volumes {
+		claims[v.Name] = v.PersistentVolumeClaim
+	}
+	mounts := map[string]corev1.VolumeMount{}
+	for _, mt := range c.VolumeMounts {
+		mounts[mt.Name] = mt
+	}
+	for i, want := range []string{"platform-web2-rootdisk", "platform-data-web2-1a2b3c-volume"} {
+		target := fmt.Sprintf("target-%d", i)
+		if claims[target] == nil || claims[target].ClaimName != want || claims[target].ReadOnly || mounts[target].ReadOnly || mounts[target].MountPath != "/"+target {
+			t.Fatalf("%s: %+v %+v", target, claims[target], mounts[target])
+		}
+	}
+	if !mounts["store"].ReadOnly || mounts["store"].SubPath != "platform/platform-vbk-1a2b3c" || len(mounts) != 4 {
+		t.Fatalf("mounts %+v", mounts)
+	}
+	if _, err := m.StartVMRestore(context.Background(), b, domain.VirtualMachine{ID: "../x"}, volumes, "store-a"); err == nil {
+		t.Fatal("a VM ID shaped like a path")
+	}
+}
