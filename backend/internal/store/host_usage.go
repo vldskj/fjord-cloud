@@ -30,6 +30,10 @@ CREATE TABLE IF NOT EXISTS storage_usage ( -- measurements
   used bigint NOT NULL,
   total bigint NOT NULL
 );
+CREATE TABLE IF NOT EXISTS storage_answers ( -- measurements
+  at timestamptz PRIMARY KEY,
+  answered boolean NOT NULL
+);
 `
 
 // SaveHostUsage writes what a round at at found of the hosts, and of the storage when that is known.
@@ -76,14 +80,13 @@ func (p *Postgres) LastStorageUsage(ctx context.Context) (*domain.StorageUsage, 
 	return &s, nil
 }
 
-// DeleteOldHostUsage deletes what is from before before.
+// DeleteOldHostUsage deletes what hosts used before before.
 func (p *Postgres) DeleteOldHostUsage(ctx context.Context, before time.Time) error {
 	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		batch := &pgx.Batch{}
 		batch.Queue(vmUsageWait)
 		batch.Queue(`SET LOCAL synchronous_commit = off`)
 		batch.Queue(`DELETE FROM host_usage WHERE at < $1`, before)
-		batch.Queue(`DELETE FROM storage_usage WHERE at < $1`, before)
 		return tx.SendBatch(ctx, batch).Close()
 	})
 }

@@ -127,6 +127,9 @@ func main() {
 		if err != nil {
 			log.Fatalf("host usage reader setup failed: %v", err)
 		}
+		if err := hostUsageReader.UseStorageProbe(cfg.StorageProbeClaim); err != nil {
+			log.Fatalf("config: FJORD_STORAGE_PROBE_CLAIM: %v", err)
+		}
 		if cfg.KubeletInsecureTLS {
 			log.Print("FJORD_KUBELET_INSECURE_TLS is on: what the hosts use is read without checking whose certificate it is")
 		}
@@ -167,6 +170,8 @@ func main() {
 			VMUsage:             db,
 			Hosts:               statusReader,
 			HostUsage:           db,
+			Storage:             db,
+			StorageClass:        statusReader,
 		}
 		accountOptions.ProjectLeftovers = func(ctx context.Context, projectID string) ([]string, error) {
 			return statusReader.ProjectLeftovers(ctx, cfg.KubernetesNamespace, projectID)
@@ -301,6 +306,7 @@ func main() {
 			// It changes nothing in the cluster, and what it writes to a copy of the database is lost.
 			go httpapi.NewVMUsageSync(usageReader, db).Run(context.Background(), domain.VMUsageEvery)
 			go httpapi.NewHostUsageSync(hostUsageReader, db).Run(context.Background(), domain.VMUsageEvery)
+			go httpapi.NewStorageAnswerSync(statusReader, db).Run(context.Background(), domain.VMUsageEvery)
 		}
 		log.Printf("kubevirt provisioning enabled: namespace=%s storageClass=%s", cfg.KubeVirtNamespace, cfg.KubeVirtStorageClassName)
 	}

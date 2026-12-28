@@ -125,6 +125,9 @@ func registerHostUsageRoutes(router chi.Router, usage HostUsageStore) {
 			writeError(w, http.StatusInternalServerError, "STORAGE_USAGE_UNAVAILABLE", "failed to read how full the storage is")
 			return
 		}
+		if storage != nil && time.Since(storage.At) > domain.VMUsageKept {
+			storage = nil
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"data": storage})
 	})
 }

@@ -265,3 +265,58 @@ func TestHostStatsAccount(t *testing.T) {
 		t.Error("something runs as it")
 	}
 }
+
+// A volume that some pod always mounts tells of the storage while no VM is on, when it is of the VMs' storage class.
+func TestHostUsageStorageProbe(t *testing.T) {
+	const probe = `{"podRef":{"name":"api","namespace":"fjord-system"},"volume":[{"name":"backup","availableBytes":%d,"capacityBytes":%d,"pvcRef":{"name":"backup","namespace":"fjord-system"}}]}`
+	const vm = `{"podRef":{"name":"web","namespace":"fjord-vms"},"volume":[{"name":"disk","availableBytes":300000000000,"capacityBytes":1000000000000,"pvcRef":{"name":"web","namespace":"fjord-vms"}}]}`
+	var pods string
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"node":{"memory":{"workingSetBytes":1}},"pods":[%s]}`, pods)
+	}))
+	defer server.Close()
+	backup := func(class string) *unstructured.Unstructured {
+		c := claim("backup", class)
+		c.SetNamespace("fjord-system")
+		return c
+	}
+	small, big := fmt.Sprintf(probe, gib, 2*gib), fmt.Sprintf(probe, int64(400e9), int64(1000e9))
+	for _, test := range []struct {
+		name, pods, probe string
+		claim             *unstructured.Unstructured
+		used              int64 // -1 is not known
+		unread            bool
+	}{
+		{"no vm", big, "fjord-system/backup", backup("fast"), 600e9, false},
+		{"before a vm's disk", vm + "," + big, "fjord-system/backup", backup("fast"), 600e9, false},
+		{"not mounted", vm, "fjord-system/backup", backup("fast"), 700e9, false},
+		{"another class", big, "fjord-system/backup", backup("slow"), -1, false},
+		{"another class, with a vm", big + "," + vm, "fjord-system/backup", backup("slow"), 700e9, false},
+		{"a volume of its own", small, "fjord-system/backup", backup("fast"), -1, false},
+		{"it is not there", big + "," + vm, "fjord-system/other", backup("fast"), 700e9, true},
+		{"none is named", big, "", backup("fast"), -1, false},
+	} {
+		var tokens atomic.Int32
+		pods = test.pods
+		reader := hostUsageReader(t, server, true, false, &tokens, usedNode("n1", "127.0.0.1"), claim("web", "fast"), test.claim)
+		if err := reader.UseStorageProbe(test.probe); err != nil {
+			t.Fatal(err)
+		}
+		_, storage, unread, err := reader.HostUsage(context.Background())
+		if err != nil || (unread["storage"] != nil) != test.unread {
+			t.Errorf("%s: %v %v", test.name, unread, err)
+		}
+		if used := int64(-1); storage != nil {
+			if used = storage.UsedBytes; used != test.used {
+				t.Errorf("%s: %+v", test.name, storage)
+			}
+		} else if test.used != -1 {
+			t.Errorf("%s: not known", test.name)
+		}
+	}
+	for _, wrong := range []string{"backup", "/backup", "fjord-system/", "a/b/c"} {
+		if (&HostUsageReader{}).UseStorageProbe(wrong) == nil {
+			t.Errorf("%q is taken", wrong)
+		}
+	}
+}

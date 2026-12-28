@@ -82,6 +82,9 @@ type Config struct {
 	// BackupCronJob is the CronJob that backs up the database, as "namespace/name", whose last success the cluster page
 	// shows. Empty shows none.
 	BackupCronJob string
+	// StorageProbeClaim is a volume claim, as "namespace/name", that some pod always mounts. It tells how full the storage
+	// is while no VM is on, if it is of the storage class VMs' disks are made in. Empty: only VMs' disks tell.
+	StorageProbeClaim string
 	// KubeletInsecureTLS reads the hosts' use from kubelets whose certificate is not the cluster CA's, without checking
 	// it. Off, such hosts are not read.
 	KubeletInsecureTLS bool
@@ -125,6 +128,7 @@ func Load() Config {
 		ReservedCIDRs:          env("FJORD_RESERVED_CIDRS", "10.244.0.0/16,10.96.0.0/12,10.16.0.0/16,100.64.0.0/16"),
 		ReadOnlyMode:           env("FJORD_READ_ONLY", "off"),
 		BackupCronJob:          env("FJORD_BACKUP_CRONJOB", ""),
+		StorageProbeClaim:      env("FJORD_STORAGE_PROBE_CLAIM", ""),
 		KubeletInsecureTLS:     env("FJORD_KUBELET_INSECURE_TLS", "false") == "true",
 	}
 }

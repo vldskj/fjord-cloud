@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -44,10 +45,28 @@ type HostUsageReader struct {
 	client dynamic.Interface
 	http   *http.Client
 	port   string // kubeletPort, but in tests
+	probe  claimKey
 
 	mu         sync.Mutex
 	token      string
 	tokenUntil time.Time
+}
+
+// claimKey is a volume claim.
+type claimKey struct{ namespace, name string }
+
+// UseStorageProbe names a volume claim, as "namespace/name", that is always mounted by some pod. When it is of the
+// storage class VMs' disks are made in, it tells how full the storage is also while no VM is on. Empty is none.
+func (r *HostUsageReader) UseStorageProbe(claim string) error {
+	if claim == "" {
+		return nil
+	}
+	namespace, name, _ := strings.Cut(claim, "/")
+	if namespace == "" || name == "" || strings.Contains(name, "/") {
+		return fmt.Errorf("the storage's volume claim must be namespace/name, not %q", claim)
+	}
+	r.probe = claimKey{namespace, name}
+	return nil
 }
 
 // NewDynamicHostUsageReader builds a HostUsageReader that trusts the cluster's CA. insecure takes any certificate.
@@ -97,7 +116,7 @@ func (r *HostUsageReader) HostUsage(ctx context.Context) (samples []domain.HostU
 	}
 	unread = map[string]error{}
 	var token string
-	var disks map[string]int64
+	var disks map[claimKey]int64
 	var tokenErr, disksErr error
 	together(
 		func() { token, tokenErr = r.hostStatsToken(ctx) },
@@ -110,7 +129,11 @@ func (r *HostUsageReader) HostUsage(ctx context.Context) (samples []domain.HostU
 		unread["all hosts"] = tokenErr
 		return samples, nil, unread, nil
 	}
-	errs, stores := make([]error, len(hosts)), make([]*domain.StorageUsage, len(hosts))
+	probe := map[claimKey]int64{}
+	if size, ok := disks[r.probe]; ok {
+		probe[r.probe] = size
+	}
+	errs, stores, probes := make([]error, len(hosts)), make([]*domain.StorageUsage, len(hosts)), make([]*domain.StorageUsage, len(hosts))
 	var reads []func()
 	for i, host := range hosts {
 		if !samples[i].Answered {
@@ -121,7 +144,7 @@ func (r *HostUsageReader) HostUsage(ctx context.Context) (samples []domain.HostU
 			var summary kubeletSummary
 			if summary, errs[i] = r.summary(ctx, host.Address, token); errs[i] == nil {
 				summary.into(&samples[i], host.MemoryCapacity)
-				stores[i] = summary.storage(r.status.namespace, disks)
+				stores[i], probes[i] = summary.storage(disks), summary.storage(probe)
 				if samples[i].CPUNanos == nil && samples[i].MemoryUsed == nil && samples[i].DiskUsed == nil {
 					errs[i] = errors.New("its kubelet told nothing of what it uses")
 				}
@@ -133,11 +156,21 @@ func (r *HostUsageReader) HostUsage(ctx context.Context) (samples []domain.HostU
 		if err != nil {
 			unread[hosts[i].Name] = err
 		}
-		if s := stores[i]; s != nil && (storage == nil || s.TotalBytes > storage.TotalBytes) {
-			storage = s
-		}
+	}
+	// The same volume each time where there is one: a driver may tell of each as it was at another moment.
+	if storage = biggest(probes); storage == nil {
+		storage = biggest(stores)
 	}
 	return samples, storage, unread, nil
+}
+
+func biggest(stores []*domain.StorageUsage) (found *domain.StorageUsage) {
+	for _, s := range stores {
+		if s != nil && (found == nil || s.TotalBytes > found.TotalBytes) {
+			found = s
+		}
+	}
+	return found
 }
 
 // hostStatsToken returns a token of hostStatsAccount, the last one while it holds.
@@ -164,21 +197,32 @@ func (r *HostUsageReader) hostStatsToken(ctx context.Context) (string, error) {
 	return token, nil
 }
 
-// sharedDisks returns how much was asked for by each volume claim of the VMs in the storage class VMs' disks are made in.
-func (r *HostUsageReader) sharedDisks(ctx context.Context) (map[string]int64, error) {
-	claims, err := r.client.Resource(pvcGVR).Namespace(r.status.namespace).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("list volume claims: %w", err)
+// sharedDisks returns how much was asked for by each volume claim in the storage class VMs' disks are made in, of the
+// VMs' and the probe. With an error it has those that could be read.
+func (r *HostUsageReader) sharedDisks(ctx context.Context) (map[claimKey]int64, error) {
+	var claims []unstructured.Unstructured
+	var listErr, probeErr error
+	if list, err := r.client.Resource(pvcGVR).Namespace(r.status.namespace).List(ctx, metav1.ListOptions{}); err == nil {
+		claims = list.Items
+	} else {
+		listErr = fmt.Errorf("list volume claims: %w", err)
 	}
-	asked := map[string]int64{}
-	for i := range claims.Items {
-		class, _, _ := unstructured.NestedString(claims.Items[i].Object, "spec", "storageClassName")
-		size, _, _ := unstructured.NestedString(claims.Items[i].Object, "spec", "resources", "requests", "storage")
-		if quantity, err := resource.ParseQuantity(size); err == nil && class == r.status.storageClassName {
-			asked[claims.Items[i].GetName()] = quantity.Value()
+	if r.probe != (claimKey{}) {
+		if claim, err := r.client.Resource(pvcGVR).Namespace(r.probe.namespace).Get(ctx, r.probe.name, metav1.GetOptions{}); err == nil {
+			claims = append(claims, *claim)
+		} else {
+			probeErr = fmt.Errorf("the storage's volume claim: %w", err)
 		}
 	}
-	return asked, nil
+	asked := map[claimKey]int64{}
+	for _, claim := range claims {
+		class, _, _ := unstructured.NestedString(claim.Object, "spec", "storageClassName")
+		size, _, _ := unstructured.NestedString(claim.Object, "spec", "resources", "requests", "storage")
+		if quantity, err := resource.ParseQuantity(size); err == nil && class == r.status.storageClassName {
+			asked[claimKey{claim.GetNamespace(), claim.GetName()}] = quantity.Value()
+		}
+	}
+	return asked, errors.Join(listErr, probeErr)
 }
 
 // kubeletSummary is the part of a kubelet's /stats/summary that is of use here. The rest names every pod of the node.
@@ -243,16 +287,16 @@ func (s kubeletSummary) into(sample *domain.HostUsageSample, memory int64) {
 	sample.DiskUsed, sample.DiskTotal = s.Node.FS.usage()
 }
 
-// storage finds how full the storage under the VMs' disks is. On a file server every volume is as big as the whole; on
+// storage finds how full the storage under the volumes of asked is. On a file server every volume is as big as the whole; on
 // others a volume is only itself, which says nothing of the rest, so only one far bigger than was asked for counts.
-func (s kubeletSummary) storage(namespace string, asked map[string]int64) *domain.StorageUsage {
+func (s kubeletSummary) storage(asked map[claimKey]int64) *domain.StorageUsage {
 	var found *domain.StorageUsage
 	for _, pod := range s.Pods {
 		for _, volume := range pod.Volumes {
-			if volume.Claim == nil || volume.Claim.Namespace != namespace {
+			if volume.Claim == nil {
 				continue
 			}
-			size, ours := asked[volume.Claim.Name]
+			size, ours := asked[claimKey{volume.Claim.Namespace, volume.Claim.Name}]
 			used, total := volume.usage()
 			if !ours || used == nil || *total/2 <= size || (found != nil && found.TotalBytes >= *total) {
 				continue

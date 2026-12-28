@@ -32,6 +32,7 @@ data:
     # What VMs and hosts used is of no use a day later. The tables are there all the same, empty.
     without='--exclude-table-data=vm_usage --exclude-table-data=vm_usage_rounds'
     without="$without --exclude-table-data=host_usage --exclude-table-data=storage_usage"
+    without="$without --exclude-table-data=storage_answers"
     # The audit log grows without end and an API start does not change what is in it. The scheduled backups have it.
     [ "$1" != before-start ] || without="$without --exclude-table-data=audit_logs"
     pg_dump --no-password $without > /tmp/dump.sql
@@ -87,7 +88,7 @@ spec:
               configMap:
                 name: fjord-postgres-backup
 ---
-# The API shows administrators when the last scheduled backup succeeded.
+# The API shows administrators when the last scheduled backup succeeded, and how full the storage is.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -96,6 +97,11 @@ metadata:
 rules:
   - apiGroups: ["batch"]
     resources: ["cronjobs"]
+    resourceNames: ["fjord-postgres-backup"]
+    verbs: ["get"]
+  # Which storage class the volume is of (FJORD_STORAGE_PROBE_CLAIM). Not what is in it.
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
     resourceNames: ["fjord-postgres-backup"]
     verbs: ["get"]
 ---

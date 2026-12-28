@@ -36,7 +36,7 @@ func TestHostUsage(t *testing.T) {
 	if s, err := db.LastStorageUsage(ctx); err != nil || s == nil || s.UsedBytes != 2 || s.TotalBytes != 10 || !s.At.Equal(at.Add(time.Minute)) {
 		t.Errorf("%+v %v", s, err)
 	}
-	if err := db.DeleteOldHostUsage(ctx, at.Add(2*time.Minute)); err != nil || rowsIn(t, db, "host_usage") != 2 || rowsIn(t, db, "storage_usage") != 0 {
+	if err := db.DeleteOldHostUsage(ctx, at.Add(2*time.Minute)); err != nil || rowsIn(t, db, "host_usage") != 2 || rowsIn(t, db, "storage_usage") != 2 {
 		t.Errorf("after deleting: %v", err)
 	}
 }
