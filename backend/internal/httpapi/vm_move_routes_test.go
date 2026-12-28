@@ -112,7 +112,7 @@ func TestMoveVMRefuses(t *testing.T) {
 		"paused":                   {"Paused", nil, []domain.Host{room}, `{}`, 409, "VM_MOVE_NOT_RUNNING"},
 		"cannot move":              {"Running", func(l *domain.VMMoveLook) { l.Movable = false }, []domain.Host{room}, `{}`, 409, "VM_NOT_MOVABLE"},
 		"a disk comes or goes":     {"Running", func(l *domain.VMMoveLook) { l.DisksChanging = true }, []domain.Host{room}, `{}`, 409, "VM_DISKS_CHANGING"},
-		"the same, by a restart":   {"Running", func(l *domain.VMMoveLook) { l.DisksChanging = true }, []domain.Host{room}, `{"restart":true}`, 202, ""},
+		"the same, by a restart":   {"Running", func(l *domain.VMMoveLook) { l.DisksChanging = true }, []domain.Host{room}, `{"restart":true}`, 409, "VM_DISKS_CHANGING"},
 		"where it is":              {"Running", nil, []domain.Host{room}, `{"host":"kvm1"}`, 400, "HOST_IS_THE_SAME"},
 		"no such host":             {"Running", nil, []domain.Host{room}, `{"host":"kvm9"}`, 404, "HOST_NOT_FOUND"},
 		"the only host":            {"Running", nil, nil, `{}`, 409, "HOST_UNAVAILABLE"},

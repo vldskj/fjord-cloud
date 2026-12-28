@@ -170,3 +170,23 @@ func TestKeepRoomForVMsOnTheirWay(t *testing.T) {
 		t.Error("the hosts themselves changed")
 	}
 }
+
+// A VM that is on again and does not run, as one of its disks could not be made, is not kept from having that disk taken off.
+func TestADiskComesOffOnceTheMoveGivesUp(t *testing.T) {
+	const detach = "/api/v1/projects/mine/volumes/mine-v/detach"
+	f := newMoveFixture(t, "Running")
+	f.moves.move = domain.VMMove{ID: "move-1", VMID: "mine-web", ProjectID: "mine", FromHost: "kvm1", Restarts: true,
+		State: domain.VMMoveReturning, Stopping: domain.VMMoveNotStartedThere, StepAt: time.Now(), SeenAt: time.Now()}
+	f.moves.restart = domain.VMRestartLook{Exists: true, Instance: true}
+	s := moveSync(f.moves)
+	s.round(context.Background())
+	f.want(f.send("root", "POST", detach, ""), http.StatusConflict, "VM_MOVING")
+	f.moves.move.StepAt = time.Now().Add(-domain.VMMoveStartWithin)
+	s.round(context.Background())
+	if f.moves.move.State != domain.VMMoveFailed || f.moves.move.Reason != domain.VMMoveNotOnAgain {
+		t.Fatalf("%+v", f.moves.move)
+	}
+	if w := f.send("root", "POST", detach, ""); w.Code != http.StatusNoContent {
+		t.Errorf("%d %s", w.Code, w.Body)
+	}
+}

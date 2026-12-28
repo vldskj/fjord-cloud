@@ -156,13 +156,14 @@ test("a VM that is off on its way is still seen", async ({ page }) => {
       move("gone", { restarts: true, state: "Starting" }),
       move("old", { restarts: true, state: "Failed", reason: "NOT_STARTED_THERE", endedAt: ago(100) }),
       move("off", { restarts: true, state: "Failed", reason: "LEFT_OFF", endedAt: ago(200) }),
+      move("stuck", { restarts: true, state: "Failed", reason: "NOT_ON_AGAIN", endedAt: ago(300) }),
     ],
   });
   await expect(page.getByRole("row").filter({ hasText: "끄는 중 → host-2" })).toContainText("web");
   await expect(page.getByRole("row").filter({ hasText: "원래대로 켜는 중" })).toContainText("db");
   await expect(page.getByRole("button", { name: "db 옮기기 취소" })).toHaveCount(0);
   const recent = page.getByRole("table", { name: "옮기기 기록" });
-  await expect(recent.getByRole("row")).toHaveText([/가상 머신/, /gone.*껐다가 켜기.*켜는 중/, /old.*껐다가 켜기.*다른 호스트에서 켜지 못해 원래대로 켰습니다/, /off.*직접 켜야 할 수 있습니다/]);
+  await expect(recent.getByRole("row")).toHaveText([/가상 머신/, /gone.*껐다가 켜기.*켜는 중/, /old.*껐다가 켜기.*다른 호스트에서 켜지 못해 원래대로 켰습니다/, /off.*직접 켜야 할 수 있습니다/, /stuck.*다시 켰지만, 아직 켜지지 않았습니다/]);
   await expect(page.getByRole("button", { name: "gone 옮기기 취소" })).toBeVisible();
   await shot(page, "moves-restart");
 });

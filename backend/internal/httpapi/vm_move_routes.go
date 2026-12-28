@@ -189,10 +189,10 @@ func (s vmMoveRoutes) start(w http.ResponseWriter, r *http.Request) {
 	case !request.Restart && !look.Movable:
 		writeError(w, http.StatusConflict, "VM_NOT_MOVABLE", "the virtual machine cannot be moved while it runs: "+look.NotMovable)
 		return
-	case !request.Restart && look.DisksChanging:
-		writeError(w, http.StatusConflict, "VM_DISKS_CHANGING", "a disk is being attached to the virtual machine or detached from it; try again once that is done")
-		return
 	case request.Restart && !refuseTurningOff(ctx, w, s.store, s.reader, vm):
+		return
+	case look.DisksChanging: // one that then cannot be made would keep the VM from starting again
+		writeError(w, http.StatusConflict, "VM_DISKS_CHANGING", "a disk is being attached to the virtual machine or detached from it; try again once that is done")
 		return
 	}
 	if !refuseHost(w, keepRoom(hosts, others), look.Host, request.Host, vm.MemoryBytes) {
