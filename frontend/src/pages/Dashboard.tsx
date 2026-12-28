@@ -4,7 +4,7 @@ import { projectPath, useProject } from "../app/Layout";
 import { machineTypeName, nameOr, isVMBusy, useAllMachineTypes, useContainers, useContainersOn, useImages, useNetworks, useAllSubnets, useSnapshots, useSnapshotsOn, useVMs, useVolumes } from "../app/queries";
 import { fill, formatBytes, formatRelative } from "../format";
 import { statusTone, useI18n } from "../i18n";
-import { Alert, Badge, Button, Card, Empty, PageHeader, Spinner } from "../ui";
+import { Alert, Badge, Button, Card, Empty, PageHeader, Spinner, TableWrap } from "../ui";
 import { limited, QuotaList, useProjectUsage } from "./quotaParts";
 
 export function Dashboard() {
@@ -213,7 +213,7 @@ export function Dashboard() {
         {recent.length === 0 ? (
           <Empty title={vms.data && networks.data && images.data ? t.vmEmpty : pending(vms.isLoading || networks.isLoading || images.isLoading)} />
         ) : (
-          <div className="table-wrap">
+          <TableWrap>
             <table className="table">
               <thead>
                 <tr>
@@ -240,7 +240,7 @@ export function Dashboard() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         )}
       </Card>
     </>

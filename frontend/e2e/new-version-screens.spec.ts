@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { shot } from "./shot";
 
 // Files of the console that are gone, as they are for a page from before a new version.
 const createdAt = "2026-12-28T00:00:00Z";
@@ -44,9 +45,7 @@ for (const [language, text, again] of [
   test(`the page is not blank without the console's main file (${language})`, async ({ page }) => {
     const files = await open(page, "/projects/p/vms", /\/index-[^/]*\.js$/, language);
     await expect(page.getByRole("alert")).toHaveText(new RegExp(text));
-    if (process.env.SHOTS) {
-      await page.screenshot({ path: `${process.env.SHOTS}/new-version-${language}.png` });
-    }
+    await shot(page, `new-version-${language}`);
     files.gone = false;
     await page.getByRole("button", { name: again }).click();
     await expect(page.getByRole("row", { name: /web/ })).toBeVisible();

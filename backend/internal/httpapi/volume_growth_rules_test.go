@@ -68,6 +68,17 @@ func TestARootDiskThatWasNotReadDoesNotGrow(t *testing.T) {
 	}
 }
 
+// The volumes of a VM that is being deleted go free or go with it.
+func TestAVolumeOfAVMBeingDeletedDoesNotGrow(t *testing.T) {
+	e, path := newGrowthEnv(true)
+	e.store.vms = []domain.VirtualMachine{{ID: "platform-web", ProjectID: "platform", Name: "web", Status: "Deleting"}}
+	e.store.volumes[0].VMID = "platform-web"
+	e.states["platform-data"] = kubevirt.VolumeState{Status: kubevirt.VolumeInUse}
+	if code, body := e.do(t, http.MethodPost, path, `{"sizeGiB":30}`); code != http.StatusConflict || errCode(body) != "VM_DELETING" || len(e.prov.grown) != 0 {
+		t.Errorf("%d %v, grown %v", code, body, e.prov.grown)
+	}
+}
+
 func TestHealthSaysWhetherDisksGrow(t *testing.T) {
 	for growth, want := range map[fakeGrowth]string{true: `"volumeGrowth":true`, false: `"volumeGrowth":false`} {
 		w := httptest.NewRecorder()
@@ -103,7 +114,9 @@ func TestAVMWithAGrowingDiskIsNotMovedWhileItRuns(t *testing.T) {
 		"no disk":                    {false, still, fakeGrowth(true), `{}`, http.StatusAccepted, ""},
 		"where disks cannot grow":    {true, grows, fakeGrowth(false), `{}`, http.StatusAccepted, ""},
 		"volumes that were not read": {false, stuckVolumeStates{}, fakeGrowth(true), `{}`, http.StatusServiceUnavailable, "VM_STATUS_UNAVAILABLE"},
-		"growth that was not read":   {false, still, unreadableGrowth{}, `{}`, http.StatusServiceUnavailable, "VM_STATUS_UNAVAILABLE"},
+		"a volume whose size was not read": {false, fakeVolumeStates{"mine-v": {Status: kubevirt.VolumeInUse, GrowthUnread: true}}, fakeGrowth(true), `{}`,
+			http.StatusServiceUnavailable, "VM_STATUS_UNAVAILABLE"},
+		"growth that was not read": {false, still, unreadableGrowth{}, `{}`, http.StatusServiceUnavailable, "VM_STATUS_UNAVAILABLE"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			defer func(d time.Duration) { statusReadTimeout = d }(statusReadTimeout)

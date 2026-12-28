@@ -438,7 +438,7 @@ func volumesGoingWithVM(w http.ResponseWriter, r *http.Request, store Store, sna
 			writeError(w, http.StatusConflict, "VOLUME_REVERTING", "volume "+attached[i].Name+" is being reverted to a snapshot; delete it once that is done")
 			return nil, false
 		}
-		names = append(names, attached[i].Name)
+		names = append(names, detailName(attached[i].Name))
 	}
 	if !refuseWhileSnapshotting(w, r, store, snapshots, vm.ProjectID, ids) {
 		return nil, false

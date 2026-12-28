@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { shot } from "./shot";
 
 // A volume and a VM's root disk grow from their pages, only where the cluster's storage lets disks grow.
 
@@ -59,6 +60,7 @@ test("a volume grows to a larger size", async ({ page }) => {
   await expect(dialog.getByRole("button", { name: "늘리기" })).toBeDisabled();
   await size.fill("40");
   await expect(dialog.getByText(/resize2fs/)).toBeVisible();
+  await shot(page, "volume-grow");
   await dialog.getByRole("button", { name: "늘리기" }).click();
   await expect(dialog).toHaveCount(0);
   expect(m.asked).toEqual([["/projects/p/volumes/d/grow", { sizeGiB: 40 }]]);
@@ -76,6 +78,7 @@ test("a growing volume says so, with what holds it up", async ({ page }) => {
   await page.goto("/projects/p/volumes/d");
   await expect(page.getByText("늘리는 중", { exact: true })).toBeVisible();
   await expect(page.getByText("no space left")).toBeVisible();
+  await shot(page, "volume-growing");
   await expect(page.getByRole("button", { name: "크기 늘리기" })).toBeDisabled();
 });
 
@@ -96,6 +99,7 @@ test("a growing root disk shows both sizes", async ({ page }) => {
   await mock(page, { growth: true, vm: { ...vm, virtualMachine: { ...vm.virtualMachine, rootDiskBytes: 40 * GIB }, rootDiskGrowing: true }, asked: [] });
   await page.goto("/projects/p/vms/x/volumes");
   await expect(page.getByText("20 GiB → 40 GiB")).toBeVisible();
+  await shot(page, "root-disk-growing");
   await expect(page.getByRole("button", { name: "크기 늘리기" })).toBeDisabled();
 });
 

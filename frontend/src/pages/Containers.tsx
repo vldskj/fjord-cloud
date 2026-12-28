@@ -7,7 +7,7 @@ import { useContainers, useContainersOn, useVPCNetworking } from "../app/queries
 import { useTellElsewhere } from "../app/leaving";
 import { fill } from "../format";
 import { useI18n } from "../i18n";
-import { ActionMenu, Alert, Breadcrumbs, Button, Empty, Input, ListCard, Select, Spinner, useSelection } from "../ui";
+import { ActionMenu, Alert, Breadcrumbs, Button, Empty, Input, ListCard, Select, Spinner, TableWrap, useSelection } from "../ui";
 import {
   actionText,
   canStart,
@@ -136,7 +136,7 @@ export function Containers() {
         ) : visible.length === 0 ? (
           <Empty title={t.noMatch} />
         ) : (
-          <div className="table-wrap">
+          <TableWrap>
             <table className="table">
               <thead>
                 <tr>
@@ -188,7 +188,7 @@ export function Containers() {
                 })}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         )}
       </ListCard>
       {asking && (

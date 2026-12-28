@@ -44,7 +44,7 @@ func TestHideServers(t *testing.T) {
 
 // What is known of the storage is hidden however it is written.
 func TestHideStorageServers(t *testing.T) {
-	servers := []domain.StorageShare{{Server: "nas", Share: "/export/disks"}, {Server: "192.168.7.9", Share: "/"}, {Server: "fd00::9", Share: "/v6"}}
+	servers := []domain.StorageShare{{Server: "nas", Share: "/export/disks"}, {Server: "192.168.7.9", Share: "/"}, {Server: "fd00::9", Share: "/v6"}, {Server: "files", Share: "/data"}}
 	for text, want := range map[string]string{
 		"mount nas:/export/disks/pvc-1: denied":              "mount the storage: denied",
 		"volume nas#export/disks#pvc-1## is not there":       "volume the storage is not there",
@@ -53,6 +53,9 @@ func TestHideStorageServers(t *testing.T) {
 		"mount [fd00::9]:/v6/a and fd00::9#v6#a":             "mount the storage and the storage",
 		"192.168.7.9: refused, 192.168.7.90 is another":      "the storage: refused, 192.168.7.90 is another",
 		"nas-1, my-nas, my/export/disks and /export/disks-2": "nas-1, my-nas, my/export/disks and /export/disks-2",
+		"/data/run.sh, /data and files:/data/pvc-1":          "/data/run.sh, /data and the storage",
+		"~/export/disks, ./export/disks, /export/disks/":     "~/export/disks, ./export/disks, the storage",
+		"path=/export/disks:rw \"/export/disks/a\"":          "path=the storage \"the storage\"",
 		"/ and /v60": "/ and /v60",
 	} {
 		if got := hideShares(text, servers); got != want {
@@ -83,7 +86,9 @@ func TestMembersDoNotLearnOfServers(t *testing.T) {
 		writeJSON(w, http.StatusOK, domain.Container{Message: "no answer from 10.0.0.5:5432 on kvm1", MessageFromProgram: true})
 	})
 	a := newAccountTest(t, router, AccountOptions{HostNames: func() ([]string, bool) { return []string{"kvm1", storage}, true },
-		StorageShares: func() []domain.StorageShare { return []domain.StorageShare{{Server: "nas", Share: "/export"}} }})
+		StorageShares: func() ([]domain.StorageShare, bool) {
+			return []domain.StorageShare{{Server: "nas", Share: "/export"}}, true
+		}})
 	if body := a.send("member", "GET", "/api/v1/projects/mine/busy", "").Body.String(); !strings.Contains(body, "it is not there: mount the storage: denied") {
 		t.Errorf("an error of this API with the storage in it: %s", body)
 	}
@@ -135,6 +140,22 @@ func TestErrorsRepeatTheClusterOnlyWithoutServers(t *testing.T) {
 			if words.MatchString(line) {
 				t.Errorf("%s:%d puts the cluster's words into a text without hideServers: %s", file, i+1, strings.TrimSpace(line))
 			}
+		}
+	}
+}
+
+// Until it is known where the disks are kept, and what the hosts are called, a sentence of the cluster is not shown.
+func TestTheClustersWordsWaitForWhatToHide(t *testing.T) {
+	router := chi.NewRouter()
+	router.Get("/api/v1/projects/{projectID}/state", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"message": "lookup nas: no such host", "reason": "BackOff"})
+	})
+	for _, c := range []struct{ hosts, shares, shown bool }{{true, true, true}, {true, false, false}, {false, true, false}} {
+		a := newAccountTest(t, router, AccountOptions{HostNames: func() ([]string, bool) { return nil, c.hosts },
+			StorageShares: func() ([]domain.StorageShare, bool) { return nil, c.shares }})
+		body := a.send("member", "GET", "/api/v1/projects/mine/state", "").Body.String()
+		if strings.Contains(body, "lookup nas") != c.shown || !strings.Contains(body, "BackOff") {
+			t.Errorf("%+v: %s", c, body)
 		}
 	}
 }

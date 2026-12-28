@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { shot } from "./shot";
 
 // Login, admin mode and the account screens with the API answered here: what they send and where they lead. What the
 // API lets through is tested in the backend.
@@ -21,11 +22,6 @@ const user = (id: string, displayName: string, fields: object = {}) => ({
   id, displayName, role: "user", disabled: false, mustChangePassword: false, createdAt, lastLoginAt: createdAt, projects: [], ...fields,
 });
 
-const shot = async (page: Page, name: string) => {
-  if (process.env.SHOTS) {
-    await page.screenshot({ path: `${process.env.SHOTS}/${name}.png` });
-  }
-};
 
 async function serve(page: Page, me: Me | null, overrides: Record<string, (body: Record<string, unknown>) => Reply> = {}) {
   const state = {

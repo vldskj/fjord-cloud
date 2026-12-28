@@ -3,7 +3,7 @@ import { AlertCircle, CheckCircle2, Info, Loader2, TriangleAlert, X } from "luci
 import type { LucideIcon } from "lucide-react";
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
-import { Breadcrumbs } from "./list";
+import { Breadcrumbs, useOverflow } from "./list";
 import "./ui.css";
 
 export * from "./list";
@@ -215,11 +215,12 @@ export function DescriptionList({ items }: { items: Array<{ label: ReactNode; va
   );
 }
 
-export function Empty({ icon: Icon, title, children }: { icon?: LucideIcon; title: ReactNode; children?: ReactNode }) {
+// Empty is the whole page with page set: its title is the heading then.
+export function Empty({ icon: Icon, title, children, page }: { icon?: LucideIcon; title: ReactNode; children?: ReactNode; page?: boolean }) {
   return (
     <div className="empty">
       {Icon && <Icon size={28} aria-hidden />}
-      <strong>{title}</strong>
+      {page ? <h1>{title}</h1> : <strong>{title}</strong>}
       {children && <div className="empty-body">{children}</div>}
     </div>
   );
@@ -292,6 +293,42 @@ export function Tabs<T extends string>({
   );
 }
 
+// tabInside moves the focus to the next stop of the Tab key in a dialog, round from its end to its start. Every step is
+// made here and not only the last one: Safari passes over buttons, so there the browser's own step leaves from the last field.
+function tabInside(dialog: HTMLElement, back: boolean) {
+  const all = [...dialog.querySelectorAll<HTMLElement>("a[href], button, input, select, textarea, summary, [contenteditable], [tabindex]")]
+    .filter((element) => element.tabIndex >= 0 && !element.matches(":disabled") && element.getClientRects().length > 0);
+  if (back) {
+    all.reverse();
+  }
+  // Radio buttons that belong together are one stop: the chosen one, else the first on the way.
+  const group = (element: Element | null) => (element instanceof HTMLInputElement && element.type === "radio" && element.name) || undefined;
+  const stops = all.filter((element) => {
+    const name = group(element);
+    const together = name ? (all as HTMLInputElement[]).filter((other) => group(other) === name) : [];
+    return !name || element === (together.find((other) => other.checked) ?? together[0]);
+  });
+  const at = document.activeElement;
+  const inside = at !== null && at !== dialog && dialog.contains(at);
+  const ahead = back ? Node.DOCUMENT_POSITION_PRECEDING : Node.DOCUMENT_POSITION_FOLLOWING;
+  // From the dialog itself, or from outside of it, on to the first one.
+  const others = stops.filter((stop) => stop !== at && !(group(at) && group(stop) === group(at)));
+  const next = inside ? others.filter((stop) => at.compareDocumentPosition(stop) & ahead) : [];
+  for (const stop of [...next, ...others.filter((other) => !next.includes(other))]) {
+    stop.focus();
+    // One that is hidden in a way not seen above, as in a closed <details>, takes no focus: on to the one after it.
+    if (document.activeElement === stop) {
+      if (stop instanceof HTMLInputElement) {
+        stop.select(); // as Tab does; nothing for one without text
+      }
+      return;
+    }
+  }
+  if (!inside) {
+    dialog.focus();
+  }
+}
+
 export function Modal({
   title,
   onClose,
@@ -306,6 +343,8 @@ export function Modal({
   footer?: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const over = useOverflow(body);
   const titleId = useId();
   // Esc calls the latest onClose, which may refuse to close (while saving, say).
   const closeRef = useRef(onClose);
@@ -317,6 +356,14 @@ export function Modal({
     const onKey = (event: globalThis.KeyboardEvent) => {
       if (event.key === "Escape") {
         closeRef.current();
+      }
+      // What uses Tab itself, as a console does, has taken the event by now. Of dialogs over each other the last is on top.
+      const dialog = ref.current;
+      // While Hangul and the like is being put together, Tab is the input method's.
+      const tab = event.key === "Tab" && !event.isComposing && !event.ctrlKey && !event.metaKey && !event.defaultPrevented;
+      if (tab && dialog && [...document.querySelectorAll('[aria-modal="true"]')].pop() === dialog) {
+        event.preventDefault();
+        tabInside(dialog, event.shiftKey);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -338,7 +385,9 @@ export function Modal({
             </button>
           )}
         </header>
-        <div className="modal-body">{children}</div>
+        <div className="modal-body" ref={body} {...(over && { tabIndex: 0, role: "group", "aria-labelledby": titleId })}>
+          {children}
+        </div>
         {footer && <footer className="modal-footer">{footer}</footer>}
       </div>
     </div>

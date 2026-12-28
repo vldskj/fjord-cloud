@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page, WebSocketRoute } from "@playwright/test";
+import { shot } from "./shot";
 
 // The container screens with the API answered here: what they send, and how they show each state. That containers
 // really run is tested by backend/e2e.
@@ -16,11 +17,6 @@ const container = (name: string, fields: Partial<Fields> = {}): Fields => ({
   ...fields,
 });
 
-const shot = async (page: Page, name: string) => {
-  if (process.env.SHOTS) {
-    await page.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true });
-  }
-};
 
 async function serve(page: Page, containers: Fields[], health: Record<string, boolean> = {}) {
   const state = { containers, calls: [] as { call: string; body?: unknown }[], attachFails: false, logFails: false, log: "started\nGET / 200\n" };

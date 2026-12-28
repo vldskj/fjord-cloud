@@ -261,8 +261,8 @@ func TestStorageSharesAreRemembered(t *testing.T) {
 	classes := schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "storageclasses"}
 	client := hostsClient(class("nas-1"))
 	r := NewStatusReader("fjord-vms", "fast", client)
-	if shares := r.StorageShares(); len(shares) != 0 {
-		t.Errorf("before a look: %v", shares)
+	if shares, known := r.StorageShares(); known || len(shares) != 0 {
+		t.Errorf("before a look: %v %v", shares, known)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -276,8 +276,31 @@ func TestStorageSharesAreRemembered(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.WatchHosts(ctx) // cannot read it any more
-	if shares := r.StorageShares(); !slices.Equal(shares, []domain.StorageShare{{Server: "nas-1", Share: "/disks"}, {Server: "nas-2", Share: "/disks"}}) {
+	if shares, known := r.StorageShares(); !known || !slices.Equal(shares, []domain.StorageShare{{Server: "nas-1", Share: "/disks"}, {Server: "nas-2", Share: "/disks"}}) {
 		t.Errorf("%v", shares)
+	}
+}
+
+// No storage class, or one without a server, has nothing to hide. One that could not be read may have.
+func TestStorageSharesOfNoServer(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for name, c := range map[string]struct {
+		class string
+		err   error
+		known bool
+	}{
+		"none set":       {class: "", known: true},
+		"not there":      {class: "fast", known: true},
+		"could not read": {class: "fast", err: errors.New("no")},
+	} {
+		client := hostsClient()
+		client.PrependReactor("get", "storageclasses", func(clienttesting.Action) (bool, runtime.Object, error) { return c.err != nil, nil, c.err })
+		r := NewStatusReader("fjord-vms", c.class, client)
+		r.WatchHosts(ctx)
+		if shares, known := r.StorageShares(); known != c.known || len(shares) != 0 {
+			t.Errorf("%s: %v %v", name, shares, known)
+		}
 	}
 }
 

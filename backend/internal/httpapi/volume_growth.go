@@ -173,12 +173,18 @@ func registerVolumeGrowthRoute(router chi.Router, store Store, provisioner Provi
 			writeVolumeError(w, 0, err)
 			return
 		}
+		auditDetail(w, fmt.Sprintf("sizeGiB:%d", request.SizeGiB))
 		if v.VMID != vmID {
 			writeError(w, http.StatusConflict, "VOLUME_BUSY", "the volume changed while the request waited; try again")
 			return
 		}
-		if vmID != "" && !moves.refuse(w, r, vmID) {
-			return
+		if vmID != "" {
+			if vm, err := store.GetVirtualMachine(r.Context(), projectID, vmID); err == nil && !refuseWhileVMDeleting(w, vm) {
+				return
+			}
+			if !moves.refuse(w, r, vmID) {
+				return
+			}
 		}
 		if v, ok = volumeStateToChange(r.Context(), w, reader, v); !ok {
 			return
@@ -243,6 +249,7 @@ func registerRootDiskGrowthRoute(router chi.Router, store Store, provisioner Pro
 		if refuseOtherVM(w, r, "createdAt", vm) {
 			return
 		}
+		auditDetail(w, fmt.Sprintf("sizeGiB:%d", request.SizeGiB))
 		if !refuseWhileVMDeleting(w, vm) || !refuseWhileVMReverting(w, vm) || !moves.refuse(w, r, vm.ID) {
 			return
 		}

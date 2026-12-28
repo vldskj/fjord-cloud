@@ -8,7 +8,7 @@ import { keys, useCustomMachineType, untilRead } from "../../app/queries";
 import { useTellElsewhere } from "../../app/leaving";
 import { bytesToGib, fill, formatBytes, gibToBytes } from "../../format";
 import { useI18n } from "../../i18n";
-import { Alert, Button, Card, Empty, Field, IconButton, Input, ListCard, Modal, Spinner, Switch, useSelection } from "../../ui";
+import { Alert, Button, Card, Empty, Field, IconButton, Input, ListCard, Modal, Spinner, Switch, TableWrap, useSelection } from "../../ui";
 import { BulkDeleteDialog, useDeleteFailureText, StaleAlert } from "../listParts";
 
 // MachineTypes lists the vCPU, memory and root disk combinations projects pick from when creating a VM.
@@ -72,7 +72,7 @@ export function MachineTypes() {
         ) : all.length === 0 ? (
           <Empty title={t.adminMachineTypeEmpty} />
         ) : (
-          <div className="table-wrap">
+          <TableWrap>
             <table className="table">
               <thead>
                 <tr>
@@ -129,7 +129,7 @@ export function MachineTypes() {
                 })}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         )}
       </ListCard>
 

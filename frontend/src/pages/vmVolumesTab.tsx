@@ -10,7 +10,7 @@ import { useTellElsewhere } from "../app/leaving";
 import { fill, formatBytes } from "../format";
 import { useI18n } from "../i18n";
 import { AttachVolumeDialog, DetachDialog, MAX_VOLUMES_PER_VM, MountGuide, VolumeStatus } from "./volumeParts";
-import { Alert, Badge, Button, Card, Spinner, useConfirm } from "../ui";
+import { Alert, Badge, Button, Card, Spinner, TableWrap, useConfirm } from "../ui";
 import { MediaRow } from "./mediaParts";
 import { GrowDiskDialog } from "./growParts";
 
@@ -116,7 +116,7 @@ export function VolumesTab({
             <Alert tone="error">{errorText(volumes.error)}</Alert>
           </div>
         )}
-        <div className="table-wrap">
+        <TableWrap>
           <table className="table">
             <thead>
               <tr>
@@ -201,7 +201,7 @@ export function VolumesTab({
               ))}
             </tbody>
           </table>
-        </div>
+        </TableWrap>
         {volumes.isLoading && (
           <div style={{ padding: 16 }}>
             <Spinner label={t.loading} />

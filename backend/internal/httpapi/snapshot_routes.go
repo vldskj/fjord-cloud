@@ -208,6 +208,7 @@ func createVolumeFromSnapshot(w http.ResponseWriter, r *http.Request, store Stor
 		writeSnapshotError(w, err)
 		return domain.Volume{}, false
 	}
+	auditDetail(w, "snapshot:"+detailName(s.Name))
 	if in.SizeGiB != 0 && int64(in.SizeGiB)<<30 != s.SizeBytes {
 		writeError(w, http.StatusBadRequest, "SNAPSHOT_SIZE_FIXED", "a volume made from a snapshot has the size of the snapshot's volume")
 		return domain.Volume{}, false

@@ -419,6 +419,7 @@ func (s loadBalancerRoutes) create(w http.ResponseWriter, r *http.Request) {
 		apiErr.write(w)
 		return
 	}
+	auditListeners(w, lb.Listeners)
 	s.write(w, r, http.StatusCreated, lb)
 }
 
@@ -567,7 +568,27 @@ func (s loadBalancerRoutes) replaceListeners(w http.ResponseWriter, r *http.Requ
 		apiErr.write(w)
 		return
 	}
+	auditListeners(w, lb.Listeners)
 	s.write(w, r, http.StatusOK, lb)
+}
+
+// auditListeners writes down which ports go where, and to which targets.
+func auditListeners(w http.ResponseWriter, listeners []domain.LoadBalancerListener) {
+	var ports, targets []string
+	for _, l := range listeners {
+		ports = append(ports, fmt.Sprintf("%d>%d", l.Port, l.TargetPort))
+		for _, target := range l.Targets {
+			name := detailName(target.VMName + target.ContainerName) // it is one or the other
+			if !slices.Contains(targets, name) {
+				targets = append(targets, name)
+			}
+		}
+	}
+	detail := []string{"ports:" + strings.Join(ports, ",")}
+	if len(targets) > 0 {
+		detail = append(detail, "targets:"+strings.Join(targets, ","))
+	}
+	auditDetail(w, detail...)
 }
 
 // replaceLocked replaces listeners under the lock of the VPC, which it releases before returning.

@@ -9,7 +9,7 @@ import { useNavigateHere, useTellElsewhere } from "../app/leaving";
 import { BUSY_REFRESH_MS, keys, LIST_REFRESH_MS, untilLost, useContainersOn, useVPCNetworking } from "../app/queries";
 import { fill } from "../format";
 import { useI18n } from "../i18n";
-import { Alert, Badge, Button, Card, Empty, PageHeader, Spinner, Tabs, useConfirm, useSelection } from "../ui";
+import { Alert, Badge, Button, Card, Empty, PageHeader, Spinner, TableWrap, Tabs, useConfirm, useSelection } from "../ui";
 import { BulkDeleteDialog, StaleAlert, useDeleteFailureText } from "./listParts";
 import { protocolText, rulePeer, rulePort, ruleService, usedBy } from "./securityGroupParts";
 
@@ -134,7 +134,7 @@ function Users({ projectId, containers, users, unread }: { projectId: string; co
       {users.length === 0 ? (
         <Empty title={containers ? t.sgNoContainers : t.sgNoVms} />
       ) : (
-        <div className="table-wrap">
+        <TableWrap>
           <table className="table">
             <thead>
               <tr>
@@ -157,7 +157,7 @@ function Users({ projectId, containers, users, unread }: { projectId: string; co
               ))}
             </tbody>
           </table>
-        </div>
+        </TableWrap>
       )}
     </Card>
   );
@@ -209,7 +209,7 @@ function Rules({ projectId, group, direction }: { projectId: string; group: Grou
         {rules.length === 0 ? (
           <Empty title={inbound ? t.sgNoInbound : t.sgNoOutbound} />
         ) : (
-          <div className="table-wrap">
+          <TableWrap>
             <table className="table">
               <thead>
                 <tr>
@@ -255,7 +255,7 @@ function Rules({ projectId, group, direction }: { projectId: string; group: Grou
                 })}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         )}
       </Card>
       {deleting && (

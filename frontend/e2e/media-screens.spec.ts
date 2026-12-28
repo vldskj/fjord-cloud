@@ -69,6 +69,11 @@ test("an ISO goes into an empty drive of a running VM", async ({ page }) => {
   await expect(dialog.getByRole("radio", { name: /ubuntu$/ })).toHaveCount(0);
   await expect(dialog.getByRole("radio", { name: /ubuntu-live\.iso/ })).toBeDisabled();
   await expect(dialog.getByText("1 GiB · 공용")).toBeVisible();
+  await dialog.getByRole("button", { name: "close" }).focus();
+  await page.keyboard.press("Tab");
+  await expect(dialog.getByRole("radio", { name: /tools-2026\.iso/ })).toBeFocused();
+  await page.keyboard.press("Tab"); // past the other ISOs at once
+  await expect(dialog.getByRole("button", { name: "취소" })).toBeFocused();
   await dialog.getByRole("radio", { name: /tools-2026\.iso/ }).check();
   await dialog.getByRole("button", { name: "넣기" }).click();
   await expect.poll(() => state.calls).toEqual(['PUT vms/p-web/cdrom {"imageId":"p-tools"}']);

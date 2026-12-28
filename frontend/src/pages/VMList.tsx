@@ -8,7 +8,7 @@ import { machineTypeName, nameOr, firstLoad, keys, LIST_REFRESH_MS, neverLoaded,
 import { useTellElsewhere } from "../app/leaving";
 import { fill, formatBytes, formatDateTime } from "../format";
 import { statusTone, useI18n } from "../i18n";
-import { ActionMenu, Alert, Badge, Breadcrumbs, Button, Empty, IconButton, Input, ListCard, Select, Spinner, useConfirm, useSelection } from "../ui";
+import { ActionMenu, Alert, Badge, Breadcrumbs, Button, Empty, IconButton, Input, ListCard, Select, Spinner, TableWrap, useConfirm, useSelection } from "../ui";
 import { useDeleteFailureText, StaleAlert } from "./listParts";
 import { VMDeleteDialog } from "./vmDeleteParts";
 
@@ -225,7 +225,7 @@ export function VMList() {
         ) : visible.length === 0 ? (
           <Empty title={t.vmNoMatch} />
         ) : (
-          <div className="table-wrap">
+          <TableWrap>
             <table className="table">
               <thead>
                 <tr>
@@ -284,7 +284,7 @@ export function VMList() {
                 })}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         )}
       </ListCard>
 

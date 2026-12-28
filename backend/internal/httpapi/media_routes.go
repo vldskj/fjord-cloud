@@ -107,6 +107,7 @@ func registerMediaRoutes(router chi.Router, store Store, provisioner Provisioner
 			}
 			return
 		}
+		auditDetail(w, "iso:"+detailName(in.Image.Name))
 		if err := provisioner.InsertMedia(ctx, in.Before, in.Image, in.Generation); err != nil {
 			log.Printf("insert ISO %s in %s as copy %d: %v", in.Image.ID, vm.ID, in.Generation, err)
 			// Its own time: the change's may have run out, and the drive must not stay recorded with a copy not in it.

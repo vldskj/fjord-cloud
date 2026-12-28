@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { shot } from "./shot";
 
 // A VM with a disk that could not be made does not start: its page says which one and what to do, and a start or restart
 // that is refused for it says so too.
@@ -49,9 +50,7 @@ for (const [kind, text] of [
     await expect(page.getByText(text)).toBeVisible();
     await expect(page.getByText("가상 머신을 시작하지 못했습니다")).toHaveCount(1);
     await expect(page.getByText("in the cluster's words")).toHaveCount(0);
-    if (process.env.SHOTS) {
-      await page.screenshot({ path: `${process.env.SHOTS}/vm-failed-disk-${kind}.png` });
-    }
+    await shot(page, `vm-failed-disk-${kind}`);
   });
 }
 

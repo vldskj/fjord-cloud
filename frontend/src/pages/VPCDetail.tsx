@@ -8,7 +8,7 @@ import { useNavigateHere, useTellElsewhere } from "../app/leaving";
 import { keys, useContainers, useContainersOn, useNetworks, useSecurityGroups, useVMs, useVPCNetworking, whileSettingUp } from "../app/queries";
 import { fill } from "../format";
 import { statusTone, useI18n } from "../i18n";
-import { Alert, Badge, Button, Card, Empty, PageHeader, Spinner, useConfirm, useSelection } from "../ui";
+import { Alert, Badge, Button, Card, Empty, PageHeader, Spinner, TableWrap, useConfirm, useSelection } from "../ui";
 import { ContainerStatus } from "./containerParts";
 import { BulkDeleteDialog, StaleAlert, useDeleteFailureText } from "./listParts";
 import { usedBy } from "./securityGroupParts";
@@ -176,7 +176,7 @@ export function VPCDetail() {
         ) : subnetList.length === 0 ? (
           <Empty title={t.subnetEmpty} />
         ) : (
-          <div className="table-wrap">
+          <TableWrap>
             <table className="table">
               <thead>
                 <tr>
@@ -224,7 +224,7 @@ export function VPCDetail() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         )}
         {publicCount > 1 && (
           <div style={{ padding: 16 }}>
@@ -237,7 +237,7 @@ export function VPCDetail() {
         {attached.length === 0 ? (
           <Empty title={subnets.data && vms.data ? t.vpcNoVms : missing(subnets.isLoading || vms.isLoading)} />
         ) : (
-          <div className="table-wrap">
+          <TableWrap>
             <table className="table">
               <thead>
                 <tr>
@@ -262,7 +262,7 @@ export function VPCDetail() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         )}
       </Card>
 
@@ -271,7 +271,7 @@ export function VPCDetail() {
           {containers.length === 0 ? (
             <Empty title={allContainers.data ? t.vpcNoContainers : missing(allContainers.isLoading)} />
           ) : (
-            <div className="table-wrap">
+            <TableWrap>
               <table className="table">
                 <thead>
                   <tr>
@@ -294,7 +294,7 @@ export function VPCDetail() {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </TableWrap>
           )}
         </Card>
       )}

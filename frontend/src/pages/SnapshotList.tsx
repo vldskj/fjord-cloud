@@ -8,7 +8,7 @@ import { fill, formatBytes, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
 import { BulkDeleteDialog, useDeleteFailureText, StaleAlert } from "./listParts";
 import { SnapshotSource, SnapshotStatus, snapshotStatusText, sourceName, storedText, useSnapshotRefresh } from "./snapshotParts";
-import { Alert, Breadcrumbs, Button, Empty, Input, ListCard, Select, Spinner, useSelection } from "../ui";
+import { Alert, Breadcrumbs, Button, Empty, Input, ListCard, Select, Spinner, TableWrap, useSelection } from "../ui";
 
 const statuses = ["Ready", "Creating", "Failed", "Missing"];
 
@@ -92,7 +92,7 @@ export function SnapshotList() {
         ) : visible.length === 0 ? (
           <Empty title={t.noMatch} />
         ) : (
-          <div className="table-wrap">
+          <TableWrap>
             <table className="table">
               <thead>
                 <tr>
@@ -129,7 +129,7 @@ export function SnapshotList() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         )}
       </ListCard>
 
