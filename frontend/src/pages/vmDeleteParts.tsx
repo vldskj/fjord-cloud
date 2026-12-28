@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
-import { useVolumes } from "../app/queries";
+import { useSnapshots, useSnapshotsOn, useVolumes } from "../app/queries";
 import { fill, formatBytes } from "../format";
 import { useI18n } from "../i18n";
 import { Alert } from "../ui";
@@ -84,6 +84,16 @@ export function GoingVolumes({
   );
 }
 
+// KeptSnapshots says how many root disk snapshots of the VMs stay when the VMs are deleted: their records are kept, only
+// no longer tied to a VM. Nothing is said when there are none, or when they could not be read.
+export function KeptSnapshots({ projectId, vms }: { projectId: string; vms: Array<{ id: string }> }) {
+  const { t } = useI18n();
+  const snapshots = useSnapshots(projectId, useSnapshotsOn());
+  const ids = new Set(vms.map((vm) => vm.id));
+  const n = (snapshots.data ?? []).filter((s) => s.source === "rootdisk" && s.vmId !== undefined && ids.has(s.vmId)).length;
+  return n > 0 ? <p className="muted" style={{ margin: 0 }}>{fill(t.vmDeleteSnapshotsKept, { n })}</p> : null;
+}
+
 // VMDeleteDialog deletes VMs, and the volumes attached to them when asked.
 export function VMDeleteDialog({
   projectId,
@@ -110,7 +120,12 @@ export function VMDeleteDialog({
       noun={t.nounVm}
       message={fill(t.vmDeleteConfirm, { names: vms.map((vm) => vm.name).join(", ") })}
       picks={vms.map((vm) => ({ id: vm.id, name: vm.name, detail: detail?.(vm.id), createdAt: vm.createdAt }))}
-      extra={(running) => <GoingVolumes projectId={projectId} vms={vms} locked={running} onChange={setGoing} />}
+      extra={(running) => (
+        <>
+          <GoingVolumes projectId={projectId} vms={vms} locked={running} onChange={setGoing} />
+          <KeptSnapshots projectId={projectId} vms={vms} />
+        </>
+      )}
       onStart={() => (pressed.current = going.current)}
       remove={(pick) => api.deleteVM(projectId, pick.id, pick.createdAt!, pressed.current?.get(pick.id))}
       onClose={onClose}
