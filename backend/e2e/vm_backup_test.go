@@ -1,0 +1,216 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"fmt"
+	"net/http"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
+)
+
+type restoredVMView struct {
+	ID, RestoreState, RestoreError string
+}
+
+// TestVMBackups backs up a stopped Ubuntu VM (BIOS) with one volume, deletes the VM, and makes a VM from the backup:
+//   - while the backup waits or runs the VM cannot start (409 BACKUP_IN_PROGRESS);
+//   - the store holds one file per disk;
+//   - the VM made has the same bytes on its root disk and its volume as the VM backed up, and boots and takes the
+//     password that was inside its disk;
+//   - a running backup, cancelled, lets the VM start again; how long that takes is logged.
+//
+// It also logs the size of the blank root disk made for the restore next to the source's: the mover needs them equal.
+func TestVMBackups(t *testing.T) {
+	e := newEnv(t)
+	var health struct{ Backups bool }
+	e.mustCall(t, http.MethodGet, "/health", nil, http.StatusOK, &health)
+	if !health.Backups {
+		t.Skip("this cloud has no backup store")
+	}
+	core := newLBCluster(t, e).core
+	const project, image = backupProject, "data-ubuntu-22"
+	base := "/projects/" + project
+	n := time.Now().Unix() % 100000
+	name, volume := fmt.Sprintf("e2e-vbk-%d", n), fmt.Sprintf("e2e-vbk-%d-data", n)
+	id := project + "-" + name
+	password := fmt.Sprintf("e2e-%d", time.Now().UnixNano())
+	storeClaim := os.Getenv("FJORD_E2E_BACKUP_PVC")
+	if storeClaim == "" {
+		storeClaim = "fjord-backups"
+	}
+	subnet := e.someSubnet(t, project, "public")
+
+	var made []string // VMs and backups to delete at the end, in order
+	volumesOf := func(vmID string) map[string]string {
+		var list struct {
+			Data []struct{ ID, Name, VMID string }
+		}
+		e.mustCall(t, http.MethodGet, base+"/volumes", nil, http.StatusOK, &list)
+		ids := map[string]string{}
+		for _, v := range list.Data {
+			if v.VMID == vmID || (vmID == "" && strings.HasPrefix(v.Name, name)) {
+				ids[v.Name] = v.ID
+			}
+		}
+		return ids
+	}
+	t.Cleanup(func() {
+		for i := len(made) - 1; i >= 0; i-- {
+			if strings.HasPrefix(made[i], "vm:") {
+				e.deleteVM(t, project, strings.TrimPrefix(made[i], "vm:"))
+			} else {
+				e.deleteUntilGone(t, base+"/backups/"+made[i])
+			}
+		}
+		for _, volumeID := range volumesOf("") {
+			e.deleteUntilGone(t, base+"/volumes/"+volumeID)
+		}
+	})
+	runtimeStatus := func(vmID string) string {
+		var resp struct {
+			Data struct{ RuntimeStatus string }
+		}
+		e.mustCall(t, http.MethodGet, base+"/vms/"+vmID, nil, http.StatusOK, &resp)
+		return resp.Data.RuntimeStatus
+	}
+	stop := func(vmID string) {
+		t.Helper()
+		e.mustCall(t, http.MethodPost, base+"/vms/"+vmID+"/stop", nil, http.StatusAccepted, nil)
+		eventually(t, 6*time.Minute, "VM "+vmID+" to stop", func() (bool, string) {
+			s := runtimeStatus(vmID)
+			return s == "Stopped", s
+		})
+	}
+	startRefused := func(vmID, why string) {
+		t.Helper()
+		var out struct {
+			Error struct{ Code, Message string }
+		}
+		code, err := e.request(http.MethodPost, base+"/vms/"+vmID+"/start", nil, &out)
+		if err != nil || code != http.StatusConflict || out.Error.Code != "BACKUP_IN_PROGRESS" {
+			t.Errorf("start %s: %d %s %v, want 409 BACKUP_IN_PROGRESS", why, code, out.Error.Code, err)
+		}
+	}
+	sums := func(what string, claims ...string) []string {
+		t.Helper()
+		mounts := map[string]string{}
+		script := ""
+		for i, claim := range claims {
+			mounts[fmt.Sprintf("/d%d", i)] = claim
+			script += fmt.Sprintf("sha256sum /d%d/disk.img | cut -d' ' -f1; ", i)
+		}
+		out := runDiskPod(t, core, fmt.Sprintf("e2e-vbk-%s-%d", what, n), mounts, true, script)
+		return strings.Split(strings.TrimSpace(out), "\n")
+	}
+
+	// An Ubuntu VM with a 1 GiB volume, booted once so cloud-init has set the password, then stopped.
+	e.mustCall(t, http.MethodPost, base+"/vms", map[string]any{
+		"name": name, "imageId": image, "machineTypeId": "medium", "subnetId": subnet,
+		"cloudInit": map[string]string{"username": "ops", "password": password},
+		"volumes":   []map[string]any{{"name": volume, "sizeGiB": 1}},
+	}, http.StatusCreated, nil)
+	made = append(made, "vm:"+id)
+	e.waitRunning(t, project, id)
+	c := e.openConsole(t, project, id)
+	c.loginAs("ops", password)
+	if rc, out := c.run("cloud-init status --wait", 10*time.Minute); rc != 0 && rc != 2 {
+		t.Fatalf("cloud-init: exit %d\n%s", rc, out)
+	}
+	stop(id)
+	volumeID := volumesOf(id)[volume]
+	if volumeID == "" {
+		t.Fatalf("the VM's volume %s is not listed", volume)
+	}
+	// Random bytes on the volume, so its sum says the bytes came back and not only the zeros.
+	runDiskPod(t, core, fmt.Sprintf("e2e-vbk-write-%d", n), map[string]string{"/d": claimOf(volumeID)}, false,
+		"dd if=/dev/urandom of=/d/disk.img bs=1M count=32 conv=notrunc 2>/dev/null && sync")
+	rootClaim := kubevirt.RootDiskName(id, 0)
+	before := sums("src", rootClaim, claimOf(volumeID))
+	sourceRootSize := runDiskPod(t, core, fmt.Sprintf("e2e-vbk-srcsize-%d", n), map[string]string{"/d": rootClaim}, true,
+		"stat -c %s /d/disk.img")
+	t.Logf("source disks: root %s, volume %s", before[0], before[1])
+
+	// The backup holds the VM from the moment it is asked for.
+	var created struct{ Data struct{ ID string } }
+	e.mustCall(t, http.MethodPost, base+"/backups", map[string]any{"name": name, "vmId": id}, http.StatusCreated, &created)
+	b := created.Data.ID
+	made = append(made, b)
+	startRefused(id, "while its backup waits or runs")
+	e.waitBackup(t, b, "Ready")
+	listing := runDiskPod(t, core, fmt.Sprintf("e2e-vbk-store-%d", n), map[string]string{"/s": storeClaim}, true,
+		"ls /s/"+project+"/"+b)
+	for _, file := range []string{"backup.json", "disk-0.img.gz", "disk-1.img.gz"} {
+		if !strings.Contains(listing, file) {
+			t.Errorf("the backup has no %s: %q", file, listing)
+		}
+	}
+
+	// The original goes; a VM made from the backup brings its disks back.
+	e.deleteVM(t, project, id)
+	made = made[1:]
+	e.deleteUntilGone(t, base+"/volumes/"+volumeID)
+	var restored struct{ Data struct{ ID string } }
+	e.mustCall(t, http.MethodPost, base+"/backups/"+b+"/vms", map[string]any{"name": name + "-r", "subnetId": subnet},
+		http.StatusCreated, &restored)
+	rid := restored.Data.ID
+	made = append(made, "vm:"+rid)
+	eventually(t, 20*time.Minute, "the VM made from the backup to be filled", func() (bool, string) {
+		var got struct {
+			Data struct{ VirtualMachine restoredVMView }
+		}
+		e.mustCall(t, http.MethodGet, base+"/vms/"+rid, nil, http.StatusOK, &got)
+		vm := got.Data.VirtualMachine
+		if vm.RestoreState == "Failed" || vm.RestoreState == "Held" {
+			t.Fatalf("the restore is %s: %s", vm.RestoreState, vm.RestoreError)
+		}
+		return vm.RestoreState == "", vm.RestoreState
+	})
+	rootSize := runDiskPod(t, core, fmt.Sprintf("e2e-vbk-size-%d", n), map[string]string{"/d": kubevirt.RootDiskName(rid, 0)}, true,
+		"stat -c %s /d/disk.img")
+	t.Logf("root disk.img: %s bytes restored, %s backed up", rootSize, sourceRootSize)
+	restoredVolume := ""
+	for _, v := range volumesOf(rid) {
+		restoredVolume = v
+	}
+	if restoredVolume == "" {
+		t.Fatal("the VM made from the backup has no volume")
+	}
+	after := sums("dst", kubevirt.RootDiskName(rid, 0), claimOf(restoredVolume))
+	if after[0] != before[0] || after[1] != before[1] {
+		t.Errorf("the restored disks are %v, the backed up ones %v", after, before)
+	}
+
+	// It boots, and takes the password that was in its disk: a VM made from a backup gets no cloud-init.
+	e.mustCall(t, http.MethodPost, base+"/vms/"+rid+"/start", nil, http.StatusAccepted, nil)
+	e.waitRunning(t, project, rid)
+	rc := e.openConsole(t, project, rid)
+	rc.loginAs("ops", password)
+
+	// A running backup of it, cancelled, lets it start again once its pod is gone.
+	stop(rid)
+	e.mustCall(t, http.MethodPost, base+"/backups", map[string]any{"name": name + "-c", "vmId": rid}, http.StatusCreated, &created)
+	cb := created.Data.ID
+	made = append(made, cb)
+	eventually(t, 10*time.Minute, "the second backup to start", func() (bool, string) {
+		var got struct{ Data backupView }
+		e.mustCall(t, http.MethodGet, base+"/backups/"+cb, nil, http.StatusOK, &got)
+		return got.Data.Status == "Running", got.Data.Status
+	})
+	time.Sleep(15 * time.Second)
+	cancelled := time.Now()
+	e.mustCall(t, http.MethodDelete, base+"/backups/"+cb, nil, http.StatusAccepted, nil)
+	// The lock holds until the backup's pod is gone; a pod that ends within the request is not seen here.
+	eventually(t, 10*time.Minute, "the cancelled backup to let the VM go", func() (bool, string) {
+		code, err := e.request(http.MethodPost, base+"/vms/"+rid+"/start", nil, nil)
+		if err != nil {
+			return false, err.Error()
+		}
+		return code == http.StatusAccepted, fmt.Sprint(code)
+	})
+	t.Logf("a cancelled running backup let the VM start after %s", time.Since(cancelled).Round(time.Second))
+}
