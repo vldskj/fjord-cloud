@@ -216,6 +216,7 @@ rules:
   verbs:
   - get
   - list
+  - patch
   - delete
 - apiGroups:
   - ""
@@ -378,6 +379,12 @@ rules:
   - storageclasses
   verbs:
   - get
+- apiGroups:
+  - cdi.kubevirt.io
+  resources:
+  - cdiconfigs
+  verbs:
+  - list
 - apiGroups:
   - node.k8s.io
   resources:
@@ -696,7 +703,7 @@ spec:
           value: "true"
         - name: FJORD_OVN_EXTERNAL_NETWORK
           value: ovn-vpc-external-network
-        image: ghcr.io/vldskj/fjord-api:ff31a772c0cf11b7c604b6c7988fe40ecf43e77a
+        image: ghcr.io/vldskj/fjord-api:82fcb0e04c47012d045b2e2cdc2a2e7cdf631283
         imagePullPolicy: IfNotPresent
         name: api
         ports:
@@ -770,7 +777,7 @@ spec:
                 operator: DoesNotExist
             weight: 100
       containers:
-      - image: ghcr.io/vldskj/fjord-web:ff31a772c0cf11b7c604b6c7988fe40ecf43e77a
+      - image: ghcr.io/vldskj/fjord-web:82fcb0e04c47012d045b2e2cdc2a2e7cdf631283
         imagePullPolicy: IfNotPresent
         name: web
         ports:
