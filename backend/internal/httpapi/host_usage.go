@@ -25,13 +25,19 @@ type HostUsageReader interface {
 	HostUsage(ctx context.Context) (samples []domain.HostUsageSample, storage *domain.StorageUsage, unread map[string]error, err error)
 }
 
+// hostUsageFirst is when the hosts are read first. By then the API has looked at them twice (kubevirt.WatchHosts), 12
+// seconds apart, and knows one whose clock is slow from one that does not answer.
+const hostUsageFirst = 20 * time.Second
+
 // NewHostUsageSync writes down what the hosts use, as NewVMUsageSync does for VMs. It is a loop of its own, so that
 // neither waits for the other.
 func NewHostUsageSync(reader HostUsageReader, store HostUsageStore) *UsageSync {
-	return newUsageSync("host usage", func(ctx context.Context) (func(context.Context, time.Time) error, map[string]error, error) {
+	sync := newUsageSync("host usage", func(ctx context.Context) (func(context.Context, time.Time) error, map[string]error, error) {
 		samples, storage, unread, err := reader.HostUsage(ctx)
 		return func(ctx context.Context, at time.Time) error { return store.SaveHostUsage(ctx, at, samples, storage) }, unread, err
 	}, store.DeleteOldHostUsage)
+	sync.first = hostUsageFirst
+	return sync
 }
 
 // usageOfHosts returns what each host uses now, by name. Without it the hosts are still worth showing.

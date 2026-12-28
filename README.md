@@ -118,6 +118,11 @@ FJORD_VM_DNS_SERVERS=10.0.0.2
 FJORD_VPC_DNS_IMAGE=registry.k8s.io/coredns/coredns:v1.15.0@sha256:0a9d8c8ddf34347eb59aad9a8784f0710de88d6d112726d11d271f9bc6daca26
 # The address VMs ask, in every VPC. Not a private one, and nothing VMs need may use it.
 FJORD_VPC_DNS_ADDRESS=198.18.0.53
+# The console shows admins what the nodes use, which each node's kubelet tells the API. true takes any certificate from
+# them; without it kubelets need certificates signed by the cluster's CA (serverTLSBootstrap). How full the storage is
+# comes from there too, and is right for a storage class on a shared server, such as NFS. With one that keeps volumes on
+# the nodes' own disks (local-path), it can be the disk of the biggest node.
+FJORD_KUBELET_INSECURE_TLS=false
 # Access mode of VM root disks. ReadWriteMany (needs a storage class that supports it, such as NFS) lets
 # KubeVirt live-migrate VMs; the default is ReadWriteOnce. Draining a node migrates VMs only if KubeVirt's
 # eviction strategy is LiveMigrate.
@@ -225,7 +230,7 @@ Undo a deploy with `git revert` on `main`. If that takes a feature with database
 publish it: delete what users made with the feature first, then push a commit whose message has a line
 `Removes-Table: <table>` for each. The tables of monitoring hold
 only measurements and are not counted, but a revert that also brings back the older `scripts/db-tables.sh` counts
-them: it needs the lines for `vm_usage` and `vm_usage_rounds`, and nothing has to be deleted. `deploy/rollback-checks`
+them: it needs the lines for `vm_usage`, `vm_usage_rounds`, `host_usage` and `storage_usage`, and nothing has to be deleted. `deploy/rollback-checks`
 covers features without tables of their own.
 
 A version from before the subnets' own rules (`spec.acls` of kube-ovn's Subnet) leaves them as they are. After going

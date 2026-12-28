@@ -171,6 +171,7 @@ func (r *UsageReader) readNode(ctx context.Context, client *http.Client, address
 	if err != nil {
 		return err
 	}
+	asked := time.Now()
 	response, err := client.Do(request)
 	if err != nil {
 		return err
@@ -182,10 +183,13 @@ func (r *UsageReader) readNode(ctx context.Context, client *http.Client, address
 	if err := readUsage(response.Body, r.namespace, vms); err != nil {
 		return err
 	}
+	told := false
 	for _, sample := range vms {
-		if sample.CPUNanos != nil {
-			return nil
-		}
+		sample.CountedAt = &asked
+		told = told || sample.CPUNanos != nil
+	}
+	if told {
+		return nil
 	}
 	return fmt.Errorf("virt-handler told nothing of the %d VMs there", len(vms))
 }

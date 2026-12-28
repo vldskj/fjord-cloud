@@ -37,6 +37,7 @@ type UsageSync struct {
 	// read returns what writes down what it read; unread is what of it could not be, by name.
 	read      func(ctx context.Context) (save func(ctx context.Context, at time.Time) error, unread map[string]error, err error)
 	deleteOld func(ctx context.Context, before time.Time) error
+	first     time.Duration // how long the first round waits
 	failures  failureLog
 	cleaned   time.Time // when old usage was last deleted
 	now       func() time.Time
@@ -54,8 +55,13 @@ func NewVMUsageSync(reader VMUsageReader, store VMUsageStore) *UsageSync {
 	}, store.DeleteOldVMUsage)
 }
 
-// Run reads once and then at every interval until ctx ends.
+// Run reads once, after first, and then at every interval until ctx ends.
 func (s *UsageSync) Run(ctx context.Context, every time.Duration) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(s.first):
+	}
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
