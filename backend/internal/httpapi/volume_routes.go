@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -469,29 +470,37 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 		auditName(w, v.Name)
 		// A new volume is still being created, so it is attached without waiting for it to be available.
 		if request.VMID != "" {
-			unlock, ok := lockVM(w, r, vmLocks, projectID, request.VMID)
-			if !ok {
+			// Refused from here on, as when the VM was backed up while the volume was made, the volume stays,
+			// detached: it is not deleted, as it may be in use by now. The answer says so, with what refused it.
+			var unlock func()
+			if reason, why, refused := refusedWith(func(w http.ResponseWriter) (ok bool) {
+				unlock, ok = lockVM(w, r, vmLocks, projectID, request.VMID)
+				return ok
+			}); refused {
+				notAttached(w, v, reason, why)
 				return
 			}
 			defer unlock()
 			// Read it again under the lock: it may have been made again while the volume was made.
 			vm, err := store.GetVirtualMachine(r.Context(), projectID, request.VMID)
 			if err != nil {
-				writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
+				notAttached(w, v, "VM_NOT_FOUND", "the virtual machine is gone")
 				return
 			}
 			if meant, _ := timeParam(w, r, "vmCreatedAt"); !meant.IsZero() && !meant.Equal(vm.CreatedAt) {
 				writeError(w, http.StatusConflict, "VOLUME_VM_RECREATED", "the volume was created but not attached: "+storepkg.ErrRecreated.Error())
 				return
 			}
-			if !moves.refuse(w, r, vm.ID) {
+			if reason, why, refused := refusedWith(func(w http.ResponseWriter) bool {
+				return refuseWhileVMDeleting(w, vm) && moves.refuse(w, r, vm.ID)
+			}); refused {
+				notAttached(w, v, reason, why)
 				return
 			}
-			// Refused now, as when the VM was backed up while the volume was made, the volume stays, detached: it is
-			// not deleted, as it may be in use by now. The answer says so, with what refused it.
 			if err := store.AttachVolume(r.Context(), projectID, v.ID, request.VMID); err != nil {
 				log.Printf("attach new volume %s to %s: %v", v.ID, request.VMID, err)
-				writeError(w, http.StatusConflict, "VOLUME_CREATED_NOT_ATTACHED", "volume "+v.Name+" was created but not attached: "+attachRefusal(err))
+				reason, why := attachRefusal(err)
+				notAttached(w, v, reason, why)
 				return
 			}
 			if err := provisioner.AttachVolume(r.Context(), request.VMID, v); err != nil {
@@ -680,12 +689,55 @@ func isStoreVolumeError(err error) bool {
 
 // attachRefusal says why the store refused an attach, in words fit for the person: its own words for what it knows,
 // a plain one for the rest.
-func attachRefusal(err error) string {
+func attachRefusal(err error) (reason, why string) {
 	switch {
-	case errors.Is(err, storepkg.ErrBackupInProgress), errors.Is(err, storepkg.ErrVMRestoring), errors.Is(err, storepkg.ErrVolumeLimitReached):
-		return err.Error()
+	case errors.Is(err, storepkg.ErrBackupInProgress):
+		return "BACKUP_IN_PROGRESS", err.Error()
+	case errors.Is(err, storepkg.ErrVMRestoring):
+		return "VM_RESTORING", err.Error()
+	case errors.Is(err, storepkg.ErrVolumeLimitReached):
+		return "VOLUME_LIMIT_REACHED", err.Error()
 	case errors.Is(err, storepkg.ErrNotFound):
-		return "the virtual machine is being deleted or is gone"
+		return "VM_NOT_FOUND", "the virtual machine is being deleted or is gone"
 	}
-	return "it could not be recorded; attach it from the volume"
+	return "", "it could not be recorded; attach it from the volume"
 }
+
+// notAttached answers that volume v was created but not attached, saying why, with reason the code the refusal has on
+// its own when it is known: the console shows what that code says.
+func notAttached(w http.ResponseWriter, v domain.Volume, reason, why string) {
+	failure := map[string]string{"code": "VOLUME_CREATED_NOT_ATTACHED", "message": "volume " + v.Name + " was created but not attached: " + why}
+	if reason != "" {
+		failure["reason"] = reason
+	}
+	writeJSON(w, http.StatusConflict, map[string]any{"error": failure})
+}
+
+// refusedWith runs a check that answers the request itself when it refuses, keeps that answer instead, and returns its
+// code and message.
+func refusedWith(check func(http.ResponseWriter) bool) (code, message string, refused bool) {
+	var kept keptAnswer
+	if check(&kept) {
+		return "", "", false
+	}
+	var answer struct {
+		Error struct{ Code, Message string }
+	}
+	_ = json.Unmarshal(kept.body.Bytes(), &answer)
+	return answer.Error.Code, answer.Error.Message, true
+}
+
+// keptAnswer is a response kept rather than sent.
+type keptAnswer struct {
+	header http.Header
+	body   bytes.Buffer
+}
+
+func (k *keptAnswer) Header() http.Header {
+	if k.header == nil {
+		k.header = http.Header{}
+	}
+	return k.header
+}
+func (k *keptAnswer) Write(b []byte) (int, error) { return k.body.Write(b) }
+func (k *keptAnswer) WriteHeader(int)             {}

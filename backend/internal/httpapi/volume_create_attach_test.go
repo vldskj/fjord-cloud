@@ -73,3 +73,65 @@ func TestANewVolumeForAVMIsMadeOnlyWhenTheVMTakesIt(t *testing.T) {
 		t.Fatalf("for a VM being deleted: %d %v, %d made", code, out, made()-before)
 	}
 }
+
+// A volume made for a VM that stops taking it while it is made is kept, detached, and the answer is the same whatever
+// stopped it: VOLUME_CREATED_NOT_ATTACHED, with the code the refusal has on its own as its reason.
+func TestEveryVolumeMadeButNotAttachedSaysWhy(t *testing.T) {
+	moves := &fakeMoves{}
+	e := newBackupEnvOn(t, true, func(d *Dependencies) { d.VMMoves = &VMMoves{Store: moves} })
+	e.known(t)
+	ctx := t.Context()
+	for _, c := range []struct {
+		reason    string
+		meanwhile func(vm domain.VirtualMachine)
+	}{
+		{"BACKUP_IN_PROGRESS", func(vm domain.VirtualMachine) {
+			if _, err := e.db.CreateVMBackup(ctx, "platform", vm.Name+"-b", vm.ID, "admin"); err != nil {
+				t.Error(err)
+			}
+		}},
+		{"VM_MOVING", func(domain.VirtualMachine) {
+			moves.mu.Lock()
+			moves.move = domain.VMMove{State: "Copying"}
+			moves.mu.Unlock()
+		}},
+		{"VM_STATUS_UNAVAILABLE", func(domain.VirtualMachine) { moves.fails = "moving" }},
+		{"VM_DELETING", func(vm domain.VirtualMachine) {
+			if err := e.db.MarkVirtualMachineDeleting(ctx, "platform", vm.ID, nil); err != nil {
+				t.Error(err)
+			}
+		}},
+		{"VM_NOT_FOUND", func(vm domain.VirtualMachine) {
+			if err := e.db.DeleteVirtualMachine(ctx, "platform", vm.ID); err != nil {
+				t.Error(err)
+			}
+		}},
+	} {
+		moves.mu.Lock()
+		moves.move, moves.fails = domain.VMMove{}, ""
+		moves.mu.Unlock()
+		vm, _ := e.vm(t, "nwh-"+strings.ToLower(strings.ReplaceAll(c.reason, "_", "")[:8]))
+		e.prov.onCreate = func() {
+			e.prov.onCreate = nil
+			c.meanwhile(vm)
+		}
+		name := vm.Name + "-v"
+		code, out := e.do(t, http.MethodPost, projectBase+"/volumes", `{"name":"`+name+`","sizeGiB":1,"vmId":"`+vm.ID+`"}`)
+		failure, _ := out["error"].(map[string]any)
+		if code != http.StatusConflict || errCode(out) != "VOLUME_CREATED_NOT_ATTACHED" || failure["reason"] != c.reason ||
+			!strings.Contains(failure["message"].(string), name) {
+			t.Errorf("%s: %d %v", c.reason, code, out)
+		}
+		list, err := e.db.ListVolumes(ctx, "platform")
+		if err != nil {
+			t.Fatal(err)
+		}
+		kept := false
+		for _, v := range list {
+			kept = kept || v.Name == name && v.VMID == ""
+		}
+		if !kept {
+			t.Errorf("%s: the volume made is not kept detached", c.reason)
+		}
+	}
+}
