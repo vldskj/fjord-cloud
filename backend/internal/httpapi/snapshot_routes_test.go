@@ -149,10 +149,11 @@ type fakeSnapshotReader struct {
 	// copies, when set for a VM, are the numbers of its ISO copies in the cluster: its drive is then read as the cluster
 	// reader reads it, looking only past the number known cleared.
 	copies      map[string][]int
-	mediaErr    error           // MediaStates fails with it
-	missing     map[string]bool // VMs gone from the cluster
-	err         error           // SnapshotStates fails with it
-	rootsErr    error           // RootDiskStates fails with it
+	holds       func(vmID string) int // the copy the VM has in its drive, which is held, not stale
+	mediaErr    error                 // MediaStates fails with it
+	missing     map[string]bool       // VMs gone from the cluster
+	err         error                 // SnapshotStates fails with it
+	rootsErr    error                 // RootDiskStates fails with it
 	reads       int
 	unserved    bool
 	unservedErr error // what asking whether snapshots are served fails with

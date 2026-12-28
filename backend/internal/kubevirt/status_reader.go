@@ -484,6 +484,7 @@ func runtimeStatus(vm *unstructured.Unstructured, vmi *unstructured.Unstructured
 	return "Provisioning"
 }
 
+// objectOf is an object's content, nil for none.
 func objectOf(obj *unstructured.Unstructured) map[string]any {
 	if obj == nil {
 		return nil
