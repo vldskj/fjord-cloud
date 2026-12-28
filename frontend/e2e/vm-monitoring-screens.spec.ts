@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { shot } from "./shot";
 
 // The monitoring tab of a VM, with the API answered here: what is not known is never shown as 0.
 test.use({ timezoneId: "Asia/Seoul", viewport: { width: 1440, height: 1000 } });
@@ -63,9 +64,7 @@ test("shows what the VM used, with gaps for when it was off or not read", async 
   await expect(card(page, "메모리")).toContainText("1.5 GiB4 GiB 중");
   await expect(card(page, "디스크 입출력")).toContainText("2 MiB/s읽기4 MiB/s쓰기");
   await expect(card(page, "네트워크 입출력")).toContainText("512 KiB/s받음100 KiB/s보냄");
-  if (process.env.SHOTS) {
-    await page.screenshot({ path: `${process.env.SHOTS}/monitoring.png` });
-  }
+  await shot(page, "monitoring");
   for (const title of ["CPU", "메모리", "디스크 입출력", "네트워크 입출력"]) {
     await expect(chart(page, title).locator("[data-gap=off]")).toHaveText("꺼져 있음");
     await expect(chart(page, title).locator("[data-gap=unread]")).toHaveText("확인 안 됨");
@@ -117,9 +116,7 @@ test("shows a day in averages, and the same as a table", async ({ page }) => {
   await expect(rows).toHaveCount(288);
   await expect(rows.first()).toHaveText("14:25 ~ 14:30꺼져 있음");
   await expect(rows.nth(8).locator("td")).toHaveText(["13:45 ~ 13:50", "40%", "1.5 GiB", "2 MiB/s", "4 MiB/s", "512 KiB/s", "100 KiB/s"]);
-  if (process.env.SHOTS) {
-    await page.screenshot({ path: `${process.env.SHOTS}/monitoring-table.png` });
-  }
+  await shot(page, "monitoring-table");
 });
 
 test("says that the guest does not tell its memory", async ({ page }) => {

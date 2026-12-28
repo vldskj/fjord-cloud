@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page, Request } from "@playwright/test";
+import { shot } from "./shot";
 
 // Moving VMs between hosts in admin mode, with the API answered here.
 const GiB = 1024 ** 3;
@@ -53,11 +54,6 @@ async function open(page: Page, fields: Partial<State> = {}) {
   return state;
 }
 
-const shot = async (page: Page, name: string) => {
-  if (process.env.SHOTS) {
-    await page.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true });
-  }
-};
 const pick = (page: Page, name: string) => page.getByRole("checkbox", { name: `${name} 선택` });
 const begin = (page: Page) => page.getByRole("button", { name: "옮기기", exact: true }).first();
 const confirm = (page: Page) => page.getByRole("dialog").getByRole("button", { name: "옮기기", exact: true });

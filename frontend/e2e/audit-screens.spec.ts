@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { shot } from "./shot";
 
 // The audit log with the API answered here: what it asks for, and how it says what happened.
 const entry = (id: number, fields: object) => ({
@@ -68,9 +69,7 @@ test("the audit log says who did what, and how it went", async ({ page }) => {
   await expect(row(page, "가상 머신 콘솔 연결")).toContainText(/취소끝나기 전에 연결이 끊겼습니다$/);
   // It cannot be deleted.
   await expect(page.getByRole("main").getByRole("checkbox")).toHaveCount(0);
-  if (process.env.SHOTS) {
-    await page.screenshot({ path: `${process.env.SHOTS}/audit.png` });
-  }
+  await shot(page, "audit");
 
   await page.getByRole("button", { name: "조회" }).click();
   const dialog = page.getByRole("dialog", { name: "조회" });
@@ -78,9 +77,7 @@ test("the audit log says who did what, and how it went", async ({ page }) => {
   await expect(dialog).toContainText("거절 (403)");
   await expect(dialog).toContainText("ADMIN_REQUIRED");
   await expect(dialog).toContainText("1분 동안 3번");
-  if (process.env.SHOTS) {
-    await page.screenshot({ path: `${process.env.SHOTS}/audit-detail.png` });
-  }
+  await shot(page, "audit-detail");
   await dialog.getByRole("button", { name: "닫기" }).click();
   await expect(dialog).toBeHidden();
   await page.getByRole("button", { name: "가상 머신 삭제" }).click();

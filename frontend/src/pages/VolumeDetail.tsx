@@ -11,7 +11,7 @@ import { fill, formatBytes, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
 import { revertBlockReason, RevertDialog, snapshotBlockReason, SnapshotStatus, storedText, TakeSnapshotDialog, useSnapshotRefresh } from "./snapshotParts";
 import { AttachToVMDialog, DetachDialog, useVolumeRefresh, volumeMessage, VolumeStatus, volumeStatusText } from "./volumeParts";
-import { Alert, Button, Card, DescriptionList, Empty, PageHeader, Spinner, useConfirm } from "../ui";
+import { Alert, Button, Card, DescriptionList, Empty, PageHeader, Spinner, TableWrap, useConfirm } from "../ui";
 import { StaleAlert } from "./listParts";
 
 export function VolumeDetail() {
@@ -202,7 +202,7 @@ export function VolumeDetail() {
               {snapshots.data ? t.snapNone : unknown(snapshots)}
             </p>
           ) : (
-            <div className="table-wrap">
+            <TableWrap>
               <table className="table">
                 <thead>
                   <tr>
@@ -227,7 +227,7 @@ export function VolumeDetail() {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </TableWrap>
           )}
         </Card>
       )}

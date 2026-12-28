@@ -8,7 +8,7 @@ import { keys, untilRead } from "../../app/queries";
 import { fill, formatDateTime } from "../../format";
 import { quotaText, useI18n } from "../../i18n";
 import type { Messages } from "../../i18n";
-import { Alert, Badge, Breadcrumbs, Button, DescriptionList, Empty, Input, ListCard, Modal, Select, Spinner } from "../../ui";
+import { Alert, Badge, Breadcrumbs, Button, DescriptionList, Empty, Input, ListCard, Modal, Select, Spinner, TableWrap } from "../../ui";
 
 const DAY = 24 * 60 * 60 * 1000;
 const tones = { ok: "success", refused: "warning", failed: "error", cancelled: "neutral", unknown: "neutral" } as const;
@@ -99,7 +99,7 @@ export function AuditLog() {
         ) : entries.length === 0 ? (
           !log.isError && <Empty title={t.audEmpty} />
         ) : (
-          <div className="table-wrap" aria-busy={log.isPlaceholderData}>
+          <TableWrap aria-busy={log.isPlaceholderData}>
             <table className="table">
               <thead>
                 <tr>
@@ -146,7 +146,7 @@ export function AuditLog() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         )}
       </ListCard>
 

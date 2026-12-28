@@ -10,7 +10,7 @@ import { useI18n } from "../i18n";
 import { NetworkingOffNotice } from "./networkingOff";
 import { BulkDeleteDialog, useDeleteFailureText, StaleAlert } from "./listParts";
 import { NetworkStatus } from "./subnetParts";
-import { Alert, Breadcrumbs, Button, Empty, Input, ListCard, Spinner, useSelection } from "../ui";
+import { Alert, Breadcrumbs, Button, Empty, Input, ListCard, Spinner, TableWrap, useSelection } from "../ui";
 
 export function VPCList() {
   const { t, language, errorText } = useI18n();
@@ -89,7 +89,7 @@ export function VPCList() {
         ) : visible.length === 0 ? (
           <Empty title={t.noMatch} />
         ) : (
-          <div className="table-wrap">
+          <TableWrap>
             <table className="table">
               <thead>
                 <tr>
@@ -131,7 +131,7 @@ export function VPCList() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         )}
       </ListCard>
 

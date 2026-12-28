@@ -8,7 +8,7 @@ import { projectPath, useProject } from "../app/Layout";
 import { keys, useKeyPairs } from "../app/queries";
 import { fill, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
-import { Alert, Breadcrumbs, Button, DescriptionList, Empty, Input, ListCard, Modal, Spinner, useSelection } from "../ui";
+import { Alert, Breadcrumbs, Button, DescriptionList, Empty, Input, ListCard, Modal, Spinner, TableWrap, useSelection } from "../ui";
 import { CreateKeyPairDialog } from "./keyPairParts";
 import { BulkDeleteDialog, StaleAlert, useDeleteFailureText } from "./listParts";
 
@@ -74,7 +74,7 @@ export function KeyPairs() {
         ) : visible.length === 0 ? (
           <Empty title={t.noMatch} />
         ) : (
-          <div className="table-wrap">
+          <TableWrap>
             <table className="table">
               <thead>
                 <tr>
@@ -110,7 +110,7 @@ export function KeyPairs() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         )}
       </ListCard>
 

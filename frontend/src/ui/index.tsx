@@ -3,7 +3,7 @@ import { AlertCircle, CheckCircle2, Info, Loader2, TriangleAlert, X } from "luci
 import type { LucideIcon } from "lucide-react";
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
-import { Breadcrumbs } from "./list";
+import { Breadcrumbs, useOverflow } from "./list";
 import "./ui.css";
 
 export * from "./list";
@@ -215,11 +215,12 @@ export function DescriptionList({ items }: { items: Array<{ label: ReactNode; va
   );
 }
 
-export function Empty({ icon: Icon, title, children }: { icon?: LucideIcon; title: ReactNode; children?: ReactNode }) {
+// Empty is the whole page with page set: its title is the heading then.
+export function Empty({ icon: Icon, title, children, page }: { icon?: LucideIcon; title: ReactNode; children?: ReactNode; page?: boolean }) {
   return (
     <div className="empty">
       {Icon && <Icon size={28} aria-hidden />}
-      <strong>{title}</strong>
+      {page ? <h1>{title}</h1> : <strong>{title}</strong>}
       {children && <div className="empty-body">{children}</div>}
     </div>
   );
@@ -306,6 +307,8 @@ export function Modal({
   footer?: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const over = useOverflow(body);
   const titleId = useId();
   // Esc calls the latest onClose, which may refuse to close (while saving, say).
   const closeRef = useRef(onClose);
@@ -338,7 +341,9 @@ export function Modal({
             </button>
           )}
         </header>
-        <div className="modal-body">{children}</div>
+        <div className="modal-body" ref={body} {...(over && { tabIndex: 0, role: "group", "aria-labelledby": titleId })}>
+          {children}
+        </div>
         {footer && <footer className="modal-footer">{footer}</footer>}
       </div>
     </div>

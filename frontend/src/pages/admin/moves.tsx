@@ -10,7 +10,7 @@ import { BUSY_REFRESH_MS, keys, LIST_REFRESH_MS, useHealth } from "../../app/que
 import { fill, formatBytes, formatDateTime } from "../../format";
 import { useI18n } from "../../i18n";
 import type { Messages } from "../../i18n";
-import { Alert, Badge, Button, Card, Modal, Spinner } from "../../ui";
+import { Alert, Badge, Button, Card, Modal, Spinner, TableWrap } from "../../ui";
 import { NotLoaded, StaleAlert } from "../listParts";
 import { whyNoVms } from "./hostParts";
 
@@ -115,7 +115,7 @@ export function RecentMoves({ moves, listed }: { moves: Moves; listed: HostVirtu
   const results = { Done: ["success", t.moveDone], Failed: ["error", t.moveFailed], Canceled: ["warning", t.moveCanceled] } as const;
   return (
     <Card title={t.moveRecent} flush>
-      <div className="table-wrap">
+      <TableWrap>
         <table className="table" aria-label={t.moveRecent}>
           <thead>
             <tr>
@@ -170,7 +170,7 @@ export function RecentMoves({ moves, listed }: { moves: Moves; listed: HostVirtu
             })}
           </tbody>
         </table>
-      </div>
+      </TableWrap>
     </Card>
   );
 }

@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page, Route } from "@playwright/test";
+import { shot } from "./shot";
 
 // Reads the API does not answer. The clock is moved on instead of waited for.
 const createdAt = "2026-12-28T00:00:00Z";
@@ -115,9 +116,7 @@ test("a change is not cut off, however long it takes", async ({ page }) => {
   await expect(submit).toBeDisabled();
   await expect(page.getByRole("alert")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "취소" })).toBeDisabled(); // it would not stop the change
-  if (process.env.SHOTS) {
-    await page.screenshot({ path: `${process.env.SHOTS}/slow-change.png` });
-  }
+  await shot(page, "slow-change");
   expect(cut).toBe(false);
   await held!.fulfill({ status: 201, json: { data: { id: "p-net", projectId: "p", name: "net", cidr: "10.0.0.0/16", status: "Ready", createdAt, subnets: [] } } });
   await expect(page).not.toHaveURL(/new$/);

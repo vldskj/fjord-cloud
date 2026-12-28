@@ -6,7 +6,7 @@ import type { Host, StorageUsage } from "../../api";
 import { keys, LIST_REFRESH_MS } from "../../app/queries";
 import { fill, formatBytes, formatTime } from "../../format";
 import { statusTone, useI18n } from "../../i18n";
-import { Alert, Badge, Button, Card, Empty, PageHeader, Spinner } from "../../ui";
+import { Alert, Badge, Button, Card, Empty, PageHeader, Spinner, TableWrap } from "../../ui";
 import { StaleAlert } from "../listParts";
 import { HostBadges, HostDown, hostPath, Share, since, whyNoVms } from "./hostParts";
 
@@ -70,7 +70,7 @@ export function Cluster() {
             <Alert tone="error">{errorText(preflight.error)}</Alert>
           </div>
         ) : (
-          <div className="table-wrap">
+          <TableWrap>
             <table className="table">
               <thead>
                 <tr>
@@ -95,7 +95,7 @@ export function Cluster() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         )}
       </Card>
     </>
@@ -164,7 +164,7 @@ function HostTable({ hosts }: { hosts: Host[] }) {
   const used = (amount: number | null | undefined, text: (amount: number) => string) => `${t.hostUsed} ${amount == null ? t.statusUnknown : text(amount)}`;
   const given = (host: Host, text: (load: NonNullable<Host["load"]>) => string) => `${t.hostGiven} ${host.load ? text(host.load) : t.statusUnknown}`;
   return (
-    <div className="table-wrap">
+    <TableWrap>
       <table className="table">
         <thead>
           <tr>
@@ -221,6 +221,6 @@ function HostTable({ hosts }: { hosts: Host[] }) {
           ))}
         </tbody>
       </table>
-    </div>
+    </TableWrap>
   );
 }

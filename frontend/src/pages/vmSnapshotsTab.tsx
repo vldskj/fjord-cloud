@@ -10,7 +10,7 @@ import { useTellElsewhere } from "../app/leaving";
 import { formatBytes, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
 import { noReadySnapshot, RevertDialog, rootSnapshotBlockReason, SnapshotStatus, storedText, TakeSnapshotDialog, useSnapshotRefresh } from "./snapshotParts";
-import { Alert, Button, Card, Spinner } from "../ui";
+import { Alert, Button, Card, Spinner, TableWrap } from "../ui";
 
 // SnapshotsTab lists the snapshots of a VM's root disk, and takes them and reverts to them while the VM is
 // stopped. status is the VM's status as its page shows it.
@@ -67,7 +67,7 @@ export function SnapshotsTab({ projectId, vm, status }: { projectId: string; vm:
             {snapshots.data ? t.vmRootSnapNone : t.loadFailed}
           </p>
         ) : (
-          <div className="table-wrap">
+          <TableWrap>
             <table className="table">
               <thead>
                 <tr>
@@ -94,7 +94,7 @@ export function SnapshotsTab({ projectId, vm, status }: { projectId: string; vm:
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         )}
       </Card>
       {dialog === "snapshot" && <TakeSnapshotDialog projectId={projectId} vm={vm} onClose={() => setDialog("")} />}
