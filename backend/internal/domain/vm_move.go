@@ -67,6 +67,8 @@ type VMMoveLook struct {
 	Host        string    // where
 	Movable     bool      // it can move while it runs
 	NotMovable  string    // why it cannot
+	// DisksChanging is set while a disk is being attached to the running VM or detached from it.
+	DisksChanging bool
 }
 
 // VMMoveStep is what to do next about a move: ask the cluster for it, take that back, or write its State down.

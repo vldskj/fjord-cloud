@@ -2,6 +2,7 @@ package kubevirt
 
 import (
 	"context"
+	"maps"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -115,7 +116,40 @@ func (v *VMMover) Look(ctx context.Context, move domain.VMMove) (domain.VMMoveLo
 	if !look.Movable {
 		look.NotMovable, _ = movable["message"].(string)
 	}
+	vm, err := v.client.Resource(virtualMachines).Namespace(v.namespace).Get(ctx, move.VMID, metav1.GetOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return look, err
+	}
+	look.DisksChanging = err == nil && disksChanging(vm, vmi)
 	return look, nil
+}
+
+// disksChanging says whether an instance has not yet, or not any more, all the disks that its VM is to have while it runs.
+func disksChanging(vm, vmi *unstructured.Unstructured) bool {
+	volumes, _, _ := unstructured.NestedSlice(vmi.Object, "status", "volumeStatus")
+	for _, volume := range volumes {
+		volume, _ := volume.(map[string]any)
+		if _, plugged := volume["hotplugVolume"]; plugged && volume["phase"] != "Ready" {
+			return true
+		}
+	}
+	return !maps.Equal(pluggedClaims(vm, "spec", "template", "spec", "volumes"), pluggedClaims(vmi, "spec", "volumes"))
+}
+
+// pluggedClaims is what each disk that can come and go while the VM runs is made of. A CD's drive stays as its disc changes.
+func pluggedClaims(o *unstructured.Unstructured, path ...string) map[string]string {
+	claims := map[string]string{}
+	volumes, _, _ := unstructured.NestedSlice(o.Object, path...)
+	for _, volume := range volumes {
+		volume, _ := volume.(map[string]any)
+		name, _ := volume["name"].(string)
+		for source, field := range map[string]string{"dataVolume": "name", "persistentVolumeClaim": "claimName"} {
+			if plugged, _, _ := unstructured.NestedBool(volume, source, "hotpluggable"); plugged {
+				claims[name], _, _ = unstructured.NestedString(volume, source, field)
+			}
+		}
+	}
+	return claims
 }
 
 // noRoomSince is when the cluster found no node for the pod of a migration, zero when it has or has not tried yet.

@@ -2,6 +2,7 @@ package kubevirt
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -96,6 +97,37 @@ func TestVMMoverLooks(t *testing.T) {
 		got, err := moverOf(tc.objects...).Look(context.Background(), domain.VMMove{ID: "move-1", VMID: "platform-web"})
 		if err != nil || got != tc.want {
 			t.Errorf("%s:\n got %+v %v\nwant %+v", tc.name, got, err, tc.want)
+		}
+	}
+}
+
+func TestVMMoverSeesDisksThatComeAndGo(t *testing.T) {
+	object := func(kind, path, volumes, status string) *unstructured.Unstructured {
+		return parsed(t, `{"apiVersion":"kubevirt.io/v1","kind":"`+kind+`","metadata":{"name":"platform-web","namespace":"fjord-vms"},"spec":`+
+			fmt.Sprintf(path, `{"volumes":[{"name":"root","dataVolume":{"name":"root"}}`+volumes+`]}`)+`,"status":{"volumeStatus":[{"name":"root"}`+status+`]}}`)
+	}
+	const (
+		data    = `,{"name":"data","dataVolume":{"name":"data-1","hotpluggable":true}}`
+		disc    = `,{"name":"cd","persistentVolumeClaim":{"claimName":"iso-1","hotpluggable":true}}`
+		another = `,{"name":"cd","persistentVolumeClaim":{"claimName":"iso-2","hotpluggable":true}}`
+		ready   = `,{"name":"data","hotplugVolume":{},"phase":"Ready"}`
+	)
+	for name, c := range map[string]struct {
+		vm, vmi, status string
+		want            bool
+	}{
+		"none":                     {"", "", "", false},
+		"there":                    {data + disc, disc + data, ready, false},
+		"asked for, not begun":     {data, "", "", true},
+		"on its way":               {data, data, `,{"name":"data","hotplugVolume":{},"phase":"AttachedToNode"}`, true},
+		"to go, not begun":         {"", data, ready, true},
+		"on its way out":           {"", "", `,{"name":"data","hotplugVolume":{},"phase":"Detaching"}`, true},
+		"another disc in the same": {another, disc, "", true},
+	} {
+		look, err := moverOf(object("VirtualMachine", `{"template":{"spec":%s}}`, c.vm, ""), object("VirtualMachineInstance", "%s", c.vmi, c.status)).
+			Look(context.Background(), domain.VMMove{ID: "move-1", VMID: "platform-web"})
+		if err != nil || look.DisksChanging != c.want {
+			t.Errorf("%s: %+v %v, want %v", name, look, err, c.want)
 		}
 	}
 }
