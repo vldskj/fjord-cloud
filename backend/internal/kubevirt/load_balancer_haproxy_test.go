@@ -41,14 +41,18 @@ func newHAProxyLab(t *testing.T) haproxyLab {
 	if image == "" {
 		t.Skip("FJORD_HAPROXY_TEST_IMAGE is not set")
 	}
-	name := fmt.Sprintf("fjord-haproxy-test-%d", os.Getpid())
+	name := fmt.Sprintf("fjord-haproxy-test-%d-%d", os.Getpid(), time.Now().UnixNano())
 	l := haproxyLab{t, name + "-net", name + "-lb"}
 	t.Cleanup(func() {
 		if t.Failed() {
 			log, _ := podman("", "logs", "--tail", "60", l.lb)
 			t.Logf("the load balancer's log:\n%s", log)
 		}
-		_, _ = podman("", "rm", "-f", "-t", "0", l.lb, l.net)
+		for _, container := range []string{l.lb, l.net} { // in this order: the first is in the network of the second
+			if out, err := podman("", "rm", "-f", "-t", "0", container); err != nil {
+				t.Logf("remove %s: %v %s", container, err, out)
+			}
+		}
 	})
 	l.must("", "run", "-d", "--name", l.net, "--memory", "256m", "--network=none", "--user=0", "--cap-add=NET_ADMIN", "--sysctl", "net.ipv4.ip_unprivileged_port_start=0", image, "sleep", "1200")
 	targets := "defaults\n  mode http\n  timeout connect 5s\n  timeout client 1h\n  timeout server 1h\n"
