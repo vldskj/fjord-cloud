@@ -143,48 +143,65 @@ func (p *Provisioner) EjectMedia(ctx context.Context, vm domain.VirtualMachine) 
 
 // DeleteMedia deletes a copy the VM's drive held.
 func (p *Provisioner) DeleteMedia(ctx context.Context, vm domain.VirtualMachine, generation int) error {
+	return p.deleteMediaCopies(ctx, vm, []int{generation})
+}
+
+// deleteMediaCopies deletes these copies of the VM's drive, reading the namespace once. Only what says it is this VM's
+// copy of that number goes: a disk of the name made by something else, or for a VM of the same name before this one,
+// is left as it is and logged. A claim is the copy's when it is marked, or its DataVolume is.
+func (p *Provisioner) deleteMediaCopies(ctx context.Context, vm domain.VirtualMachine, generations []int) error {
 	if p == nil || p.applier == nil {
 		return errors.New("kubevirt applier is not configured")
 	}
-	name := MediaName(vm.ID, generation)
-	find := func(apiVersion, kind string) (map[string]any, error) {
+	if len(generations) == 0 {
+		return nil
+	}
+	byName := func(apiVersion, kind string) (map[string]map[string]any, error) {
 		objects, err := p.applier.List(ctx, apiVersion, kind, p.namespace, "")
 		if err != nil {
 			return nil, err
 		}
+		out := map[string]map[string]any{}
 		for _, obj := range objects {
-			if nameOf(obj) == name {
-				return obj, nil
-			}
+			out[nameOf(obj)] = obj
 		}
-		return nil, nil
+		return out, nil
 	}
-	dv, err := find("cdi.kubevirt.io/v1beta1", "DataVolume")
+	dvs, err := byName("cdi.kubevirt.io/v1beta1", "DataVolume")
 	if err != nil {
 		return err
 	}
-	claim, err := find("v1", "PersistentVolumeClaim")
+	claims, err := byName("v1", "PersistentVolumeClaim")
 	if err != nil {
 		return err
-	}
-	// Only what says it is this VM's copy of this number goes: a disk of the name made by something else, or for a VM
-	// of the same name before this one, is left as it is. A claim is the copy's when it is marked, or its DataVolume is.
-	dvOurs := dv != nil && isMediaCopy(dv, vm, generation)
-	claimOurs := claim != nil && (isMediaCopy(claim, vm, generation) || dvOurs && ownedByDataVolume(claim, name))
-	if dv != nil && !dvOurs || claim != nil && !claimOurs {
-		keptDisks.note(name, "is not marked as "+vm.ID+"'s ISO copy "+strconv.Itoa(generation)+"; left as it is")
-		return nil
 	}
 	var errs []error
-	if dvOurs {
-		errs = append(errs, p.applier.Delete(ctx, map[string]any{"apiVersion": "cdi.kubevirt.io/v1beta1", "kind": "DataVolume",
-			"metadata": map[string]any{"name": name, "namespace": p.namespace}}))
-	}
-	if claimOurs {
-		errs = append(errs, p.applier.Delete(ctx, map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim",
-			"metadata": map[string]any{"name": name, "namespace": p.namespace}}))
+	for _, generation := range generations {
+		name := MediaName(vm.ID, generation)
+		dv, claim := dvs[name], claims[name]
+		dvOurs, claimOurs := mediaCopyOurs(dv, claim, vm, generation)
+		if dv != nil && !dvOurs || claim != nil && !claimOurs {
+			keptDisks.note(name, "is not marked as "+vm.ID+"'s ISO copy "+strconv.Itoa(generation)+"; left as it is")
+			continue
+		}
+		if dvOurs {
+			errs = append(errs, p.applier.Delete(ctx, map[string]any{"apiVersion": "cdi.kubevirt.io/v1beta1", "kind": "DataVolume",
+				"metadata": map[string]any{"name": name, "namespace": p.namespace}}))
+		}
+		if claimOurs {
+			errs = append(errs, p.applier.Delete(ctx, map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim",
+				"metadata": map[string]any{"name": name, "namespace": p.namespace}}))
+		}
 	}
 	return errors.Join(errs...)
+}
+
+// mediaCopyOurs says which of a copy's DataVolume and claim, either of which may be nil, are marked as this VM's copy
+// of this number: the claim also when its DataVolume is, and owns it.
+func mediaCopyOurs(dv, claim map[string]any, vm domain.VirtualMachine, generation int) (dvOurs, claimOurs bool) {
+	dvOurs = dv != nil && isMediaCopy(dv, vm, generation)
+	claimOurs = claim != nil && (isMediaCopy(claim, vm, generation) || dvOurs && ownedByDataVolume(claim, MediaName(vm.ID, generation)))
+	return dvOurs, claimOurs
 }
 
 // What marks a copy of an ISO in a VM's drive as that VM's: a label to find copies by, and annotations naming the VM,

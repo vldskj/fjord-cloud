@@ -165,6 +165,22 @@ func TestISOInARunningVMsDrive(t *testing.T) {
 
 	e.mustCall(t, http.MethodPut, base+"/vms/"+id+"/cdrom", map[string]string{"imageId": isoID}, http.StatusAccepted, nil)
 	waitMedia("Inserted")
+	// Whether CDI carries the copy's marks over to its claim decides what is done with a claim left without its
+	// DataVolume: the line says, for the turn's notes.
+	marks := func(gvr schema.GroupVersionResource) map[string]string {
+		obj, err := e.get(t, gvr, vmNamespace, id+"-cdrom-media-1")
+		if err != nil {
+			return map[string]string{"error": err.Error()}
+		}
+		out := map[string]string{}
+		for k, v := range obj.GetAnnotations() {
+			if strings.HasPrefix(k, "fjord-cloud.io/") {
+				out[k] = v
+			}
+		}
+		return out
+	}
+	t.Logf("copy marks: datavolume %v; claim %v", marks(gvrDV), marks(gvrPVC))
 	eventually(t, 2*time.Minute, "the guest to see the disc", func() (bool, string) {
 		size := discSize()
 		return size != "0" && size != "", size
