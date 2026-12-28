@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -142,6 +143,16 @@ func (r fakeStatusReader) GetVirtualMachineDetail(_ context.Context, vm domain.V
 		return detail, nil
 	}
 	return domain.VirtualMachineDetail{VirtualMachine: vm, RuntimeStatus: vm.Status}, nil
+}
+
+func (s *fakeCatalogStore) NameHostVMs(_ context.Context, ids []string) (map[string]domain.HostVM, error) {
+	names := map[string]domain.HostVM{}
+	for _, vm := range s.vms {
+		if slices.Contains(ids, vm.ID) {
+			names[vm.ID] = domain.HostVM{ID: vm.ID, Name: vm.Name, ProjectID: vm.ProjectID, ProjectName: "Project " + vm.ProjectID}
+		}
+	}
+	return names, nil
 }
 
 func (r fakeStatusReader) GetPreflight(context.Context) (domain.PreflightResult, error) {

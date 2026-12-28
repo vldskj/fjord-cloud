@@ -67,6 +67,8 @@ type AccountOptions struct {
 	Now     func() time.Time
 	// ProjectLeftovers names what a project still has in the cluster; nil is for an API without one.
 	ProjectLeftovers func(ctx context.Context, projectID string) ([]string, error)
+	// HostNames has the names and addresses of the cluster's hosts, and whether these are all; nil without a cluster.
+	HostNames func() (names []string, known bool)
 	// BodyWait is how long a change waits for more of its body; 0 is a minute.
 	BodyWait time.Duration
 	// Cost is bcrypt's; 0 is 12. Tests take less.
@@ -272,6 +274,7 @@ func (a *accounts) whileAllowed(w http.ResponseWriter, r *http.Request, projectI
 			return
 		}
 		nameTarget(w)
+		w = a.shownTo(w, account.user)
 		r.Body = &timedBody{r.Body, http.NewResponseController(w), a.options.BodyWait}
 		a.api.ServeHTTP(w, r)
 		return
@@ -304,7 +307,15 @@ func (a *accounts) whileAllowed(w http.ResponseWriter, r *http.Request, projectI
 		}
 	}()
 	nameTarget(w)
-	a.api.ServeHTTP(w, r.WithContext(ctx))
+	a.api.ServeHTTP(a.shownTo(w, account.user), r.WithContext(ctx))
+}
+
+// shownTo hides from everybody but admins on which hosts things run.
+func (a *accounts) shownTo(w http.ResponseWriter, user domain.User) http.ResponseWriter {
+	if user.IsAdmin() {
+		return w
+	}
+	return &memberWriter{w, a.options.HostNames}
 }
 
 func hashToken(token string) string {

@@ -45,7 +45,9 @@ var apiNeeds = map[string][]string{
 		"kamaji.clastix.io/tenantcontrolplanes: get list create update delete",
 		"/secrets: get",
 	},
-	"cdi": {"/configmaps: get"},
+	"cdi":             {"/configmaps: get"},
+	"kubevirt":        {"/pods: list", "/configmaps: get"},
+	"kube-node-lease": {"coordination.k8s.io/leases: list"},
 	"": {
 		"kubeovn.io/vpcs: get list create update patch delete",
 		"kubeovn.io/subnets: get list create update patch delete",

@@ -19,7 +19,7 @@ done
 
 q() { "$ENGINE" exec -i "$BOX" psql -XqAt -v ON_ERROR_STOP=1 -U fjord "$@"; }
 file=daily-1.sql.gz
-fresh() { # a console that runs, and a backup from before the project "new"
+fresh() { # [kind of backup]: a console that runs, and a backup from before the project "new"
   local d
   forget
   for d in $(q -d postgres -c "SELECT datname FROM pg_database WHERE datname LIKE 'fjord%'"); do
@@ -31,12 +31,20 @@ CREATE TABLE projects (id text PRIMARY KEY);
 CREATE TABLE virtual_machines (id text PRIMARY KEY, status text, root_disk_generation int);
 CREATE TABLE volumes (id text PRIMARY KEY, disk_generation int);
 CREATE TABLE sessions (id text);
+CREATE TABLE audit_logs (id int);
+CREATE TABLE vm_usage (vm_id text);
+CREATE TABLE vm_usage_rounds (at timestamptz);
+INSERT INTO audit_logs VALUES (1);
+INSERT INTO vm_usage VALUES ('v'), ('v');
+INSERT INTO vm_usage_rounds VALUES (now());
 CREATE TABLE users (id text PRIMARY KEY, password_hash text, must_change_password boolean, role text, disabled boolean, deleted_at timestamptz, created_at timestamptz);
 CREATE TABLE project_members (user_id text, project_id text);
 INSERT INTO projects VALUES ('old');
 INSERT INTO users VALUES ('boss', 'h', false, 'admin', false, NULL, '2026-12-01'), ('minji', 'h', false, 'user', false, NULL, '2026-12-01');
 SQL
-  "$ENGINE" exec "$BOX" sh -c "mkdir -p /backup; pg_dump -U fjord fjord | gzip >/backup/$file"
+  # As the cluster does it.
+  sed -n '/^  backup.sh: |/,/^---/{/^    /s/^    //p;}' deploy/kvirt/backup.yaml |
+    "$ENGINE" exec -i -e PGUSER=fjord "$BOX" sh -c "mkdir -p /backup; rm -f /backup/*; cat >/tmp/backup.sh; sh /tmp/backup.sh ${1:-daily} 120 >/dev/null; mv /backup/*.gz /backup/$file"
   q -d fjord -c "INSERT INTO projects VALUES ('new')"
   $FJORD_KUBECTL -n fjord-system scale deploy/fjord-api --replicas=1
 }
@@ -88,6 +96,14 @@ begin() {
   restore "$file\n" start "$file"
   ok
 }
+
+for kind in daily before-start; do
+  name="a $kind backup has no measurements, and check does not mind"
+  fresh "$kind"
+  restore '' check "$file"
+  ok; says '^projects +1 +2$'; says '^vm_usage +0 +2$'; says '^vm_usage_rounds +0 +1$'
+  says "^audit_logs +$([ "$kind" = daily ] && echo 1 || echo 0) +1\$"
+done
 
 name="start stops before the console when somebody is connected"
 fresh

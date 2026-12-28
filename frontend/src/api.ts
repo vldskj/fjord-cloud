@@ -15,6 +15,8 @@ export type HealthResponse = {
   containers?: boolean;
   // True when users can keep key pairs. Absent from older APIs, which means false.
   keyPairs?: boolean;
+  // True when the API keeps what VMs use. Absent from older APIs, which means false.
+  monitoring?: boolean;
   // True when the cluster can run Kubernetes clusters, of these versions, newest first. Absent from older APIs.
   kubernetes?: boolean;
   kubernetesVersions?: string[];
@@ -22,6 +24,23 @@ export type HealthResponse = {
 
 // KeyPair is the public half of an SSH key that a user keeps. Each user has their own, in every project the same.
 export type KeyPair = { id: string; name: string; type: string; fingerprint: string; publicKey: string; createdAt: string };
+
+export type UsageRange = "1h" | "24h";
+
+// UsagePoint is the average over a step that begins at at. What is not known is null, never 0. The rates are bytes a second.
+export type UsagePoint = {
+  at: string;
+  state: "ok" | "off" | "unread";
+  cpuPercent: number | null; // of all its vCPUs
+  memoryBytes: number | null; // null too when the guest does not tell
+  diskRead: number | null;
+  diskWritten: number | null;
+  netReceived: number | null;
+  netSent: number | null;
+};
+
+// VMUsage has no points from before the VM was made.
+export type VMUsage = { from: string; to: string; stepSeconds: number; points: UsagePoint[] };
 
 export type Role = "admin" | "user";
 
@@ -438,6 +457,41 @@ export type PreflightResult = {
   checks: PreflightCheck[];
 };
 
+// A server that VMs run on. Only admins see hosts.
+export type Host = {
+  name: string;
+  status: "Ready" | "NotReady" | "NoAnswer";
+  // When it last said that it is there.
+  heardAt?: string;
+  cordoned: boolean;
+  memoryPressure: boolean;
+  diskPressure: boolean;
+  // Why no VM can start there now; absent when they can.
+  whyNoVms?: string;
+  cores: number;
+  memoryBytes: number;
+  os: string;
+  kubernetesVersion: string;
+  // What VMs and containers were given there, used or not; absent when it could not be read.
+  load?: { vms: number; vcpus: number; memoryBytes: number };
+  // What can still be given out.
+  freeMemoryBytes: number;
+};
+
+export type HostVirtualMachine = {
+  id: string;
+  name: string;
+  projectId: string;
+  projectName: string;
+  // The Kubernetes cluster a worker is of, whose name it then has.
+  clusterId?: string;
+  status: string;
+  vcpus: number;
+  memoryBytes: number;
+};
+
+export type HostDetail = Host & { virtualMachines: HostVirtualMachine[]; virtualMachinesUnread?: boolean };
+
 export type CreateVirtualMachineRequest = {
   name: string;
   // Exactly one of the two: a disk image, or an ISO install onto a blank root disk (no cloud-init then).
@@ -684,6 +738,8 @@ export const api = {
 
   vms: (projectId: string, signal?: AbortSignal) => readData<VirtualMachine[]>(`/projects/${projectId}/vms`, signal),
   vm: (projectId: string, vmId: string, signal?: AbortSignal) => readData<VirtualMachineDetail>(vmPath(projectId, vmId), signal),
+  vmUsage: (projectId: string, vmId: string, range: UsageRange, signal?: AbortSignal) =>
+    readData<VMUsage>(`${vmPath(projectId, vmId)}/usage?range=${range}`, signal),
   createVM: (projectId: string, vm: CreateVirtualMachineRequest) =>
     data<VirtualMachine>("POST", `/projects/${projectId}/vms`, vm),
   deleteVM: (projectId: string, vmId: string, createdAt: string) => request<void>("DELETE", `${vmPath(projectId, vmId)}${only(createdAt)}`),
@@ -782,6 +838,8 @@ export const api = {
     request<void>("DELETE", `${vmPath(projectId, vmId)}/revert${only(createdAt)}`),
 
   admin: {
+    hosts: (signal?: AbortSignal) => readData<Host[]>("/admin/hosts", signal),
+    host: (name: string, signal?: AbortSignal) => readData<HostDetail>(`/admin/hosts/${encodeURIComponent(name)}`, signal),
     machineTypes: (signal?: AbortSignal) => readData<MachineType[]>("/admin/machine-types", signal),
     createMachineType: (machineType: MachineTypeInput) => data<MachineType>("POST", "/admin/machine-types", machineType),
     updateMachineType: (id: string, update: Partial<MachineTypeInput> & { enabled?: boolean }) =>

@@ -30,6 +30,10 @@ type StatusReader struct {
 	pods kubernetes.Interface
 	// backups is the CronJob that backs up the database, as "namespace/name"; empty when there is none.
 	backups string
+	// containers is the namespace of users' containers; empty when there are none.
+	containers string
+	leases     leaseWatch
+	names      hostNames
 	// shared are the listings that requests of the same moment share.
 	shared sharedLists
 }
@@ -247,13 +251,10 @@ func (r *StatusReader) GetPreflight(ctx context.Context) (domain.PreflightResult
 	checks := []domain.PreflightCheck{}
 	checks = append(checks, r.objectCheck(ctx, schema.GroupVersionResource{Version: "v1", Resource: "namespaces"}, "", r.namespace, "namespace"))
 	checks = append(checks, r.objectCheck(ctx, schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "storageclasses"}, "", r.storageClassName, "storageClass"))
-	nodes, err := r.client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "nodes"}).List(ctx, v1.ListOptions{LabelSelector: "kubevirt.io/schedulable=true"})
-	if err != nil {
-		checks = append(checks, unmet(ctx, "schedulableNodes", "Failed", err))
-	} else if len(nodes.Items) == 0 {
-		checks = append(checks, domain.PreflightCheck{Name: "schedulableNodes", Status: "Failed", Message: "No KubeVirt schedulable worker nodes found"})
+	if hosts, err := r.hosts(ctx); err != nil {
+		checks = append(checks, unmet(ctx, "hosts", "Failed", err))
 	} else {
-		checks = append(checks, domain.PreflightCheck{Name: "schedulableNodes", Status: "OK", Message: "KubeVirt schedulable nodes: " + strconv.Itoa(len(nodes.Items))})
+		checks = append(checks, hostCheck(hosts))
 	}
 	vms, err := r.client.Resource(schema.GroupVersionResource{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachines"}).Namespace(r.namespace).List(ctx, v1.ListOptions{})
 	if err != nil {
@@ -292,6 +293,30 @@ func (r *StatusReader) GetPreflight(ctx context.Context) (domain.PreflightResult
 		}
 	}
 	return domain.PreflightResult{Status: status, Checks: checks}, nil
+}
+
+// hostCheck fails when no VM can start anywhere, and warns of hosts that do not work.
+func hostCheck(hosts []domain.Host) domain.PreflightCheck {
+	check := domain.PreflightCheck{Name: "hosts", Status: "OK"}
+	run := 0
+	var down []string
+	for _, host := range hosts {
+		if host.RunsVMs() {
+			run++
+		}
+		if host.Status != domain.HostReady {
+			down = append(down, host.Name)
+		}
+	}
+	check.Message = fmt.Sprintf("Hosts that can run VMs: %d of %d", run, len(hosts))
+	if len(down) > 0 {
+		check.Status = "Warning"
+		check.Message += "; not ready: " + strings.Join(down, ", ")
+	}
+	if run == 0 {
+		check.Status = "Failed"
+	}
+	return check
 }
 
 // unmet is a check that ended with err. When the time for all checks is up it says nothing about the cluster.

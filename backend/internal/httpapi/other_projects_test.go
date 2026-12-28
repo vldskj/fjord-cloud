@@ -129,6 +129,7 @@ var projectCalls = map[string][]projectCall{
 	"DELETE /vms/{vmID}/cdroms/{index}": {{path: "/vms/<isoVM>/cdroms/0"}},
 	"GET /vms/{vmID}/console":           {{path: "/vms/<vm>/console"}},
 	"GET /vms/{vmID}/console/log":       {{path: "/vms/<vm>/console/log"}},
+	"GET /vms/{vmID}/usage":             {{path: "/vms/<vm>/usage?range=1h"}, {path: "/vms/<vm>/usage?range=24h"}},
 	"GET /vms/{vmID}/console/stream":    {{path: "/vms/<vm>/console/stream"}},
 	"POST /vms/{vmID}/force-stop":       {{path: "/vms/<vm>/force-stop"}},
 	"POST /vms/{vmID}/restart":          {{path: "/vms/<vm>/restart"}},
@@ -204,7 +205,7 @@ func newTwoProjects(t *testing.T, database string, before *twoProjects) *twoProj
 		StatusReader: running{}, ConsoleStreamer: w.console, NetworkStatusReader: w.reader, BootLogReader: &fakeBootLogReader{log: "log"},
 		ImageCache: w.cache, ImageUploader: &fakeUploader{}, ImageUploads: NewUploadTable(), ImageUploadMaxBytes: 1 << 30,
 		FloatingIPNetwork: "external", FloatingIPRanges: []domain.IPRange{{First: netip.MustParseAddr("192.0.2.10"), Last: netip.MustParseAddr("192.0.2.40")}},
-		VolumeStateReader: w.volumes, SnapshotStateReader: w.halted, Containers: w.pods,
+		VolumeStateReader: w.volumes, SnapshotStateReader: w.halted, Containers: w.pods, VMUsage: store,
 		Kubernetes: &Kubernetes{Store: store, ControlPlanes: w.k8s, Tenants: w.k8s, Workers: fakeWorkers{w.k8s}, Links: w.k8s,
 			Versions: []string{"v1.37.0", "v1.36.0"}, MaxClusters: 9}}
 	w.router = NewRouterWithDependencies(w.deps)

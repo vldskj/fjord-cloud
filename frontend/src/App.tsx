@@ -4,6 +4,7 @@ import { useProjects } from "./app/queries";
 import { RequireSession, useSession } from "./app/session";
 import { useI18n } from "./i18n";
 import { Cluster } from "./pages/admin/Cluster";
+import { HostDetail } from "./pages/admin/HostDetail";
 import { MachineTypes } from "./pages/admin/MachineTypes";
 import { ProjectDetail } from "./pages/admin/ProjectDetail";
 import { Projects } from "./pages/admin/Projects";
@@ -90,6 +91,7 @@ export function App() {
         <Route path="/admin" element={<Layout />}>
           <Route index element={<Navigate to="cluster" replace />} />
           <Route path="cluster" element={<Cluster />} />
+          <Route path="cluster/hosts/:hostName" element={<HostDetail />} />
           <Route path="machine-types" element={<MachineTypes />} />
           <Route path="images" element={<PublicImages />} />
           <Route path="projects" element={<Projects />} />

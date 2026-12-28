@@ -37,6 +37,8 @@ export const keys = {
   adminMachineTypes: ["admin", "machine-types"] as const,
   adminImages: ["admin", "images"] as const,
   me: ["me"] as const,
+  adminHosts: ["admin", "hosts"] as const,
+  adminHost: (name: string) => ["admin", "hosts", name] as const,
   adminUsers: ["admin", "users"] as const,
   adminAudit: (filter: object) => ["admin", "audit", filter] as const,
   adminProjects: ["admin", "projects"] as const,
@@ -241,6 +243,11 @@ export function useFloatingIPsOn() {
 // useKeyPairsOn says whether the API keeps key pairs. An older one does not, and does not say so either.
 export function useKeyPairsOn() {
   return useHealth().data?.keyPairs === true;
+}
+
+// useMonitoringOn says whether the API keeps what VMs use, on the same terms.
+export function useMonitoringOn() {
+  return useHealth().data?.monitoring === true;
 }
 
 // useKeyPairs is the key pairs of who is logged in, newest first.

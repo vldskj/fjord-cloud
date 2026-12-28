@@ -24,6 +24,7 @@ import (
 type Store interface {
 	Ping(ctx context.Context) error
 	ListProjects(ctx context.Context) ([]domain.Project, error)
+	NameHostVMs(ctx context.Context, ids []string) (map[string]domain.HostVM, error)
 	ListMachineTypes(ctx context.Context) ([]domain.MachineType, error)
 	ListAllMachineTypes(ctx context.Context) ([]domain.MachineType, error)
 	CreateMachineType(ctx context.Context, input domain.MachineTypeInput) (domain.MachineType, error)
@@ -571,6 +572,10 @@ type Dependencies struct {
 	Containers ContainerCluster
 	// Kubernetes runs users' Kubernetes clusters; nil turns them off.
 	Kubernetes *Kubernetes
+	// VMUsage has what VMs used, which VMUsageSync writes; nil turns monitoring off.
+	VMUsage VMUsageStore
+	// Hosts tells admins of the servers that VMs run on; nil without a cluster.
+	Hosts HostReader
 }
 
 func NewRouter(version string, store Store) http.Handler {
@@ -670,6 +675,8 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			"snapshots": has["snapshots"],
 			// The console offers key pairs only when this is true: an older API has none.
 			"keyPairs": true,
+			// The console shows what VMs use only when this is true.
+			"monitoring": deps.VMUsage != nil,
 			// The console hides containers when this is false.
 			"containers": has["containers"],
 			// The console hides Kubernetes clusters when this is false, and offers these versions.
@@ -771,6 +778,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 
 	// Public images. Only admins get to /api/v1/admin (WithAccounts).
 	registerMachineTypeRoutes(router, store)
+	registerHostRoutes(router, store, deps.Hosts)
 
 	router.Get("/api/v1/admin/images", func(w http.ResponseWriter, r *http.Request) {
 		images, err := store.ListPublicImages(r.Context())
@@ -1410,6 +1418,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 	registerRevertRoutes(router, store, provisioner, deps.VolumeStateReader, deps.SnapshotStateReader, vmLocks)
 	registerVMRevertRoutes(router, store, provisioner, deps.SnapshotStateReader, vmLocks)
 	registerCDROMRoutes(router, store, provisioner, deps.SnapshotStateReader, vmLocks)
+	registerVMUsageRoutes(router, store, deps.VMUsage)
 
 	router.Get("/api/v1/projects/{projectID}/networks", func(w http.ResponseWriter, r *http.Request) {
 		networks, err := store.ListNetworks(r.Context(), chi.URLParam(r, "projectID"))
@@ -1780,6 +1789,14 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 		if data := reflect.ValueOf(body["data"]); data.Kind() == reflect.Slice && data.IsNil() {
 			body["data"] = []any{}
 		}
+	}
+	if member := forMember(w); member != nil {
+		shown, err := member.withoutHosts(value)
+		if err != nil {
+			log.Printf("write an answer: %v", err)
+			status, shown = http.StatusInternalServerError, map[string]any{"error": map[string]string{"code": "INTERNAL", "message": "the answer could not be written"}}
+		}
+		value = shown
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

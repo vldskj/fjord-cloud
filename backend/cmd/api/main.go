@@ -116,6 +116,13 @@ func main() {
 			log.Fatalf("config: %v", err)
 		}
 		statusReader.UseBackups(cfg.BackupCronJob)
+		statusReader.UseContainers(cfg.ContainerNamespace)
+		go statusReader.WatchHostNames(context.Background())
+		accountOptions.HostNames = statusReader.HostNames
+		usageReader, err := kubevirt.NewDynamicUsageReader(cfg.KubeVirtNamespace, cfg.KubeconfigPath)
+		if err != nil {
+			log.Fatalf("vm usage reader setup failed: %v", err)
+		}
 		uploads := httpapi.NewUploadTable()
 		imageCache := kubevirt.NewImageCache(cfg.KubeVirtNamespace, cfg.KubeVirtStorageClassName, cfg.KubeVirtDiskAccessMode, applier, statusReader, db,
 			httpapi.NewImageSnapshotSource(db, statusReader)).WithUploads(uploads, time.Now())
@@ -150,6 +157,8 @@ func main() {
 			VolumeStateReader: statusReader,
 			// And snapshots'; /api/v1/health reports whether the cluster serves them.
 			SnapshotStateReader: statusReader,
+			VMUsage:             db,
+			Hosts:               statusReader,
 		}
 		accountOptions.ProjectLeftovers = func(ctx context.Context, projectID string) ([]string, error) {
 			return statusReader.ProjectLeftovers(ctx, cfg.KubernetesNamespace, projectID)
@@ -280,6 +289,9 @@ func main() {
 		go fipSync.Run(context.Background(), time.Minute, 3*time.Second)
 		if readOnly {
 			go lookAtEverything(db, statusReader, handler)
+		} else {
+			// It changes nothing in the cluster, and what it writes to a copy of the database is lost.
+			go httpapi.NewVMUsageSync(usageReader, db).Run(context.Background(), domain.VMUsageEvery)
 		}
 		log.Printf("kubevirt provisioning enabled: namespace=%s storageClass=%s", cfg.KubeVirtNamespace, cfg.KubeVirtStorageClassName)
 	}
