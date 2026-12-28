@@ -448,3 +448,20 @@ func TestGrowthSettingsAreReadOnceForManyAtOnce(t *testing.T) {
 		t.Fatalf("a failure just now is read again: %d reads, err %v", reads.Load(), err)
 	}
 }
+
+// Volumes still show when what tells of their growth cannot be read, and say that it was not.
+func TestVolumeStatesSayWhenGrowthWasNotRead(t *testing.T) {
+	config := &unstructured.Unstructured{Object: cdiConfig(map[string]any{"global": "0.06"})}
+	class := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass",
+		"metadata": map[string]any{"name": "kvirt"}, "allowVolumeExpansion": true}}
+	for _, fails := range []string{"", "persistentvolumeclaims", "storageclasses", "cdiconfigs"} {
+		client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), volumeLists, config, class, dvObject("data", "Succeeded"))
+		client.PrependReactor("*", "*", func(action k8stesting.Action) (bool, runtime.Object, error) {
+			return action.GetResource().Resource == fails, nil, errors.New("no")
+		})
+		states, err := NewStatusReader("fjord-vms", "kvirt", client).VolumeStates(t.Context(), []domain.Volume{{ID: "data", SizeBytes: 1 << 30}})
+		if err != nil || states["data"].Status != VolumeAvailable || states["data"].GrowthUnread != (fails != "") {
+			t.Errorf("without %q: %+v %v", fails, states["data"], err)
+		}
+	}
+}

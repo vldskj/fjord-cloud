@@ -162,7 +162,7 @@ func TestAuditSaysTheVolumesGoingWithAVM(t *testing.T) {
 		volumes: []domain.Volume{{ID: "mine-data", ProjectID: "mine", Name: "data", VMID: "mine-web"}, {ID: "mine-logs", ProjectID: "mine", Name: "logs", VMID: "mine-web"}},
 	}
 	a, audit := newAuditTest(t, NewRouter("test", store))
-	a.send("root", "DELETE", "/api/v1/projects/mine/vms/mine-web?volumes=mine-data,mine-logs", "")
+	a.send("member", "DELETE", "/api/v1/projects/mine/vms/mine-web?volumes=mine-data,mine-logs", "")
 	if got := audit.take(); len(got) != 1 || got[0].Detail != "volumes:data,logs" {
 		t.Fatalf("audit: %+v", got)
 	}

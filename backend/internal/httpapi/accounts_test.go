@@ -412,6 +412,36 @@ func TestEveryRouteIsGuarded(t *testing.T) {
 	}
 }
 
+// The routes served beside the API's own are for who is logged in only where that is said here, and else for admins.
+func TestEveryAccountRouteIsGuarded(t *testing.T) {
+	routes := newAccounts(reached, newFakeAccounts(t), AccountOptions{Cost: 4, Audit: &fakeAudit{}}).own.(chi.Routes)
+	everyone := []string{"POST /api/v1/auth/logout", "GET /api/v1/auth/me", "PUT /api/v1/auth/password",
+		"GET /api/v1/projects", "GET /api/v1/key-pairs", "POST /api/v1/key-pairs", "DELETE /api/v1/key-pairs/{keyPairID}"}
+	count := 0
+	err := chi.Walk(routes, func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		name := method + " " + strings.TrimSuffix(route, "/")
+		if name == "POST /api/v1/auth/login" {
+			return nil
+		}
+		count++
+		target := pathParam.ReplaceAllString(strings.Replace(route, "{projectID}", "mine", 1), "x")
+		for _, user := range []string{"", "outsider", "member", "fresh", "root"} {
+			a := newAccountTest(t, reached, AccountOptions{Audit: &fakeAudit{}}) // anew, as some of these log out or delete
+			w := a.send(user, method, target, "")
+			refused := w.Code == http.StatusUnauthorized && strings.Contains(w.Body.String(), "LOGIN_REQUIRED") ||
+				strings.Contains(w.Body.String(), "ADMIN_REQUIRED") || strings.Contains(w.Body.String(), "PASSWORD_CHANGE_REQUIRED")
+			want := user == "" || user != "root" && !slices.Contains(everyone, name) || user == "fresh" && !strings.HasPrefix(route, "/api/v1/auth/")
+			if refused != want {
+				t.Errorf("%s as %q: %d %s", name, user, w.Code, w.Body)
+			}
+		}
+		return nil
+	})
+	if err != nil || count < 15 {
+		t.Errorf("walked %d routes: %v", count, err)
+	}
+}
+
 func TestGatePaths(t *testing.T) {
 	a := newAccountTest(t, reached, AccountOptions{})
 	for _, c := range []struct {
