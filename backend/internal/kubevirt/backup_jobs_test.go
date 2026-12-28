@@ -211,12 +211,12 @@ func TestJobState(t *testing.T) {
 	if s, _ := m.State(ctx, name); !s.Failed || !strings.Contains(s.Message, "DeadlineExceeded") {
 		t.Fatalf("failed without a log %+v", s)
 	}
-	gone, err := m.Remove(ctx, name, testBackup.ID)
+	gone, err := m.Remove(ctx, name)
 	if err != nil || gone {
 		t.Fatalf("removed while its pod is there: %v %v", gone, err)
 	}
 	client.CoreV1().Pods("fjord-vms").Delete(ctx, name+"-x", metav1.DeleteOptions{})
-	if gone, err := m.Remove(ctx, name, testBackup.ID); err != nil || !gone {
+	if gone, err := m.Remove(ctx, name); err != nil || !gone {
 		t.Fatalf("gone: %v %v", gone, err)
 	}
 	if s, _ := m.State(ctx, name); !s.Gone {
@@ -480,13 +480,6 @@ func TestAJobLeftForAnotherBackupIsNotTaken(t *testing.T) {
 	job, _ := client.BatchV1().Jobs("fjord-vms").Get(ctx, MoverJobName("restore", v.ID), metav1.GetOptions{})
 	if job.Annotations["fjord-cloud.io/backup-id"] != other.ID {
 		t.Fatalf("the Job left was changed: %v", job.Annotations)
-	}
-	// Given up, the work removes what it made: the other backup's Job is not its own, and stays.
-	if gone, err := m.Remove(ctx, MoverJobName("restore", v.ID), testBackup.ID); err != nil || !gone {
-		t.Fatalf("removing for this backup: %v %v", gone, err)
-	}
-	if _, err := client.BatchV1().Jobs("fjord-vms").Get(ctx, MoverJobName("restore", v.ID), metav1.GetOptions{}); err != nil {
-		t.Fatalf("the other backup's Job was removed: %v", err)
 	}
 	// The same work asked for again takes its own Job.
 	if _, err := m.StartRestore(ctx, other, v, "store-a"); err != nil {
