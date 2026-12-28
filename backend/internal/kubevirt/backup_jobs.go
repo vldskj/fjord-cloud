@@ -132,7 +132,7 @@ func (m *MoverJobs) job(name string, kind string, b domain.Backup, deadline int6
 	}
 	annotations := map[string]string{}
 	if b.ID != "" {
-		annotations["fjord-cloud.io/backup-id"] = b.ID
+		annotations[backupIDMark] = b.ID
 	}
 	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: m.namespace, Labels: labels, Annotations: annotations},
@@ -154,11 +154,20 @@ func (m *MoverJobs) deadline(size int64) int64 {
 	return size/rate*3 + 1800
 }
 
-// ErrJobOfOtherWork is returned when a Job of the name is there but was made for another backup.
-var ErrJobOfOtherWork = errors.New("a mover Job of this name was made for another backup")
+// backupIDMark names the backup a mover Job was made for; a check of the store has none.
+const backupIDMark = "fjord-cloud.io/backup-id"
 
-// start makes the Job, or takes the one of its name already there, made for the same backup: one made for another, as
-// after the database was put back, is not taken, as what it tells would be written down for this work.
+// targetUIDsMark names, on a Job that fills disks, the UIDs of their claims: a claim made again under the same name is
+// another disk, which a Job made for the earlier one did not fill.
+const targetUIDsMark = "fjord-cloud.io/target-uids"
+
+// ErrOldJobGoing is returned while a Job of the name made for other work, or for an earlier disk, is taken away.
+var ErrOldJobGoing = errors.New("an earlier mover Job of this name is being removed")
+
+// start makes the Job, or takes the one of its name already there when it was made for the same backup and the same
+// disks. Any other, as one left after the database was put back or one that filled an earlier disk of the name, is
+// taken away instead, and the work is asked for again once it is gone: what it tells would be written down for this
+// work, and it may still be writing.
 func (m *MoverJobs) start(ctx context.Context, job *batchv1.Job) (string, error) {
 	_, err := m.client.BatchV1().Jobs(m.namespace).Create(ctx, job, metav1.CreateOptions{})
 	if !apierrors.IsAlreadyExists(err) {
@@ -168,12 +177,32 @@ func (m *MoverJobs) start(ctx context.Context, job *batchv1.Job) (string, error)
 	if err != nil {
 		return job.Name, err
 	}
-	const mark = "fjord-cloud.io/backup-id"
-	if there.Annotations[mark] != job.Annotations[mark] {
-		log.Printf("mover Job %s was made for backup %q, not %q; left as it is", job.Name, there.Annotations[mark], job.Annotations[mark])
-		return job.Name, ErrJobOfOtherWork
+	if there.Annotations[backupIDMark] == job.Annotations[backupIDMark] && there.Annotations[targetUIDsMark] == job.Annotations[targetUIDsMark] {
+		return job.Name, nil
 	}
-	return job.Name, nil
+	log.Printf("mover Job %s was made for backup %q and disks %q, not %q and %q; removing it", job.Name,
+		there.Annotations[backupIDMark], there.Annotations[targetUIDsMark], job.Annotations[backupIDMark], job.Annotations[targetUIDsMark])
+	if _, err := m.Remove(ctx, job.Name); err != nil {
+		return job.Name, err
+	}
+	return job.Name, ErrOldJobGoing
+}
+
+// filling marks a Job with the UIDs of the claims it fills, and refuses when one cannot be read.
+func (m *MoverJobs) filling(ctx context.Context, job *batchv1.Job, claims ...string) (*batchv1.Job, error) {
+	uids := make([]string, len(claims))
+	for i, name := range claims {
+		claim, err := m.client.CoreV1().PersistentVolumeClaims(m.namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return nil, fmt.Errorf("read the claim %s: %w", name, err)
+		}
+		if claim.UID == "" {
+			return nil, fmt.Errorf("the claim %s has no UID", name)
+		}
+		uids[i] = string(claim.UID)
+	}
+	job.Annotations[targetUIDsMark] = strings.Join(uids, ",")
+	return job, nil
 }
 
 func (m *MoverJobs) rate() string { return strconv.FormatInt(m.settings.ReadMiBps, 10) }
@@ -255,11 +284,15 @@ func (m *MoverJobs) StartRestore(ctx context.Context, b domain.Backup, v domain.
 	if err != nil {
 		return "", err
 	}
-	name := MoverJobName("restore", v.ID)
-	return m.start(ctx, m.job(name, "restore", b, 3*m.deadline(b.SizeBytes),
+	name, claim := MoverJobName("restore", v.ID), VolumeClaimName(v.ID, v.DiskGeneration)
+	job, err := m.filling(ctx, m.job(name, "restore", b, 3*m.deadline(b.SizeBytes),
 		append([]string{"--store", "/store", "--target", "/target/disk.img", "--target-bytes", strconv.FormatInt(v.SizeBytes, 10), "--read-mibps", m.rate()}, args...),
 		moverMount{name: "store", claim: m.settings.StoreClaim, path: "/store", subPath: folder, readOnly: true},
-		moverMount{name: "target", claim: VolumeClaimName(v.ID, v.DiskGeneration), path: "/target"}, mark))
+		moverMount{name: "target", claim: claim, path: "/target"}, mark), claim)
+	if err != nil {
+		return "", err
+	}
+	return m.start(ctx, job)
 }
 
 // StartVMRestore starts the Job that fills the blank disks of a VM made from a VM's backup: its root disk, then each
@@ -295,9 +328,13 @@ func (m *MoverJobs) StartVMRestore(ctx context.Context, b domain.Backup, vm doma
 		mounts = append(mounts, moverMount{name: target, claim: claim, path: "/" + target})
 	}
 	name := MoverJobName("restorevm", vm.ID)
-	return m.start(ctx, m.job(name, "restore", b, 3*m.deadline(b.SizeBytes),
+	job, err := m.filling(ctx, m.job(name, "restore", b, 3*m.deadline(b.SizeBytes),
 		append([]string{"--store", "/store", "--target", strings.Join(files, ","), "--target-bytes", strings.Join(sizes, ","), "--read-mibps", m.rate()}, args...),
-		append(mounts, mark)...))
+		append(mounts, mark)...), claims...)
+	if err != nil {
+		return "", err
+	}
+	return m.start(ctx, job)
 }
 
 // StartDelete starts the Job that empties a backup's folder in the store marked storeID.
@@ -473,8 +510,10 @@ func (m *MoverJobs) readLog(ctx context.Context, pod string) (string, error) {
 	return string(b), err
 }
 
-// Remove asks for a Job to go with its pod, and says whether both are gone. It does not wait: a pod that does not stop,
-// as on an NFS server that does not answer, keeps it from being gone, and the caller asks again later.
+// Remove asks for the Job of the name to go with its pod, whatever backup it was made for, and says whether both are
+// gone: work is given up only then, as the VM or volume it held may start, and nothing may still write its disks. It
+// does not wait: a pod that does not stop, as on an NFS server that does not answer, keeps it from being gone, and the
+// caller asks again later.
 func (m *MoverJobs) Remove(ctx context.Context, name string) (bool, error) {
 	foreground := metav1.DeletePropagationForeground
 	err := m.client.BatchV1().Jobs(m.namespace).Delete(ctx, name, metav1.DeleteOptions{PropagationPolicy: &foreground})
