@@ -151,7 +151,21 @@ func (p *Postgres) deleteVolume(ctx context.Context, projectID, id, withVM strin
 	if v.RevertingTo != "" {
 		return ErrVolumeReverting
 	}
-	if err := volumeBackedUp(ctx, tx, v); err != nil {
+	if withVM != "" && v.VMID == withVM {
+		// It goes with its VM, by the VM's own rule: not while a backup of it waits or is copied; one made from a backup
+		// once its filling has ended, held or failed, as its volumes' has.
+		alone := v
+		alone.VMID = ""
+		if err := volumeBackedUp(ctx, tx, alone); err != nil {
+			return err
+		}
+		if err := vmBackupWaiting(ctx, tx, v.VMID); err != nil {
+			return err
+		}
+		if err := vmRestoring(ctx, tx, v.VMID, true); err != nil {
+			return err
+		}
+	} else if err := volumeBackedUp(ctx, tx, v); err != nil {
 		return err
 	}
 	if err := clusterDelete(v); err != nil {

@@ -255,3 +255,27 @@ func TestVMRestoreNeedsAReadyVMBackup(t *testing.T) {
 		t.Fatal("a bad name")
 	}
 }
+
+// A VM made from a backup whose filling failed or is held goes with the volumes it was made with, when its delete
+// takes them: their state is the VM's, and it has ended.
+func TestARestoredVMTakesItsVolumesWithIt(t *testing.T) {
+	db, ctx, sfx := backupTestDB(t)
+	_, _, b := readyVMBackup(t, db, "vgo-"+sfx)
+	made, err := db.CreateVMFromBackup(ctx, "platform", domain.RestoreVMInput{Name: "vgm-" + sfx}, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.FailQueuedVMRestore(ctx, made.VirtualMachine.ID, RestoreCancelled); err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{made.Volumes[0].ID}
+	if err := db.MarkVirtualMachineDeleting(ctx, "platform", made.VirtualMachine.ID, ids); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DeleteVolumeWithVM(ctx, "platform", ids[0], made.VirtualMachine.ID, func(domain.Volume) error { return nil }); err != nil {
+		t.Fatalf("delete its volume with it: %v", err)
+	}
+	if _, err := db.GetVolume(ctx, "platform", ids[0]); !errors.Is(err, ErrVolumeNotFound) {
+		t.Fatalf("the volume is still there: %v", err)
+	}
+}

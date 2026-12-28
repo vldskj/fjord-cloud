@@ -411,13 +411,21 @@ func volumesGoingWithVM(w http.ResponseWriter, r *http.Request, store Store, sna
 			ids = append(ids, id)
 		}
 	}
-	if len(ids) == 0 {
-		return nil, true
-	}
 	attached, err := store.ListVolumesOfVM(r.Context(), vm.ProjectID, vm.ID)
 	if err != nil {
 		writeVolumeError(w, 0, err)
 		return nil, false
+	}
+	// A VM whose filling from a backup failed takes the volumes made with it, unasked: they hold nothing but this.
+	if vm.RestoreState == domain.RestoreFailed {
+		for _, v := range attached {
+			if v.SourceBackupID == vm.SourceBackupID && v.RestoreState != "" && !slices.Contains(ids, v.ID) {
+				ids = append(ids, v.ID)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return nil, true
 	}
 	var names []string
 	for _, id := range ids {

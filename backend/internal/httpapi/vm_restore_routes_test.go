@@ -92,6 +92,15 @@ func TestVMRestoreRoutes(t *testing.T) {
 	if code, out := e.do(t, http.MethodDelete, vmPath, ""); code >= 300 {
 		t.Fatalf("delete once cancelled: %d %v", code, out)
 	}
+	// The volume it was made with goes with it, unasked: it was never anything but this VM's.
+	madeVolume := e.prov.plans[0].Volumes[0].ID
+	if _, err := e.db.GetVolume(context.Background(), "platform", madeVolume); err == nil {
+		going, err := e.db.ListVolumesGoingWithVM(context.Background(), "platform", id)
+		if err != nil || len(going) != 1 || going[0].ID != madeVolume {
+			t.Fatalf("its volume does not go with it: %+v %v", going, err)
+		}
+	}
+
 	code, out = restore(b.ID, `{"name":"vrr-held"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("restore: %d %v", code, out)
