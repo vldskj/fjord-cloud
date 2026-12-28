@@ -681,7 +681,9 @@ func TestLineCancelBeforeBlankHolds(t *testing.T) {
 		after func(lt *lineTest, v domain.Volume)
 	}{
 		{"reading", func(*lineTest, domain.Volume) {}},
-		{"gone", func(lt *lineTest, v domain.Volume) { lt.mover.Remove(lt.ctx, kubevirt.MoverJobName("restore", v.ID), v.SourceBackupID) }},
+		{"gone", func(lt *lineTest, v domain.Volume) {
+			lt.mover.Remove(lt.ctx, kubevirt.MoverJobName("restore", v.ID), v.SourceBackupID)
+		}},
 		{"unread", func(lt *lineTest, _ domain.Volume) { lt.mover.stateErr = errors.New("the kubelet does not answer") }},
 	} {
 		t.Run(c.name, func(t *testing.T) {

@@ -91,3 +91,19 @@ func TestALinuxVMFromBackupFindsItsNetworkAgain(t *testing.T) {
 		t.Fatalf("run strategy %v", strategy)
 	}
 }
+
+// A VM made from a backup has the name its guest had, which cloud-init then leaves as it is. One that is no host name
+// is not given: KubeVirt would refuse the VM.
+func TestAVMFromBackupHasItsGuestsName(t *testing.T) {
+	for _, c := range []struct{ name, want string }{{"platform-db", "platform-db"}, {"", ""}, {"ends-", ""}, {strings.Repeat("a", 64), ""}} {
+		plan := domain.VirtualMachineProvisioningPlan{
+			VirtualMachine: domain.VirtualMachine{ID: "platform-db2", CPU: 1, MemoryBytes: 1 << 30, RootDiskBytes: 1 << 30,
+				OSType: "linux", Firmware: domain.FirmwareBIOS, GuestHostname: c.name},
+			FromBackup: true,
+		}
+		spec := at(t, decoded(t, BuildResources("fjord-vms", "kvirt", plan).VirtualMachine), "spec", "template", "spec").(map[string]any)
+		if got, _ := spec["hostname"].(string); got != c.want {
+			t.Fatalf("%q: hostname %q", c.name, got)
+		}
+	}
+}

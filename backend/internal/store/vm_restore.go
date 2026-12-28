@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -17,7 +18,8 @@ const vmRestoreSchema = `
 ALTER TABLE virtual_machines
   ADD COLUMN IF NOT EXISTS source_backup_id text,
   ADD COLUMN IF NOT EXISTS restore_state text NOT NULL DEFAULT '',
-  ADD COLUMN IF NOT EXISTS restore_error text NOT NULL DEFAULT '';
+  ADD COLUMN IF NOT EXISTS restore_error text NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS guest_hostname text NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS virtual_machines_restoring ON virtual_machines (restore_state, project_id, created_at) WHERE restore_state <> '';
 `
 
@@ -123,10 +125,11 @@ func (p *Postgres) CreateVMFromBackup(ctx context.Context, projectID string, inp
 	}
 	vm, err := scanVirtualMachine(tx.QueryRow(ctx, `
 INSERT INTO virtual_machines (id, project_id, name, image_id, machine_type_id, subnet_id, status, cpu, memory_bytes, root_disk_bytes,
-  os_type, firmware, source_backup_id, restore_state)
-VALUES ($1, $2, $3, $4, $5, $6, 'Provisioning', $7, $8, $9, $10, $11, $12, 'Queued')
+  os_type, firmware, source_backup_id, restore_state, guest_hostname)
+VALUES ($1, $2, $3, $4, $5, $6, 'Provisioning', $7, $8, $9, $10, $11, $12, 'Queued', $13)
 RETURNING `+vmSelectColumns, makeVirtualMachineID(projectID, name), projectID, name, image.ID, machineTypeID,
-		nullableString(strings.TrimSpace(input.SubnetID)), b.VM.CPU, b.VM.MemoryBytes, b.Parts[0].SizeBytes, b.VM.OSType, b.VM.Firmware, b.ID))
+		nullableString(strings.TrimSpace(input.SubnetID)), b.VM.CPU, b.VM.MemoryBytes, b.Parts[0].SizeBytes, b.VM.OSType, b.VM.Firmware, b.ID,
+		cmp.Or(b.VM.Hostname, domain.VMGuestName(b.SourceID))))
 	if isUniqueViolation(err) {
 		return none, ErrVirtualMachineNameTaken
 	}

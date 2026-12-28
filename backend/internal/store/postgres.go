@@ -411,7 +411,7 @@ ORDER BY created_at DESC, name`, projectID)
 
 const vmSelectColumns = "id, project_id, name, image_id, machine_type_id, subnet_id, status, created_at, cpu, memory_bytes, root_disk_bytes, " +
 	"root_disk_generation, revert_disk, COALESCE(reverting_to, ''), COALESCE(revert_error, ''), os_type, firmware, install_iso_attached, " +
-	"COALESCE(driver_iso_image_id, ''), COALESCE(source_backup_id, ''), restore_state, restore_error"
+	"COALESCE(driver_iso_image_id, ''), COALESCE(source_backup_id, ''), restore_state, restore_error, guest_hostname"
 
 // scanVirtualMachine reads a row selected with vmSelectColumns.
 func scanVirtualMachine(row pgx.Row) (domain.VirtualMachine, error) {
@@ -419,7 +419,7 @@ func scanVirtualMachine(row pgx.Row) (domain.VirtualMachine, error) {
 	var machineTypeID, subnetID *string
 	if err := row.Scan(&vm.ID, &vm.ProjectID, &vm.Name, &vm.ImageID, &machineTypeID, &subnetID, &vm.Status, &vm.CreatedAt,
 		&vm.CPU, &vm.MemoryBytes, &vm.RootDiskBytes, &vm.RootDiskGeneration, &vm.RevertDisk, &vm.RevertingTo, &vm.RevertError,
-		&vm.OSType, &vm.Firmware, &vm.InstallISOAttached, &vm.DriverISOImageID, &vm.SourceBackupID, &vm.RestoreState, &vm.RestoreError); err != nil {
+		&vm.OSType, &vm.Firmware, &vm.InstallISOAttached, &vm.DriverISOImageID, &vm.SourceBackupID, &vm.RestoreState, &vm.RestoreError, &vm.GuestHostname); err != nil {
 		return domain.VirtualMachine{}, err
 	}
 	if machineTypeID != nil {
