@@ -171,6 +171,17 @@ func main() {
 		accountOptions.ProjectLeftovers = func(ctx context.Context, projectID string) ([]string, error) {
 			return statusReader.ProjectLeftovers(ctx, cfg.KubernetesNamespace, projectID)
 		}
+		moveVMs, err := cfg.MoveVMs()
+		if err != nil {
+			log.Fatalf("config: %v", err)
+		}
+		if moveVMs {
+			mover, err := kubevirt.NewDynamicVMMover(cfg.KubeVirtNamespace, cfg.KubeconfigPath)
+			if err != nil {
+				log.Fatalf("vm mover setup failed: %v", err)
+			}
+			deps.VMMoves = &httpapi.VMMoves{Store: db, Mover: mover}
+		}
 		if cfg.NetworkProvisioningEnabled {
 			if err := cfg.CheckEgressMode(); err != nil {
 				log.Fatalf("config: %v", err)
@@ -301,6 +312,10 @@ func main() {
 			// It changes nothing in the cluster, and what it writes to a copy of the database is lost.
 			go httpapi.NewVMUsageSync(usageReader, db).Run(context.Background(), domain.VMUsageEvery)
 			go httpapi.NewHostUsageSync(hostUsageReader, db).Run(context.Background(), domain.VMUsageEvery)
+			// Nor here: a copy of the database may have moves going on that ended since.
+			if deps.VMMoves != nil {
+				go httpapi.NewVMMoveSync(deps.VMMoves, db).Run(context.Background(), 5*time.Second)
+			}
 		}
 		log.Printf("kubevirt provisioning enabled: namespace=%s storageClass=%s", cfg.KubeVirtNamespace, cfg.KubeVirtStorageClassName)
 	}

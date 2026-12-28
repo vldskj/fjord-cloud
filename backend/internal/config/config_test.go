@@ -281,3 +281,17 @@ func TestOutsideImagesAreScanned(t *testing.T) {
 		}
 	}
 }
+
+func TestMoveVMs(t *testing.T) {
+	if on, err := Load().MoveVMs(); on || err != nil {
+		t.Errorf("unless told otherwise: %v %v", on, err)
+	}
+	t.Setenv("FJORD_VM_MOVES", "on")
+	if on, err := Load().MoveVMs(); !on || err != nil {
+		t.Errorf("on: %v %v", on, err)
+	}
+	t.Setenv("FJORD_VM_MOVES", "true")
+	if _, err := Load().MoveVMs(); err == nil {
+		t.Error("true is neither on nor off")
+	}
+}

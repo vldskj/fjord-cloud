@@ -7,6 +7,7 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
@@ -205,6 +206,20 @@ func (p *Provisioner) EjectCDROM(ctx context.Context, vm domain.VirtualMachine, 
 func (p *Provisioner) StartVirtualMachine(ctx context.Context, vm domain.VirtualMachine) error {
 	if p == nil || p.applier == nil {
 		return errors.New("kubevirt applier is not configured")
+	}
+	// A move may have ended without clearing up after itself, as when the API was set back to one that knows no moves.
+	var untied error
+	err := p.applier.MutateVirtualMachine(ctx, p.namespace, vm.ID, func(resource map[string]any) bool {
+		_, tied, _ := unstructured.NestedString(resource, "metadata", "annotations", tieAnnotation)
+		_, halted, _ := unstructured.NestedString(resource, "metadata", "annotations", haltedAnnotation)
+		if tied {
+			untied = untieVM(resource)
+		}
+		unstructured.RemoveNestedField(resource, "metadata", "annotations", haltedAnnotation)
+		return (tied || halted) && untied == nil
+	})
+	if err = errors.Join(err, untied); err != nil && !errors.Is(err, ErrVirtualMachineNotFound) {
+		return err
 	}
 	return p.applier.SetVirtualMachineRunStrategy(ctx, p.namespace, vm.ID, "Always")
 }

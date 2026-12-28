@@ -170,6 +170,29 @@ func TestCreateISOVirtualMachineAppliesCDROMs(t *testing.T) {
 	}
 }
 
+// A VM moves to another host while it runs only when every disk of it can be used from both.
+func TestCDROMsTakeTheConfiguredDiskAccessMode(t *testing.T) {
+	applier := &recordingApplier{}
+	provisioner := NewProvisioner("fjord-vms", "kvirt", applier)
+	provisioner.SetDiskAccessMode("ReadWriteMany")
+	if err := provisioner.CreateVirtualMachine(context.Background(), isoPlan("windows", domain.FirmwareEFI, true)); err != nil {
+		t.Fatal(err)
+	}
+	disks := 0
+	for _, resource := range applier.resources {
+		if resource["kind"] != "DataVolume" {
+			continue
+		}
+		disks++
+		if modes := at(t, decoded(t, resource), "spec", "pvc", "accessModes"); !reflect.DeepEqual(modes, []any{"ReadWriteMany"}) {
+			t.Errorf("%v: access modes %v", at(t, decoded(t, resource), "metadata", "name"), modes)
+		}
+	}
+	if disks != 3 {
+		t.Fatalf("%d disks, want the root disk and two CD-ROMs", disks)
+	}
+}
+
 func TestDeleteRemovesCDROMs(t *testing.T) {
 	applier := &recordingApplier{}
 	vm := isoPlan("linux", domain.FirmwareBIOS, true).VirtualMachine

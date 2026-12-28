@@ -338,6 +338,8 @@ type VirtualMachineDetail struct {
 	PauseReason string `json:"pauseReason,omitempty"`
 	// StateUnread says that the cluster did not answer in time, so what only it knows is left out.
 	StateUnread bool `json:"stateUnread,omitempty"`
+	// Moving says that an admin moves the VM to another host by turning it off and on.
+	Moving bool `json:"moving,omitempty"`
 }
 
 type RuntimeEvent struct {

@@ -343,7 +343,7 @@ func registerSnapshotRoutes(router chi.Router, store Store, provisioner Provisio
 			halted, err := reader.VirtualMachineHalted(r.Context(), v.VMID)
 			if err != nil {
 				log.Printf("snapshot of %s: read VM %s: %v", v.ID, v.VMID, err)
-				writeError(w, http.StatusServiceUnavailable, "VM_STATUS_UNAVAILABLE", "could not tell whether the virtual machine is stopped; try again")
+				haltedUnknown(w, err)
 				return
 			}
 			if !halted {

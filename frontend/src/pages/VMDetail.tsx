@@ -51,7 +51,7 @@ export function VMDetail() {
     queryKey: keys.vm(projectId, vmId),
     queryFn: ({ signal }) => readVM(queryClient, projectId, vmId, signal),
     refetchInterval: untilLost<VirtualMachineDetail>((query) =>
-      vmActionSettling(projectId) || isVMBusy(query.state.data?.runtimeStatus ?? "") ? BUSY_REFRESH_MS : LIST_REFRESH_MS,
+      vmActionSettling(projectId) || query.state.data?.moving || isVMBusy(query.state.data?.runtimeStatus ?? "") ? BUSY_REFRESH_MS : LIST_REFRESH_MS,
     ),
   });
 
@@ -239,6 +239,7 @@ export function VMDetail() {
       />
       <StaleAlert query={detail} />
       {data.stateUnread && <Alert tone="warning" title={t.loadStale} />}
+      {data.moving && <Alert tone="info">{t.vmMoving}</Alert>}
       {makingImage && <MakeImageDialog projectId={projectId} vm={{ ...vm, status }} onClose={() => setMakingImage(false)} />}
       {action.isError && <Alert tone="error">{errorText(action.error)}</Alert>}
       {vm.revertError && !reverting && (

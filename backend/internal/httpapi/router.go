@@ -572,6 +572,8 @@ type Dependencies struct {
 	Containers ContainerCluster
 	// Kubernetes runs users' Kubernetes clusters; nil turns them off.
 	Kubernetes *Kubernetes
+	// VMMoves moves running VMs between hosts; nil turns that off.
+	VMMoves *VMMoves
 	// VMUsage has what VMs used, which VMUsageSync writes; nil turns monitoring off.
 	VMUsage VMUsageStore
 	// Hosts tells admins of the servers that VMs run on; nil without a cluster.
@@ -631,6 +633,12 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 	}
 	locks := &vpcLocks{}
 	vmLocks := &vpcLocks{}
+	if deps.VMMoves != nil {
+		deps.VMMoves.locks = vmLocks
+		if deps.SnapshotStateReader != nil {
+			deps.SnapshotStateReader = movesAware{deps.SnapshotStateReader, deps.VMMoves}
+		}
+	}
 	floatingIPs := floatingIPRoutes{deps, store, networkProvisioner, locks}
 	loadBalancers := loadBalancerRoutes{deps, store, networkProvisioner, locks, &sync.Map{}}
 	dns := vpcDNS{deps, store, networkProvisioner, locks, &sync.Map{}}
@@ -681,6 +689,8 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			// The console hides Kubernetes clusters when this is false, and offers these versions.
 			"kubernetes":         has["kubernetes"],
 			"kubernetesVersions": kubernetesVersions(deps),
+			// The console offers admins to move VMs between hosts only when this is true.
+			"vmMoves": deps.VMMoves != nil,
 			// Those of the above that the cluster did not tell of and never did before. They are true, so that nothing is
 			// hidden that may be there.
 			"unread": unread,
@@ -779,6 +789,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 	registerMachineTypeRoutes(router, store)
 	registerHostRoutes(router, store, deps.Hosts, deps.HostUsage)
 	registerHostUsageRoutes(router, deps.HostUsage)
+	registerVMMoveRoutes(router, vmMoveRoutes{store, statusReader, deps.SnapshotStateReader, deps.Hosts, deps.VMMoves, vmLocks})
 
 	router.Get("/api/v1/admin/images", func(w http.ResponseWriter, r *http.Request) {
 		images, err := store.ListPublicImages(r.Context())
@@ -864,6 +875,11 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		}
 		if vm.Status == domain.VirtualMachineDeleting {
 			detail.RuntimeStatus, detail.VirtualMachine.Status = vm.Status, vm.Status
+		}
+		if deps.VMMoves != nil {
+			if _, detail.Moving, err = deps.VMMoves.Store.VMMoving(r.Context(), vm.ID); err != nil {
+				log.Printf("vm %s: read whether it is being moved: %v", vm.ID, err)
+			}
 		}
 		attachVirtualMachineNetwork(r.Context(), store, dns, vm, &detail)
 		detail.SecurityGroups, err = store.ListVirtualMachineSecurityGroups(r.Context(), vm.ProjectID, vm.ID)
@@ -1229,6 +1245,9 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		if !refuseWhileVMReverting(w, vm) || !refuseWhileRootSnapshotting(w, r, store, deps.SnapshotStateReader, vm) {
 			return
 		}
+		if !deps.VMMoves.refuseRestarting(w, r, vm.ID) {
+			return
+		}
 		if err := provisioner.StartVirtualMachine(r.Context(), vm); err != nil {
 			writeError(w, http.StatusBadGateway, "VM_START_FAILED", "failed to start virtual machine")
 			return
@@ -1241,7 +1260,13 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		if !ok {
 			return
 		}
-		vm, err := store.GetVirtualMachine(r.Context(), chi.URLParam(r, "projectID"), chi.URLParam(r, "vmID"))
+		projectID, vmID := chi.URLParam(r, "projectID"), chi.URLParam(r, "vmID")
+		unlockVM, ok := lockVMBriefly(w, r, vmLocks, projectID, vmID)
+		if !ok {
+			return
+		}
+		defer unlockVM()
+		vm, err := store.GetVirtualMachine(r.Context(), projectID, vmID)
 		if err != nil {
 			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
 			return
@@ -1250,6 +1275,9 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			return
 		}
 		if !refuseWhileVMDeleting(w, vm) {
+			return
+		}
+		if !deps.VMMoves.userStops(w, r, vm.ID) {
 			return
 		}
 		if err := provisioner.StopVirtualMachine(r.Context(), vm); err != nil {
@@ -1265,12 +1293,25 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		if !ok {
 			return
 		}
-		vm, err := store.GetVirtualMachine(r.Context(), chi.URLParam(r, "projectID"), chi.URLParam(r, "vmID"))
+		projectID, vmID := chi.URLParam(r, "projectID"), chi.URLParam(r, "vmID")
+		vm, err := store.GetVirtualMachine(r.Context(), projectID, vmID)
+		// One being deleted waits for nothing: the delete holds the lock time and again, and may only end by this.
+		if err == nil && vm.Status != domain.VirtualMachineDeleting {
+			unlockVM, ok := lockVMBriefly(w, r, vmLocks, projectID, vmID)
+			if !ok {
+				return
+			}
+			defer unlockVM()
+			vm, err = store.GetVirtualMachine(r.Context(), projectID, vmID)
+		}
 		if err != nil {
 			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
 			return
 		}
 		if refuseRecreated(w, createdAt, vm.CreatedAt) {
+			return
+		}
+		if !deps.VMMoves.userStops(w, r, vm.ID) {
 			return
 		}
 		if err := provisioner.ForceStopVirtualMachine(r.Context(), vm); err != nil {
@@ -1286,7 +1327,13 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		if !ok {
 			return
 		}
-		vm, err := store.GetVirtualMachine(r.Context(), chi.URLParam(r, "projectID"), chi.URLParam(r, "vmID"))
+		projectID, vmID := chi.URLParam(r, "projectID"), chi.URLParam(r, "vmID")
+		unlockVM, ok := lockVMBriefly(w, r, vmLocks, projectID, vmID)
+		if !ok {
+			return
+		}
+		defer unlockVM()
+		vm, err := store.GetVirtualMachine(r.Context(), projectID, vmID)
 		if err != nil {
 			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
 			return
@@ -1295,6 +1342,9 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			return
 		}
 		if !refuseWhileVMDeleting(w, vm) {
+			return
+		}
+		if !deps.VMMoves.refuseRestarting(w, r, vm.ID) {
 			return
 		}
 		status, err := statusReader.GetVirtualMachineStatus(r.Context(), vm)
@@ -1393,7 +1443,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 	router.With(ownPages).Get("/api/v1/projects/{projectID}/vms/{vmID}/console/stream", streamWhileRunning(consoleStreamer.StreamVirtualMachineConsole))
 	router.With(ownPages).Get("/api/v1/projects/{projectID}/vms/{vmID}/vnc", streamWhileRunning(consoleStreamer.StreamVirtualMachineScreen))
 
-	registerVolumeRoutes(router, store, provisioner, deps.VolumeStateReader, deps.SnapshotStateReader, vmLocks)
+	registerVolumeRoutes(router, store, provisioner, deps.VolumeStateReader, deps.SnapshotStateReader, deps.VMMoves, vmLocks)
 	registerSnapshotRoutes(router, store, provisioner, deps.SnapshotStateReader, deps.VolumeStateReader, vmLocks)
 	registerRevertRoutes(router, store, provisioner, deps.VolumeStateReader, deps.SnapshotStateReader, vmLocks)
 	registerVMRevertRoutes(router, store, provisioner, deps.SnapshotStateReader, vmLocks)
