@@ -108,7 +108,7 @@ jobs:
   frontend:
     name: frontend (${{ matrix.browser }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -129,8 +129,11 @@ jobs:
       - run: npm run build
       - run: ../scripts/tests/web-files.sh
       # The *-screens tests answer the API themselves. The others need a real cluster.
+      # Its packages come from Ubuntu's mirrors, once at 100 kB/s: 9 minutes. The tests have a limit of their own.
       - run: npx playwright install --with-deps --only-shell ${{ matrix.browser }}
+        timeout-minutes: 15
       - name: Test the built screens
+        timeout-minutes: 8
         env:
           FJORD_BROWSER: ${{ matrix.browser }}
         run: |
