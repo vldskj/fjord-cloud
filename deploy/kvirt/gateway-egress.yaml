@@ -1,5 +1,11 @@
-# Where the pods between a VPC and the cluster's network may connect to: what they are for and nothing else. The DNS
-# server is the one in FJORD_VM_DNS_SERVERS (api.yaml).
+# Where the pods between a VPC and the cluster's network may connect to.
+#
+# The DNS server is the one in FJORD_VM_DNS_SERVERS (api.yaml): change both together, also when the variable is set on
+# the Deployment by hand. If it is a node or a pod of this cluster, an ipBlock may not open the way to it; that has not
+# been tried. Nor has whether a pod is kept from the node it runs on.
+#
+# This is for kube-ovn with ENABLE_NP off, as in deploy/dev/kube-ovn/values.yaml. With it on, kube-ovn may hold the pods
+# to these policies in the VPC as well, where they have to answer; that has not been tried either.
 #
 # To turn this off, take this file out of kustomization.yaml, or Flux brings the policies back, and then
 #
@@ -40,6 +46,7 @@ spec:
               - 169.254.0.0/16
               - 172.16.0.0/12
               - 192.168.0.0/16
+              - 198.18.0.0/15
               - 224.0.0.0/4
               - 240.0.0.0/4
 ---

@@ -105,7 +105,7 @@ func TestGatewayPodsReachOnlyWhatTheyAreFor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, cidr := range blocked {
+	for _, cidr := range append(blocked, "198.18.0.0/15") { // the VPCs' own DNS address is in the last
 		address := netip.MustParsePrefix(cidr).Addr().Next().Next().Next().String()
 		for name, policy := range policies {
 			if lets(policy, address, corev1.ProtocolTCP, 443) {
