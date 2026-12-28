@@ -103,7 +103,9 @@ func TestAVMWithAGrowingDiskIsNotMovedWhileItRuns(t *testing.T) {
 		"no disk":                    {false, still, fakeGrowth(true), `{}`, http.StatusAccepted, ""},
 		"where disks cannot grow":    {true, grows, fakeGrowth(false), `{}`, http.StatusAccepted, ""},
 		"volumes that were not read": {false, stuckVolumeStates{}, fakeGrowth(true), `{}`, http.StatusServiceUnavailable, "VM_STATUS_UNAVAILABLE"},
-		"growth that was not read":   {false, still, unreadableGrowth{}, `{}`, http.StatusServiceUnavailable, "VM_STATUS_UNAVAILABLE"},
+		"a volume whose size was not read": {false, fakeVolumeStates{"mine-v": {Status: kubevirt.VolumeInUse, GrowthUnread: true}}, fakeGrowth(true), `{}`,
+			http.StatusServiceUnavailable, "VM_STATUS_UNAVAILABLE"},
+		"growth that was not read": {false, still, unreadableGrowth{}, `{}`, http.StatusServiceUnavailable, "VM_STATUS_UNAVAILABLE"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			defer func(d time.Duration) { statusReadTimeout = d }(statusReadTimeout)
