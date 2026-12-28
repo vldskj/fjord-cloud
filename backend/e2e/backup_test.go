@@ -39,10 +39,14 @@ type volumeView struct {
 }
 
 // TestVolumeBackups backs up a 1 GiB volume with tens of MiB of data on it, and makes volumes from the backup:
-// - the volume made holds the same bytes, and stays sparse;
-// - the store holds the backup's files, owned by the mover, and nothing after the backup is deleted;
-// - a restore onto a disk that holds data is refused, and its bytes are unchanged;
-// - a cancelled restore leaves no failed volume: it is gone, or held when its copy had not found the disk blank.
+//   - the volume made holds the same bytes, and stays sparse;
+//   - the store holds the backup's files, owned by the mover, and nothing after the backup is deleted;
+//   - a restore onto a disk that holds data is refused, and its bytes are unchanged;
+//   - a cancelled restore leaves no failed volume: it is gone, or held when its copy had not found the disk blank;
+//   - its record alone is not deleted while the store can be read (409 BACKUP_STORE_READABLE);
+//   - where disks grow, the volume grown to 2 GiB is backed up at 2 GiB and a volume made from that is 2 GiB with the
+//     same bytes, though its disk file is still the 1 GiB one: nothing writes to a volume no VM has.
+//
 // The mover reaching the store at all shows the NetworkPolicy lets it reach the NFS server.
 func TestVolumeBackups(t *testing.T) {
 	e := newEnv(t)
@@ -71,6 +75,15 @@ func TestVolumeBackups(t *testing.T) {
 	ready := e.waitBackup(t, b, "Ready")
 	if ready.StoredBytes < 48<<20 || ready.StoredBytes > 100<<20 {
 		t.Errorf("stored %d bytes for 48 MiB of random data", ready.StoredBytes)
+	}
+
+	// Its record alone is not deleted while the store can be read: deleted from its project, its files go too.
+	var refused struct {
+		Error struct{ Code string }
+	}
+	if code, err := e.request(http.MethodDelete, "/admin/backup-records/"+backupProject+"/"+b, nil, &refused); err != nil ||
+		code != http.StatusConflict || refused.Error.Code != "BACKUP_STORE_READABLE" {
+		t.Errorf("forget a backup on a store that can be read: %d %s %v, want 409 BACKUP_STORE_READABLE", code, refused.Error.Code, err)
 	}
 
 	// The store holds the backup's files, written by the mover, under the project and the backup's IDs.
@@ -156,6 +169,8 @@ func TestVolumeBackups(t *testing.T) {
 		}
 		return false, v.Data.RestoreState
 	})
+
+	e.grownVolumeBackup(t, core, src, srcSum, n)
 
 	// Deleted, a backup's files go.
 	for _, id := range []string{busy, b} {
@@ -310,4 +325,55 @@ func runDiskPod(t *testing.T, core kubernetes.Interface, name string, claims map
 	})
 	remove()
 	return out
+}
+
+// grownVolumeBackup grows src from 1 to 2 GiB, where disks grow, backs it up and makes a volume from that backup. The
+// backup records the size asked for; the volume made has it, and the same bytes as src.
+func (e *env) grownVolumeBackup(t *testing.T, core kubernetes.Interface, src, srcSum string, n int64) {
+	t.Helper()
+	var health struct {
+		VolumeGrowth bool `json:"volumeGrowth"`
+	}
+	e.mustCall(t, http.MethodGet, "/health", nil, http.StatusOK, &health)
+	if !health.VolumeGrowth {
+		t.Log("disks do not grow here: no backup of a grown volume")
+		return
+	}
+	base := "/projects/" + backupProject
+	type grownView struct {
+		SizeBytes int64
+		Growing   bool
+		Status    string
+	}
+	read := func(id string) grownView {
+		var v struct{ Data grownView }
+		e.mustCall(t, http.MethodGet, base+"/volumes/"+id, nil, http.StatusOK, &v)
+		return v.Data
+	}
+	e.mustCall(t, http.MethodPost, base+"/volumes/"+src+"/grow", map[string]any{"sizeGiB": 2}, http.StatusAccepted, nil)
+	eventually(t, 3*time.Minute, "the volume to grow", func() (bool, string) {
+		v := read(src)
+		return !v.Growing, v.Status
+	})
+	b := e.createBackup(t, fmt.Sprintf("e2e-bk-g-%d", n), src)
+	var ready struct {
+		Data struct{ SizeBytes int64 }
+	}
+	e.waitBackup(t, b, "Ready")
+	e.mustCall(t, http.MethodGet, base+"/backups/"+b, nil, http.StatusOK, &ready)
+	if ready.Data.SizeBytes != 2<<30 {
+		t.Errorf("the backup of a volume grown to 2 GiB records %d bytes", ready.Data.SizeBytes)
+	}
+	restored := e.restoreFrom(t, b, fmt.Sprintf("e2e-bk-gr-%d", n))
+	e.waitRestored(t, restored, "")
+	if got := read(restored).SizeBytes; got != 2<<30 {
+		t.Errorf("the volume made from it is %d bytes", got)
+	}
+	out := runDiskPod(t, core, fmt.Sprintf("e2e-bk-gread-%d", n), map[string]string{"/d": claimOf(restored)}, true,
+		"sha256sum /d/disk.img | cut -d' ' -f1; stat -c %s /d/disk.img")
+	sum, size, _ := strings.Cut(out, "\n")
+	if sum != srcSum {
+		t.Errorf("the volume made from the grown one's backup is %s, the source %s", sum, srcSum)
+	}
+	t.Logf("from the grown volume's backup: disk.img %s bytes in a 2 GiB volume", strings.TrimSpace(size))
 }

@@ -25,7 +25,8 @@ type restoredVMView struct {
 //     password that was inside its disk;
 //   - with its new network card it gets its address and reaches out, and keeps its host key and its name;
 //   - a running backup, cancelled, lets the VM start again; how long that takes is logged;
-//   - a VM made from it whose filling is cancelled goes with its volumes when they are asked for.
+//   - a VM made from it whose filling is cancelled goes with its volumes when they are asked for;
+//   - while the backup waits no volume is made to be attached to the VM (409 BACKUP_IN_PROGRESS).
 //
 // It also logs the size of the blank root disk made for the restore next to the source's: the mover needs them equal.
 func TestVMBackups(t *testing.T) {
@@ -156,6 +157,18 @@ func TestVMBackups(t *testing.T) {
 	b := created.Data.ID
 	made = append(made, b)
 	startRefused(id, "while its backup waits or runs")
+	// Nor is a new volume made for it then: the answer refuses before anything is made.
+	var refused struct {
+		Error struct{ Code string }
+	}
+	extra := name + "-x"
+	if code, err := e.request(http.MethodPost, base+"/volumes", map[string]any{"name": extra, "sizeGiB": 1, "vmId": id}, &refused); err != nil ||
+		code != http.StatusConflict || refused.Error.Code != "BACKUP_IN_PROGRESS" {
+		t.Errorf("a new volume for a VM backed up: %d %s %v, want 409 BACKUP_IN_PROGRESS", code, refused.Error.Code, err)
+	}
+	if _, made := volumesOf("")[extra]; made {
+		t.Errorf("volume %s was made for a VM backed up", extra)
+	}
 	e.waitBackup(t, b, "Ready")
 	listing := runDiskPod(t, core, fmt.Sprintf("e2e-vbk-store-%d", n), map[string]string{"/s": storeClaim}, true,
 		"ls /s/"+project+"/"+b)
