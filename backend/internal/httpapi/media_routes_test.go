@@ -530,6 +530,32 @@ func TestRepeatedInsertsKeepAtMostTwoCopies(t *testing.T) {
 	}
 }
 
+// With an ISO in the drive, inserts that fail again and again leave no more than the copy in use and the last one tried:
+// the copies of failed inserts are numbered past the one in use, and go before the next is made. The copy in use stays.
+func TestFailedInsertsBesideAnISOKeepAtMostTwoCopies(t *testing.T) {
+	e := mediaEnv()
+	mediaCopies(e)
+	if code, body := e.putISO(t, "platform-tools"); code != http.StatusAccepted {
+		t.Fatalf("first insert: %d %v", code, body)
+	}
+	e.prov.media.insertErr = errors.New("cluster down")
+	e.prov.media.duringInsert = func() { e.snaps.copies[testVM] = append(e.snaps.copies[testVM], e.media().MediaNewest) }
+	for i := range 20 {
+		if code, body := e.putISO(t, "public-virtio"); code != http.StatusBadGateway {
+			t.Fatalf("insert %d: %d %v", i+1, code, body)
+		}
+		if copies := e.snaps.copies[testVM]; len(copies) > 2 || !slices.Contains(copies, 1) {
+			t.Fatalf("after failed insert %d the cluster holds copies %v", i+1, copies)
+		}
+	}
+	if slices.Contains(e.prov.media.deleted, testVM+" 1") {
+		t.Fatalf("the copy in use was deleted: %v", e.prov.media.deleted)
+	}
+	if vm := e.media(); vm.MediaImageID != "platform-tools" || vm.MediaGeneration != 1 {
+		t.Fatalf("drive %+v", vm)
+	}
+}
+
 // An old copy that does not go when deleted keeps a new ISO out until it has gone, and nothing is recorded meanwhile.
 func TestAnInsertWaitsForAnOldCopyToGo(t *testing.T) {
 	e := mediaEnv()
