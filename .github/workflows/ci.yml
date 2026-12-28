@@ -52,8 +52,26 @@ jobs:
       # Store tests skip themselves without a database, which would look like a pass.
       - name: Check that no store test was skipped
         run: |
-          go test -v ./internal/store > /tmp/store.log || { cat /tmp/store.log; exit 1; }
+          go test -race -count=1 -v ./internal/store > /tmp/store.log || { cat /tmp/store.log; exit 1; }
           if grep -e '--- SKIP' /tmp/store.log; then exit 1; fi
+
+  # Runs beside the backend job, so that CI takes no longer. What needs a database is left to that job: the store's
+  # tests, which it runs with the race detector too, and a few that skip themselves here.
+  races:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - run: go test -race -count=1 $(go list ./... | grep -v /internal/store)
 
   restore:
     runs-on: ubuntu-24.04
@@ -125,9 +143,17 @@ jobs:
           # Nor may the Content-Security-Policy stop anything, but what its own test tries.
           docker logs fjord-web 2>&1 | grep '^csp-report' | grep -v csp-test && exit 1
           docker logs fjord-web 2>&1 | grep -q '^csp-report.*csp-test'
+      # What a failed test saw and did; npx playwright show-trace opens it. The answers in it are the tests' own.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: screens-${{ matrix.browser }}
+          path: frontend/test-results
+          if-no-files-found: ignore
+          retention-days: 7
 
   images:
-    needs: [backend, network-rules, frontend, restore]
+    needs: [backend, races, network-rules, frontend, restore]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
