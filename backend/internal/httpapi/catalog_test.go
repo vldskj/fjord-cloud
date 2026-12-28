@@ -73,9 +73,11 @@ func (s *fakeCatalogStore) UpdateCustomMachineTypeSettings(_ context.Context, se
 }
 
 type fakeStatusReader struct {
-	statuses map[string]string
-	details  map[string]domain.VirtualMachineDetail
-	held     map[string]bool // deleted VMs the cluster still holds
+	statuses   map[string]string
+	details    map[string]domain.VirtualMachineDetail
+	held       map[string]bool // deleted VMs the cluster still holds
+	failedDisk *domain.FailedDisk
+	diskErr    error
 }
 
 func (r fakeStatusReader) VirtualMachineLeft(_ context.Context, vm domain.VirtualMachine) ([]string, error) {
@@ -155,6 +157,10 @@ func (s *fakeCatalogStore) NameHostVMs(_ context.Context, ids []string) (map[str
 		}
 	}
 	return names, nil
+}
+
+func (r fakeStatusReader) FailedDisk(context.Context, string) (*domain.FailedDisk, error) {
+	return r.failedDisk, r.diskErr
 }
 
 func (r fakeStatusReader) GetPreflight(context.Context) (domain.PreflightResult, error) {

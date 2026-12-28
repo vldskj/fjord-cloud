@@ -168,7 +168,6 @@ func (s vmMoveRoutes) start(w http.ResponseWriter, r *http.Request) {
 	var look domain.VMMoveLook
 	var hosts []domain.Host
 	var others []domain.VMMove
-	var failedDisk string
 	if err == nil {
 		look, err = s.moves.Mover.Look(ctx, domain.VMMove{VMID: vm.ID})
 	}
@@ -177,9 +176,6 @@ func (s vmMoveRoutes) start(w http.ResponseWriter, r *http.Request) {
 	}
 	if err == nil {
 		others, err = s.moves.Store.ListUnendedVMMoves(ctx)
-	}
-	if err == nil && request.Restart {
-		failedDisk, err = s.moves.Mover.FailedDisk(ctx, vm.ID)
 	}
 	if err != nil {
 		log.Printf("move %s: read the cluster: %v", vm.ID, err)
@@ -196,8 +192,7 @@ func (s vmMoveRoutes) start(w http.ResponseWriter, r *http.Request) {
 	case !request.Restart && look.DisksChanging:
 		writeError(w, http.StatusConflict, "VM_DISKS_CHANGING", "a disk is being attached to the virtual machine or detached from it; try again once that is done")
 		return
-	case failedDisk != "":
-		writeError(w, http.StatusConflict, "VM_DISK_FAILED", "the virtual machine would not start again, as its disk "+failedDisk+" could not be made; detach it first")
+	case request.Restart && !refuseTurningOff(ctx, w, s.store, s.reader, vm):
 		return
 	}
 	if !refuseHost(w, keepRoom(hosts, others), look.Host, request.Host, vm.MemoryBytes) {

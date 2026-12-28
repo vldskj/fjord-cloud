@@ -19,8 +19,6 @@ type fakeMoves struct {
 	fails string
 	// restart is what the cluster has of a VM moved by a restart.
 	restart domain.VMRestartLook
-	// failedDisk keeps the VM from starting again.
-	failedDisk string
 }
 
 func (f *fakeMoves) do(what string) error {
@@ -81,12 +79,6 @@ func (f *fakeMoves) Ask(context.Context, domain.VMMove) error {
 		f.look.Asked = true
 	}
 	return err
-}
-
-func (f *fakeMoves) FailedDisk(context.Context, string) (string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.failedDisk, f.do("failed disk")
 }
 
 func (f *fakeMoves) LookAtRestart(context.Context, string) (domain.VMRestartLook, error) {

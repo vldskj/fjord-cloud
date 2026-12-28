@@ -19,8 +19,6 @@ type VMMover interface {
 	// LookAtRestart and Restart are for a move that turns the VM off and on again.
 	LookAtRestart(ctx context.Context, vmID string) (domain.VMRestartLook, error)
 	Restart(ctx context.Context, move domain.VMMove, act string) error
-	// FailedDisk names a disk of the VM that keeps it from starting again; empty when there is none.
-	FailedDisk(ctx context.Context, vmID string) (string, error)
 }
 
 // VMMoveStore keeps the moves.

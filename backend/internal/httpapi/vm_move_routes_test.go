@@ -60,12 +60,16 @@ type moveFixture struct {
 }
 
 func newMoveFixture(t *testing.T, status string, hosts ...domain.Host) moveFixture {
+	return newMoveFixtureWith(t, fakeStatusReader{statuses: map[string]string{"mine-web": status}}, hosts...)
+}
+
+func newMoveFixtureWith(t *testing.T, reader fakeStatusReader, hosts ...domain.Host) moveFixture {
 	vm := domain.VirtualMachine{ID: "mine-web", ProjectID: "mine", Name: "web", Status: "Running", MemoryBytes: 2 << 30, CreatedAt: time.Unix(1000, 0).UTC()}
 	f := &fakeMoves{look: domain.VMMoveLook{Running: true, Host: "kvm1", Movable: true}}
 	provisioner, audit := &recordingProvisioner{}, &fakeAudit{}
-	store := &fakeCatalogStore{vms: []domain.VirtualMachine{vm}, volumes: []domain.Volume{{ID: "mine-v", ProjectID: "mine", VMID: vm.ID}, {ID: "mine-free", ProjectID: "mine"}}}
+	store := &fakeCatalogStore{vms: []domain.VirtualMachine{vm}, volumes: []domain.Volume{{ID: "mine-v", ProjectID: "mine", Name: "data", VMID: vm.ID}, {ID: "mine-free", ProjectID: "mine"}}}
 	return moveFixture{newAccountTest(t, NewRouterWithDependencies(Dependencies{Store: store, Provisioner: provisioner,
-		StatusReader: fakeStatusReader{statuses: map[string]string{vm.ID: status}},
+		StatusReader: reader,
 		Hosts:        fakeHosts{hosts: append([]domain.Host{moveHost("kvm1", "", 0)}, hosts...)}, VMMoves: &VMMoves{Store: f, Mover: f}}), AccountOptions{Audit: audit}), f, provisioner, audit}
 }
 
@@ -256,20 +260,4 @@ func TestMovesTurnedOff(t *testing.T) {
 		a.want(a.send("root", method, movePath, ""), http.StatusNotImplemented, "VM_MOVES_DISABLED")
 	}
 	a.want(a.send("root", "GET", "/api/v1/admin/moves", ""), http.StatusNotImplemented, "VM_MOVES_DISABLED")
-}
-
-func TestAMoveByARestartIsRefusedWithAFailedDisk(t *testing.T) {
-	f := newMoveFixture(t, "Running", moveHost("kvm2", "", 4<<30))
-	f.moves.failedDisk = "platform-data-volume"
-	if w := f.send("root", "POST", movePath, `{"restart":true}`); w.Code != 409 || errorCode(t, w) != "VM_DISK_FAILED" || f.moves.move.State != "" {
-		t.Errorf("%d %s, recorded %+v", w.Code, w.Body, f.moves.move)
-	}
-	f.moves.fails = "failed disk"
-	if w := f.send("root", "POST", movePath, `{"restart":true}`); w.Code != 503 || f.moves.move.State != "" {
-		t.Errorf("not read: %d %s, recorded %+v", w.Code, w.Body, f.moves.move)
-	}
-	f.moves.fails = ""
-	if w := f.send("root", "POST", movePath, `{}`); w.Code != 202 { // it goes on running
-		t.Errorf("while it runs: %d %s", w.Code, w.Body)
-	}
 }

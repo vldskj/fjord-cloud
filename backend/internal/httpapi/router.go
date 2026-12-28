@@ -231,6 +231,8 @@ type StatusReader interface {
 	// could not read is left out.
 	VirtualMachineStatuses(ctx context.Context, projectID string, vms []domain.VirtualMachine) (map[string]string, error)
 	GetVirtualMachineDetail(ctx context.Context, vm domain.VirtualMachine) (domain.VirtualMachineDetail, error)
+	// FailedDisk is a disk that keeps the VM from starting, as it could not be made; nil when there is none.
+	FailedDisk(ctx context.Context, vmID string) (*domain.FailedDisk, error)
 	GetPreflight(ctx context.Context) (domain.PreflightResult, error)
 	// VirtualMachineLeft tells what the cluster still holds of a deleted VM, as "kind name": nothing once it has let it go.
 	VirtualMachineLeft(ctx context.Context, vm domain.VirtualMachine) ([]string, error)
@@ -339,6 +341,10 @@ func (noopStatusReader) VirtualMachineStatuses(context.Context, string, []domain
 
 func (noopStatusReader) GetVirtualMachineDetail(_ context.Context, vm domain.VirtualMachine) (domain.VirtualMachineDetail, error) {
 	return domain.VirtualMachineDetail{VirtualMachine: vm, RuntimeStatus: vm.Status}, nil
+}
+
+func (noopStatusReader) FailedDisk(context.Context, string) (*domain.FailedDisk, error) {
+	return nil, nil
 }
 
 func (noopStatusReader) VirtualMachineLeft(context.Context, domain.VirtualMachine) ([]string, error) {
@@ -908,6 +914,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 				log.Printf("vm %s: read whether it is being moved: %v", vm.ID, err)
 			}
 		}
+		nameFailedDisk(r.Context(), store, vm, detail.FailedDisk)
 		attachVirtualMachineNetwork(r.Context(), store, dns, vm, &detail)
 		detail.SecurityGroups, err = store.ListVirtualMachineSecurityGroups(r.Context(), vm.ProjectID, vm.ID)
 		if err != nil {
@@ -1280,6 +1287,11 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		if !deps.VMMoves.refuseRestarting(w, r, vm.ID) {
 			return
 		}
+		ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
+		defer cancel()
+		if !refuseStart(ctx, w, store, statusReader, vm) {
+			return
+		}
 		if err := provisioner.StartVirtualMachine(r.Context(), vm); err != nil {
 			writeError(w, http.StatusBadGateway, "VM_START_FAILED", "failed to start virtual machine")
 			return
@@ -1387,6 +1399,11 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		}
 		if status != "Running" {
 			writeError(w, http.StatusConflict, "VM_NOT_RUNNING", "only a running virtual machine can be restarted")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
+		defer cancel()
+		if !refuseTurningOff(ctx, w, store, statusReader, vm) {
 			return
 		}
 		if err := provisioner.RestartVirtualMachine(r.Context(), vm); err != nil {
