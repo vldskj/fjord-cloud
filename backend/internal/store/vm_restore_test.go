@@ -328,3 +328,73 @@ func TestARestoredVMKeepsItsGuestsName(t *testing.T) {
 		t.Fatalf("from a backup without a guest name: %q", made.VirtualMachine.GuestHostname)
 	}
 }
+
+// A disk does not grow while a backup reads it or a restore fills it: the copy would not match the disk, or the
+// filling would not fit what it fills.
+func TestADiskDoesNotGrowWhileBackedUpOrRestored(t *testing.T) {
+	db, ctx, sfx := backupTestDB(t)
+	free := createTestVolume(t, db, ctx, "platform", "gbf-"+sfx)
+	b, err := db.CreateBackup(ctx, "platform", "gbf-b-"+sfx, free, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.GrowVolume(ctx, "platform", free.ID, free.SizeBytes+1<<30); !errors.Is(err, ErrBackupInProgress) {
+		t.Errorf("a volume whose backup waits: %v", err)
+	}
+	if _, err := db.CreateVolumeFromBackup(ctx, "platform", "gbr-"+sfx, b); err == nil {
+		t.Fatal("made a volume of a backup that is not ready")
+	}
+
+	// A VM's backup holds its root disk and its volumes.
+	vm, v, vb := readyVMBackup(t, db, "gbv-"+sfx)
+	_, err = db.CreateVMBackup(ctx, "platform", "gbv-c-"+sfx, vm.ID, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.GrowRootDisk(ctx, "platform", vm.ID, vm.RootDiskBytes+1<<30); !errors.Is(err, ErrBackupInProgress) {
+		t.Errorf("a root disk whose VM's backup waits: %v", err)
+	}
+	if _, err := db.GrowVolume(ctx, "platform", v.ID, v.SizeBytes+1<<30); !errors.Is(err, ErrBackupInProgress) {
+		t.Errorf("a volume whose VM's backup waits: %v", err)
+	}
+
+	// A VM made from a backup, and its volumes, while they are filled, held or failed.
+	made, err := db.CreateVMFromBackup(ctx, "platform", domain.RestoreVMInput{Name: "gbm-" + sfx}, vb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(when string) {
+		t.Helper()
+		if _, err := db.GrowRootDisk(ctx, "platform", made.VirtualMachine.ID, made.VirtualMachine.RootDiskBytes+1<<30); !errors.Is(err, ErrVMRestoring) {
+			t.Errorf("%s: its root disk: %v", when, err)
+		}
+		if _, err := db.GrowVolume(ctx, "platform", made.Volumes[0].ID, made.Volumes[0].SizeBytes+1<<30); err == nil {
+			t.Errorf("%s: its volume grew", when)
+		}
+	}
+	check("queued")
+	if err := db.HoldQueuedVMRestore(ctx, made.VirtualMachine.ID, "looked at"); err != nil {
+		t.Fatal(err)
+	}
+	check("held")
+}
+
+// A disk grown after its backup was made is restored at the size the backup records: what the backup holds fills it.
+func TestADiskGrownSinceItsBackupIsRestoredAtTheBackupsSize(t *testing.T) {
+	db, ctx, sfx := backupTestDB(t)
+	vm, v, b := readyVMBackup(t, db, "gsb-"+sfx)
+	if _, err := db.GrowRootDisk(ctx, "platform", vm.ID, vm.RootDiskBytes+1<<30); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.GrowVolume(ctx, "platform", v.ID, v.SizeBytes+1<<30); err != nil {
+		t.Fatal(err)
+	}
+	made, err := db.CreateVMFromBackup(ctx, "platform", domain.RestoreVMInput{Name: "gsm-" + sfx}, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if made.VirtualMachine.RootDiskBytes != vm.RootDiskBytes || made.Volumes[0].SizeBytes != v.SizeBytes {
+		t.Fatalf("restored at %d and %d, backed up at %d and %d", made.VirtualMachine.RootDiskBytes, made.Volumes[0].SizeBytes,
+			vm.RootDiskBytes, v.SizeBytes)
+	}
+}

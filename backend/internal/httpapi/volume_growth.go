@@ -283,6 +283,12 @@ func registerRootDiskGrowthRoute(router chi.Router, store Store, provisioner Pro
 		case errors.Is(err, storepkg.ErrVMDeleting):
 			writeError(w, http.StatusConflict, "VM_DELETING", err.Error())
 			return
+		case errors.Is(err, storepkg.ErrBackupInProgress):
+			writeError(w, http.StatusConflict, "BACKUP_IN_PROGRESS", err.Error())
+			return
+		case errors.Is(err, storepkg.ErrVMRestoring):
+			writeError(w, http.StatusConflict, "VM_RESTORING", err.Error())
+			return
 		case errors.Is(err, storepkg.ErrNotFound):
 			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
 			return

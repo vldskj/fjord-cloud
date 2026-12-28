@@ -1494,7 +1494,8 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 	registerVolumeGrowthRoute(router, store, provisioner, deps.VolumeStateReader, deps.VolumeGrowth, deps.VMMoves, vmLocks)
 	registerRootDiskGrowthRoute(router, store, provisioner, statusReader, deps.VolumeGrowth, deps.VMMoves, vmLocks)
 	registerSnapshotRoutes(router, store, provisioner, deps.SnapshotStateReader, deps.VolumeStateReader, vmLocks)
-	registerBackupRoutes(router, deps.Backups, store, provisioner, deps.VolumeStateReader, deps.SnapshotStateReader, vmLocks)
+	registerBackupRoutes(router, deps.Backups, store, provisioner, deps.VolumeStateReader, deps.SnapshotStateReader,
+		diskReaders{statusReader, deps.VolumeStateReader, deps.VolumeGrowth}, vmLocks)
 	registerVMRestoreRoutes(router, deps, store, provisioner, networkProvisioner, locks, vmLocks)
 	registerRevertRoutes(router, store, provisioner, deps.VolumeStateReader, deps.SnapshotStateReader, vmLocks)
 	registerVMRevertRoutes(router, store, provisioner, deps.SnapshotStateReader, vmLocks)

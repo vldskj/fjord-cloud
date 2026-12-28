@@ -106,11 +106,11 @@ func applyVolumeStates(volumes []domain.Volume, states map[string]kubevirt.Volum
 		switch v.RestoreState {
 		case "":
 		case domain.RestoreFailed:
-			v.Status, v.StatusMessage = kubevirt.VolumeFailed, "could not be made from its backup: "+v.RestoreError
+			v.Status, v.StatusMessage = kubevirt.VolumeFailed, "could not be made from its backup: "+hideServers(v.RestoreError)
 		case domain.RestoreHeld:
 			// One whose disk the cluster has in use says so, and is not deleted; restoreState still tells it is held.
 			if deletable(v.Status) {
-				v.Status, v.StatusMessage = volumeHeld, v.RestoreError
+				v.Status, v.StatusMessage = volumeHeld, hideServers(v.RestoreError)
 			}
 		default:
 			// The disk is there, blank or half written, and is not to be used until the line has filled it.

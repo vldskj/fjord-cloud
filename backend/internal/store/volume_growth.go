@@ -27,6 +27,14 @@ func (p *Postgres) GrowVolume(ctx context.Context, projectID string, id string, 
 		if v.RevertingTo != "" {
 			return domain.Volume{}, ErrVolumeReverting
 		}
+		// Not while a backup reads it or a restore fills it, or one that failed or is held waits for its owner: the
+		// copy would not match the disk, or the filling not fit it.
+		if v.RestoreState != "" {
+			return domain.Volume{}, ErrVolumeRestoring
+		}
+		if err := volumeBackedUp(ctx, tx, v); err != nil {
+			return domain.Volume{}, err
+		}
 		if sizeBytes <= v.SizeBytes {
 			return domain.Volume{}, ErrVolumeNotLarger
 		}
@@ -64,6 +72,10 @@ func (p *Postgres) GrowRootDisk(ctx context.Context, projectID string, vmID stri
 			return domain.VirtualMachine{}, ErrVMReverting
 		case sizeBytes <= vm.RootDiskBytes:
 			return domain.VirtualMachine{}, ErrVolumeNotLarger
+		}
+		// As for volumes: not while a backup of the VM reads it, or while it is filled from one.
+		if err := vmBackedUp(ctx, tx, vm.ID); err != nil {
+			return domain.VirtualMachine{}, err
 		}
 		return scanVirtualMachine(tx.QueryRow(ctx, `UPDATE virtual_machines SET root_disk_bytes = $2 WHERE id = $1 RETURNING `+vmSelectColumns, vmID, sizeBytes))
 	})

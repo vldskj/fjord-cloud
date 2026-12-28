@@ -230,27 +230,32 @@ func (s vmMoveRoutes) start(w http.ResponseWriter, r *http.Request) {
 // disksGrowing says whether a disk of a VM has yet to get its size: where the VM goes, the new one would take the size
 // it finds for one that the guest has been told of. Where disks do not grow, none ever gets it, and none is waited for.
 func (s vmMoveRoutes) disksGrowing(ctx context.Context, vm domain.VirtualMachine) (bool, error) {
-	if s.growth == nil {
+	return vmDisksGrowing(ctx, s.store, s.reader, s.volumes, s.growth, vm)
+}
+
+// vmDisksGrowing is disksGrowing with its readers given.
+func vmDisksGrowing(ctx context.Context, store Store, reader StatusReader, volumes VolumeStateReader, growth VolumeGrowthReader, vm domain.VirtualMachine) (bool, error) {
+	if growth == nil {
 		return false, nil
 	}
-	if grow, err := s.growth.VolumeGrowthSupported(ctx); err != nil || !grow {
+	if grow, err := growth.VolumeGrowthSupported(ctx); err != nil || !grow {
 		return false, err
 	}
-	detail, err := s.reader.GetVirtualMachineDetail(ctx, vm)
+	detail, err := reader.GetVirtualMachineDetail(ctx, vm)
 	if err != nil {
 		return false, err
 	}
 	if detail.StateUnread {
 		return false, errors.New("the root disk could not be read")
 	}
-	if detail.RootDiskGrowing || s.volumes == nil {
+	if detail.RootDiskGrowing || volumes == nil {
 		return detail.RootDiskGrowing, nil
 	}
-	attached, err := s.store.ListVolumesOfVM(ctx, vm.ProjectID, vm.ID)
+	attached, err := store.ListVolumesOfVM(ctx, vm.ProjectID, vm.ID)
 	if err != nil || len(attached) == 0 {
 		return false, err
 	}
-	states, err := s.volumes.VolumeStates(ctx, attached)
+	states, err := volumes.VolumeStates(ctx, attached)
 	if err != nil {
 		return false, err
 	}

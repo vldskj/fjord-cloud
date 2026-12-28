@@ -25,7 +25,10 @@ type backupEnv struct {
 	router http.Handler
 }
 
-func newBackupEnv(t *testing.T, enabled bool) *backupEnv {
+func newBackupEnv(t *testing.T, enabled bool) *backupEnv { return newBackupEnvOn(t, enabled, nil) }
+
+// newBackupEnvOn is newBackupEnv with more set in its dependencies by more.
+func newBackupEnvOn(t *testing.T, enabled bool, more func(*Dependencies)) *backupEnv {
 	db, _ := ownTestDB(t)
 	e := &backupEnv{db: db, prov: &recordingProvisioner{}, states: fakeVolumeStates{},
 		snaps: &fakeSnapshotReader{states: map[string]kubevirt.SnapshotState{}, halted: map[string]bool{}}}
@@ -35,6 +38,9 @@ func newBackupEnv(t *testing.T, enabled bool) *backupEnv {
 	if enabled {
 		e.line = NewBackupLine(db, newFakeMover(), e.states, e.prov, 0)
 		deps.Backups = &Backups{Store: db, Line: e.line, ReadMiBps: 40}
+	}
+	if more != nil {
+		more(&deps)
 	}
 	e.router = NewRouterWithDependencies(deps)
 	return e

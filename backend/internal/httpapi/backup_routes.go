@@ -157,7 +157,7 @@ func writeBackupError(w http.ResponseWriter, err error) {
 
 // createVMBackup asks for a backup of a stopped VM, its root disk and its attached volumes, under the VM's lock: no
 // start, attach or snapshot of it can come between the look and the record, and from the record on they are refused.
-func createVMBackup(w http.ResponseWriter, r *http.Request, backups *Backups, store Store, snapshots SnapshotStateReader, locks *vpcLocks, projectID, name, vmID, createdBy string) {
+func createVMBackup(w http.ResponseWriter, r *http.Request, backups *Backups, store Store, snapshots SnapshotStateReader, disks diskReaders, locks *vpcLocks, projectID, name, vmID, createdBy string) {
 	unlock, ok := lockVM(w, r, locks, projectID, vmID)
 	if !ok {
 		return
@@ -184,6 +184,20 @@ func createVMBackup(w http.ResponseWriter, r *http.Request, backups *Backups, st
 	if !refuseWhileSnapshotting(w, r, store, snapshots, projectID, volumeIDs) {
 		return
 	}
+	// A disk that still grows would be copied at a size other than the one the backup records. The VM's lock keeps a
+	// grow from starting until the backup is recorded, and from then on the store refuses one.
+	read, cancel := context.WithTimeout(r.Context(), stateToChangeTimeout)
+	growing, err := vmDisksGrowing(read, store, disks.status, disks.volumes, disks.growth, vm)
+	cancel()
+	if err != nil {
+		log.Printf("backup of %s: read its disks: %v", vm.ID, err)
+		writeError(w, http.StatusServiceUnavailable, "VM_STATUS_UNAVAILABLE", "could not read whether the virtual machine's disks are growing; try again")
+		return
+	}
+	if growing {
+		writeError(w, http.StatusConflict, "VM_DISK_GROWING", "a disk of the virtual machine is still growing; try again once that is done")
+		return
+	}
 	b, err := backups.Store.CreateVMBackup(r.Context(), projectID, name, vm.ID, createdBy)
 	if err != nil {
 		writeBackupError(w, err)
@@ -193,7 +207,14 @@ func createVMBackup(w http.ResponseWriter, r *http.Request, backups *Backups, st
 }
 
 // registerBackupRoutes serves volume backups. Without a backup store every route answers that there are none.
-func registerBackupRoutes(router chi.Router, backups *Backups, store Store, provisioner Provisioner, volumes VolumeStateReader, snapshots SnapshotStateReader, locks *vpcLocks) {
+// diskReaders tell whether disks still grow to their size.
+type diskReaders struct {
+	status  StatusReader
+	volumes VolumeStateReader
+	growth  VolumeGrowthReader
+}
+
+func registerBackupRoutes(router chi.Router, backups *Backups, store Store, provisioner Provisioner, volumes VolumeStateReader, snapshots SnapshotStateReader, disks diskReaders, locks *vpcLocks) {
 	const base = "/api/v1/projects/{projectID}/backups"
 	if backups == nil {
 		off := func(w http.ResponseWriter, _ *http.Request) {
@@ -265,7 +286,7 @@ func registerBackupRoutes(router chi.Router, backups *Backups, store Store, prov
 			createdBy = u.ID
 		}
 		if request.VMID != "" {
-			createVMBackup(w, r, backups, store, snapshots, locks, projectID, request.Name, request.VMID, createdBy)
+			createVMBackup(w, r, backups, store, snapshots, disks, locks, projectID, request.Name, request.VMID, createdBy)
 			return
 		}
 		unlockVolume, ok := takeLock(w, r, locks, volumeLock(projectID, request.VolumeID))
@@ -289,6 +310,20 @@ func registerBackupRoutes(router chi.Router, backups *Backups, store Store, prov
 		if v.VMID == "" && state.Status != kubevirt.VolumeAvailable {
 			writeError(w, http.StatusConflict, "VOLUME_BUSY", "a backup can be taken only of an available volume; it is "+state.Status)
 			return
+		}
+		// As for a VM: not while its disk still grows, where disks grow at all. The volume's lock keeps a grow from
+		// starting until the backup is recorded.
+		if state.Growing && disks.growth != nil {
+			grows, err := disks.growth.VolumeGrowthSupported(r.Context())
+			if err != nil {
+				log.Printf("backup of %s: read whether disks grow: %v", v.ID, err)
+				writeError(w, http.StatusServiceUnavailable, "VOLUME_STATE_UNAVAILABLE", "could not read whether the volume is growing; try again")
+				return
+			}
+			if grows {
+				writeError(w, http.StatusConflict, "VOLUME_GROWING", "the volume is still growing to its last size; try again once that is done")
+				return
+			}
 		}
 		b, err := backups.Store.CreateBackup(r.Context(), projectID, request.Name, v, createdBy)
 		if err != nil {
