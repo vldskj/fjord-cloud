@@ -379,10 +379,9 @@ ORDER BY scope = 'public', created_at DESC, name`, projectID)
 	var images []domain.Image
 	for rows.Next() {
 		var image domain.Image
-		if err := rows.Scan(append(imageColumns(&image), &image.VMBackups)...); err != nil {
+		if err := scanImage(withColumns{rows, []any{&image.VMBackups}}, &image); err != nil {
 			return nil, err
 		}
-		setMinRootDisk(&image)
 		images = append(images, image)
 	}
 	return images, rows.Err()
