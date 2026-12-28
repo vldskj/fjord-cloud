@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -17,9 +18,22 @@ import (
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 )
 
+// mediaChangeTimeout is how long putting an ISO in or taking it out may take; a variable for tests.
+var mediaChangeTimeout = changeTimeout
+
+func mediaChangeContext(r *http.Request) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(r.Context()), mediaChangeTimeout)
+}
+
+// recordContext is the time to write down what the cluster did, or put back what it did not, after the change's time.
+func recordContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+}
+
 // registerMediaRoutes serves a VM's own CD-ROM drive: an ISO is put in, swapped and taken out, also while the VM runs.
 // Each insert copies the ISO anew; the copy it replaces goes once the VM has let it go (settleMedia, sweepMedia). An
-// insert waits for the old copies to have gone first, so a drive has at most the copy in use and the new one.
+// insert waits for the old copies to have gone first, so a drive has at most the copy in use and the new one; for a
+// while three, when an insert recorded as failed and put back reached the VM late, until the next clearing.
 func registerMediaRoutes(router chi.Router, store Store, provisioner Provisioner, snapshots SnapshotStateReader, moves *VMMoves, vmLocks *vpcLocks) {
 	router.Put("/api/v1/projects/{projectID}/vms/{vmID}/cdrom", func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
@@ -41,7 +55,7 @@ func registerMediaRoutes(router chi.Router, store Store, provisioner Provisioner
 		}
 		defer unlock()
 		// The cluster may not answer: the VM's lock is not kept past the change timeout, whoever waits.
-		ctx, cancel := changeContext(r)
+		ctx, cancel := mediaChangeContext(r)
 		defer cancel()
 		drive, holds, err := provisioner.MediaDrive(ctx, vm)
 		if err != nil {
@@ -95,7 +109,10 @@ func registerMediaRoutes(router chi.Router, store Store, provisioner Provisioner
 		}
 		if err := provisioner.InsertMedia(ctx, in.Before, in.Image, in.Generation); err != nil {
 			log.Printf("insert ISO %s in %s as copy %d: %v", in.Image.ID, vm.ID, in.Generation, err)
-			if !undoMediaInsert(ctx, store, provisioner, vm, in, err, w) {
+			// Its own time: the change's may have run out, and the drive must not stay recorded with a copy not in it.
+			undoCtx, cancelUndo := recordContext(ctx)
+			defer cancelUndo()
+			if !undoMediaInsert(undoCtx, store, provisioner, vm, in, err, w) {
 				return
 			}
 		}
@@ -112,13 +129,18 @@ func registerMediaRoutes(router chi.Router, store Store, provisioner Provisioner
 			return
 		}
 		defer unlock()
+		ctx, cancel := mediaChangeContext(r)
+		defer cancel()
 		// The cluster first: a failure leaves the ISO recorded, and doing it again finishes it.
-		if err := provisioner.EjectMedia(r.Context(), vm); err != nil {
+		if err := provisioner.EjectMedia(ctx, vm); err != nil {
 			log.Printf("eject the ISO of %s: %v", vm.ID, err)
 			writeError(w, http.StatusBadGateway, "CDROM_EJECT_FAILED", "the cluster could not take the ISO out; try again")
 			return
 		}
-		if err := store.EjectMedia(r.Context(), vm.ProjectID, vm.ID); err != nil && !errors.Is(err, storepkg.ErrNotFound) {
+		// Its own time, once the cluster has taken it out.
+		recordCtx, cancelRecord := recordContext(ctx)
+		defer cancelRecord()
+		if err := store.EjectMedia(recordCtx, vm.ProjectID, vm.ID); err != nil && !errors.Is(err, storepkg.ErrNotFound) {
 			log.Printf("record the eject of %s: %v", vm.ID, err)
 			writeError(w, http.StatusInternalServerError, "CDROM_EJECT_FAILED", "failed to record that the ISO was taken out")
 			return
