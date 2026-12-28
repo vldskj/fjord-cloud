@@ -233,6 +233,15 @@ VALUES ($1, 'platform', $2, $1, 'v1.36.0', '10.64.1.249', 'small', 2, 1, 1, 0)`,
 	if !slices.Equal(targets[0].ReservedIPs, []string{"10.64.1.249", "10.64.1.250", "10.64.1.251"}) {
 		t.Errorf("a vm may have %v", targets[0].ReservedIPs)
 	}
+	if targets[0].Stopped || targets[1].Stopped {
+		t.Errorf("targets that run count as stopped: %+v", targets)
+	}
+	if _, err := db.StopContainer(ctx, "platform", c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if lb, err := db.GetLoadBalancer(ctx, "platform", lb.ID); err != nil || lb.Listeners[0].Targets[0].Stopped || !lb.Listeners[0].Targets[1].Stopped {
+		t.Errorf("after stopping the container: %+v %v", lb.Listeners, err)
+	}
 	if lbs, err := db.ListLoadBalancersOfContainer(ctx, "platform", c.ID); err != nil || len(lbs) != 1 || lbs[0].ID != lb.ID {
 		t.Errorf("load balancers of the container: %+v %v", lbs, err)
 	}

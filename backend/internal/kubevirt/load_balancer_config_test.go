@@ -1,6 +1,7 @@
 package kubevirt
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -87,5 +88,20 @@ func TestLoadBalancerConfigTakesNoForeignText(t *testing.T) {
 	)
 	if got := BuildLoadBalancerConfig(lb); got != clean {
 		t.Errorf("got\n%s\nwant\n%s", got, clean)
+	}
+}
+
+// The other targets keep their lines, and with source_ip their clients, when one is left out.
+func TestLoadBalancerConfigWithoutOneTarget(t *testing.T) {
+	lb := testLoadBalancer()
+	lb.Listeners[0].Algorithm = domain.AlgorithmSourceIP
+	lb.Listeners[0].Targets = []domain.LoadBalancerTarget{
+		{ContainerID: "ctr-a", PrivateIP: "10.0.0.5"}, {ContainerID: "ctr-b", PrivateIP: "10.0.0.6"}, {ContainerID: "ctr-c", PrivateIP: "10.0.0.7"},
+	}
+	all := strings.Split(BuildLoadBalancerConfig(lb), "\n")
+	lb.Listeners[0].Targets[1].PrivateIP = ""
+	want := slices.DeleteFunc(all, func(line string) bool { return strings.HasPrefix(line, "  server ctr-b ") })
+	if got := strings.Split(BuildLoadBalancerConfig(lb), "\n"); !slices.Equal(got, want) {
+		t.Errorf("got %q\nwant %q", got, want)
 	}
 }

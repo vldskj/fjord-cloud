@@ -599,6 +599,105 @@ func TestContainerAsTarget(t *testing.T) {
 	f.expect("DELETE", "/networks/platform-app/subnets/platform-app-a", "", 409, "SUBNET_HAS_CONTAINERS")
 }
 
+// withTwoTargets adds a load balancer to the running container "api", which the VM serves too.
+func (f containerFixture) withTwoTargets() containerFixture {
+	f.t.Helper()
+	f.expect("POST", "/load-balancers", `{"name":"web","subnetId":"platform-app-a","listeners":[{"port":80,"targetPort":8080,"vmIds":["platform-vm"],"containerIds":["ctr-api"]}]}`, 201, "")
+	f.takeLBCalls()
+	return f
+}
+
+const (
+	webBoth = "apply web 80:vm=10.20.1.5,ctr-api=10.20.1.252"
+	webRest = "apply web 80:vm=10.20.1.5,ctr-api="
+)
+
+// The request itself takes a stopped container out of its load balancers and puts one that starts back.
+func TestStoppedContainerLeavesItsLoadBalancers(t *testing.T) {
+	f := newContainerFixture(t).withAPI().withTwoTargets()
+	f.reader.states = map[string]string{"80/platform-vm": "healthy", "80/ctr-api": "healthy"} // the pod's log is a few seconds behind
+	f.expect("POST", apiPath+"/stop", "", 202, "")
+	f.wantCalls(webRest)
+	f.sync.round(context.Background())
+	f.wantCalls()
+	if c := targetsOf(f.expect("GET", "/load-balancers/lb-web", "", 200, ""))[1].(map[string]any); c["privateIp"] != "10.20.1.252" || c["status"] != "unhealthy" {
+		t.Errorf("a stopped target %v", c)
+	}
+	f.wantPodCalls("delete ctr-api")
+	f.cluster.gone("ctr-api")
+	f.settle()
+	f.expect("POST", apiPath+"/start", "", 202, "")
+	f.wantCalls(webBoth)
+	f.sync.round(context.Background())
+	f.wantCalls()
+}
+
+// The answer to a change of a load balancer still shows the address of a target that is stopped.
+func TestStoppedTargetKeepsItsAddressInTheAnswer(t *testing.T) {
+	f := newContainerFixture(t).withAPI().withTwoTargets()
+	f.expect("POST", apiPath+"/stop", "", 202, "")
+	f.takeLBCalls()
+	lb := f.expect("PUT", "/load-balancers/lb-web/listeners", `{"listeners":[{"port":80,"targetPort":8080,"vmIds":["platform-vm"],"containerIds":["ctr-api"]}]}`, 200, "")
+	f.wantCalls(webRest)
+	if c := targetsOf(lb)[1].(map[string]any); c["privateIp"] != "10.20.1.252" {
+		t.Errorf("target %v", c)
+	}
+}
+
+// Connections wait for a target that is stopped and started again when there is no other.
+func TestLastTargetStaysWhenStopped(t *testing.T) {
+	ctx := context.Background()
+	f := newContainerFixture(t).withAPI().withTwoTargets()
+	delete(f.reader.ips, "platform-vm")
+	f.sync.round(ctx)
+	f.wantCalls("apply web 80:vm=,ctr-api=10.20.1.252")
+	f.expect("POST", apiPath+"/stop", "", 202, "")
+	f.sync.round(ctx)
+	for _, call := range f.provisioner.loadBalancerCalls {
+		if call != "apply web 80:vm=,ctr-api=10.20.1.252" {
+			t.Errorf("a load balancer without another target: %s", call)
+		}
+	}
+	f.takeLBCalls()
+	f.reader.ips["platform-vm"] = "10.20.1.5" // now there is another
+	f.sync.round(ctx)
+	f.wantCalls(webRest)
+}
+
+// A container that keeps failing is started over and over. Each change of the config would reload the load balancer.
+func TestFailingContainerStaysInItsLoadBalancers(t *testing.T) {
+	ctx := context.Background()
+	f := newContainerFixture(t).withAPI().withTwoTargets()
+	for range 3 {
+		f.cluster.set("ctr-api", domain.ContainerPod{Generation: 1, Failed: true})
+		f.sync.round(ctx)
+		f.cluster.set("ctr-api", domain.ContainerPod{Generation: 1})
+		f.sync.round(ctx)
+	}
+	f.expect("POST", apiPath+"/restart", "", 202, "")
+	f.sync.round(ctx)
+	f.wantCalls()
+}
+
+// A load balancer that cannot be written does not keep a container from stopping. The loop goes on with it, also after
+// the API was restarted.
+func TestStoppingOutlivesAFailedLoadBalancer(t *testing.T) {
+	for name, restart := range map[string]bool{"same API": false, "restarted API": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newContainerFixture(t).withAPI().withTwoTargets()
+			f.failCalls(1)
+			f.expect("POST", apiPath+"/stop", "", 202, "")
+			f.wantCalls(webRest)
+			f.wantPodCalls("delete ctr-api")
+			if restart {
+				_, f.sync, _, _, _, _, _, _, _ = NewRouterWithSyncs(f.deps)
+			}
+			f.sync.round(context.Background())
+			f.wantCalls(webRest)
+		})
+	}
+}
+
 func (f lbFixture) takeLBCalls() { f.provisioner.loadBalancerCalls = nil }
 
 func TestContainerSecurityGroups(t *testing.T) {

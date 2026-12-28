@@ -85,7 +85,7 @@ func (s *LoadBalancerSync) look(ctx context.Context, round *syncRound) {
 				return
 			}
 			s.routes.setTargetAddresses(lb, addresses)
-			if s.routes.lastApplied(lb.ID).form == appliedForm(lb) {
+			if s.routes.lastApplied(lb.ID).form == appliedForm(withoutStopped(lb)) {
 				return
 			}
 			_ = round.try("apply load balancer "+lb.ID, func() error {
@@ -104,6 +104,29 @@ func (s *LoadBalancerSync) look(ctx context.Context, round *syncRound) {
 			})
 		})
 	})
+}
+
+// followContainerTimeout is how long a request that stops or starts a container waits for its load balancers.
+const followContainerTimeout = 5 * time.Second
+
+// followContainer writes the load balancers of a container that was just stopped or started, so that they do not wait for the
+// next round. That round goes on with one that fails here.
+func (s *LoadBalancerSync) followContainer(ctx context.Context, c domain.Container) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), followContainerTimeout)
+	defer cancel()
+	lbs, err := s.routes.store.ListLoadBalancersOfContainer(ctx, c.ProjectID, c.ID)
+	if err != nil {
+		log.Printf("list load balancers of container %s: %v", c.ID, err)
+		return
+	}
+	for _, lb := range lbs {
+		if lb.Status == domain.LoadBalancerDeleting {
+			continue
+		}
+		if err := s.update(ctx, lb); err != nil {
+			log.Printf("apply load balancer %s after a change of container %s: %v", lb.ID, c.ID, err)
+		}
+	}
 }
 
 // update writes or deletes a load balancer under the lock of its VPC, reading it again first: a request may have

@@ -31,6 +31,7 @@ func (s *fakeCatalogStore) read(lb domain.LoadBalancer) domain.LoadBalancer {
 	for _, l := range lb.Listeners {
 		for i := range l.Targets {
 			t := &l.Targets[i]
+			t.Stopped = t.ContainerID != "" && len(s.containersWhere(func(c domain.Container) bool { return c.ID == t.ContainerID && c.Stopped })) > 0
 			for _, vm := range s.vms {
 				for _, subnet := range s.subnets {
 					if vm.ID == t.VMID && subnet.ID == vm.SubnetID {

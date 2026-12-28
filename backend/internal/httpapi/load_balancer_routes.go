@@ -124,6 +124,27 @@ func (s loadBalancerRoutes) setTargetAddresses(lb domain.LoadBalancer, reported 
 	return known
 }
 
+// withoutStopped is a load balancer as it is written to the cluster: without the address of a stopped container, which would
+// answer nothing. The last target of a listener stays, as connections wait for it to come back. Whether a container runs
+// does not matter, only what its user wants: one that keeps failing would change the config over and over, and
+// HAProxy keeps open connections over a few changes only.
+func withoutStopped(lb domain.LoadBalancer) domain.LoadBalancer {
+	lb.Listeners = slices.Clone(lb.Listeners)
+	for i := range lb.Listeners {
+		l := &lb.Listeners[i]
+		if !slices.ContainsFunc(l.Targets, func(t domain.LoadBalancerTarget) bool { return !t.Stopped && t.PrivateIP != "" }) {
+			continue
+		}
+		l.Targets = slices.Clone(l.Targets)
+		for j := range l.Targets {
+			if l.Targets[j].Stopped {
+				l.Targets[j].PrivateIP = ""
+			}
+		}
+	}
+	return lb
+}
+
 var errTargetAddressUnknown = errors.New("the address of a running target is not known")
 
 // apply writes a load balancer, as just read from the database, to the cluster with its targets' current
@@ -138,6 +159,7 @@ func (s loadBalancerRoutes) apply(ctx context.Context, lb domain.LoadBalancer, n
 	if known := s.setTargetAddresses(lb, reported); needAll && !known {
 		return errTargetAddressUnknown
 	}
+	lb = withoutStopped(lb)
 	subnet, ovnVPCName, err := s.place(ctx, lb)
 	if err != nil {
 		return err
@@ -304,6 +326,9 @@ func (s loadBalancerRoutes) addState(ctx context.Context, projectID string, lbs 
 				// The state may be from before the VM went off.
 				if _, running := addresses[t.VMID]; state != "" && (running || addressErr != nil || t.ContainerID != "") {
 					t.Status = state
+				}
+				if t.Stopped { // which its load balancer may not look at any more
+					t.Status = "unhealthy"
 				}
 			}
 		}
