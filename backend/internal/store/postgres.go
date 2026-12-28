@@ -625,7 +625,7 @@ func (p *Postgres) CreateVirtualMachine(ctx context.Context, projectID string, i
 
 	var keyPair domain.KeyPair
 	if input.CloudInit != nil && input.CloudInit.KeyPairID != "" {
-		if boot != nil || osType == "windows" {
+		if boot != nil || osType == "windows" || image.IgnoresCloudInit() {
 			return domain.VirtualMachineProvisioningPlan{}, ErrKeyPairUnsupported
 		}
 		if keyPair, err = keyPairForVM(ctx, tx, input.RequestedBy, input.CloudInit.KeyPairID); err != nil {
@@ -804,7 +804,7 @@ func normalizeCloudInit(input *domain.CloudInitConfig, osType string) *domain.Cl
 		return &cloudInit
 	}
 	if cloudInit.Username == "" {
-		cloudInit.Username = "cloudia"
+		cloudInit.Username = domain.DefaultUsername
 	}
 	return &cloudInit
 }

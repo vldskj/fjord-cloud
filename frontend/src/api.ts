@@ -164,6 +164,7 @@ export type Image = {
   createdAt: string;
   scope: "public" | "project"; // public images come from an admin and every project can use them
   virtualSizeBytes?: number; // missing when the size could not be read (non-qcow2 image)
+  noCloudInit?: boolean; // makes no users, and takes no passwords or keys
   minRootDiskBytes?: number; // smallest machine type root disk that holds the image
   vmCount?: number; // admin listing only
   cacheStatus?: string;

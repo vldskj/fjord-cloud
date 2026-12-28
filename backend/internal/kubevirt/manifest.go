@@ -265,15 +265,12 @@ func firstBootVolumeCommands(plan domain.VirtualMachineProvisioningPlan) []strin
 // buildCloudInitUserData builds the user data; commands are more runcmd entries, each a YAML flow list.
 func buildCloudInitUserData(cloudInit domain.CloudInitConfig, commands ...[]string) string {
 	username := sanitizeCloudInitLine(cloudInit.Username)
-	if username == "" {
-		username = "cirros"
-	}
 	password := sanitizeCloudInitLine(cloudInit.Password)
 	sshKeys := strings.FieldsFunc(cloudInit.SSHPublicKey, func(r rune) bool { return r == '\n' || r == '\r' })
 	var b strings.Builder
 	b.WriteString("#cloud-config\n")
 	var runcmd []string
-	if username == "cirros" && cloudInit.Username == "" && password == "" && len(sshKeys) == 0 {
+	if username == "" && password == "" && len(sshKeys) == 0 {
 		// No account asked for: the image's own stay as they are. Its cloud.cfg would make its default user and lock
 		// that one's password (Ubuntu: users: [default], lock_passwd: True), which a VM made from another VM's image
 		// still logs in with, and may turn sshd's password login off (Rocky 9: ssh_pwauth: false); null leaves it as
@@ -281,22 +278,23 @@ func buildCloudInitUserData(cloudInit domain.CloudInitConfig, commands ...[]stri
 		b.WriteString("users: []\nssh_pwauth: null\n")
 		return withRuncmd(&b, nil, commands)
 	}
+	if username == "" {
+		username = domain.DefaultUsername
+	}
 	b.WriteString("users:\n")
 	b.WriteString("  - default\n")
-	if username != "cirros" {
-		fmt.Fprintf(&b, "  - name: %s\n", username)
-		b.WriteString("    sudo: ALL=(ALL) NOPASSWD:ALL\n")
-		b.WriteString("    shell: /bin/sh\n")
-		if password != "" {
-			b.WriteString("    lock_passwd: false\n")
-		}
-		if len(sshKeys) > 0 {
-			b.WriteString("    ssh_authorized_keys:\n")
-			for _, key := range sshKeys {
-				// Go's escapes are YAML's too. PyYAML, which cloud-init reads this with, refuses all of it over a
-				// control character, and takes U+0085 for the end of a line.
-				fmt.Fprintf(&b, "      - %s\n", strconv.QuoteToASCII(key))
-			}
+	fmt.Fprintf(&b, "  - name: %s\n", username)
+	b.WriteString("    sudo: ALL=(ALL) NOPASSWD:ALL\n")
+	b.WriteString("    shell: /bin/sh\n")
+	if password != "" {
+		b.WriteString("    lock_passwd: false\n")
+	}
+	if len(sshKeys) > 0 {
+		b.WriteString("    ssh_authorized_keys:\n")
+		for _, key := range sshKeys {
+			// Go's escapes are YAML's too. PyYAML, which cloud-init reads this with, refuses all of it over a
+			// control character, and takes U+0085 for the end of a line.
+			fmt.Fprintf(&b, "      - %s\n", strconv.QuoteToASCII(key))
 		}
 	}
 	fmt.Fprintf(&b, "ssh_pwauth: %t\n", password != "")
@@ -306,18 +304,16 @@ func buildCloudInitUserData(cloudInit domain.CloudInitConfig, commands ...[]stri
 		b.WriteString("  list: |\n")
 		fmt.Fprintf(&b, "    %s:%s\n", username, passwordHash(password))
 	}
-	if username != "cirros" {
-		// useradd falls back to /bin/sh, which is dash on Ubuntu and Debian: no line editing, so the console's
-		// arrow keys print escape codes. Use bash where the image has it. The name reaches the script only as $1
-		// (cloud-init quotes each list element); JSON strings are valid YAML flow scalars.
-		args := []string{"sh", "-c", `if [ -x /bin/bash ]; then usermod -s /bin/bash -- "$1"; fi`, "sh", username}
-		quoted := make([]string, len(args))
-		for i, arg := range args {
-			q, _ := json.Marshal(arg)
-			quoted[i] = string(q)
-		}
-		runcmd = append(runcmd, "["+strings.Join(quoted, ", ")+"]")
+	// useradd falls back to /bin/sh, which is dash on Ubuntu and Debian: no line editing, so the console's
+	// arrow keys print escape codes. Use bash where the image has it. The name reaches the script only as $1
+	// (cloud-init quotes each list element); JSON strings are valid YAML flow scalars.
+	args := []string{"sh", "-c", `if [ -x /bin/bash ]; then usermod -s /bin/bash -- "$1"; fi`, "sh", username}
+	quoted := make([]string, len(args))
+	for i, arg := range args {
+		q, _ := json.Marshal(arg)
+		quoted[i] = string(q)
 	}
+	runcmd = append(runcmd, "["+strings.Join(quoted, ", ")+"]")
 	return withRuncmd(&b, runcmd, commands)
 }
 
