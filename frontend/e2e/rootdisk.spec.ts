@@ -58,7 +58,7 @@ test("snapshot a VM's root disk, revert to it and make a volume from it", async 
 
   subnet = await makeSubnet(request, `e2eroot${suffix}`);
   const created = await request.post(`/api/v1/projects/${project}/vms`, {
-    data: { name: vmName, imageId: "platform-cirros", machineTypeId: "small", subnetId: subnet?.subnetId, cloudInit: { username: "cirros", password: "gocubsgo" } },
+    data: { name: vmName, imageId: "platform-cirros", machineTypeId: "small", subnetId: subnet?.subnetId, cloudInit: {} },
   });
   expect(created.ok()).toBeTruthy();
   vmId = (await created.json()).data.id;

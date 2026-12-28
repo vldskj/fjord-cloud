@@ -61,6 +61,7 @@ const names: Record<string, [ko: string, en: string]> = {
   "POST /projects/{projectID}/security-groups": ["보안 그룹 만들기", "Create security group"],
   "DELETE /projects/{projectID}/security-groups/{groupID}": ["보안 그룹 삭제", "Delete security group"],
   "POST /projects/{projectID}/security-groups/{groupID}/rules": ["보안 그룹 규칙 추가", "Add security group rules"],
+  "POST /projects/{projectID}/security-groups/{groupID}/rules/delete": ["보안 그룹 규칙 삭제", "Delete security group rules"],
   "DELETE /projects/{projectID}/security-groups/{groupID}/rules/{ruleID}": ["보안 그룹 규칙 삭제", "Delete security group rule"],
   "POST /projects/{projectID}/floating-ips": ["플로팅 IP 할당", "Allocate floating IP"],
   "DELETE /projects/{projectID}/floating-ips/{floatingIPID}": ["플로팅 IP 해제", "Release floating IP"],

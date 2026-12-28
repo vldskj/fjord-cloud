@@ -102,7 +102,8 @@ func TestVirtualMachineWithKeyPair(t *testing.T) {
 	mustUser(t, db, "minji", "user", "platform")
 	mustUser(t, db, "root", "admin")
 	exec(t, db, `INSERT INTO images (id, project_id, name, source_url, status, os_type) VALUES
-('lin', 'platform', 'lin', 'http://x', 'Ready', 'linux'), ('win', 'platform', 'win', 'http://x', 'Ready', 'windows')`)
+('lin', 'platform', 'lin', 'http://x', 'Ready', 'linux'), ('win', 'platform', 'win', 'http://x', 'Ready', 'windows'),
+('small', 'platform', 'small', 'http://x/cirros-0.6.2.img', 'Ready', 'linux')`)
 	key, err := db.CreateKeyPair(ctx, "minji", keyPair("web", "a"))
 	if err != nil {
 		t.Fatal(err)
@@ -120,6 +121,29 @@ func TestVirtualMachineWithKeyPair(t *testing.T) {
 	}
 	if _, err := create("three", "win", "minji"); !errors.Is(err, ErrKeyPairUnsupported) {
 		t.Errorf("windows: %v", err)
+	}
+	if _, err := create("small", "small", "minji"); !errors.Is(err, ErrKeyPairUnsupported) {
+		t.Errorf("an image without cloud-init: %v", err)
+	}
+	for _, given := range []domain.CloudInitConfig{{Username: "me"}, {Password: "pw"}, {SSHPublicKey: key.PublicKey}} {
+		if _, err := db.CreateVirtualMachine(ctx, "platform", domain.CreateVirtualMachineInput{Name: "small", ImageID: "small", MachineTypeID: "small", CloudInit: &given}); !errors.Is(err, ErrCloudInitUnsupported) {
+			t.Errorf("%+v for an image without cloud-init: %v", given, err)
+		}
+	}
+	if _, err := db.CreateVirtualMachine(ctx, "platform", domain.CreateVirtualMachineInput{Name: "bare", ImageID: "small", MachineTypeID: "small", CloudInit: &domain.CloudInitConfig{Username: " "}}); err != nil {
+		t.Errorf("nothing given: %v", err)
+	}
+	if err := db.DeleteVirtualMachine(ctx, "platform", "platform-bare"); err != nil {
+		t.Fatal(err)
+	}
+	images, err := db.ListImages(ctx, "platform")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, image := range images {
+		if image.NoCloudInit != (image.ID == "small" || image.ID == "platform-cirros") {
+			t.Errorf("%s: NoCloudInit %v", image.ID, image.NoCloudInit)
+		}
 	}
 	if _, err := db.DeleteKeyPair(ctx, "minji", key.ID); err != nil {
 		t.Fatal(err)

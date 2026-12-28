@@ -18,7 +18,9 @@ var (
 	ErrKeyPairNameTaken   = errors.New("a key pair with this name already exists")
 	ErrTooManyKeyPairs    = fmt.Errorf("a user may have at most %d key pairs", MaxKeyPairs)
 	ErrKeyPairNotFound    = errors.New("key pair was not found")
-	ErrKeyPairUnsupported = errors.New("a key pair is put in a vm by cloud-init, which a windows image does not run")
+	ErrKeyPairUnsupported = errors.New("a key pair is put in a vm by cloud-init, which the image does not run")
+	// ErrCloudInitUnsupported is returned for a user, password or key for an image that would not take them.
+	ErrCloudInitUnsupported = errors.New("the image takes no user name, password or ssh key")
 )
 
 // KeyPairExistsError is for a public key the user already has, under Name.

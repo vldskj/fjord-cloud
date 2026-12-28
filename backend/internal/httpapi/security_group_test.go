@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -82,21 +83,27 @@ func (s *fakeCatalogStore) AddSecurityGroupRules(_ context.Context, projectID, i
 	return added, nil
 }
 
-func (s *fakeCatalogStore) DeleteSecurityGroupRule(_ context.Context, projectID, id, ruleID string) (domain.SecurityGroupRule, error) {
+func (s *fakeCatalogStore) DeleteSecurityGroupRules(_ context.Context, projectID, id string, ruleIDs []string) ([]domain.SecurityGroupRule, error) {
 	g := &s.groups[s.groupIndex(projectID, id)]
-	for i, r := range g.Rules {
-		if r.ID == ruleID {
-			g.Rules = append(append([]domain.SecurityGroupRule{}, g.Rules[:i]...), g.Rules[i+1:]...)
-			return r, nil
+	left, deleted := []domain.SecurityGroupRule{}, []domain.SecurityGroupRule{}
+	for _, r := range g.Rules {
+		if slices.Contains(ruleIDs, r.ID) {
+			deleted = append(deleted, r)
+		} else {
+			left = append(left, r)
 		}
 	}
-	return domain.SecurityGroupRule{}, storepkg.ErrSecurityGroupRuleNotFound
+	if len(deleted) == 0 {
+		return nil, storepkg.ErrSecurityGroupRuleNotFound
+	}
+	g.Rules = left
+	return deleted, nil
 }
 
-func (s *fakeCatalogStore) RestoreSecurityGroupRule(_ context.Context, id string, rule domain.SecurityGroupRule) error {
+func (s *fakeCatalogStore) RestoreSecurityGroupRules(_ context.Context, id string, rules []domain.SecurityGroupRule) error {
 	for i := range s.groups {
 		if s.groups[i].ID == id {
-			s.groups[i].Rules = append(s.groups[i].Rules, rule)
+			s.groups[i].Rules = append(s.groups[i].Rules, rules...)
 		}
 	}
 	return nil
@@ -287,6 +294,26 @@ func TestSecurityGroupRoutes(t *testing.T) {
 	f.expect("DELETE", "/security-groups/sg-web", "", 404, "SECURITY_GROUP_NOT_FOUND")
 }
 
+// Rules deleted together are written to the network once.
+func TestDeleteSecurityGroupRulesTogether(t *testing.T) {
+	f := newSGFixture(t, nil)
+	f.expect("POST", "/security-groups/sg-web/rules", newRules, 201, "")
+	const path = "/security-groups/sg-web/rules/delete"
+	for body, code := range map[string]string{`{`: "INVALID_JSON", `{}`: "INVALID_SECURITY_GROUP_RULE", `{"ruleIds":[]}`: "INVALID_SECURITY_GROUP_RULE"} {
+		f.expect("POST", path, body, 400, code)
+	}
+	f.expect("POST", path, `{"ruleIds":["gone"]}`, 404, "SECURITY_GROUP_RULE_NOT_FOUND")
+	f.expect("POST", "/security-groups/missing/rules/delete", `{"ruleIds":["rule-1"]}`, 404, "SECURITY_GROUP_NOT_FOUND")
+	if n := len(f.provisioner.appliedGroups); n != 1 {
+		t.Fatalf("refused requests were written to the network: %d writes", n-1)
+	}
+	// Another may have deleted one of them meanwhile.
+	f.expect("POST", path, `{"ruleIds":["rule-1","gone","rule-3"]}`, 204, "")
+	if applied := f.provisioner.appliedGroups; len(applied) != 2 || len(applied[1].Rules) != 1 || applied[1].Rules[0].ID != "rule-2" {
+		t.Errorf("applied %+v", applied)
+	}
+}
+
 func TestSecurityGroupStoreErrors(t *testing.T) {
 	for _, tc := range []struct {
 		err                error
@@ -347,12 +374,12 @@ func TestSecurityGroupChangesRollBack(t *testing.T) {
 		t.Errorf("create: stored %v, deleted %v", f.store.groups, f.provisioner.deletedGroups)
 	}
 
-	for _, change := range [][3]string{{"POST", "/security-groups/sg-web/rules", newRules}, {"DELETE", "/security-groups/sg-web/rules/rule-1", ""}} {
+	for _, change := range [][3]string{{"POST", "/security-groups/sg-web/rules", newRules}, {"DELETE", "/security-groups/sg-web/rules/rule-1", ""}, {"POST", "/security-groups/sg-web/rules/delete", `{"ruleIds":["rule-1"]}`}} {
 		f = newSGFixture(t, fail)
 		f.expect(change[0], change[1], change[2], 502, "SECURITY_GROUP_PROVISION_FAILED")
 		applied := f.provisioner.appliedGroups
 		if rules := f.store.groups[1].Rules; len(rules) != 1 || rules[0].ID != "rule-1" || len(applied) != 2 || !reflect.DeepEqual(applied[1].Rules, rules) {
-			t.Errorf("%s rule: stored %v, applied %v", change[0], rules, applied)
+			t.Errorf("%s %s: stored %v, applied %v", change[0], change[1], rules, applied)
 		}
 	}
 
@@ -376,10 +403,10 @@ func TestSecurityGroupChangeTheNetworkIsNotDoneWith(t *testing.T) {
 		"half written, and cannot be put back":     {half, down, true},
 		"not written, and nothing can be put back": {down, down, false},
 	} {
-		for _, change := range [][3]string{{"POST", "/security-groups/sg-web/rules", newRules}, {"DELETE", "/security-groups/sg-web/rules/rule-1", ""}} {
+		for _, change := range [][3]string{{"POST", "/security-groups/sg-web/rules", newRules}, {"DELETE", "/security-groups/sg-web/rules/rule-1", ""}, {"POST", "/security-groups/sg-web/rules/delete", `{"ruleIds":["rule-1"]}`}} {
 			f := newSGFixture(t, nil)
 			f.provisioner.changeErr, f.provisioner.restoreErr = x.changeErr, x.restoreErr
-			adds, rules := change[0] == "POST", 1
+			adds, rules := change[2] == newRules, 1
 			switch {
 			case !x.applying:
 				f.expect(change[0], change[1], change[2], 502, "SECURITY_GROUP_PROVISION_FAILED")

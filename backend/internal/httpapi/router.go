@@ -98,8 +98,8 @@ type Store interface {
 	CreateSecurityGroup(ctx context.Context, projectID, networkID, name, description string) (domain.SecurityGroupDetail, error)
 	DeleteSecurityGroup(ctx context.Context, projectID, groupID string) error
 	AddSecurityGroupRules(ctx context.Context, projectID, groupID string, inputs []domain.SecurityGroupRuleInput) ([]domain.SecurityGroupRule, error)
-	DeleteSecurityGroupRule(ctx context.Context, projectID, groupID, ruleID string) (domain.SecurityGroupRule, error)
-	RestoreSecurityGroupRule(ctx context.Context, groupID string, rule domain.SecurityGroupRule) error
+	DeleteSecurityGroupRules(ctx context.Context, projectID, groupID string, ruleIDs []string) ([]domain.SecurityGroupRule, error)
+	RestoreSecurityGroupRules(ctx context.Context, groupID string, rules []domain.SecurityGroupRule) error
 	ListSecurityGroupVMs(ctx context.Context, projectID, groupID string) ([]domain.SecurityGroupVM, error)
 	ListVirtualMachineSecurityGroups(ctx context.Context, projectID, vmID string) ([]domain.SecurityGroupRef, error)
 	SetVirtualMachineSecurityGroups(ctx context.Context, projectID, vmID string, groupIDs []string) ([]domain.SecurityGroupRef, error)
@@ -1063,6 +1063,8 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 				writeError(w, http.StatusBadRequest, "KEY_PAIR_NOT_FOUND", "you have no key pair cloudInit.keyPairId")
 			case errors.Is(err, storepkg.ErrKeyPairUnsupported):
 				writeKeyPairUnsupported(w)
+			case errors.Is(err, storepkg.ErrCloudInitUnsupported):
+				writeError(w, http.StatusBadRequest, "CLOUD_INIT_UNSUPPORTED", err.Error())
 			case errors.Is(err, storepkg.ErrImageIsISO):
 				writeError(w, http.StatusBadRequest, "IMAGE_IS_ISO", "an install iso cannot be a virtual machine's disk")
 			case errors.Is(err, storepkg.ErrImageNotISO):
@@ -1748,7 +1750,7 @@ func mountableImage(ctx context.Context, store Store, projectID, imageID string,
 	}
 	for _, image := range images {
 		if image.ID == imageID {
-			return image.OSType != "windows"
+			return image.OSType != "windows" && !image.NoCloudInit
 		}
 	}
 	return true

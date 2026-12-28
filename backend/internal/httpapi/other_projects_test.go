@@ -101,6 +101,7 @@ var projectCalls = map[string][]projectCall{
 	"DELETE /security-groups/{groupID}": {{path: "/security-groups/<freeGroup>"}},
 	"POST /security-groups/{groupID}/rules": {
 		{path: "/security-groups/<group>/rules", body: `{"rules":[{"direction":"inbound","protocol":"all","remoteGroupId":"<freeGroup>"}]}`}},
+	"POST /security-groups/{groupID}/rules/delete":     {{path: "/security-groups/<group>/rules/delete", body: `{"ruleIds":["<rule>"]}`}},
 	"DELETE /security-groups/{groupID}/rules/{ruleID}": {{path: "/security-groups/<group>/rules/<rule>"}},
 
 	"GET /snapshots": {{path: "/snapshots"}},

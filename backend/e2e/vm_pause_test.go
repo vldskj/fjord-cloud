@@ -164,7 +164,7 @@ func TestStoppingVMIsForcedOff(t *testing.T) {
 	t.Cleanup(func() { e.deleteVM(t, project, id) })
 	e.mustCall(t, http.MethodPost, "/projects/"+project+"/vms", map[string]any{
 		"name": name, "imageId": image.Data.ID, "machineTypeId": "small", "subnetId": subnet,
-		"cloudInit": map[string]string{"username": "cirros", "password": "gocubsgo"},
+		"cloudInit": map[string]string{},
 	}, http.StatusCreated, nil)
 	e.waitRunning(t, project, id)
 	if grace := e.gracePeriod(t, id); grace != 3600 {

@@ -37,7 +37,7 @@ func TestVMOperations(t *testing.T) {
 	e.mustCall(t, http.MethodPost, "/projects/"+project+"/vms", map[string]any{
 		"name": "ops-" + suffix, "imageId": "platform-cirros", "machineTypeId": machineTypeID,
 		"subnetId":  subnet,
-		"cloudInit": map[string]string{"username": "cirros", "password": "gocubsgo"},
+		"cloudInit": map[string]string{},
 	}, http.StatusCreated, nil)
 	vmPath := "/projects/" + project + "/vms/" + vmID
 

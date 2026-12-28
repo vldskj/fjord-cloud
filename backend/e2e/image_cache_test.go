@@ -86,7 +86,7 @@ func TestImageCache(t *testing.T) {
 	t.Cleanup(func() { e.deleteVM(t, project, vmID) })
 	e.mustCall(t, http.MethodPost, "/projects/"+project+"/vms", map[string]any{
 		"name": "cache-" + suffix, "imageId": imageID, "machineTypeId": "small", "subnetId": subnet,
-		"cloudInit": map[string]string{"username": "cirros", "password": "gocubsgo"},
+		"cloudInit": map[string]string{},
 	}, http.StatusCreated, nil)
 
 	dv, err := e.get(t, gvrDV, vmNamespace, vmID+"-rootdisk")

@@ -39,7 +39,7 @@ test("show a running VM's screen and send Ctrl+Alt+Del", async ({ page, browser,
   test.setTimeout(15 * 60 * 1000);
   subnet = await makeSubnet(request, `e2escr${suffix}`);
   const created = await request.post(`/api/v1/projects/${project}/vms`, {
-    data: { name, imageId: "platform-cirros", machineTypeId: "small", subnetId: subnet?.subnetId, cloudInit: { username: "cirros", password: "gocubsgo" } },
+    data: { name, imageId: "platform-cirros", machineTypeId: "small", subnetId: subnet?.subnetId, cloudInit: {} },
   });
   expect(created.status()).toBe(201);
   vmId = (await created.json()).data.id;

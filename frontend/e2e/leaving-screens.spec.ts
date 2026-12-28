@@ -60,6 +60,8 @@ const notices = (page: Page) => page.locator(".notices .alert");
 const elsewhere = async (page: Page) => {
   await page.getByRole("link", { name: "볼륨", exact: true }).click();
   await expect(page).toHaveURL(/\/volumes$/);
+  // The address changes first. Until the page that was left has gone it shows a failure itself.
+  await expect(page.getByRole("heading", { name: "볼륨", exact: true, level: 1 })).toBeVisible();
 };
 const refuse = (route: Route, code: string, message = "no") => route.fulfill({ status: 409, json: { error: { code, message } } });
 
@@ -166,8 +168,8 @@ test("a rule that could not be added is told of elsewhere", async ({ page }) => 
 });
 
 for (const [what, refused] of [["failed", true], ["is still being applied", false]] as const) {
-  test(`of rules deleted on a page that was left, only one that failed is told: one ${what}`, async ({ page }) => {
-    const waiting = await open(page, "/projects/p/volumes", "DELETE", "/projects/p/security-groups/g/rules/r2");
+  test(`rules deleted on a page that was left are told of only when that failed: it ${what}`, async ({ page }) => {
+    const waiting = await open(page, "/projects/p/volumes", "POST", "/projects/p/security-groups/g/rules/delete");
     await page.evaluate(() => {
       window.history.pushState(null, "", "/projects/p/security-groups/g");
       window.dispatchEvent(new PopStateEvent("popstate"));
@@ -175,20 +177,18 @@ for (const [what, refused] of [["failed", true], ["is still being applied", fals
     await page.getByRole("checkbox", { name: "모두 선택" }).check();
     await page.getByRole("button", { name: "삭제", exact: true }).click();
     await page.getByRole("dialog").getByRole("button", { name: /3개/ }).click();
-    await expect(page.getByRole("dialog").getByRole("status")).toHaveText("2/3 완료");
+    await expect.poll(() => waiting.length).toBe(1);
+    expect(waiting[0].request().postDataJSON()).toEqual({ ruleIds: ["r1", "r2", "r3"] });
     await page.goBack();
     await expect(page.getByRole("checkbox", { name: "모두 선택" })).toHaveCount(0);
     if (refused) {
       await refuse(waiting[0], "SOMETHING_NEW");
-      await expect.poll(() => waiting.length).toBe(2); // tried again, as others went
-      await expect(notices(page)).toHaveCount(0);
-      await refuse(waiting[1], "SOMETHING_NEW");
       await expect(notices(page)).toHaveCount(1);
-      await expect(notices(page)).toContainText("규칙 삭제 실패");
-      await expect(notices(page)).toContainText("8002");
-      await expect(notices(page)).not.toContainText("8001");
+      await expect(notices(page)).toContainText("규칙 삭제 실패: 3개");
+      await expect(notices(page)).not.toContainText("800");
+      expect(waiting).toHaveLength(1); // nothing went that it could have waited for
     } else {
-      const answered = page.waitForResponse((response) => response.request().method() === "DELETE");
+      const answered = page.waitForResponse((response) => response.url().endsWith("/rules/delete"));
       await waiting[0].fulfill({ status: 202, json: { applying: true } });
       await answered;
       await page.waitForTimeout(300);
@@ -196,6 +196,21 @@ for (const [what, refused] of [["failed", true], ["is still being applied", fals
     }
   });
 }
+
+test("a delete of rules that takes long says that it goes on", async ({ page }) => {
+  await page.clock.install();
+  const waiting = await open(page, "/projects/p/security-groups/g", "POST", "/projects/p/security-groups/g/rules/delete");
+  await page.getByRole("checkbox", { name: "모두 선택" }).check();
+  await page.getByRole("button", { name: "삭제", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: /3개/ }).click();
+  await expect.poll(() => waiting.length).toBe(1);
+  await expect(dialog.getByText("오래 걸리고 있습니다")).toHaveCount(0);
+  await page.clock.runFor(16_000);
+  await expect(dialog.getByText("오래 걸리고 있습니다")).toBeVisible();
+  await waiting[0].fulfill({ status: 204 });
+  await expect(dialog).toBeHidden();
+});
 
 test("a failure is for the one who was logged in", async ({ page }) => {
   let user = "jun";

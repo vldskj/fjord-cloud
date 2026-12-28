@@ -127,7 +127,7 @@ test("upload a CirrOS file from the register dialog and boot a VM from it", asyn
       imageId: uploaded.id,
       machineTypeId: "small",
       subnetId: subnet?.subnetId,
-      cloudInit: { username: "cirros", password: "gocubsgo" },
+      cloudInit: {},
     },
   });
   expect(created.status()).toBe(201);

@@ -240,7 +240,7 @@ func TestProjectQuotas(t *testing.T) {
 	p.limit(map[string]int64{"diskBytes": used["diskBytes"] + vm.RootDiskBytes})
 	before = p.holds()
 	body := map[string]any{"name": "b", "imageId": "platform-cirros", "machineTypeId": "small", "subnetId": subnet,
-		"cloudInit": map[string]string{"username": "cirros", "password": "gocubsgo"}, "volumes": []map[string]any{{"name": "with-b", "sizeGiB": 1}}}
+		"cloudInit": map[string]string{}, "volumes": []map[string]any{{"name": "with-b", "sizeGiB": 1}}}
 	address := ""
 	if subnet != "" {
 		address = p.freeAddress(subnet)

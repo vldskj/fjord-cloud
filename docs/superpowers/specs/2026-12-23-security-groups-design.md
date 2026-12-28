@@ -67,6 +67,7 @@ VPC 서브넷에 붙은 VM으로 들어오고 나가는 트래픽을 보안 그�
 | `DELETE /security-groups/{id}` | 삭제 |
 | `POST /security-groups/{id}/rules` | `{rules: [...]}`로 1~50개 추가. 하나라도 거절되면 모두 넣지 않는다. 추가한 규칙 목록을 돌려준다 |
 | `DELETE /security-groups/{id}/rules/{ruleID}` | 규칙 하나 삭제 |
+| `POST /security-groups/{id}/rules/delete` | `{ruleIds: [...]}`로 여러 개를 한 번에 삭제. 클러스터에는 한 번만 쓴다. 이미 없는 규칙은 건너뛰고, 하나도 없으면 404. 적용하지 못하면 모두 되돌린다 |
 | `PUT /vms/{vmID}/security-groups` | `{securityGroupIds: [...]}`로 통째로 교체 |
 
 기존 API에 더하는 것:

@@ -183,6 +183,7 @@ export type Image = {
   createdAt: string;
   scope: "public" | "project"; // public images come from an admin and every project can use them
   virtualSizeBytes?: number; // missing when the size could not be read (non-qcow2 image)
+  noCloudInit?: boolean; // makes no users, and takes no passwords or keys
   minRootDiskBytes?: number; // smallest machine type root disk that holds the image
   vmCount?: number; // admin listing only
   cacheStatus?: string;
@@ -766,8 +767,9 @@ export const api = {
   // All of the rules are added, or none.
   addSecurityGroupRules: (projectId: string, groupId: string, rules: SecurityGroupRuleInput[]) =>
     data<SecurityGroupRule[]>("POST", `/projects/${projectId}/security-groups/${groupId}/rules`, { rules }),
-  deleteSecurityGroupRule: (projectId: string, groupId: string, ruleId: string) =>
-    request<void>("DELETE", `/projects/${projectId}/security-groups/${groupId}/rules/${ruleId}`),
+  // All of the rules are deleted, or none.
+  deleteSecurityGroupRules: (projectId: string, groupId: string, ruleIds: string[]) =>
+    request<void>("POST", `/projects/${projectId}/security-groups/${groupId}/rules/delete`, { ruleIds }),
   setVMSecurityGroups: (projectId: string, vmId: string, securityGroupIds: string[], createdAt: string) =>
     data<SecurityGroupRef[]>("PUT", `${vmPath(projectId, vmId)}/security-groups${only(createdAt)}`, { securityGroupIds }),
 

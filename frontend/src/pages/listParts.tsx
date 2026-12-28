@@ -89,6 +89,7 @@ export type DeleteFailure = { pick: DeletePick; error: unknown };
 // BulkDeleteDialog lists the checked rows, says which are skipped and why, and deletes the rest together.
 // The list is fixed when the dialog opens, so a refresh behind it does not change what the user confirms.
 // onDone gets the deletes that failed; the dialog stays open while they run.
+// It takes remove, which deletes one, or removeAll, which deletes all of them or none.
 export function BulkDeleteDialog({
   noun,
   verb,
@@ -99,6 +100,7 @@ export function BulkDeleteDialog({
   skipBody,
   notice,
   remove,
+  removeAll,
   onDone,
   onClose,
 }: {
@@ -110,10 +112,12 @@ export function BulkDeleteDialog({
   skipTitle?: string;
   skipBody?: string;
   notice?: string; // something the user should know before deleting, shown as a note
-  remove: (pick: DeletePick) => Promise<unknown>;
   onDone: (failures: DeleteFailure[]) => void;
   onClose: () => void;
-}) {
+} & (
+  | { remove: (pick: DeletePick) => Promise<unknown>; removeAll?: undefined }
+  | { remove?: undefined; removeAll: (picks: DeletePick[]) => Promise<unknown> }
+)) {
   const { t } = useI18n();
   const act = verb ?? t.delete;
   const counted = (n: number) => fill(count ?? t.countThings, { n });
@@ -123,8 +127,7 @@ export function BulkDeleteDialog({
   const { tell } = useTellElsewhere();
   const deletable = picks.filter((pick) => !pick.skip);
 
-  async function run() {
-    setRunning(true);
+  async function removeEach(remove: (pick: DeletePick) => Promise<unknown>) {
     let left = deletable;
     let failures: DeleteFailure[] = [];
     // One pick may only go after another, such as a group that rules of another point to: try the ones that
@@ -135,8 +138,20 @@ export function BulkDeleteDialog({
       failures = results.flatMap((result, index) => (result.status === "rejected" ? [{ pick: left[index], error: result.reason }] : []));
       left = failures.map((failure) => failure.pick);
     }
+    return failures;
+  }
+
+  async function run() {
+    setRunning(true);
+    const failures = removeAll
+      ? await removeAll(deletable).then(
+          () => [],
+          (error: unknown) => deletable.map((pick) => ({ pick, error })),
+        )
+      : await removeEach(remove);
     setRunning(false);
-    tell({ noun, verb: act, name: failures.map(({ pick }) => pick.name).join(", ") }, ...failures.map(({ error }) => error));
+    const name = removeAll ? counted(failures.length) : failures.map(({ pick }) => pick.name).join(", ");
+    tell({ noun, verb: act, name }, ...failures.map(({ error }) => error));
     onDone(failures);
   }
 
@@ -150,7 +165,7 @@ export function BulkDeleteDialog({
       }}
       footer={
         <>
-          {running && deletable.length > 1 && (
+          {running && remove && deletable.length > 1 && (
             <span className="muted small" role="status" style={{ alignSelf: "center" }}>
               {fill(t.bulkDeleteProgress, { done, all: deletable.length })}
             </span>
@@ -183,6 +198,7 @@ export function BulkDeleteDialog({
             {skipBody}
           </Alert>
         )}
+        {removeAll && <SlowNote pending={running} />}
       </div>
     </Modal>
   );

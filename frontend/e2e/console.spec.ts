@@ -316,8 +316,7 @@ test("VM lifecycle with console and boot log", async ({ page, browser, request }
   await page.getByRole("radiogroup", { name: /공용 이미지/ }).getByText("CirrOS", { exact: false }).first().click();
   await page.getByRole("radiogroup", { name: "머신 타입" }).getByRole("radio", { name: "Small" }).check();
   await pickSubnet(page, subnet);
-  await page.getByLabel("사용자 이름").fill("cirros");
-  await page.getByLabel("비밀번호").fill("gocubsgo");
+  await expect(page.getByLabel("사용자 이름")).toBeDisabled(); // CirrOS has its own
   await page.getByRole("button", { name: "가상 머신 만들기" }).click();
   try {
     await expect(page).toHaveURL(new RegExp(`/vms/${vmId}$`));

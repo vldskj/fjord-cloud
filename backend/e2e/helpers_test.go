@@ -260,7 +260,7 @@ func (e *env) createVMAt(t *testing.T, project, name, subnetID, privateIP string
 	t.Helper()
 	body := map[string]any{
 		"name": name, "imageId": "platform-cirros", "machineTypeId": "small",
-		"cloudInit": map[string]string{"username": "cirros", "password": "gocubsgo"},
+		"cloudInit": map[string]string{},
 	}
 	if subnetID != "" {
 		body["subnetId"] = subnetID

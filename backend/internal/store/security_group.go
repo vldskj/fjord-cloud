@@ -408,31 +408,49 @@ func getSecurityGroupRule(ctx context.Context, q querier, groupID, ruleID string
 	return rules[0].rule, nil
 }
 
-// DeleteSecurityGroupRule deletes a rule and returns it, so the caller can restore it.
-func (p *Postgres) DeleteSecurityGroupRule(ctx context.Context, projectID, groupID, ruleID string) (domain.SecurityGroupRule, error) {
-	rule, err := getSecurityGroupRule(ctx, p.pool, groupID, ruleID)
+// DeleteSecurityGroupRules deletes the rules of a group that ruleIDs names and returns them, so the caller can restore
+// them. One that is not there, or no more, is left out; it is an error when none is.
+func (p *Postgres) DeleteSecurityGroupRules(ctx context.Context, projectID, groupID string, ruleIDs []string) ([]domain.SecurityGroupRule, error) {
+	tx, err := p.pool.Begin(ctx)
 	if err != nil {
-		return domain.SecurityGroupRule{}, err
+		return nil, err
 	}
-	tag, err := p.pool.Exec(ctx, `
-DELETE FROM security_group_rules r USING security_groups g
-WHERE r.id = $1 AND r.security_group_id = $2 AND g.id = r.security_group_id AND g.project_id = $3`, ruleID, groupID, projectID)
+	defer tx.Rollback(ctx)
+	found, err := queryAll(ctx, tx, scanSecurityGroupRule, securityGroupRuleSelect+`WHERE r.security_group_id = $1 AND r.id = ANY($2)
+AND r.security_group_id IN (SELECT id FROM security_groups WHERE project_id = $3) FOR UPDATE OF r`, groupID, ruleIDs, projectID)
 	if err != nil {
-		return domain.SecurityGroupRule{}, err
+		return nil, err
 	}
-	if tag.RowsAffected() == 0 {
-		return domain.SecurityGroupRule{}, ErrSecurityGroupRuleNotFound
+	if len(found) == 0 {
+		return nil, ErrSecurityGroupRuleNotFound
 	}
-	return rule, nil
+	rules, ids := make([]domain.SecurityGroupRule, len(found)), make([]string, len(found))
+	for i := range found {
+		rules[i], ids[i] = found[i].rule, found[i].rule.ID
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM security_group_rules WHERE id = ANY($1)`, ids); err != nil {
+		return nil, err
+	}
+	return rules, tx.Commit(ctx)
 }
 
-// RestoreSecurityGroupRule puts back a rule DeleteSecurityGroupRule removed, with its ID and creation time.
-func (p *Postgres) RestoreSecurityGroupRule(ctx context.Context, groupID string, r domain.SecurityGroupRule) error {
-	_, err := p.pool.Exec(ctx, `
+// RestoreSecurityGroupRules puts back rules DeleteSecurityGroupRules removed, with their IDs and creation times: all of
+// them, or none.
+func (p *Postgres) RestoreSecurityGroupRules(ctx context.Context, groupID string, rules []domain.SecurityGroupRule) error {
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	for _, r := range rules {
+		if _, err := tx.Exec(ctx, `
 INSERT INTO security_group_rules (id, security_group_id, direction, protocol, port_min, port_max, remote_cidr, remote_group_id, description, created_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-		r.ID, groupID, r.Direction, r.Protocol, r.PortMin, r.PortMax, r.RemoteCIDR, r.RemoteGroupID, r.Description, r.CreatedAt)
-	return err
+			r.ID, groupID, r.Direction, r.Protocol, r.PortMin, r.PortMax, r.RemoteCIDR, r.RemoteGroupID, r.Description, r.CreatedAt); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
 }
 
 // ListSecurityGroupVMs lists the VMs a group is attached to, each with all of its groups.

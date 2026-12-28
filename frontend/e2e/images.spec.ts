@@ -62,7 +62,7 @@ test("make an image from a stopped VM and boot a VM from it", async ({ page, req
 
   subnet = await makeSubnet(request, `e2eimg${suffix}`);
   const created = await request.post(`/api/v1/projects/${project}/vms`, {
-    data: { name: vmName, imageId: "platform-cirros", machineTypeId: "small", subnetId: subnet?.subnetId, cloudInit: { username: "cirros", password: "gocubsgo" } },
+    data: { name: vmName, imageId: "platform-cirros", machineTypeId: "small", subnetId: subnet?.subnetId, cloudInit: {} },
   });
   expect(created.ok()).toBeTruthy();
   const vmId = (await created.json()).data.id;
@@ -107,7 +107,7 @@ test("make an image from a stopped VM and boot a VM from it", async ({ page, req
 
   // A VM made from the image boots to a login prompt.
   const copy = await request.post(`/api/v1/projects/${project}/vms`, {
-    data: { name: copyName, imageId: image.id, machineTypeId: "small", subnetId: subnet?.subnetId, cloudInit: { username: "cirros", password: "gocubsgo" } },
+    data: { name: copyName, imageId: image.id, machineTypeId: "small", subnetId: subnet?.subnetId, cloudInit: {} },
   });
   expect(copy.ok(), await copy.text()).toBeTruthy();
   const copyId = (await copy.json()).data.id;

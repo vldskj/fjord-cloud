@@ -167,7 +167,7 @@ function Rules({ projectId, group, direction }: { projectId: string; group: Grou
   const { t } = useI18n();
   const networking = useVPCNetworking();
   const queryClient = useQueryClient();
-  const failureText = useDeleteFailureText();
+  const failureText = useDeleteFailureText(undefined, t.sgRulesDeleteFailed);
   const navigate = useNavigateHere();
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
@@ -267,7 +267,7 @@ function Rules({ projectId, group, direction }: { projectId: string; group: Grou
             name: [ruleService(t, rule), rulePort(rule)].filter(Boolean).join(" · "),
             detail: rulePeer(t, rule),
           }))}
-          remove={(pick) => api.deleteSecurityGroupRule(projectId, group.id, pick.id)}
+          removeAll={(picks) => api.deleteSecurityGroupRules(projectId, group.id, picks.map((pick) => pick.id))}
           onClose={() => setDeleting(false)}
           onDone={(failures) => {
             setDeleting(false);
