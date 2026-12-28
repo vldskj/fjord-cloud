@@ -8,7 +8,7 @@ import { keys, untilRead } from "../../app/queries";
 import { fill, formatDateTime } from "../../format";
 import { quotaText, useI18n } from "../../i18n";
 import type { Messages } from "../../i18n";
-import { Alert, Badge, Breadcrumbs, Button, DescriptionList, Empty, Input, ListCard, Modal, Select, Spinner } from "../../ui";
+import { Alert, Badge, Breadcrumbs, Button, DescriptionList, Empty, Input, ListCard, Modal, Select, Spinner, TableWrap } from "../../ui";
 
 const DAY = 24 * 60 * 60 * 1000;
 const tones = { ok: "success", refused: "warning", failed: "error", cancelled: "neutral", unknown: "neutral" } as const;
@@ -99,7 +99,7 @@ export function AuditLog() {
         ) : entries.length === 0 ? (
           !log.isError && <Empty title={t.audEmpty} />
         ) : (
-          <div className="table-wrap" aria-busy={log.isPlaceholderData}>
+          <TableWrap aria-busy={log.isPlaceholderData}>
             <table className="table">
               <thead>
                 <tr>
@@ -146,7 +146,7 @@ export function AuditLog() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         )}
       </ListCard>
 
@@ -221,13 +221,36 @@ function changeOf(detail: string, t: Messages) {
     "how:restart": t.moveRestart,
     "to:any": `${t.audToHost}: ${t.audAnyHost}`,
   };
+  const labels = new Map([
+    ["from", t.audFromHost],
+    ["to", t.audToHost],
+    ["vm", t.navVMs],
+    ["volumes", t.navVolumes],
+    ["snapshot", t.navSnapshots],
+    ["iso", t.mediaIsoLabel],
+    ["sizeGiB", t.volSize],
+    ["ports", t.lbPort],
+    ["targets", t.lbTargets],
+  ]);
+  const value = (key: string, text: string) => {
+    switch (key) {
+      case "sizeGiB":
+        return `${text} GiB`;
+      case "ports":
+        return text.replace(/>/g, " → ").replace(/,/g, ", ");
+      case "volumes":
+      case "targets":
+        return text.replace(/,/g, ", ");
+    }
+    return text;
+  };
   return detail
     .split(" ")
-    .map(
-      (part) =>
-        names[part] ??
-        quotaText.limit(t, part) ??
-        part.replace(/^from:/, `${t.audFromHost}: `).replace(/^to:/, `${t.audToHost}: `),
-    )
-    .join(", ");
+    .map((part) => {
+      const known = names[part] ?? quotaText.limit(t, part);
+      const at = part.indexOf(":");
+      const key = part.slice(0, Math.max(at, 0));
+      return known ?? (labels.has(key) ? `${labels.get(key)}: ${value(key, part.slice(at + 1))}` : part);
+    })
+    .join(" · ");
 }

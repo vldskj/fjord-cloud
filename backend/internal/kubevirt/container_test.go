@@ -213,3 +213,12 @@ func TestWhoseWordsAnExitHas(t *testing.T) {
 		}
 	}
 }
+
+// What the kubelet writes in place of a program's message that it could not read names a path of the host.
+func TestAMessageTheKubeletCouldNotRead(t *testing.T) {
+	for message, own := range map[string]bool{"Error on reading termination log /var/lib/kubelet/pods/a/b: no": false, "cannot open /data/run.sh": true} {
+		if got := fromProgram(&corev1.ContainerStateTerminated{Reason: "Error", Message: message}); got != own {
+			t.Errorf("%q: %v", message, got)
+		}
+	}
+}

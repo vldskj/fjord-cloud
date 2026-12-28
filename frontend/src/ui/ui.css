@@ -542,7 +542,12 @@ code,
   color: var(--c-text-2);
 }
 
-.empty strong {
+.empty h1 {
+  font-size: inherit;
+}
+
+.empty strong,
+.empty h1 {
   color: var(--c-text);
 }
 

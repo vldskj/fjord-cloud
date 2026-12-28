@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { shot } from "./shot";
 
 // What the screens show of a cluster that did not answer in time, with the API answered here.
 
@@ -27,11 +28,6 @@ async function serve(page: Page, answers: Record<string, unknown>) {
   });
 }
 
-const shot = async (page: Page, name: string) => {
-  if (process.env.SHOTS) {
-    await page.screenshot({ path: `${process.env.SHOTS}/silent-${name}.png` });
-  }
-};
 const again = (page: Page) => page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
 
 test("a VM keeps what was read before while the cluster does not answer", async ({ page }) => {
@@ -97,7 +93,7 @@ test("a VM that was never read is shown with what the database has", async ({ pa
   await expect(page.getByText(stale)).toBeVisible();
   await expect(page.getByRole("heading", { name: /web/ })).toBeVisible();
   await expect(page.locator(".dl-row").filter({ hasText: "IP" }).first()).toContainText("확인 안 됨");
-  await shot(page, "vm");
+  await shot(page, "silent-vm");
   await page.goto("/projects/p/vms/x/events");
   await expect(page.getByText("최근 이벤트가 없습니다")).toHaveCount(0);
 });
@@ -113,7 +109,7 @@ test("VPCs and subnets are neither ready nor in the way", async ({ page }) => {
   await expect(page.getByRole("button", { name: "VPC 만들기" })).toBeEnabled();
   await row.getByRole("checkbox").check();
   await expect(page.getByRole("button", { name: "삭제", exact: true })).toBeEnabled();
-  await shot(page, "vpcs");
+  await shot(page, "silent-vpcs");
   asked = 0;
   await expect.poll(() => asked, { timeout: 20_000 }).toBeGreaterThan(0); // it is asked again until it is known
   await page.goto("/projects/p/vpcs/n");
@@ -131,7 +127,7 @@ test("a VM's address that could not be read is not taken for none", async ({ pag
   await page.getByRole("tab", { name: /가상 머신/ }).click();
   const row = page.getByRole("row").filter({ hasText: "vm-one" });
   await expect(row).toContainText("확인 안 됨");
-  await shot(page, "group");
+  await shot(page, "silent-group");
   answers["/projects/p/security-groups/g"] = { ...group, vms: [user("vm-one", "")] };
   await again(page);
   await expect(row).toContainText("—");
@@ -144,14 +140,14 @@ test("a group says while its rules are being applied", async ({ page }) => {
   await page.goto("/projects/p/security-groups/g");
   const applying = page.getByText("지운 규칙은 아직 열려 있을 수 있습니다");
   await expect(applying).toBeVisible();
-  await shot(page, "group-applying");
+  await shot(page, "silent-group-applying");
   await page.reload(); // it is not only said to the one who made the change
   await expect(applying).toBeVisible();
   const unread = page.getByText("규칙이 적용되었는지 확인하지 못했습니다");
   answers["/projects/p/security-groups/g"] = { ...group, rulesUnread: true };
   await expect(unread).toBeVisible({ timeout: 10_000 }); // asked for again by itself, and soon
   await expect(applying).toBeHidden();
-  await shot(page, "group-rules-unread");
+  await shot(page, "silent-group-rules-unread");
   answers["/projects/p/security-groups/g"] = group;
   await again(page);
   await expect(unread).toBeHidden();
@@ -175,7 +171,7 @@ test("deleting many volumes shows how far it is", async ({ page }) => {
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("button", { name: /20개/ }).click();
   await expect(dialog.getByRole("status")).toHaveText(/^([1-9]|1\d)\/20 완료$/);
-  await shot(page, "volumes-progress");
+  await shot(page, "silent-volumes-progress");
   await expect(dialog).toBeHidden({ timeout: 15_000 });
   expect(deleted).toBe(20);
 });
@@ -206,7 +202,7 @@ test("rules are deleted together, and all stay when that fails", async ({ page }
   await expect(page.getByRole("alert")).toHaveCount(1);
   await expect(page.getByRole("alert")).toContainText(/^규칙 70개를 삭제하지 못했습니다: /);
   await expect(page.getByRole("alert")).not.toContainText("80");
-  await shot(page, "rules-failed");
+  await shot(page, "silent-rules-failed");
   await expect(page.getByRole("row")).toHaveCount(71);
   await deleteAll();
   await expect(page.getByText("8069")).toHaveCount(0);
@@ -220,7 +216,7 @@ test("snapshots say what is not known", async ({ page }) => {
   await expect(page.getByText(stale)).toBeVisible();
   await expect(page.getByRole("row").filter({ hasText: "new" })).toContainText("확인 안 됨");
   await expect(page.getByRole("row").filter({ hasText: "old" })).toContainText("사용 가능");
-  await shot(page, "snapshots");
+  await shot(page, "silent-snapshots");
   await page.goto("/projects/p/snapshots/new");
   await expect(page.getByText(stale).first()).toBeVisible();
   await expect(page.locator(".dl-row").filter({ hasText: "확인 안 됨" })).toHaveCount(2);
@@ -243,7 +239,7 @@ test("containers are shown without their state, and one that was read keeps it",
   await expect(page.locator(".dl-row").filter({ hasText: "확인 안 됨" })).toHaveCount(2); // started, restarts
   await expect(page.getByRole("button", { name: "중지", exact: true })).toBeDisabled();
   await expect(page.getByRole("button", { name: "다시 시작", exact: true })).toBeDisabled();
-  await shot(page, "container");
+  await shot(page, "silent-container");
   answers["/projects/p/containers/x"] = container;
   await again(page);
   await expect(page.getByText("실행 중")).toBeVisible();
@@ -302,7 +298,7 @@ test("clusters are shown without their state, and nothing that depends on it is 
   await expect(page.getByRole("button", { name: "워커 수 변경", exact: true })).toBeDisabled();
   await expect(page.getByText("업그레이드 중")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "삭제", exact: true })).toBeEnabled();
-  await shot(page, "cluster");
+  await shot(page, "silent-cluster");
   // It is not taken for one that changes, which is asked for every 4 seconds.
   asked = 0;
   await page.waitForTimeout(6000);
@@ -324,5 +320,5 @@ test("load balancers and floating IPs that could not be read are not being made"
   await expect(page.getByText(stale)).toBeVisible();
   await expect(page.locator(".dl-row").filter({ hasText: ip.address })).toContainText("확인 안 됨");
   await expect(page.getByRole("row").filter({ has: page.getByRole("link", { name: "web" }) })).toContainText("확인 안 됨");
-  await shot(page, "lb");
+  await shot(page, "silent-lb");
 });

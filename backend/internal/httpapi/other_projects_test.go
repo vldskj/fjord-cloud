@@ -125,7 +125,7 @@ var projectCalls = map[string][]projectCall{
 		{path: "/vms", body: newVM + `"imageId":"<image>","securityGroupIds":["<group>"]}`},
 		{path: "/vms", body: newVM + `"boot":{"iso":"<iso>","driverIso":"<driverISO>","osType":"windows"}}`}},
 	"GET /vms/{vmID}":                         {{path: "/vms/<vm>"}},
-	"DELETE /vms/{vmID}":                      {{path: "/vms/<vm>"}},
+	"DELETE /vms/{vmID}":                      {{path: "/vms/<vm>"}, {path: "/vms/<isoVM>?volumes=<isoVolume>"}},
 	"DELETE /vms/{vmID}/cdroms/{index}":       {{path: "/vms/<isoVM>/cdroms/0"}},
 	"PUT /vms/{vmID}/cdrom":                   {{path: "/vms/<vm>/cdrom", body: `{"imageId":"<iso>"}`}},
 	"DELETE /vms/{vmID}/cdrom":                {{path: "/vms/<vm>/cdrom"}},
@@ -152,11 +152,11 @@ var projectCalls = map[string][]projectCall{
 	"POST /volumes/{volumeID}/restore/accept": {{path: "/volumes/<heldVolume>/restore/accept"}},
 	"POST /volumes/{volumeID}/restore/cancel": {{path: "/volumes/<restoringVolume>/restore/cancel"}},
 	"GET /backups":                            {{path: "/backups"}},
-	"POST /backups":                           {{path: "/backups", body: `{"name":"new","volumeId":"<volume>"}`}},
+	"POST /backups":                           {{path: "/backups", body: `{"name":"new","volumeId":"<volume>"}`}, {path: "/backups", body: `{"name":"new","vmId":"<vm>"}`}},
 	"GET /backups/{backupID}":                 {{path: "/backups/<backup>"}},
 	"DELETE /backups/{backupID}":              {{path: "/backups/<freeBackup>"}},
 	"POST /backups/{backupID}/volumes":        {{path: "/backups/<backup>/volumes", body: `{"name":"new"}`}},
-	"POST /backups/{backupID}/vms":            {{path: "/backups/<vmBackup>/vms", body: `{"name":"new","subnetId":"<subnet>"}`}},
+	"POST /backups/{backupID}/vms":            {{path: "/backups/<vmBackup>/vms", body: `{"name":"new","subnetId":"<subnet>","securityGroupIds":["<group>"]}`}},
 	"GET /vms/{vmID}/backup-estimate":         {{path: "/vms/<vm>/backup-estimate"}},
 	"POST /vms/{vmID}/restore/cancel":         {{path: "/vms/<vm>/restore/cancel", own: http.StatusConflict}},
 	"POST /vms/{vmID}/restore/accept":         {{path: "/vms/<vm>/restore/accept", own: http.StatusConflict}},
@@ -314,6 +314,7 @@ func (w *twoProjects) fill(project, prefix, net string) things {
 	}
 	w.volumes[add("volume", "/volumes", `{"name":"NAME","sizeGiB":1}`)] = kubevirt.VolumeState{Status: kubevirt.VolumeAvailable}
 	w.volumes[add("usedVolume", "/volumes", `{"name":"NAME","sizeGiB":1,"vmId":"<usedVM>"}`)] = kubevirt.VolumeState{Status: kubevirt.VolumeInUse}
+	w.volumes[add("isoVolume", "/volumes", `{"name":"NAME","sizeGiB":1,"vmId":"<isoVM>"}`)] = kubevirt.VolumeState{Status: kubevirt.VolumeInUse}
 	w.halted.states[add("snapshot", "/snapshots", `{"name":"NAME","volumeId":"<volume>"}`)] = kubevirt.SnapshotState{Status: kubevirt.SnapshotReady}
 	w.halted.states[add("rootSnapshot", "/snapshots", `{"name":"NAME","vmId":"<vm>"}`)] = kubevirt.SnapshotState{Status: kubevirt.SnapshotReady}
 	for _, kind := range []string{"volumeRevertSnapshot", "vmRevertSnapshot", "imageSnapshot", "copiedSnapshot"} {
@@ -513,6 +514,40 @@ func TestProjectCallsAreComplete(t *testing.T) {
 	}
 	if found < 15 {
 		t.Errorf("found only %d fields that name things", found)
+	}
+
+	// A query can name a thing too.
+	asked := map[string]string{"follow": "a switch", "range": "a time", "includeDisabled": "a switch", "createdAt": "a time", "vmCreatedAt": "a time",
+		"since": "only for admins", "result": "only for admins", "q": "only for admins", "projectId": "only for admins", "before": "only for admins"}
+	for _, calls := range projectCalls {
+		for _, c := range calls {
+			for _, m := range regexp.MustCompile(`[?&](\w+)=<`).FindAllStringSubmatch(c.path, -1) {
+				asked[m[1]] = "tried"
+			}
+		}
+	}
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	queries := 0
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		text, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range regexp.MustCompile(`(?i:query\(\)|query)\.(?:Get|Has)\("(\w+)"\)`).FindAllStringSubmatch(string(text), -1) {
+			queries++
+			if asked[m[1]] == "" {
+				t.Errorf("%s: a query can name a thing in %q; say in projectCalls how", file, m[1])
+			}
+		}
+	}
+	if queries < 10 {
+		t.Errorf("found only %d values of queries", queries)
 	}
 }
 

@@ -7,7 +7,7 @@ import { projectPath, useProject } from "../app/Layout";
 import { keys, neverLoaded, useLoadBalancers, useNetworks, useVPCNetworking } from "../app/queries";
 import { fill } from "../format";
 import { useI18n } from "../i18n";
-import { Alert, Breadcrumbs, Button, Empty, Input, ListCard, Select, Spinner, useSelection } from "../ui";
+import { Alert, Breadcrumbs, Button, Empty, Input, ListCard, Select, Spinner, TableWrap, useSelection } from "../ui";
 import { BulkDeleteDialog, useDeleteFailureText, StaleAlert } from "./listParts";
 import { HealthCount, LoadBalancerStatus } from "./loadBalancerParts";
 import { NetworkingOffNotice } from "./networkingOff";
@@ -98,7 +98,7 @@ export function LoadBalancers() {
         ) : visible.length === 0 ? (
           <Empty title={t.noMatch} />
         ) : (
-          <div className="table-wrap">
+          <TableWrap>
             <table className="table">
               <thead>
                 <tr>
@@ -147,7 +147,7 @@ export function LoadBalancers() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         )}
       </ListCard>
       {deleting && (

@@ -7,7 +7,7 @@ import type { ProjectSummary } from "../../api";
 import { keys } from "../../app/queries";
 import { fill, formatDateTime } from "../../format";
 import { useI18n } from "../../i18n";
-import { Alert, Breadcrumbs, Button, Empty, Field, Input, ListCard, Modal, Spinner, useSelection } from "../../ui";
+import { Alert, Breadcrumbs, Button, Empty, Field, Input, ListCard, Modal, Spinner, TableWrap, useSelection } from "../../ui";
 import { BulkDeleteDialog, useDeleteFailureText, StaleAlert } from "../listParts";
 import { usageTexts, useContentsText } from "./accountParts";
 
@@ -72,7 +72,7 @@ export function Projects() {
         ) : visible.length === 0 ? (
           <Empty title={t.noMatch} />
         ) : (
-          <div className="table-wrap">
+          <TableWrap>
             <table className="table">
               <thead>
                 <tr>
@@ -117,7 +117,7 @@ export function Projects() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         )}
       </ListCard>
       {deleting && (

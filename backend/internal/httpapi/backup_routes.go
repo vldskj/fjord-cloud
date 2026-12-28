@@ -168,6 +168,7 @@ func createVMBackup(w http.ResponseWriter, r *http.Request, backups *Backups, st
 		writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
 		return
 	}
+	auditDetail(w, "vm:"+detailName(vm.Name))
 	if !refuseWhileVMDeleting(w, vm) || !refuseWhileVMReverting(w, vm) || !refuseUnlessHalted(w, r, snapshots, vm) ||
 		!refuseWhileRootSnapshotting(w, r, store, snapshots, vm) {
 		return
@@ -187,7 +188,7 @@ func createVMBackup(w http.ResponseWriter, r *http.Request, backups *Backups, st
 	// A disk that still grows would be copied at a size other than the one the backup records. The VM's lock keeps a
 	// grow from starting until the backup is recorded, and from then on the store refuses one.
 	read, cancel := context.WithTimeout(r.Context(), stateToChangeTimeout)
-	growing, err := vmDisksGrowing(read, store, disks.status, disks.volumes, disks.growth, vm)
+	growing, err := vmDisksGrowing(read, store, disks.status, disks.volumes, disks.growth, vm, false)
 	cancel()
 	if err != nil {
 		log.Printf("backup of %s: read its disks: %v", vm.ID, err)
@@ -299,6 +300,7 @@ func registerBackupRoutes(router chi.Router, backups *Backups, store Store, prov
 			writeBackupError(w, err)
 			return
 		}
+		auditDetail(w, "volumes:"+detailName(v.Name))
 		if !refuseWhileSnapshotting(w, r, store, snapshots, projectID, []string{v.ID}) {
 			return
 		}
@@ -311,12 +313,17 @@ func registerBackupRoutes(router chi.Router, backups *Backups, store Store, prov
 			writeError(w, http.StatusConflict, "VOLUME_BUSY", "a backup can be taken only of an available volume; it is "+state.Status)
 			return
 		}
-		// As for a VM: not while its disk still grows, where disks grow at all. The volume's lock keeps a grow from
-		// starting until the backup is recorded.
-		if state.Growing && disks.growth != nil {
+		// As for a VM: not while its disk still grows, nor while that is not known, where disks grow at all. A grow
+		// the cluster stopped with an error does not hold it up: the backup records the size asked for. The volume's
+		// lock keeps a grow from starting until the backup is recorded.
+		if (state.Growing && state.GrowMessage == "" || state.GrowthUnread) && disks.growth != nil {
 			grows, err := disks.growth.VolumeGrowthSupported(r.Context())
 			if err != nil {
 				log.Printf("backup of %s: read whether disks grow: %v", v.ID, err)
+				writeError(w, http.StatusServiceUnavailable, "VOLUME_STATE_UNAVAILABLE", "could not read whether the volume is growing; try again")
+				return
+			}
+			if grows && state.GrowthUnread {
 				writeError(w, http.StatusServiceUnavailable, "VOLUME_STATE_UNAVAILABLE", "could not read whether the volume is growing; try again")
 				return
 			}

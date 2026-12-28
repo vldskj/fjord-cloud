@@ -133,11 +133,11 @@ function Home() {
   const project = projects.data?.find((item) => item.id === remembered) ?? projects.data?.[0];
   if (!project) {
     return role === "admin" ? (
-      <Empty title={t.prjEmpty}>
+      <Empty page title={t.prjEmpty}>
         <Link to="/admin/projects">{t.navProjects}</Link>
       </Empty>
     ) : (
-      <Empty title={t.noProjects} />
+      <Empty page title={t.noProjects} />
     );
   }
   return <Navigate to={projectPath(project.id)} replace />;
@@ -145,5 +145,5 @@ function Home() {
 
 function NotFound() {
   const { t } = useI18n();
-  return <Empty title={t.notFound} />;
+  return <Empty page title={t.notFound} />;
 }

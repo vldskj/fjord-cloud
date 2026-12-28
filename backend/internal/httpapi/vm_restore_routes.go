@@ -88,6 +88,7 @@ func registerVMRestoreRoutes(router chi.Router, deps Dependencies, store Store, 
 		if err := made(); err != nil {
 			log.Printf("provision virtual machine %s from backup %s: %v", plan.VirtualMachine.ID, b.ID, err)
 			// It is left, failed, for its owner to delete with what was made of it.
+			auditDetail(w, "vm:"+detailName(plan.VirtualMachine.Name))
 			if ferr := backups.Store.FailQueuedVMRestore(ctx, plan.VirtualMachine.ID, "it could not be made in the cluster"); ferr != nil {
 				log.Printf("fail restore of %s: %v", plan.VirtualMachine.ID, ferr)
 			}

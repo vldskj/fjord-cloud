@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { shot } from "./shot";
 
 // The hosts in admin mode, with the API answered here.
 const GiB = 1024 ** 3;
@@ -52,11 +53,6 @@ async function serve(page: Page, answers: Answers, role = "admin") {
   });
 }
 
-const shot = async (page: Page, name: string) => {
-  if (process.env.SHOTS) {
-    await page.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true });
-  }
-};
 const row = (page: Page, name: string) => page.getByRole("row").filter({ has: page.getByRole("link", { name, exact: true }) });
 const stat = (page: Page, label: string) => page.locator(".stat").filter({ has: page.getByText(label, { exact: true }) });
 

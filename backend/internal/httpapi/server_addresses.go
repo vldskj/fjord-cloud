@@ -26,10 +26,11 @@ var (
 )
 
 // hideShares replaces the servers and paths of the shares that are known, with what follows them, such as a disk's name.
+// A path of one part, such as /data, may as well be a user's own: it goes only with its server before it.
 func hideShares(text string, shares []domain.StorageShare) string {
 	for _, share := range shares {
 		text = hideShare(text, share.Server)
-		if path := strings.TrimRight(share.Share, "/"); path != "" {
+		if path := strings.TrimRight(share.Share, "/"); strings.Count(path, "/") > 1 {
 			text = hideShare(text, path)
 		}
 	}
@@ -53,7 +54,7 @@ func hideShare(text, what string) string {
 		}
 		start, end := from+at, from+at+len(what)
 		from = start + 1
-		if start > 0 && (inName(text[start-1]) || text[start-1] == '.') {
+		if start > 0 && (inName(text[start-1]) || text[start-1] == '.' || text[start-1] == '~') {
 			continue // the end of another name
 		}
 		if start > done && text[start-1] == '[' && end < len(text) && text[end] == ']' {

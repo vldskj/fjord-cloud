@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { shot } from "./shot";
 
 // The limits of a project against a made-up API: where admins set them and where members meet them.
 
@@ -11,11 +12,6 @@ const usage = {
 };
 const contents = { vms: 4, containers: 2, volumes: 5, snapshots: 3, images: 0, networks: 1, loadBalancers: 0, floatingIps: 1, kubernetesClusters: 0 };
 
-const shot = async (page: Page, name: string) => {
-  if (process.env.SHOTS) {
-    await page.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true });
-  }
-};
 
 async function serve(page: Page, start: Record<string, number>, answers: Record<string, unknown> = {}, language = "ko") {
   const state = { quota: start, sent: [] as unknown[], refuse: undefined as unknown };

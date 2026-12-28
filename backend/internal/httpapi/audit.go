@@ -41,6 +41,8 @@ const (
 	auditMaxName = 100
 	// auditMaxAnswer is how much of an answer is looked at for its ID or error code.
 	auditMaxAnswer = 64 << 10
+	// auditMaxDetail is how many characters of a detail are kept.
+	auditMaxDetail = 1000
 	auditPage      = 50
 	// auditLeft is the status of a read its client left before the answer, or that ended as the API stops.
 	auditLeft = 499
@@ -94,7 +96,7 @@ func (a *accounts) audited(w http.ResponseWriter, r *http.Request, user domain.U
 	}
 	entry.TargetName = answer.targetName
 	if entry.TargetID == "" {
-		entry.TargetID, entry.TargetName = made, name
+		entry.TargetID, entry.TargetName = made, cmp.Or(name, answer.targetName)
 	} else if answer.status == http.StatusCreated && made != "" {
 		if name != "" {
 			entry.TargetName = cmp.Or(entry.TargetName, entry.TargetID) + "/" + name
@@ -185,17 +187,21 @@ func plainName(name string) string {
 		}
 		return r
 	}, name))
-	if runes := []rune(name); len(runes) > auditMaxName {
-		return string(runes[:auditMaxName-1]) + "…"
+	return shortened(name, auditMaxName)
+}
+
+func shortened(text string, most int) string {
+	if runes := []rune(text); len(runes) > most {
+		return string(runes[:most-1]) + "…"
 	}
-	return name
+	return text
 }
 
 // nameTarget reads the name of what a request is about, for the audit log. It is for right before a request is served
 // that may be: a deleted thing has no name afterwards, and somebody who may not know of it gets their answer without
 // anybody having looked.
 func nameTarget(w http.ResponseWriter) {
-	if audited, ok := w.(*auditedWriter); ok && audited.name != nil {
+	if audited := auditOf(w); audited != nil && audited.name != nil {
 		audited.targetName = audited.name()
 	}
 }
@@ -264,27 +270,45 @@ type auditedWriter struct {
 	targetName string
 }
 
+// auditOf finds the log's writer in w, which other writers may have been put around, as for members; nil when the
+// request is not in the log.
+func auditOf(w http.ResponseWriter) *auditedWriter {
+	for {
+		if audited, ok := w.(*auditedWriter); ok {
+			return audited
+		}
+		inner, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return nil
+		}
+		w = inner.Unwrap()
+	}
+}
+
 // auditTarget says what a request was about when neither its path nor its answer does. It must be known to exist, as
 // anything can be written in a body.
 func auditTarget(w http.ResponseWriter, id string) {
-	if audited, ok := w.(*auditedWriter); ok {
+	if audited := auditOf(w); audited != nil {
 		audited.target = id
 	}
 }
 
 // auditName says the name of what a request was about, for a handler that has checked whose it is.
 func auditName(w http.ResponseWriter, name string) {
-	if audited, ok := w.(*auditedWriter); ok {
+	if audited := auditOf(w); audited != nil {
 		audited.targetName = plainName(name)
 	}
 }
 
-// auditDetail says what a change was to. Like auditTarget it takes only what has been checked, and never a secret.
+// auditDetail says what a change was to, after what was said before. Like auditTarget it takes only what has been checked, and never a secret.
 func auditDetail(w http.ResponseWriter, detail ...string) {
-	if audited, ok := w.(*auditedWriter); ok {
-		audited.detail = strings.Join(detail, " ")
+	if audited := auditOf(w); audited != nil {
+		audited.detail = shortened(strings.TrimSpace(audited.detail+" "+strings.Join(detail, " ")), auditMaxDetail)
 	}
 }
+
+// detailName is a name for a detail. The screen takes details apart at spaces, so those in a name do not break it.
+func detailName(name string) string { return strings.ReplaceAll(plainName(name), " ", "\u00a0") }
 
 // listAudit answers with a page of the log, and whether there is more after it.
 func (a *accounts) listAudit(w http.ResponseWriter, r *http.Request) {

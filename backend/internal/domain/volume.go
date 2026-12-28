@@ -29,6 +29,8 @@ type Volume struct {
 	// SizeBytes is what the volume was asked to have. How large the disk the guest sees has become cannot be read.
 	Growing     bool   `json:"growing,omitempty"`
 	GrowMessage string `json:"growMessage,omitempty"`
+	// GrowthUnread says whether the disk grows could not be read: Growing false is then not known.
+	GrowthUnread bool `json:"-"`
 	// StateUnread says the cluster did not answer in time: Status is what the database alone implies.
 	StateUnread bool `json:"stateUnread,omitempty"`
 	// DevicePath is where an attached volume shows up inside the guest.

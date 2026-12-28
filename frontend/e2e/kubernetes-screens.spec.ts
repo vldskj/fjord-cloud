@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { shot } from "./shot";
 
 // The Kubernetes screens with the API answered here: what they send, and how they show each state. That clusters
 // really run is tested by backend/e2e.
@@ -19,11 +20,6 @@ const cluster = (name: string, fields: Partial<Cluster> = {}): Cluster => ({
   status: "Running", message: "", workersWait: "", workerCountChange: "any", createdAt, ...fields,
 });
 
-const shot = async (page: Page, name: string) => {
-  if (process.env.SHOTS) {
-    await page.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true });
-  }
-};
 
 async function serve(page: Page, clusters: Cluster[], health: Record<string, unknown> = {}) {
   const state = { clusters, calls: [] as { call: string; body?: unknown }[], refuse: "" };

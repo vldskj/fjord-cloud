@@ -12,7 +12,7 @@ import { useI18n } from "../i18n";
 import { revertBlockReason, RevertDialog, snapshotBlockReason, SnapshotStatus, storedText, TakeSnapshotDialog, useSnapshotRefresh } from "./snapshotParts";
 import { backupBlockReason, BackupStatus, backupStoredText, CreateBackupDialog, useBackupRefresh, volumeBackupWaiting } from "./backupParts";
 import { AttachToVMDialog, DetachDialog, useVolumeRefresh, volumeMessage, VolumeStatus, volumeStatusText } from "./volumeParts";
-import { Alert, Badge, Button, Card, DescriptionList, Empty, PageHeader, Spinner, useConfirm } from "../ui";
+import { Alert, Badge, Button, Card, DescriptionList, Empty, PageHeader, Spinner, TableWrap, useConfirm } from "../ui";
 import { GrowDiskDialog } from "./growParts";
 import { StaleAlert } from "./listParts";
 import { backupHold, snapshotHold, WhyNot } from "./holdParts";
@@ -313,7 +313,7 @@ export function VolumeDetail() {
               {snapshots.data ? t.snapNone : unknown(snapshots)}
             </p>
           ) : (
-            <div className="table-wrap">
+            <TableWrap>
               <table className="table">
                 <thead>
                   <tr>
@@ -338,7 +338,7 @@ export function VolumeDetail() {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </TableWrap>
           )}
         </Card>
       )}

@@ -29,8 +29,8 @@ type memberWriter struct {
 	http.ResponseWriter
 	// hosts has the names and addresses of the hosts, and whether these are all; nil when there is no cluster.
 	hosts func() (names []string, known bool)
-	// shares has where the disks are kept; nil when that is not known.
-	shares func() []domain.StorageShare
+	// shares has where the disks are kept, and whether that was read; nil when there is no cluster.
+	shares func() (shares []domain.StorageShare, known bool)
 }
 
 func (w *memberWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -74,7 +74,9 @@ func (w *memberWriter) withoutHosts(value any) (any, error) {
 	}
 	var shares []domain.StorageShare
 	if w.shares != nil {
-		shares = w.shares()
+		var read bool
+		shares, read = w.shares()
+		known = known && read
 	}
 	hideHosts(plain, names, known, shares)
 	return plain, nil

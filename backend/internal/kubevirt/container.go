@@ -263,7 +263,7 @@ func (c *ContainerCluster) containerPod(pod *corev1.Pod) domain.ContainerPod {
 			p.Finished = !policy.RestartsAfter(int(ended.ExitCode))
 		}
 		if ended != nil {
-			p.Exit = &domain.ContainerExit{Code: int(ended.ExitCode), Message: exitMessage(ended), FromProgram: programEnded[ended.Reason], FinishedAt: ended.FinishedAt.Time}
+			p.Exit = &domain.ContainerExit{Code: int(ended.ExitCode), Message: exitMessage(ended), FromProgram: fromProgram(ended), FinishedAt: ended.FinishedAt.Time}
 		}
 		if waiting := status.State.Waiting; waiting != nil {
 			p.Waiting, p.Message = waiting.Reason, runtimeMessage(waiting.Message)
@@ -302,6 +302,12 @@ func domainRestartPolicy(policy corev1.RestartPolicy) string {
 
 // programEnded has the reasons of a program that ran. Any other, such as StartError, comes with the cluster's own words.
 var programEnded = map[string]bool{"Completed": true, "Error": true, "OOMKilled": true}
+
+// fromProgram says whether the message of an exit is the program's. The kubelet writes one of its own in its place
+// when it cannot read it (kubelet/kuberuntime, getTerminationMessage).
+func fromProgram(ended *corev1.ContainerStateTerminated) bool {
+	return programEnded[ended.Reason] && !strings.HasPrefix(ended.Message, "Error on reading termination log")
+}
 
 // exitMessage is what is worth telling about an exit besides its code, such as OOMKilled.
 func exitMessage(ended *corev1.ContainerStateTerminated) string {

@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { shot } from "./shot";
 
 // Key pairs, with the API answered here. ssh-keygen checks the keys the browser makes.
 const saved = (name: string, id = `key-${name}`) => ({
@@ -90,7 +91,6 @@ function notPublic() {
   ];
 }
 
-const shot = (page: Page, name: string) => (process.env.SHOTS ? page.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true }) : undefined);
 const dialog = (page: Page) => page.getByRole("dialog");
 const button = (page: Page, name: string) => dialog(page).getByRole("button", { name, exact: true });
 

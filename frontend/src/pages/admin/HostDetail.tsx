@@ -8,7 +8,7 @@ import { BUSY_REFRESH_MS, keys, LIST_REFRESH_MS } from "../../app/queries";
 import { fill, formatBytes, formatDateTime } from "../../format";
 import { statusTone, useI18n } from "../../i18n";
 import type { Messages } from "../../i18n";
-import { Alert, Badge, Button, Card, DescriptionList, Empty, PageHeader, Spinner, useSelection } from "../../ui";
+import { Alert, Badge, Button, Card, DescriptionList, Empty, PageHeader, Spinner, TableWrap, useSelection } from "../../ui";
 import { StaleAlert } from "../listParts";
 import { UsageCharts } from "../vmMonitoringTab";
 import type { Chart } from "../vmMonitoringTab";
@@ -91,7 +91,7 @@ export function HostDetail() {
         ) : vms.length === 0 ? (
           <Empty title={t.hostNoVms} />
         ) : (
-          <div className="table-wrap">
+          <TableWrap>
             <table className="table">
               <thead>
                 <tr>
@@ -153,7 +153,7 @@ export function HostDetail() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         )}
       </Card>
       <RecentMoves moves={moves} listed={vms} />

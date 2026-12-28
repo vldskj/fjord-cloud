@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"fmt"
 	"net/http"
 	"testing"
 
@@ -53,5 +54,52 @@ func TestBackupsAndGrowingDisksWaitForEachOther(t *testing.T) {
 	want("a volume backed up", code, out, http.StatusConflict, "BACKUP_IN_PROGRESS")
 	if len(e.prov.grownRoots) != 0 {
 		t.Errorf("the cluster was asked to grow %v", e.prov.grownRoots)
+	}
+}
+
+// A volume's backup waits to know whether its disk grows: where disks grow, a size not read refuses it with 503.
+// Where they do not, nothing is held up.
+func TestAVolumesBackupWaitsToKnowWhetherItGrows(t *testing.T) {
+	for _, grows := range []bool{true, false} {
+		e := newBackupEnvOn(t, true, func(d *Dependencies) { d.VolumeGrowth = fakeGrowth(grows) })
+		e.known(t)
+		v := e.volume(t, fmt.Sprintf("vgu-%t", grows))
+		e.states[v.ID] = kubevirt.VolumeState{Status: kubevirt.VolumeAvailable, GrowthUnread: true}
+		code, out := e.do(t, http.MethodPost, projectBase+"/backups", `{"name":"u","volumeId":"`+v.ID+`"}`)
+		if grows && (code != http.StatusServiceUnavailable || errCode(out) != "VOLUME_STATE_UNAVAILABLE") {
+			t.Errorf("a volume whose size was not read, where disks grow: %d %v", code, out)
+		}
+		if !grows && code != http.StatusCreated {
+			t.Errorf("a volume whose size was not read, where disks do not grow: %d %v", code, out)
+		}
+	}
+}
+
+// A grow the cluster stopped with an error does not hold a backup up: the backup records the size asked for, at least
+// the disk's, so a disk made from it is never smaller than the one backed up. One still growing waits, as before.
+func TestABackupTakesADiskWhoseGrowStoppedOnAnError(t *testing.T) {
+	status := fakeStatusReader{statuses: map[string]string{}, details: map[string]domain.VirtualMachineDetail{}}
+	e := newBackupEnvOn(t, true, func(d *Dependencies) { d.StatusReader, d.VolumeGrowth = status, fakeGrowth(true) })
+	e.known(t)
+	vm, v := e.vm(t, "vgs")
+	free := e.volume(t, "vgs-free")
+	e.snaps.halted[vm.ID] = true
+	if _, err := e.db.GrowVolume(t.Context(), "platform", free.ID, free.SizeBytes+1<<30); err != nil {
+		t.Fatal(err)
+	}
+	stopped := "Ensuring the volume is large enough failed: no space left"
+	e.states[free.ID] = kubevirt.VolumeState{Status: kubevirt.VolumeAvailable, Growing: true, GrowMessage: stopped}
+	code, out := e.do(t, http.MethodPost, projectBase+"/backups", `{"name":"s1","volumeId":"`+free.ID+`"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("a volume whose grow stopped: %d %v", code, out)
+	}
+	if got := int64(data(out)["sizeBytes"].(float64)); got != free.SizeBytes+1<<30 {
+		t.Errorf("the backup records %d bytes, not the %d asked for", got, free.SizeBytes+1<<30)
+	}
+
+	status.details[vm.ID] = domain.VirtualMachineDetail{DataVolumePhase: "Succeeded", RootDiskGrowing: true, RootDiskGrowMessage: stopped}
+	e.states[v.ID] = kubevirt.VolumeState{Status: kubevirt.VolumeInUse, Growing: true, GrowMessage: stopped}
+	if code, out := e.do(t, http.MethodPost, projectBase+"/backups", `{"name":"s2","vmId":"`+vm.ID+`"}`); code != http.StatusCreated {
+		t.Fatalf("a VM whose grows stopped: %d %v", code, out)
 	}
 }

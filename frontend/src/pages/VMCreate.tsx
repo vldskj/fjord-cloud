@@ -12,7 +12,7 @@ import { keys, useAllSubnets, useCustomMachineType, useHealth, useImages, useKey
 import { publicKeyProblem } from "../app/sshKey";
 import { bytesToGib, fill, formatBytes, gibToBytes } from "../format";
 import { statusTone, useI18n } from "../i18n";
-import { Alert, Badge, Button, Card, DescriptionList, Empty, Field, IconButton, Input, PageHeader, Segmented, Select, Spinner, Switch, Tabs, Textarea } from "../ui";
+import { Alert, Badge, Button, Card, DescriptionList, Empty, Field, IconButton, Input, PageHeader, Segmented, Select, Spinner, Switch, TableWrap, Tabs, Textarea } from "../ui";
 import { SlowNote } from "./listParts";
 import { CreateKeyPairDialog } from "./keyPairParts";
 import { MAX_VOLUMES_PER_VM, volumeNameError, volumeSizeError } from "./volumeParts";
@@ -391,7 +391,7 @@ export function VMCreate() {
                 <p className="muted small">{t.createCustomNote}</p>
               </div>
             ) : (
-            <div className="table-wrap" role="radiogroup" aria-label={t.createStepMachineType}>
+            <TableWrap role="radiogroup" aria-label={t.createStepMachineType}>
               {machineTypes.isSuccess && machineTypeList.length === 0 && <Empty title={t.adminMachineTypeEmpty} />}
               <table className="table machine-type-table">
                 <thead>
@@ -432,7 +432,7 @@ export function VMCreate() {
                   })}
                 </tbody>
               </table>
-            </div>
+            </TableWrap>
             )}
           </Card>
 

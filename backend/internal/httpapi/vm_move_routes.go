@@ -230,11 +230,14 @@ func (s vmMoveRoutes) start(w http.ResponseWriter, r *http.Request) {
 // disksGrowing says whether a disk of a VM has yet to get its size: where the VM goes, the new one would take the size
 // it finds for one that the guest has been told of. Where disks do not grow, none ever gets it, and none is waited for.
 func (s vmMoveRoutes) disksGrowing(ctx context.Context, vm domain.VirtualMachine) (bool, error) {
-	return vmDisksGrowing(ctx, s.store, s.reader, s.volumes, s.growth, vm)
+	return vmDisksGrowing(ctx, s.store, s.reader, s.volumes, s.growth, vm, true)
 }
 
 // vmDisksGrowing is disksGrowing with its readers given.
-func vmDisksGrowing(ctx context.Context, store Store, reader StatusReader, volumes VolumeStateReader, growth VolumeGrowthReader, vm domain.VirtualMachine) (bool, error) {
+//
+// stoppedToo counts a grow the cluster stopped with an error as growing: a move waits for it, a backup does not, as it
+// records the size asked for, which is at least the disk's.
+func vmDisksGrowing(ctx context.Context, store Store, reader StatusReader, volumes VolumeStateReader, growth VolumeGrowthReader, vm domain.VirtualMachine, stoppedToo bool) (bool, error) {
 	if growth == nil {
 		return false, nil
 	}
@@ -248,8 +251,9 @@ func vmDisksGrowing(ctx context.Context, store Store, reader StatusReader, volum
 	if detail.StateUnread {
 		return false, errors.New("the root disk could not be read")
 	}
-	if detail.RootDiskGrowing || volumes == nil {
-		return detail.RootDiskGrowing, nil
+	rootGrowing := detail.RootDiskGrowing && (stoppedToo || detail.RootDiskGrowMessage == "")
+	if rootGrowing || volumes == nil {
+		return rootGrowing, nil
 	}
 	attached, err := store.ListVolumesOfVM(ctx, vm.ProjectID, vm.ID)
 	if err != nil || len(attached) == 0 {
@@ -259,10 +263,15 @@ func vmDisksGrowing(ctx context.Context, store Store, reader StatusReader, volum
 	if err != nil {
 		return false, err
 	}
+	unread := false
 	for _, v := range attached {
-		if states[v.ID].Growing {
+		if st := states[v.ID]; st.Growing && (stoppedToo || st.GrowMessage == "") {
 			return true, nil
 		}
+		unread = unread || states[v.ID].GrowthUnread
+	}
+	if unread {
+		return false, errors.New("the sizes of the volumes' disks could not be read")
 	}
 	return false, nil
 }

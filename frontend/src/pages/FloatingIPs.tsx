@@ -9,7 +9,7 @@ import { keys, useFloatingIPs, useFloatingIPsOn } from "../app/queries";
 import { useTellElsewhere } from "../app/leaving";
 import { fill, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
-import { Alert, Breadcrumbs, Button, Empty, Input, ListCard, Spinner, useSelection } from "../ui";
+import { Alert, Breadcrumbs, Button, Empty, Input, ListCard, Spinner, TableWrap, useSelection } from "../ui";
 import { AttachDialog, FloatingIPStatus, useDetachFloatingIP } from "./floatingIPParts";
 import { BulkDeleteDialog, useDeleteFailureText, StaleAlert } from "./listParts";
 
@@ -84,7 +84,7 @@ export function FloatingIPs() {
         ) : visible.length === 0 ? (
           <Empty title={t.noMatch} />
         ) : (
-          <div className="table-wrap">
+          <TableWrap>
             <table className="table">
               <thead>
                 <tr>
@@ -158,7 +158,7 @@ export function FloatingIPs() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableWrap>
         )}
       </ListCard>
 
