@@ -306,6 +306,10 @@ rules:
   - apiGroups: ["kamaji.clastix.io"]
     resources: ["tenantcontrolplanes"]
     verbs: ["get", "list", "create", "update", "delete"]
+  # How much of a host the control planes there have been given.
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
   # The administrator's kubeconfig of a user cluster. Its name holds the cluster's ID, so it cannot be listed here.
   - apiGroups: [""]
     resources: ["secrets"]

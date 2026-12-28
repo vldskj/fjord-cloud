@@ -15,6 +15,7 @@ const (
 	HostControlPlane   = "ControlPlane"
 	HostNotVirtualized = "NotVirtualized" // KubeVirt does not work there
 	HostNoKVM          = "NoKVM"          // it has no hardware virtualization
+	HostTainted        = "Tainted"        // an administrator of the cluster keeps it for something else
 	HostMemoryPressure = "MemoryPressure"
 	HostDiskPressure   = "DiskPressure"
 )

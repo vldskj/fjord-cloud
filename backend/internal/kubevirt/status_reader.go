@@ -31,9 +31,9 @@ type StatusReader struct {
 	// backups is the CronJob that backs up the database, as "namespace/name"; empty when there is none.
 	backups string
 	// containers is the namespace of users' containers; empty when there are none.
-	containers string
-	leases     leaseWatch
-	names      hostNames
+	podNamespaces []string // see UsePodsIn
+	leases        leaseWatch
+	names         hostNames
 	// shared are the listings that requests of the same moment share.
 	shared sharedLists
 }

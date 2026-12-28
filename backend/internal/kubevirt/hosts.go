@@ -37,8 +37,9 @@ const (
 	kvmDevice         = "devices.kubevirt.io/kvm"
 )
 
-// UseContainers names the namespace users' containers run in, whose share of a host Hosts counts too.
-func (r *StatusReader) UseContainers(namespace string) { r.containers = namespace }
+// UsePodsIn names the namespaces of what else is given out on the hosts, for Hosts to count too: users' containers and
+// the control planes of their Kubernetes clusters.
+func (r *StatusReader) UsePodsIn(namespaces ...string) { r.podNamespaces = namespaces }
 
 // leaseWatch knows when each node was last heard of. A node writes its own time in its lease, and its clock may be
 // wrong, so a renewal that is seen to happen counts from when it is seen, as Kubernetes itself does.
@@ -206,15 +207,21 @@ func whyNoVMs(node *corev1.Node, host domain.Host) string {
 	case host.DiskPressure:
 		return domain.HostDiskPressure
 	}
+	// VMs tolerate no taint. Those the cluster sets by itself are among the reasons above.
+	for _, taint := range node.Spec.Taints {
+		if taint.Effect == corev1.TaintEffectNoSchedule || taint.Effect == corev1.TaintEffectNoExecute {
+			if taint.Key == controlPlaneLabel {
+				return domain.HostControlPlane
+			}
+			return domain.HostTainted
+		}
+	}
 	return ""
 }
 
 // hostLoads adds up, by node, what the pods of VMs and containers have been given.
 func (r *StatusReader) hostLoads(ctx context.Context) (map[string]domain.HostLoad, error) {
-	namespaces := []string{r.namespace}
-	if r.containers != "" {
-		namespaces = append(namespaces, r.containers)
-	}
+	namespaces := append([]string{r.namespace}, r.podNamespaces...)
 	lists, errs := make([]*unstructured.UnstructuredList, len(namespaces)), make([]error, len(namespaces)+1)
 	var instances *sharedList
 	reads := []func(){func() { instances, errs[len(namespaces)] = r.list(ctx, sharedListKey{resource: vmInstances}) }}
@@ -227,7 +234,7 @@ func (r *StatusReader) hostLoads(ctx context.Context) (map[string]domain.HostLoa
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
-	loads := map[string]domain.HostLoad{}
+	loads, milliCPUs := map[string]domain.HostLoad{}, map[string]int64{}
 	for i := range instances.items {
 		vmi := &instances.items[i]
 		if node := statusField(vmi, "nodeName"); node != "" && !instanceEnded(vmi) {
@@ -249,10 +256,15 @@ func (r *StatusReader) hostLoads(ctx context.Context) (map[string]domain.HostLoa
 			load := loads[pod.Spec.NodeName]
 			load.MemoryBytes += podRequest(&pod, corev1.ResourceMemory).Value()
 			if i > 0 { // a VM's pod asks for less than its vCPUs
-				load.VCPUs += podRequest(&pod, corev1.ResourceCPU).Value()
+				milliCPUs[pod.Spec.NodeName] += podRequest(&pod, corev1.ResourceCPU).MilliValue()
 			}
 			loads[pod.Spec.NodeName] = load
 		}
+	}
+	for node, milli := range milliCPUs {
+		load := loads[node]
+		load.VCPUs += (milli + 999) / 1000 // rounded up once, not for each pod
+		loads[node] = load
 	}
 	return loads, nil
 }
@@ -335,10 +347,13 @@ func guestMemory(vmi *unstructured.Unstructured) int64 {
 	return 0
 }
 
-// How old what is known of the hosts' names may be, and how often they are read.
 const (
-	hostNamesAge   = 5 * time.Minute
-	hostNamesEvery = 30 * time.Second
+	// hostNamesAge is how old what is known of the hosts' names may be.
+	hostNamesAge = 5 * time.Minute
+	// hostsEvery is how often the hosts are looked at, which has to be before a lease runs out: see leaseWatch. The
+	// second look is after hostsAgain, when a node has renewed its lease, which it does every 10 seconds.
+	hostsEvery = 30 * time.Second
+	hostsAgain = 12 * time.Second
 )
 
 // hostNames has what every host seen since the start is called, also those that are gone.
@@ -374,26 +389,21 @@ func (r *StatusReader) HostNames() (names []string, known bool) {
 	return slices.Sorted(maps.Keys(r.names.names)), time.Since(r.names.readAt) < hostNamesAge
 }
 
-// WatchHostNames keeps HostNames up to date until ctx ends.
-func (r *StatusReader) WatchHostNames(ctx context.Context) {
-	ticker := time.NewTicker(hostNamesEvery)
-	defer ticker.Stop()
-	for {
-		_ = crash.Call("read the hosts' names", func() error {
+// WatchHosts keeps up to date what the hosts are called and when each was last heard of, until ctx ends.
+func (r *StatusReader) WatchHosts(ctx context.Context) {
+	for wait := hostsAgain; ; wait = hostsEvery {
+		_ = crash.Call("look at the hosts", func() error {
 			ctx, cancel := context.WithTimeout(ctx, sharedListTimeout)
 			defer cancel()
-			nodes, err := r.client.Resource(clusterNodes).List(ctx, metav1.ListOptions{})
-			if err != nil {
-				log.Printf("read the hosts' names: %v", err)
-				return nil
+			if _, err := r.hosts(ctx); err != nil {
+				log.Printf("look at the hosts: %v", err)
 			}
-			r.names.saw(nodes.Items, time.Now())
 			return nil
 		})
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-time.After(wait):
 		}
 	}
 }

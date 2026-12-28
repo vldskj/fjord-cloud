@@ -13,6 +13,7 @@ const whyTexts: Record<string, keyof Messages> = {
   ControlPlane: "hostControlPlane",
   NotVirtualized: "hostNotVirtualized",
   NoKVM: "hostNoKvm",
+  Tainted: "hostTainted",
   MemoryPressure: "hostMemoryPressure",
   DiskPressure: "hostDiskPressure",
 };

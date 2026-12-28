@@ -116,8 +116,8 @@ func main() {
 			log.Fatalf("config: %v", err)
 		}
 		statusReader.UseBackups(cfg.BackupCronJob)
-		statusReader.UseContainers(cfg.ContainerNamespace)
-		go statusReader.WatchHostNames(context.Background())
+		statusReader.UsePodsIn(cfg.ContainerNamespace, cfg.KubernetesNamespace)
+		go statusReader.WatchHosts(context.Background())
 		accountOptions.HostNames = statusReader.HostNames
 		usageReader, err := kubevirt.NewDynamicUsageReader(cfg.KubeVirtNamespace, cfg.KubeconfigPath)
 		if err != nil {

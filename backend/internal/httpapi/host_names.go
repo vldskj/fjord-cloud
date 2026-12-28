@@ -101,7 +101,11 @@ var saysHost = []*regexp.Regexp{
 	regexp.MustCompile(`(Successfully assigned \S+ to )\S+`),
 	regexp.MustCompile(`(\b[Nn]ode(?:\(s\)|s)? )"[^"]+"`),
 	regexp.MustCompile(`(\b[Nn]ode(?:\(s\)|s)? )'[^']+'`),
+	regexp.MustCompile(`(\b[Nn]odes? )[a-z-]*[0-9.][a-z0-9.-]*[a-z0-9]\b`), // no word of theirs has a digit or a dot in it
+	regexp.MustCompile(`(\bNode )[a-z0-9][a-z0-9-]*( (?:is|has|was|status|event)\b)`),
 }
+
+var domainAfterName = regexp.MustCompile(`^(?:\.[a-z0-9][a-z0-9-]*)+`)
 
 // hideHostNames replaces names, the longest first, where they stand by themselves: not the kvm1 in kvm1-test.
 func hideHostNames(text string, names []string) string {
@@ -127,13 +131,14 @@ func hideHostNames(text string, names []string) string {
 			}
 			out.WriteString(rest[:at])
 			out.WriteString(someHost)
+			end += len(domainAfterName.FindString(rest[end:]))
 			before, rest = name[len(name)-1], rest[end:]
 		}
 		out.WriteString(rest)
 		text = out.String()
 	}
 	for _, says := range saysHost {
-		text = says.ReplaceAllString(text, "${1}"+someHost)
+		text = says.ReplaceAllString(text, "${1}"+someHost+"${2}")
 	}
 	return text
 }
