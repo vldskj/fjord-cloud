@@ -103,9 +103,11 @@ var (
 // The kinds of work of the line.
 const (
 	BackupWorkRestore = "restore"
-	BackupWorkDelete  = "delete"
-	BackupWorkBackup  = "backup"
-	BackupWorkCheck   = "check"
+	// BackupWorkRestoreVM fills the disks of a VM made from a backup.
+	BackupWorkRestoreVM = "restorevm"
+	BackupWorkDelete    = "delete"
+	BackupWorkBackup    = "backup"
+	BackupWorkCheck     = "check"
 )
 
 // The IDs of a check's work: whether it may write the store's mark.
@@ -201,8 +203,12 @@ func (p *Postgres) ListBackupsOfVolume(ctx context.Context, projectID string, vo
 // UnfinishedRestores returns the sizes of the backups that volumes still wait to be filled from, or are being
 // filled from now.
 func (p *Postgres) UnfinishedRestores(ctx context.Context) ([]int64, error) {
-	rows, err := p.pool.Query(ctx, `SELECT b.size_bytes FROM volumes v JOIN backups b ON b.id = v.source_backup_id
-		WHERE v.restore_state IN ('Queued', 'Running') ORDER BY v.created_at, v.id`)
+	rows, err := p.pool.Query(ctx, `SELECT size_bytes FROM (
+  SELECT b.size_bytes, v.created_at, v.id FROM volumes v JOIN backups b ON b.id = v.source_backup_id
+    WHERE v.restore_state IN ('Queued', 'Running') AND v.vm_id IS NULL
+  UNION ALL
+  SELECT b.size_bytes, m.created_at, m.id FROM virtual_machines m JOIN backups b ON b.id = m.source_backup_id
+    WHERE m.restore_state IN ('Queued', 'Running')) r ORDER BY created_at, id`)
 	if err != nil {
 		return nil, err
 	}
@@ -250,17 +256,31 @@ func (p *Postgres) NextBackupWork(ctx context.Context, skip ...string) (domain.B
 	if skip == nil {
 		skip = []string{}
 	}
+	// A volume a VM's restore fills is attached to that VM, and is filled with it.
 	v, err := scanVolume(p.pool.QueryRow(ctx, `SELECT `+volumeSelectColumns+` FROM volumes
-WHERE restore_state = 'Queued' AND id <> ALL($1)`+nextInTurn, skip))
+WHERE restore_state = 'Queued' AND vm_id IS NULL AND id <> ALL($1)`+nextInTurn, skip))
 	if err == nil {
-		var age *float64
-		if err := p.pool.QueryRow(ctx, `SELECT extract(epoch FROM now() - created_at)::float8 FROM volumes WHERE id = $1`, v.ID).Scan(&age); err != nil {
+		age, err := ageOf(ctx, p.pool, "volumes", v.ID)
+		if err != nil {
 			return domain.BackupWork{}, false, err
 		}
 		b, err := p.GetBackup(ctx, v.ProjectID, v.SourceBackupID)
-		return domain.BackupWork{Kind: BackupWorkRestore, Backup: b, Volume: v, Age: seconds(age)}, err == nil, err
+		return domain.BackupWork{Kind: BackupWorkRestore, Backup: b, Volume: v, Age: age}, err == nil, err
 	}
 	if !errors.Is(err, ErrVolumeNotFound) {
+		return domain.BackupWork{}, false, err
+	}
+	var vmID string
+	err = p.pool.QueryRow(ctx, `SELECT id FROM virtual_machines WHERE restore_state = 'Queued' AND id <> ALL($1)`+nextInTurn, skip).Scan(&vmID)
+	if err == nil {
+		vm, volumes, b, err := p.vmRestoreWork(ctx, p.pool, vmID)
+		if err != nil {
+			return domain.BackupWork{}, false, err
+		}
+		age, err := ageOf(ctx, p.pool, "virtual_machines", vmID)
+		return domain.BackupWork{Kind: BackupWorkRestoreVM, Backup: b, VM: vm, Volumes: volumes, Age: age}, err == nil, err
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
 		return domain.BackupWork{}, false, err
 	}
 	for _, w := range []struct{ kind, status string }{{BackupWorkDelete, domain.BackupDeleting}, {BackupWorkBackup, domain.BackupQueued}} {
@@ -278,8 +298,11 @@ WHERE status = $1 AND (retry_at IS NULL OR retry_at <= now())`+nextInTurn, w.sta
 
 // workID is what work_id holds for a piece of work: the volume of a restore, the backup otherwise.
 func workID(w domain.BackupWork) string {
-	if w.Kind == BackupWorkRestore {
+	switch w.Kind {
+	case BackupWorkRestore:
 		return w.Volume.ID
+	case BackupWorkRestoreVM:
+		return w.VM.ID
 	}
 	return w.Backup.ID
 }
@@ -300,6 +323,15 @@ func (p *Postgres) StartBackupWork(ctx context.Context, w domain.BackupWork) err
 		switch w.Kind {
 		case BackupWorkRestore:
 			tag, err = tx.Exec(ctx, `UPDATE volumes SET restore_state = 'Running' WHERE id = $1 AND restore_state = 'Queued'`, w.Volume.ID)
+		case BackupWorkRestoreVM:
+			var moved bool
+			if moved, err = setVMRestore(ctx, tx, w.VM.ID, `restore_state = 'Running'`, []string{domain.RestoreQueued}); err != nil {
+				return err
+			}
+			if !moved {
+				return ErrBackupWorkGone
+			}
+			return takeLine(ctx, tx, w.Kind, workID(w), w.Backup.ProjectID)
 		case BackupWorkDelete:
 			tag, err = tx.Exec(ctx, `UPDATE backups SET status_message = '' WHERE id = $1 AND status = 'Deleting'`, w.Backup.ID)
 		case BackupWorkBackup:
@@ -367,9 +399,11 @@ type LineWork struct {
 	OutcomeAge time.Duration
 	Failure    string
 	Result     string
-	// Backup is the backup it works on; Volume the volume a restore fills.
-	Backup domain.Backup
-	Volume domain.Volume
+	// Backup is the backup it works on; Volume the volume a restore fills; VM and Volumes what a VM's restore fills.
+	Backup  domain.Backup
+	Volume  domain.Volume
+	VM      domain.VirtualMachine
+	Volumes []domain.Volume
 }
 
 // CurrentBackupWork returns what the line does, with the rows it works on.
@@ -392,6 +426,8 @@ SELECT work_kind, work_id, work_started, work_progress, extract(epoch FROM now()
 		if w.Volume, err = scanVolume(p.pool.QueryRow(ctx, `SELECT `+volumeSelectColumns+` FROM volumes WHERE id = $1`, w.ID)); err == nil {
 			w.Backup, err = p.GetBackup(ctx, w.Volume.ProjectID, w.Volume.SourceBackupID)
 		}
+	case BackupWorkRestoreVM:
+		w.VM, w.Volumes, w.Backup, err = p.vmRestoreWork(ctx, p.pool, w.ID)
 	}
 	return w, err
 }
@@ -515,6 +551,15 @@ func (p *Postgres) MarkBackupDeleting(ctx context.Context, projectID string, id 
 		if len(restoring) > 0 {
 			return fmt.Errorf("%w: volume %s; delete it, or wait until it is made", ErrBackupInUse, strings.Join(restoring, ", "))
 		}
+		if rows, err = tx.Query(ctx, `SELECT name FROM virtual_machines WHERE source_backup_id = $1 AND restore_state <> '' ORDER BY name`, id); err != nil {
+			return err
+		}
+		if restoring, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			return err
+		}
+		if len(restoring) > 0 {
+			return fmt.Errorf("%w: virtual machine %s; delete it, or wait until it is made", ErrBackupInUse, strings.Join(restoring, ", "))
+		}
 		switch b.Status {
 		case domain.BackupQueued:
 			_, err = tx.Exec(ctx, `DELETE FROM backups WHERE id = $1`, id)
@@ -600,7 +645,7 @@ func (p *Postgres) HoldQueuedRestore(ctx context.Context, volumeID string, why s
 // AcceptRestore keeps a held volume as it is, for its owner who has looked at it: it is then a volume like any other.
 func (p *Postgres) AcceptRestore(ctx context.Context, projectID string, volumeID string) (domain.Volume, error) {
 	v, err := scanVolume(p.pool.QueryRow(ctx, `UPDATE volumes SET restore_state = '', restore_error = ''
-WHERE project_id = $1 AND id = $2 AND restore_state = 'Held' RETURNING `+volumeSelectColumns, projectID, volumeID))
+WHERE project_id = $1 AND id = $2 AND restore_state = 'Held' AND vm_id IS NULL RETURNING `+volumeSelectColumns, projectID, volumeID))
 	if errors.Is(err, ErrVolumeNotFound) {
 		if _, gerr := p.GetVolume(ctx, projectID, volumeID); gerr == nil {
 			return domain.Volume{}, ErrVolumeRestoring
@@ -611,7 +656,7 @@ WHERE project_id = $1 AND id = $2 AND restore_state = 'Held' RETURNING `+volumeS
 
 // ListUnfinishedRestores returns the volumes still to be filled from a backup, being filled, or being cancelled.
 func (p *Postgres) ListUnfinishedRestores(ctx context.Context) ([]domain.Volume, error) {
-	return p.listVolumes(ctx, `WHERE restore_state IN ('Queued', 'Running', 'Cancelling') ORDER BY created_at, id`)
+	return p.listVolumes(ctx, `WHERE restore_state IN ('Queued', 'Running', 'Cancelling') AND vm_id IS NULL ORDER BY created_at, id`)
 }
 
 // FailQueuedRestore fails a volume that waits to be filled and cannot be, without the line's slot.
@@ -625,7 +670,7 @@ func (p *Postgres) FailQueuedRestore(ctx context.Context, volumeID string, why s
 func (p *Postgres) CancelRestore(ctx context.Context, projectID string, volumeID string) (domain.Volume, error) {
 	v, err := scanVolume(p.pool.QueryRow(ctx, `
 UPDATE volumes SET restore_state = CASE WHEN restore_state = 'Running' THEN 'Cancelling' ELSE restore_state END
-WHERE project_id = $1 AND id = $2 AND restore_state IN ('Queued', 'Running', 'Cancelling')
+WHERE project_id = $1 AND id = $2 AND restore_state IN ('Queued', 'Running', 'Cancelling') AND vm_id IS NULL
 RETURNING `+volumeSelectColumns, projectID, volumeID))
 	if errors.Is(err, ErrVolumeNotFound) {
 		if _, gerr := p.GetVolume(ctx, projectID, volumeID); gerr == nil {

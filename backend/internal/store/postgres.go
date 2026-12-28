@@ -318,7 +318,7 @@ SELECT * FROM (VALUES
 ) AS defaults (id, project_id, name, os_type, source_url, status, scope)
 WHERE EXISTS (SELECT 1 FROM first)
 ON CONFLICT (id) DO NOTHING;
-`+securityGroupSchema+seedDefaultSecurityGroups+floatingIPSchema+loadBalancerSchema+vpcDNSSchema+vmAddressSchema+containerSchema+accountSchema+projectQuotaSchema+kubernetesClusterSchema+kubernetesWorkerSchema+auditSchema+backupSchema+vmBackupSchema)
+`+securityGroupSchema+seedDefaultSecurityGroups+floatingIPSchema+loadBalancerSchema+vpcDNSSchema+vmAddressSchema+containerSchema+accountSchema+projectQuotaSchema+kubernetesClusterSchema+kubernetesWorkerSchema+auditSchema+backupSchema+vmBackupSchema+vmRestoreSchema)
 	return err
 }
 
@@ -411,7 +411,7 @@ ORDER BY created_at DESC, name`, projectID)
 
 const vmSelectColumns = "id, project_id, name, image_id, machine_type_id, subnet_id, status, created_at, cpu, memory_bytes, root_disk_bytes, " +
 	"root_disk_generation, revert_disk, COALESCE(reverting_to, ''), COALESCE(revert_error, ''), os_type, firmware, install_iso_attached, " +
-	"COALESCE(driver_iso_image_id, '')"
+	"COALESCE(driver_iso_image_id, ''), COALESCE(source_backup_id, ''), restore_state, restore_error"
 
 // scanVirtualMachine reads a row selected with vmSelectColumns.
 func scanVirtualMachine(row pgx.Row) (domain.VirtualMachine, error) {
@@ -419,7 +419,7 @@ func scanVirtualMachine(row pgx.Row) (domain.VirtualMachine, error) {
 	var machineTypeID, subnetID *string
 	if err := row.Scan(&vm.ID, &vm.ProjectID, &vm.Name, &vm.ImageID, &machineTypeID, &subnetID, &vm.Status, &vm.CreatedAt,
 		&vm.CPU, &vm.MemoryBytes, &vm.RootDiskBytes, &vm.RootDiskGeneration, &vm.RevertDisk, &vm.RevertingTo, &vm.RevertError,
-		&vm.OSType, &vm.Firmware, &vm.InstallISOAttached, &vm.DriverISOImageID); err != nil {
+		&vm.OSType, &vm.Firmware, &vm.InstallISOAttached, &vm.DriverISOImageID, &vm.SourceBackupID, &vm.RestoreState, &vm.RestoreError); err != nil {
 		return domain.VirtualMachine{}, err
 	}
 	if machineTypeID != nil {
@@ -451,7 +451,11 @@ func (p *Postgres) MarkVirtualMachineDeleting(ctx context.Context, projectID str
 			}
 			return err
 		}
-		if err := vmBackedUp(ctx, tx, vmID); err != nil {
+		// One made from a backup can go once its filling has ended, held or failed.
+		if err := vmBackupWaiting(ctx, tx, vmID); err != nil {
+			return err
+		}
+		if err := vmRestoring(ctx, tx, vmID, true); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `UPDATE virtual_machines SET status = $2 WHERE id = $1`, vmID, domain.VirtualMachineDeleting)
@@ -602,20 +606,9 @@ func (p *Postgres) CreateVirtualMachine(ctx context.Context, projectID string, i
 	}
 
 	subnetID := strings.TrimSpace(input.SubnetID)
-	var subnet *domain.Subnet
-	if subnetID != "" {
-		var s domain.Subnet
-		if err := tx.QueryRow(ctx, `
-SELECT id, network_id, project_id, name, cidr, gateway, type, ovn_subnet_name, nad_name, status, created_at
-FROM subnets
-WHERE id = $1 AND project_id = $2`, subnetID, projectID).
-			Scan(&s.ID, &s.NetworkID, &s.ProjectID, &s.Name, &s.CIDR, &s.Gateway, &s.Type, &s.OVNSubnetName, &s.NADName, &s.Status, &s.CreatedAt); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return domain.VirtualMachineProvisioningPlan{}, ErrNotFound
-			}
-			return domain.VirtualMachineProvisioningPlan{}, err
-		}
-		subnet = &s
+	subnet, err := readVMSubnet(ctx, tx, projectID, subnetID)
+	if err != nil {
+		return domain.VirtualMachineProvisioningPlan{}, err
 	}
 
 	vmID := makeVirtualMachineID(projectID, name)
@@ -635,27 +628,7 @@ RETURNING `+vmSelectColumns, vmID, projectID, name, imageID, nullableString(mach
 	if err != nil {
 		return domain.VirtualMachineProvisioningPlan{}, err
 	}
-	if input.PrivateIP != "" {
-		if subnet == nil {
-			return domain.VirtualMachineProvisioningPlan{}, errors.New("a private IP needs a subnet")
-		}
-		if err := saveChosenIP(ctx, tx, vm.ID, subnet.ID, input.PrivateIP); err != nil {
-			return domain.VirtualMachineProvisioningPlan{}, err
-		}
-	}
-	var networkID string
-	groupIDs := input.SecurityGroupIDs
-	if subnet != nil {
-		networkID = subnet.NetworkID
-		if len(groupIDs) == 0 {
-			id, err := defaultSecurityGroupID(ctx, tx, networkID)
-			if err != nil {
-				return domain.VirtualMachineProvisioningPlan{}, err
-			}
-			groupIDs = []string{id}
-		}
-	}
-	groups, err := replaceAttachedGroups(ctx, tx, vmGroups, projectID, vm.ID, networkID, groupIDs)
+	groups, err := attachVMNetwork(ctx, tx, projectID, vm.ID, subnet, input.PrivateIP, input.SecurityGroupIDs)
 	if err != nil {
 		return domain.VirtualMachineProvisioningPlan{}, err
 	}
@@ -679,6 +652,49 @@ RETURNING `+vmSelectColumns, vmID, projectID, name, imageID, nullableString(mach
 		plan.CloudInit = normalizeCloudInit(input.CloudInit, osType)
 	}
 	return plan, nil
+}
+
+// readVMSubnet reads the subnet a VM is made in; nil for none, the default network.
+func readVMSubnet(ctx context.Context, tx pgx.Tx, projectID, subnetID string) (*domain.Subnet, error) {
+	if subnetID == "" {
+		return nil, nil
+	}
+	var s domain.Subnet
+	if err := tx.QueryRow(ctx, `
+SELECT id, network_id, project_id, name, cidr, gateway, type, ovn_subnet_name, nad_name, status, created_at
+FROM subnets
+WHERE id = $1 AND project_id = $2`, subnetID, projectID).
+		Scan(&s.ID, &s.NetworkID, &s.ProjectID, &s.Name, &s.CIDR, &s.Gateway, &s.Type, &s.OVNSubnetName, &s.NADName, &s.Status, &s.CreatedAt); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return &s, nil
+}
+
+// attachVMNetwork keeps a new VM's chosen address and its security groups: the VPC's default group when none is given.
+func attachVMNetwork(ctx context.Context, tx pgx.Tx, projectID, vmID string, subnet *domain.Subnet, privateIP string, groupIDs []string) ([]domain.SecurityGroupRef, error) {
+	if privateIP != "" {
+		if subnet == nil {
+			return nil, errors.New("a private IP needs a subnet")
+		}
+		if err := saveChosenIP(ctx, tx, vmID, subnet.ID, privateIP); err != nil {
+			return nil, err
+		}
+	}
+	var networkID string
+	if subnet != nil {
+		networkID = subnet.NetworkID
+		if len(groupIDs) == 0 {
+			id, err := defaultSecurityGroupID(ctx, tx, networkID)
+			if err != nil {
+				return nil, err
+			}
+			groupIDs = []string{id}
+		}
+	}
+	return replaceAttachedGroups(ctx, tx, vmGroups, projectID, vmID, networkID, groupIDs)
 }
 
 // imageForVM reads an image the project may make VMs from: its own, or a public one.

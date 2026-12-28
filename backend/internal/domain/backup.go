@@ -121,6 +121,9 @@ type BackupWork struct {
 	Backup Backup
 	// Volume is the volume a restore fills.
 	Volume Volume
+	// VM and Volumes are the VM a VM's restore makes, and its volumes in the backup's order.
+	VM      VirtualMachine
+	Volumes []Volume
 	// Age is how long ago the volume of a restore was asked for, by the database's clock.
 	Age time.Duration
 }

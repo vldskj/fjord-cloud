@@ -29,8 +29,17 @@ func (e vmBackupInProgress) Error() string {
 
 func (e vmBackupInProgress) Is(target error) bool { return target == ErrBackupInProgress }
 
-// vmBackedUp says why the VM cannot change now: a backup of it not yet copied or cancelled.
+// vmBackedUp says why the VM cannot change now: a backup of it not yet copied or cancelled, or its own disks not yet
+// filled from the backup it was made from.
 func vmBackedUp(ctx context.Context, q queryer, vmID string) error {
+	if err := vmBackupWaiting(ctx, q, vmID); err != nil {
+		return err
+	}
+	return vmRestoring(ctx, q, vmID, false)
+}
+
+// vmBackupWaiting says whether a backup of the VM is not yet copied or cancelled.
+func vmBackupWaiting(ctx context.Context, q queryer, vmID string) error {
 	var name string
 	err := q.QueryRow(ctx, `SELECT name FROM backups WHERE kind = 'vm' AND source_id = $1 AND status IN ('Queued', 'Running', 'Cancelling')
 ORDER BY created_at LIMIT 1`, vmID).Scan(&name)

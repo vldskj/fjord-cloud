@@ -208,6 +208,19 @@ type VirtualMachine struct {
 	// CD-ROM, and the driver ISO in the second CD-ROM, if any.
 	InstallISOAttached bool   `json:"installIsoAttached"`
 	DriverISOImageID   string `json:"driverIsoImageId,omitempty"`
+	// SourceBackupID is the backup a VM was made from. Until the line has filled its disks from it, RestoreState says
+	// where that is (the values of a volume's), and RestoreError why it failed or is held; both are empty after.
+	SourceBackupID string `json:"sourceBackupId,omitempty"`
+	RestoreState   string `json:"restoreState,omitempty"`
+	RestoreError   string `json:"restoreError,omitempty"`
+}
+
+// RestoreVMInput is what a VM made from a backup takes of its own: its name and network. The rest is the backup's.
+type RestoreVMInput struct {
+	Name             string
+	SubnetID         string
+	PrivateIP        string
+	SecurityGroupIDs []string
 }
 
 type CreateVirtualMachineInput struct {
@@ -271,6 +284,9 @@ type VirtualMachineProvisioningPlan struct {
 	// InstallISO and DriverISO are set for an ISO install: the root disk is blank and they go in CD-ROMs.
 	InstallISO *Image
 	DriverISO  *Image
+	// FromBackup is set for a VM made from a backup: its disks are blank, to be filled by the backup line, and it
+	// stays stopped meanwhile.
+	FromBackup bool
 }
 
 type VirtualMachineDetail struct {
