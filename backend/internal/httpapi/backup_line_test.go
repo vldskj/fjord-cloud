@@ -990,3 +990,31 @@ func TestLineRestoresAVM(t *testing.T) {
 		t.Fatalf("cancelled after the disks were found blank: %+v", got)
 	}
 }
+
+// In read-only mode the line lists, without starting them, the backups of VMs and the VMs to be filled, by VM ID and
+// how many disks.
+func TestLineInReadOnlyModeTellsVMs(t *testing.T) {
+	lt := newLineTest(t)
+	halted := fakeHalted{}
+	lt.line.WatchVMs(halted)
+	lt.marked()
+	b := lt.readyVMBackup("rov", halted)
+	restored := lt.restoreVM("rov-new", b, halted)
+	vm, queued := lt.vmBackup("rovq")
+	started := len(lt.mover.started)
+	var out strings.Builder
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+	readonly.Enable("backup line")
+	defer readonly.Disable()
+	lt.round()
+	if len(lt.mover.started) != started {
+		t.Fatalf("started %v", lt.mover.started[started:])
+	}
+	for _, want := range []string{"virtual machine " + vm.ID + " (2 disks) of project platform into backup " + queued.ID,
+		"virtual machine " + restored.VirtualMachine.ID + " (2 disks) of project platform from backup " + b.ID} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("%q not listed in %q", want, out.String())
+		}
+	}
+}

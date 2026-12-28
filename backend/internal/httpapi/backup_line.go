@@ -35,6 +35,7 @@ type BackupLineStore interface {
 	HoldRestore(ctx context.Context, volumeID string, why string) error
 	HoldQueuedRestore(ctx context.Context, volumeID string, why string) error
 	FinishVMRestore(ctx context.Context, vmID string, failure string) error
+	ListUnfinishedVMRestores(ctx context.Context) ([]domain.BackupWork, error)
 	FailQueuedVMRestore(ctx context.Context, vmID string, why string) error
 	HoldVMRestore(ctx context.Context, vmID string, why string) error
 	HoldQueuedVMRestore(ctx context.Context, vmID string, why string) error
@@ -388,11 +389,35 @@ func (l *BackupLine) listWork(ctx context.Context, cur storepkg.LineWork) error 
 		}
 		readonly.Would("create", "a Job to fill volume %s of project %s from backup %s (%s)", v.ID, v.ProjectID, v.SourceBackupID, v.RestoreState)
 	}
+	vmRestores, err := l.store.ListUnfinishedVMRestores(ctx)
+	if err != nil {
+		return err
+	}
+	for _, w := range vmRestores {
+		what := fmt.Sprintf("virtual machine %s (%d disks) of project %s from backup %s", w.VM.ID, len(w.Volumes)+1, w.VM.ProjectID, w.Backup.ID)
+		if w.VM.RestoreState == domain.RestoreCancelling {
+			readonly.Would("delete", "the Job filling %s, once it has stopped, and keep it failed or held", what)
+			continue
+		}
+		readonly.Would("create", "a Job to fill %s (%s)", what, w.VM.RestoreState)
+	}
 	backups, err := l.store.ListAllBackups(ctx)
 	if err != nil {
 		return err
 	}
 	for _, b := range backups {
+		if b.Kind == domain.BackupKindVM {
+			what := fmt.Sprintf("virtual machine %s (%d disks) of project %s into backup %s", b.SourceID, len(b.Parts), b.ProjectID, b.ID)
+			switch b.Status {
+			case domain.BackupQueued, domain.BackupRunning:
+				readonly.Would("create", "a Job to copy %s (%s)", what, b.Status)
+			case domain.BackupCancelling:
+				readonly.Would("delete", "the Job copying %s, then its files", what)
+			case domain.BackupDeleting:
+				readonly.Would("create", "a Job to delete the files of backup %s of project %s", b.ID, b.ProjectID)
+			}
+			continue
+		}
 		switch b.Status {
 		case domain.BackupQueued, domain.BackupRunning:
 			readonly.Would("create", "a Job to copy volume %s of project %s into backup %s (%s)", b.SourceID, b.ProjectID, b.ID, b.Status)

@@ -293,3 +293,25 @@ func ageOf(ctx context.Context, q queryer, table, id string) (time.Duration, err
 	err := q.QueryRow(ctx, `SELECT extract(epoch FROM now() - created_at)::float8 FROM `+table+` WHERE id = $1`, id).Scan(&age)
 	return seconds(age), err
 }
+
+// ListUnfinishedVMRestores returns the VMs still to be filled from a backup, being filled, or being cancelled, each
+// with its volumes and backup.
+func (p *Postgres) ListUnfinishedVMRestores(ctx context.Context) ([]domain.BackupWork, error) {
+	rows, err := p.pool.Query(ctx, `SELECT id FROM virtual_machines WHERE restore_state IN ('Queued', 'Running', 'Cancelling') ORDER BY created_at, id`)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	var works []domain.BackupWork
+	for _, id := range ids {
+		vm, volumes, b, err := p.vmRestoreWork(ctx, p.pool, id)
+		if err != nil {
+			return nil, err
+		}
+		works = append(works, domain.BackupWork{Kind: BackupWorkRestoreVM, Backup: b, VM: vm, Volumes: volumes})
+	}
+	return works, nil
+}
