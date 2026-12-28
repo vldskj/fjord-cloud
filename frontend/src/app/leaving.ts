@@ -1,15 +1,16 @@
 // What a page does about a change that ends when the user may have gone elsewhere.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import type { NavigateOptions } from "react-router";
 import { fill } from "../format";
 import { useI18n } from "../i18n";
 import { addNotice, noticeEpoch } from "../notices";
 
-// useHere tells whether the component is still in sight.
+// useHere tells whether the component is still in sight. A layout effect ends as the next page is put in its place; an
+// ordinary one ends a moment later, and what failed in between would be told nowhere.
 function useHere() {
   const here = useRef(true);
-  useEffect(() => {
+  useLayoutEffect(() => {
     here.current = true;
     return () => {
       here.current = false;
