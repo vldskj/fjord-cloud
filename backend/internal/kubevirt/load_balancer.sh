@@ -1,0 +1,115 @@
+# Runs HAProxy, follows the mounted config, and prints every target's state every 5 seconds as
+# "KLB <port>/<target id> <state>". A config HAProxy refuses is tried once and the running one kept. A stop comes as USR1,
+# the HAProxy image's stop signal, or as TERM.
+#
+# A target that only goes on, off or to another address is changed in the running HAProxy, which leaves all connections alone.
+# Anything else takes a reload, and so does a change that did not work out: what counts is what HAProxy says it runs.
+#
+# Old processes keep their connections after a reload, unless more than 200 MB is in use: then they are closed, as
+# 200 MB, 15 MB for the new process and an estimated 275 MB for 2000 stalled uploads just fit in 512 MB. This does
+# not cover 2000 new connections stalled both ways, nor kept connections that stall later. Not knowing the use
+# counts as too much.
+
+query() { echo "$1" | nc -w 2 127.0.0.1 9999; }
+
+# The targets that are on in the config $1, as "<listener>/<target id> <address>:<port>".
+wanted() { awk '/^listen / { l = $2 } /^  server / && $NF != "disabled" { print l "/" $2, $3 }' "$1" | sort; }
+
+# The rows of "show servers state" for the targets that are on, or with -v names=1 as wanted prints them. Column 7 has flags:
+# 1, 2 and 32 for off. 4 only says that the target was off in the config HAProxy started with.
+is_on='$1 ~ /^[0-9]+$/ && NF > 18 && $7 % 4 == 0 && int($7 / 32) % 2 == 0'
+running() {
+  query "show servers state" > /tmp/state
+  grep -q '^# be_id' /tmp/state && awk "$is_on"' { print $2 "/" $4, $5 ":" $19 }' /tmp/state | sort
+}
+
+# The config $1 without what can be changed in the running HAProxy.
+fixed() { awk '/^listen / { l = $2 } /^  server / { $3 = ""; sub(/ disabled$/, ""); print "server", l, $0; next } { print }' "$1"; }
+
+# Whether HAProxy, which was started with /tmp/fixed, can take the config $1 without a reload. It may have targets the config
+# has no more: those are off.
+can_follow() {
+  fixed "$1" | awk '
+    FILENAME != "-" { if (/^server /) known[$0] = 1; else line[n++] = $0; next }
+    /^server /      { if (!($0 in known)) other = 1; next }
+                    { if (line[m++] != $0) other = 1 }
+    END             { exit other || m != n }' /tmp/fixed -
+}
+
+# Brings the running targets to those of the config $1. It fails when they are not the same afterwards.
+follow() {
+  wanted "$1" > /tmp/wanted
+  running > /tmp/running || return 1
+  cmp -s /tmp/wanted /tmp/running && return 0
+  awk 'FILENAME == ARGV[1] { on[$1] = $2; next } !($1 in on) { print $1, "off" }' /tmp/wanted /tmp/running > /tmp/changes
+  awk 'FILENAME == ARGV[1] { on[$0] = 1; next } !($0 in on)' /tmp/running /tmp/wanted >> /tmp/changes
+  while read -r target address; do
+    # Only what the API makes: nothing that could end a command and begin another.
+    case $target$address in *[!a-z0-9/.:-]*) return 1 ;; esac
+    if [ "$address" = off ]; then
+      query "set server $target state maint" > /dev/null
+    else
+      query "set server $target state maint; set server $target addr ${address%:*} port ${address##*:}; set server $target state ready" > /dev/null
+    fi
+  done < /tmp/changes
+  running > /tmp/running && cmp -s /tmp/wanted /tmp/running
+}
+
+# Has HAProxy read the config $1. The new process gets the states of the targets that stay as they are. A saved state would win
+# over the config: a target that was off would stay off, and one that is off now would come on.
+reload() {
+  query "show servers state" > /tmp/state
+  wanted "$1" > /tmp/wanted
+  awk "FILENAME == ARGV[1] { on[\$0] = 1; next } !/^[0-9]+ / || ($is_on && ((\$2 \"/\" \$4 \" \" \$5 \":\" \$19) in on))" /tmp/wanted /tmp/state > /tmp/server-state.new
+  mv /tmp/server-state.new /tmp/server-state
+  cp "$1" /tmp/live.new
+  used=$(cat /sys/fs/cgroup/memory.current)
+  if [ "${used:-999999999}" -gt 209715200 ]; then
+    sed -i 's/^  mworker-max-reloads .*/  mworker-max-reloads 0/' /tmp/live.new
+    echo "memory in use: ${used:-unknown}, closing the connections of old processes"
+  fi
+  mv /tmp/live.new /tmp/live.cfg
+  fixed "$1" > /tmp/fixed
+  kill -USR2 $pid
+  echo "reload requested"
+}
+
+cp /cfg/haproxy.cfg /tmp/seen.cfg
+cp /tmp/seen.cfg /tmp/good.cfg
+cp /tmp/seen.cfg /tmp/live.cfg
+fixed /tmp/live.cfg > /tmp/fixed
+: > /tmp/server-state
+haproxy -W -db -f /tmp/live.cfg & pid=$!
+trap 'kill -TERM $pid; wait $pid; exit 0' TERM USR1
+tick=0 wrong=0
+while kill -0 $pid 2>/dev/null; do
+  if ! cmp -s /cfg/haproxy.cfg /tmp/seen.cfg; then
+    cp /cfg/haproxy.cfg /tmp/seen.cfg
+    if haproxy -c -q -f /tmp/seen.cfg; then
+      cp /tmp/seen.cfg /tmp/good.cfg
+      wrong=0
+      if can_follow /tmp/good.cfg && follow /tmp/good.cfg; then
+        echo "targets changed"
+      else
+        reload /tmp/good.cfg
+      fi
+    else
+      echo "config refused, keeping the last one"
+    fi
+  fi
+  if [ $((tick % 5)) = 0 ]; then
+    query "show stat -1 4 -1" | awk -F, '/^l[0-9]/ { split(substr($1, 2), port, "-"); print "KLB " port[1] "/" $2 " " ($37 ~ /INI/ ? "INI" : $18) }'
+    # A change may have gone to a process that was just being replaced. What keeps going wrong gets one reload for a config.
+    if [ $tick -gt 0 ]; then
+      if follow /tmp/good.cfg; then
+        [ $wrong -ge 2 ] || wrong=0
+      else
+        wrong=$((wrong + 1))
+        [ $wrong != 2 ] || { echo "targets are not as configured"; reload /tmp/good.cfg; }
+      fi
+    fi
+  fi
+  tick=$((tick + 1))
+  sleep 1
+done
+exit 1
