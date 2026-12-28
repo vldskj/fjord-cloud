@@ -151,3 +151,42 @@ VALUES ('platform-web', 'platform', 'web', 'platform-cirros', 'Running', 2, 100,
 		t.Errorf("the user's: %+v", m)
 	}
 }
+
+// The table as it was before moves by a restart gets what they need, and keeps its moves.
+func TestVMMovesOfAnOlderVersion(t *testing.T) {
+	db, ctx := accountDB(t), context.Background()
+	exec(t, db, `INSERT INTO virtual_machines (id, project_id, name, image_id, status, cpu, memory_bytes, root_disk_bytes)
+VALUES ('platform-web', 'platform', 'web', 'platform-cirros', 'Running', 2, 100, 1000)`)
+	exec(t, db, `DROP TABLE vm_moves`)
+	exec(t, db, `CREATE TABLE vm_moves (
+  id text PRIMARY KEY,
+  vm_id text NOT NULL REFERENCES virtual_machines(id) ON DELETE CASCADE,
+  from_host text NOT NULL,
+  chosen_host text NOT NULL DEFAULT '',
+  to_host text NOT NULL DEFAULT '',
+  state text NOT NULL,
+  reason text NOT NULL DEFAULT '',
+  detail text NOT NULL DEFAULT '',
+  stopping text NOT NULL DEFAULT '',
+  requested_by text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  ended_at timestamptz
+)`)
+	exec(t, db, `INSERT INTO vm_moves (id, vm_id, from_host, state, requested_by) VALUES ('move-old', 'platform-web', 'kvm1', 'Moving', 'root')`)
+	for range 2 {
+		if err := db.ApplySchema(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	vm, err := db.GetVirtualMachine(ctx, "platform", "platform-web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := db.GetVMMove(ctx, "move-old")
+	if err != nil || m.Restarts || m.StepAt.IsZero() || m.SeenAt.IsZero() || !m.VMCreatedAt.Equal(vm.CreatedAt) {
+		t.Errorf("%+v %v", m, err)
+	}
+	if _, err := db.StartVMMove(ctx, vm, "kvm1", "", true, "root"); err != ErrVMMoving {
+		t.Errorf("a second one: %v", err)
+	}
+}

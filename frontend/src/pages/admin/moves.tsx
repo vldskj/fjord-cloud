@@ -64,7 +64,7 @@ export function MoveState({ moves, vmId, hostDown }: { moves: Moves; vmId: strin
   const queryClient = useQueryClient();
   const move = moves.under(vmId);
   const cancel = useMutation({
-    mutationFn: (move: VMMove) => api.admin.cancelMove(move.projectId, move.vmId),
+    mutationFn: (move: VMMove) => api.admin.cancelMove(move),
     onSettled: () => queryClient.invalidateQueries({ queryKey: keys.adminMoves }),
   });
   if (!move) {
@@ -101,6 +101,7 @@ const reasons: Record<string, keyof Messages> = {
   NOT_STARTED: "moveNotStarted",
   MOVE_FAILED: "moveBroken",
   NOT_STARTED_THERE: "moveNotStartedThere",
+  LEFT_OFF: "moveLeftOff",
 };
 
 // RecentMoves are the moves from and to a host that ended, the last one first. Before them are those that go on of VMs

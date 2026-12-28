@@ -35,6 +35,7 @@ type VMMove struct {
 	ProjectID   string    `json:"projectId"`
 	VMID        string    `json:"vmId"`
 	VMName      string    `json:"vmName"`
+	VMCreatedAt time.Time `json:"vmCreatedAt"` // tells it from a later VM of the same ID
 	FromHost    string    `json:"fromHost"`
 	ChosenHost  string    `json:"chosenHost"` // empty for any
 	Restarts    bool      `json:"restarts"`

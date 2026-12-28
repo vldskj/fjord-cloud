@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -16,6 +17,11 @@ import (
 
 // tieAnnotation is on a VM that a move has tied to nodes. Its value is what the VM had before, as a hostTie.
 const tieAnnotation = "fjord-cloud.io/tied-by-move"
+
+// haltedAnnotation is on a VM that a move has turned off, from the same write on. Its value is the generation that write
+// gave the VM: the cluster counts it up with each change of what is asked of the VM, so another one tells that somebody
+// changed the VM since.
+const haltedAnnotation = "fjord-cloud.io/halted-by-move"
 
 const hostnameLabel = "kubernetes.io/hostname"
 
@@ -108,6 +114,7 @@ func (v *VMMover) Restart(ctx context.Context, move domain.VMMove, act string) e
 			return err
 		}
 		change, strategy := untieVM, ""
+		before, _, _ := unstructured.NestedString(vm.Object, "spec", "runStrategy")
 		switch act {
 		case domain.VMMoveHalt:
 			strategy = "Halted"
@@ -122,6 +129,13 @@ func (v *VMMover) Restart(ctx context.Context, move domain.VMMove, act string) e
 		}
 		if err := change(vm.Object); err != nil {
 			return err
+		}
+		unstructured.RemoveNestedField(vm.Object, "metadata", "annotations", haltedAnnotation)
+		if strategy == "Halted" && before != "Halted" {
+			after := strconv.FormatInt(vm.GetGeneration()+1, 10)
+			if err := unstructured.SetNestedField(vm.Object, after, "metadata", "annotations", haltedAnnotation); err != nil {
+				return err
+			}
 		}
 		if strategy != "" {
 			if err := unstructured.SetNestedField(vm.Object, strategy, "spec", "runStrategy"); err != nil {
@@ -147,6 +161,11 @@ func (v *VMMover) LookAtRestart(ctx context.Context, vmID string) (domain.VMRest
 	strategy, _, _ := unstructured.NestedString(vm.Object, "spec", "runStrategy")
 	look.Halted = strategy == "Halted"
 	_, look.Tied = vm.GetAnnotations()[tieAnnotation]
+	if look.Halted {
+		var generation string
+		generation, look.ByMove = vm.GetAnnotations()[haltedAnnotation]
+		look.Since = generation == strconv.FormatInt(vm.GetGeneration(), 10)
+	}
 	vmi, err := v.client.Resource(vmInstances).Namespace(v.namespace).Get(ctx, vmID, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
 		return look, nil

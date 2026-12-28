@@ -502,6 +502,7 @@ export type VMMove = {
   projectId: string;
   vmId: string;
   vmName: string;
+  vmCreatedAt: string;
   fromHost: string;
   chosenHost: string; // empty for any
   restarts: boolean; // it is turned off and started there, not moved as it runs
@@ -868,7 +869,7 @@ export const api = {
     // To any host that can take it when host is empty.
     moveVM: (vm: { projectId: string; id: string; createdAt?: string }, host: string, restart: boolean) =>
       request<void>("POST", `/admin/moves/${vm.projectId}/${vm.id}${vm.createdAt ? only(vm.createdAt) : ""}`, { host, restart }),
-    cancelMove: (projectId: string, vmId: string) => request<void>("DELETE", `/admin/moves/${projectId}/${vmId}`),
+    cancelMove: (move: VMMove) => request<void>("DELETE", `/admin/moves/${move.projectId}/${move.vmId}${only(move.vmCreatedAt)}`),
     machineTypes: (signal?: AbortSignal) => readData<MachineType[]>("/admin/machine-types", signal),
     createMachineType: (machineType: MachineTypeInput) => data<MachineType>("POST", "/admin/machine-types", machineType),
     updateMachineType: (id: string, update: Partial<MachineTypeInput> & { enabled?: boolean }) =>

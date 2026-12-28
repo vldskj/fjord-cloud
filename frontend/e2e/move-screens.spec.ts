@@ -12,7 +12,7 @@ const vm = (id: string, fields: object = {}) => ({
   id: `platform-${id}`, name: id, projectId: "platform", projectName: "Platform", status: "Running", vcpus: 2, memoryBytes: 4 * GiB, movable: true, createdAt: "2026-12-01T00:00:00Z", ...fields,
 });
 const move = (id: string, fields: object = {}) => ({
-  id: `move-${id}`, projectId: "platform", vmId: `platform-${id}`, vmName: id, fromHost: "host-1", chosenHost: "", toHost: "", state: "Moving", reason: "", detail: "",
+  id: `move-${id}`, projectId: "platform", vmId: `platform-${id}`, vmName: id, vmCreatedAt: "2026-12-01T00:00:00Z", fromHost: "host-1", chosenHost: "", toHost: "", state: "Moving", reason: "", detail: "",
   restarts: false, requestedBy: "me", createdAt: ago(60), endedAt: null, stopping: "", ...fields,
 });
 const hosts = [host("host-1"), host("host-2"), host("host-3", { freeMemoryBytes: GiB }), host("control-1", { whyNoVms: "ControlPlane", freeMemoryBytes: 0 })];
@@ -155,13 +155,14 @@ test("a VM that is off on its way is still seen", async ({ page }) => {
       move("web", { restarts: true, state: "Stopping", chosenHost: "host-2" }), move("db", { restarts: true, state: "Returning", stopping: "NOT_STARTED_THERE" }),
       move("gone", { restarts: true, state: "Starting" }),
       move("old", { restarts: true, state: "Failed", reason: "NOT_STARTED_THERE", endedAt: ago(100) }),
+      move("off", { restarts: true, state: "Failed", reason: "LEFT_OFF", endedAt: ago(200) }),
     ],
   });
   await expect(page.getByRole("row").filter({ hasText: "끄는 중 → host-2" })).toContainText("web");
   await expect(page.getByRole("row").filter({ hasText: "원래대로 켜는 중" })).toContainText("db");
   await expect(page.getByRole("button", { name: "db 옮기기 취소" })).toHaveCount(0);
   const recent = page.getByRole("table", { name: "옮기기 기록" });
-  await expect(recent.getByRole("row")).toHaveText([/가상 머신/, /gone.*껐다가 켜기.*켜는 중/, /old.*껐다가 켜기.*다른 호스트에서 켜지 못해 원래대로 켰습니다/]);
+  await expect(recent.getByRole("row")).toHaveText([/가상 머신/, /gone.*껐다가 켜기.*켜는 중/, /old.*껐다가 켜기.*다른 호스트에서 켜지 못해 원래대로 켰습니다/, /off.*직접 켜야 할 수 있습니다/]);
   await expect(page.getByRole("button", { name: "gone 옮기기 취소" })).toBeVisible();
   await shot(page, "moves-restart");
 });
@@ -190,6 +191,8 @@ test("moves that go on can be canceled, and those that ended say how", async ({ 
   await expect(page.getByText("취소하는 중")).toBeVisible();
   await expect(page.getByRole("button", { name: "web 옮기기 취소" })).toHaveCount(0);
   expect(sent(state, "DELETE")).toEqual(["platform/platform-db", "platform/platform-web"]);
+  // A VM made anew with the same ID is not the one that was seen.
+  expect(state.asked.filter((r) => r.method() === "DELETE").map((r) => new URL(r.url()).searchParams.get("createdAt"))).toEqual(["2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z"]);
 });
 
 test("moves that did not load are not shown as none", async ({ page }) => {

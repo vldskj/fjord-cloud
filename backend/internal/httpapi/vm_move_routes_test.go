@@ -16,6 +16,8 @@ import (
 )
 
 func (f *fakeMoves) StartVMMove(_ context.Context, vm domain.VirtualMachine, from, chosen string, restarts bool, by string) (domain.VMMove, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.move.State != "" && f.move.EndedAt == nil {
 		return domain.VMMove{}, storepkg.ErrVMMoving
 	}
@@ -24,17 +26,24 @@ func (f *fakeMoves) StartVMMove(_ context.Context, vm domain.VirtualMachine, fro
 }
 
 func (f *fakeMoves) StopVMMoveOf(ctx context.Context, _, reason string) (domain.VMMove, error) {
-	if f.move.State == "" {
+	f.mu.Lock()
+	none := f.move.State == ""
+	f.mu.Unlock()
+	if none {
 		return domain.VMMove{}, storepkg.ErrNotFound
 	}
 	return f.StopVMMove(ctx, "", reason)
 }
 
 func (f *fakeMoves) ListVMMoves(context.Context, time.Time) ([]domain.VMMove, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return []domain.VMMove{f.move}, nil
 }
 
 func (f *fakeMoves) VMMoving(context.Context, string) (moving, restarts bool, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	moving = f.move.State != "" && f.move.EndedAt == nil
 	return moving, moving && f.move.Restarts, f.do("moving")
 }
@@ -75,6 +84,10 @@ func TestMoveVM(t *testing.T) {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 	f.want(f.send("root", "POST", movePath, ``), http.StatusConflict, "VM_MOVING")
+	f.want(f.send("root", "DELETE", movePath+"?createdAt=2020-01-01T00:00:00Z", ""), http.StatusConflict, "RECREATED")
+	if f.moves.move.Stopping != "" {
+		t.Error("the move of a later VM of the same ID is canceled")
+	}
 	if w := f.send("root", "DELETE", movePath, ""); w.Code != http.StatusAccepted || f.moves.move.Stopping != domain.VMMoveByAdmin {
 		t.Errorf("cancel: %d %+v", w.Code, f.moves.move)
 	}

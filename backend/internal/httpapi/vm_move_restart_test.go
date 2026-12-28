@@ -24,7 +24,7 @@ func TestMoveByRestartIsWrittenDownInOrder(t *testing.T) {
 	f := newRestartMove(domain.VMMoveWaiting)
 	s := moveSync(f)
 	s.round(context.Background())
-	f.restart = domain.VMRestartLook{Exists: true, Halted: true}
+	f.restart = domain.VMRestartLook{Exists: true, Halted: true, ByMove: true, Since: true}
 	s.round(context.Background())
 	f.restart = domain.VMRestartLook{Exists: true, Instance: true, Running: true, Host: "kvm2", Tied: true}
 	s.round(context.Background())

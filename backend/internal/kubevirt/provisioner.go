@@ -207,14 +207,16 @@ func (p *Provisioner) StartVirtualMachine(ctx context.Context, vm domain.Virtual
 	if p == nil || p.applier == nil {
 		return errors.New("kubevirt applier is not configured")
 	}
-	// A move may have ended without untying it, as when the API was set back to one that knows no moves.
+	// A move may have ended without clearing up after itself, as when the API was set back to one that knows no moves.
 	var untied error
 	err := p.applier.MutateVirtualMachine(ctx, p.namespace, vm.ID, func(resource map[string]any) bool {
 		_, tied, _ := unstructured.NestedString(resource, "metadata", "annotations", tieAnnotation)
+		_, halted, _ := unstructured.NestedString(resource, "metadata", "annotations", haltedAnnotation)
 		if tied {
 			untied = untieVM(resource)
 		}
-		return tied && untied == nil
+		unstructured.RemoveNestedField(resource, "metadata", "annotations", haltedAnnotation)
+		return (tied || halted) && untied == nil
 	})
 	if err = errors.Join(err, untied); err != nil && !errors.Is(err, ErrVirtualMachineNotFound) {
 		return err

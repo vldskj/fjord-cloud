@@ -103,17 +103,68 @@ func TestVMMoverLooksAtRestart(t *testing.T) {
 	}
 }
 
+// The generation that the cluster gives a VM tells whether the VM was changed since a move turned it off.
+func TestVMMoverKnowsItsOwnHalt(t *testing.T) {
+	ctx := context.Background()
+	vm := vmToMove(t, `{"domain":{}}`)
+	vm.SetGeneration(4)
+	mover := moverOf(vm)
+	vms := mover.client.Resource(virtualMachines).Namespace("fjord-vms")
+	move := domain.VMMove{ID: "move-1", VMID: "platform-web", FromHost: "kvm1"}
+	do := func(act string) {
+		t.Helper()
+		if err := mover.Restart(ctx, move, act); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The fake cluster does not count.
+	counted := func(generation int64, strategy string) {
+		t.Helper()
+		vm, err := vms.Get(ctx, "platform-web", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		vm.SetGeneration(generation)
+		if err := unstructured.SetNestedField(vm.Object, strategy, "spec", "runStrategy"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := vms.Update(ctx, vm, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(when string, byMove, since bool) {
+		t.Helper()
+		if look, err := mover.LookAtRestart(ctx, "platform-web"); err != nil || look.ByMove != byMove || look.Since != since {
+			t.Errorf("%s: %+v %v", when, look, err)
+		}
+	}
+	do(domain.VMMoveHalt)
+	counted(5, "Halted")
+	want("turned off", true, true)
+	do(domain.VMMoveHalt) // again: it was off already, and by whom is not known from here
+	want("again", false, false)
+
+	counted(6, "Always")
+	do(domain.VMMoveHalt)
+	counted(9, "Halted")
+	want("turned on and off since", true, false)
+	do(domain.VMMoveStartThere)
+	counted(10, "Halted")
+	want("turned off by its user after the start", false, false)
+}
+
 // A VM that a move left tied, as when the API was set back meanwhile, starts wherever there is room.
 func TestStartUntiesAVM(t *testing.T) {
 	vm := vmToMove(t, `{"domain":{}}`)
 	if err := tieVM(vm.Object, domain.VMMove{ChosenHost: "kvm2"}); err != nil {
 		t.Fatal(err)
 	}
+	vm.SetAnnotations(map[string]string{"kept": "yes", tieAnnotation: vm.GetAnnotations()[tieAnnotation], haltedAnnotation: "7"})
 	applier := &recordingApplier{vm: vm.Object}
 	if err := NewProvisioner("fjord-vms", "fast", applier).StartVirtualMachine(context.Background(), domain.VirtualMachine{ID: "platform-web"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, found, _ := unstructured.NestedMap(vm.Object, "spec", "template", "spec", "nodeSelector"); found || vm.GetAnnotations()[tieAnnotation] != "" {
+	if _, found, _ := unstructured.NestedMap(vm.Object, "spec", "template", "spec", "nodeSelector"); found || len(vm.GetAnnotations()) != 1 {
 		t.Errorf("still tied: %v", vm.Object)
 	}
 	if len(applier.runStrategies) != 1 || applier.runStrategies[0] != "Always" {

@@ -17,8 +17,10 @@ func TestVMMoveNextRestart(t *testing.T) {
 		return VMRestartLook{Exists: true, Instance: true, Running: true, Host: host}
 	}
 	tied := func(l VMRestartLook) VMRestartLook { l.Tied = true; return l }
-	off := VMRestartLook{Exists: true, Halted: true}
-	stops := VMRestartLook{Exists: true, Halted: true, Instance: true, Host: "a"}
+	off := VMRestartLook{Exists: true, Halted: true, ByMove: true, Since: true}
+	stops := VMRestartLook{Exists: true, Halted: true, ByMove: true, Since: true, Instance: true, Host: "a"}
+	changed := VMRestartLook{Exists: true, Halted: true, ByMove: true} // and off again
+	byUser := VMRestartLook{Exists: true, Halted: true}
 	waits := VMRestartLook{Exists: true, Instance: true, Tied: true}
 	step := func(act, state, stopping string) VMRestartStep {
 		return VMRestartStep{Act: act, VMMoveStep: VMMoveStep{State: state, Stopping: stopping}}
@@ -62,6 +64,17 @@ func TestVMMoveNextRestart(t *testing.T) {
 		{"is back", in(VMMoveReturning, VMMoveNotStartedThere), runs("a"), end("", VMMoveFailed, VMMoveNotStartedThere, "")},
 		{"is back after a cancel, on another host", in(VMMoveReturning, VMMoveByAdmin), runs("b"), end("", VMMoveCanceled, VMMoveByAdmin, "b")},
 		{"got there after all", in(VMMoveReturning, VMMoveNotStartedThere), tied(runs("b")), end(VMMoveFree, VMMoveDone, "", "b")},
+
+		// Off, and not known to be so by the move alone: it is not turned on.
+		{"left while off, and changed since", left(in(VMMoveStopping, "")), changed, end("", VMMoveFailed, VMMoveLeftOff, "")},
+		{"left before the start, and changed since", left(in(VMMoveStarting, "")), changed, end("", VMMoveFailed, VMMoveLeftOff, "")},
+		{"left there, and turned off since", left(in(VMMoveStarting, "")), tied(byUser), end(VMMoveFree, VMMoveFailed, VMMoveLeftOff, "")},
+		{"left as it went back, and changed since", left(in(VMMoveReturning, VMMoveByAdmin)), changed, end("", VMMoveFailed, VMMoveLeftOff, "")},
+		{"left as it went back, and turned off since", left(in(VMMoveReturning, VMMoveNotStartedThere)), byUser, end("", VMMoveFailed, VMMoveLeftOff, "")},
+		{"left as it went back, and not touched", left(in(VMMoveReturning, VMMoveNotStartedThere)), off, step(VMMoveStartAnywhere, VMMoveReturning, "")},
+		{"written down, and turned off by its user first", in(VMMoveStopping, ""), byUser, end("", VMMoveFailed, VMMoveStopped, "")},
+		{"turned off by somebody as it starts", in(VMMoveStarting, ""), tied(byUser), end(VMMoveFree, VMMoveFailed, VMMoveStopped, "")},
+		{"changed as it is off, but looked after", in(VMMoveStopping, ""), changed, step(VMMoveStartThere, VMMoveStarting, "")},
 	} {
 		if got := tc.move.NextRestart(tc.look, now); got != tc.want {
 			t.Errorf("%s:\n got %+v\nwant %+v", tc.name, got, tc.want)

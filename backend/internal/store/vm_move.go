@@ -26,25 +26,25 @@ CREATE TABLE IF NOT EXISTS vm_moves (
   detail text NOT NULL DEFAULT '',
   stopping text NOT NULL DEFAULT '',
   requested_by text NOT NULL,
-  restarts boolean NOT NULL DEFAULT false,
   created_at timestamptz NOT NULL DEFAULT now(),
-  step_at timestamptz NOT NULL DEFAULT now(), -- when state became what it is
-  seen_at timestamptz NOT NULL DEFAULT now(), -- when an API last looked after it
   ended_at timestamptz
 );
+ALTER TABLE vm_moves ADD COLUMN IF NOT EXISTS restarts boolean NOT NULL DEFAULT false;
+ALTER TABLE vm_moves ADD COLUMN IF NOT EXISTS step_at timestamptz NOT NULL DEFAULT now(); -- when state became what it is
+ALTER TABLE vm_moves ADD COLUMN IF NOT EXISTS seen_at timestamptz NOT NULL DEFAULT now(); -- when an API last looked after it
 CREATE UNIQUE INDEX IF NOT EXISTS vm_moves_one_at_a_time ON vm_moves (vm_id) WHERE ended_at IS NULL;
 `
 
 const selectVMMoves = `SELECT m.id, v.project_id, m.vm_id, v.name, m.from_host, m.chosen_host, m.to_host, m.state, m.reason,
   m.detail, m.requested_by, m.created_at, m.ended_at, m.stopping,
-  m.restarts, m.step_at, m.seen_at, v.memory_bytes
+  m.restarts, m.step_at, m.seen_at, v.memory_bytes, v.created_at
 FROM vm_moves m JOIN virtual_machines v ON v.id = m.vm_id `
 
 func scanVMMove(row pgx.CollectableRow) (domain.VMMove, error) {
 	var m domain.VMMove
 	err := row.Scan(&m.ID, &m.ProjectID, &m.VMID, &m.VMName, &m.FromHost, &m.ChosenHost, &m.ToHost, &m.State, &m.Reason,
 		&m.Detail, &m.RequestedBy, &m.CreatedAt, &m.EndedAt, &m.Stopping,
-		&m.Restarts, &m.StepAt, &m.SeenAt, &m.MemoryBytes)
+		&m.Restarts, &m.StepAt, &m.SeenAt, &m.MemoryBytes, &m.VMCreatedAt)
 	return m, err
 }
 
@@ -56,8 +56,8 @@ func (p *Postgres) listVMMoves(ctx context.Context, where string, args ...any) (
 	return pgx.CollectRows(rows, scanVMMove)
 }
 
-// StartVMMove records that vm is to go from one host to another, chosen or any, by a restart or as it runs. ErrNotFound is for one deleted or made
-// anew meanwhile.
+// StartVMMove records that vm is to go from one host to another, chosen or any, by a restart or as it runs. ErrNotFound
+// is for one deleted or made anew meanwhile.
 func (p *Postgres) StartVMMove(ctx context.Context, vm domain.VirtualMachine, fromHost, chosenHost string, restarts bool, requestedBy string) (domain.VMMove, error) {
 	id := "move-" + strings.ToLower(rand.Text())
 	tag, err := p.pool.Exec(ctx, `INSERT INTO vm_moves (id, vm_id, from_host, chosen_host, state, requested_by, restarts)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 )
 
 type fakeMoves struct {
+	mu    sync.Mutex // the loop and requests use it together
 	move  domain.VMMove
 	look  domain.VMMoveLook
 	did   []string
@@ -28,6 +30,8 @@ func (f *fakeMoves) do(what string) error {
 }
 
 func (f *fakeMoves) ListUnendedVMMoves(context.Context) ([]domain.VMMove, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.move.EndedAt != nil {
 		return nil, nil
 	}
@@ -35,6 +39,8 @@ func (f *fakeMoves) ListUnendedVMMoves(context.Context) ([]domain.VMMove, error)
 }
 
 func (f *fakeMoves) StopVMMove(_ context.Context, _, reason string) (domain.VMMove, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	err := f.do("stop")
 	if err == nil && f.move.Stopping == "" {
 		f.move.Stopping = reason
@@ -43,6 +49,8 @@ func (f *fakeMoves) StopVMMove(_ context.Context, _, reason string) (domain.VMMo
 }
 
 func (f *fakeMoves) RecordVMMove(_ context.Context, _ string, step domain.VMMoveStep) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if err := f.do("record " + step.State); err != nil {
 		return err
 	}
@@ -58,10 +66,14 @@ func (f *fakeMoves) RecordVMMove(_ context.Context, _ string, step domain.VMMove
 }
 
 func (f *fakeMoves) Look(context.Context, domain.VMMove) (domain.VMMoveLook, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return f.look, f.do("look")
 }
 
 func (f *fakeMoves) Ask(context.Context, domain.VMMove) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	err := f.do("ask")
 	if err == nil {
 		f.look.Asked = true
@@ -70,16 +82,26 @@ func (f *fakeMoves) Ask(context.Context, domain.VMMove) error {
 }
 
 func (f *fakeMoves) LookAtRestart(context.Context, string) (domain.VMRestartLook, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return f.restart, f.do("look")
 }
 
 func (f *fakeMoves) Restart(_ context.Context, _ domain.VMMove, act string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return f.do(act)
 }
 
-func (f *fakeMoves) GetVMMove(context.Context, string) (domain.VMMove, error) { return f.move, nil }
+func (f *fakeMoves) GetVMMove(context.Context, string) (domain.VMMove, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.move, nil
+}
 
 func (f *fakeMoves) UserStopsVM(context.Context, string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	err := f.do("user stops")
 	if err == nil && f.move.Restarts && f.move.EndedAt == nil {
 		f.move.Stopping = domain.VMMoveStopped
@@ -88,6 +110,8 @@ func (f *fakeMoves) UserStopsVM(context.Context, string) error {
 }
 
 func (f *fakeMoves) TakeBack(context.Context, string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	err := f.do("take back")
 	if err == nil {
 		f.look.Asked = false

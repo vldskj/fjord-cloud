@@ -15,6 +15,10 @@ const VMMoveStartWithin = 3 * time.Minute
 // VMMoveNotStartedThere is the Reason of a VM that did not start on another host.
 const VMMoveNotStartedThere = "NOT_STARTED_THERE"
 
+// VMMoveLeftOff is the Reason of a VM that is off when the API comes back to its move, where its user may have turned it
+// off meanwhile. It is left so, for the admin to see.
+const VMMoveLeftOff = "LEFT_OFF"
+
 // What to have the cluster do about a VM that is moved by a restart. Each can be asked for again, and all but the second
 // leave nothing on the VM that ties it to a host.
 const (
@@ -32,6 +36,8 @@ type VMRestartLook struct {
 	Running  bool   // it runs, and is to run on
 	Host     string // where
 	Tied     bool   // a move has tied it to a host
+	ByMove   bool   // Halted by a move, though its user may have turned it on and off since
+	Since    bool   // Halted by a move, and nothing of the VM was changed since
 }
 
 // VMRestartStep is what to do next. An end is written down after Act was done, and anything else before, so that a move
@@ -69,6 +75,14 @@ func (m VMMove) NextRestart(look VMRestartLook, now time.Time) VMRestartStep {
 	left := now.Sub(m.SeenAt) > VMMoveOverdueAfter
 	if !look.Exists || m.Stopping == VMMoveStopped {
 		return givenUp(VMMoveStopped)
+	}
+	if look.Halted && m.State != VMMoveWaiting {
+		if left && !look.Since {
+			return end(VMMoveFailed, VMMoveLeftOff, "")
+		}
+		if !look.ByMove {
+			return givenUp(VMMoveStopped)
+		}
 	}
 	switch m.State {
 	case VMMoveWaiting:
