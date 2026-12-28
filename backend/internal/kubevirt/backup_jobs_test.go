@@ -462,3 +462,27 @@ func TestVMRestoreJobWritesEveryDisk(t *testing.T) {
 		t.Fatal("a VM ID shaped like a path")
 	}
 }
+
+// A Job of the same name left from other work, as after the database was put back, is not taken for this one: the
+// backup it was made for is compared, and one for another backup stops the start.
+func TestAJobLeftForAnotherBackupIsNotTaken(t *testing.T) {
+	m, client := testMover()
+	ctx := context.Background()
+	v := domain.Volume{ID: "platform-new-112233", ProjectID: "platform"}
+	other := testBackup
+	other.ID = "platform-bk-ffffff"
+	if _, err := m.StartRestore(ctx, other, v, "store-a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.StartRestore(ctx, testBackup, v, "store-a"); !errors.Is(err, ErrJobOfOtherWork) {
+		t.Fatalf("a Job for another backup taken: %v", err)
+	}
+	job, _ := client.BatchV1().Jobs("fjord-vms").Get(ctx, MoverJobName("restore", v.ID), metav1.GetOptions{})
+	if job.Annotations["fjord-cloud.io/backup-id"] != other.ID {
+		t.Fatalf("the Job left was changed: %v", job.Annotations)
+	}
+	// The same work asked for again takes its own Job.
+	if _, err := m.StartRestore(ctx, other, v, "store-a"); err != nil {
+		t.Fatalf("its own Job: %v", err)
+	}
+}

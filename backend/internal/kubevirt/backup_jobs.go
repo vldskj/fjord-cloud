@@ -154,12 +154,26 @@ func (m *MoverJobs) deadline(size int64) int64 {
 	return size/rate*3 + 1800
 }
 
+// ErrJobOfOtherWork is returned when a Job of the name is there but was made for another backup.
+var ErrJobOfOtherWork = errors.New("a mover Job of this name was made for another backup")
+
+// start makes the Job, or takes the one of its name already there, made for the same backup: one made for another, as
+// after the database was put back, is not taken, as what it tells would be written down for this work.
 func (m *MoverJobs) start(ctx context.Context, job *batchv1.Job) (string, error) {
 	_, err := m.client.BatchV1().Jobs(m.namespace).Create(ctx, job, metav1.CreateOptions{})
-	if apierrors.IsAlreadyExists(err) {
-		return job.Name, nil
+	if !apierrors.IsAlreadyExists(err) {
+		return job.Name, err
 	}
-	return job.Name, err
+	there, err := m.client.BatchV1().Jobs(m.namespace).Get(ctx, job.Name, metav1.GetOptions{})
+	if err != nil {
+		return job.Name, err
+	}
+	const mark = "fjord-cloud.io/backup-id"
+	if there.Annotations[mark] != job.Annotations[mark] {
+		log.Printf("mover Job %s was made for backup %q, not %q; left as it is", job.Name, there.Annotations[mark], job.Annotations[mark])
+		return job.Name, ErrJobOfOtherWork
+	}
+	return job.Name, nil
 }
 
 func (m *MoverJobs) rate() string { return strconv.FormatInt(m.settings.ReadMiBps, 10) }
