@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
@@ -21,17 +23,35 @@ type fakeMediaDrives struct {
 	insertErr error
 	ejected   []string
 	ejectErr  error
-	deleted   []string // "vm gen"
+	deleted   []string       // "vm gen"
+	hang      chan struct{}  // when set, deleting a copy waits for it to close, or for its context
+	holds     map[string]int // the copy each VM's drive holds
+	// insertLands has an insert that fails change the drive all the same, as when the cluster's answer is lost;
+	// readErrAfterInsert is what reading the drive gives once an insert was tried.
+	insertLands        bool
+	readErrAfterInsert error
+	tried              bool
 }
 
-func (p *recordingProvisioner) MediaDrive(_ context.Context, vm domain.VirtualMachine) (bool, error) {
-	return !p.media.noDrive[vm.ID], p.media.driveErr
+func (p *recordingProvisioner) MediaDrive(_ context.Context, vm domain.VirtualMachine) (bool, int, error) {
+	if p.media.tried && p.media.readErrAfterInsert != nil {
+		return false, 0, p.media.readErrAfterInsert
+	}
+	return !p.media.noDrive[vm.ID], p.media.holds[vm.ID], p.media.driveErr
 }
 
 func (p *recordingProvisioner) InsertMedia(_ context.Context, vm domain.VirtualMachine, iso domain.Image, generation int) error {
+	p.media.tried = true
+	if p.media.holds == nil {
+		p.media.holds = map[string]int{}
+	}
 	if p.media.insertErr != nil {
+		if p.media.insertLands {
+			p.media.holds[vm.ID] = generation
+		}
 		return p.media.insertErr
 	}
+	p.media.holds[vm.ID] = generation
 	p.media.inserted = append(p.media.inserted, fmt.Sprintf("%s %d %s", vm.ID, generation, iso.ID))
 	delete(p.media.noDrive, vm.ID)
 	return nil
@@ -41,11 +61,19 @@ func (p *recordingProvisioner) EjectMedia(_ context.Context, vm domain.VirtualMa
 	if p.media.ejectErr != nil {
 		return p.media.ejectErr
 	}
+	delete(p.media.holds, vm.ID)
 	p.media.ejected = append(p.media.ejected, vm.ID)
 	return nil
 }
 
-func (p *recordingProvisioner) DeleteMedia(_ context.Context, vm domain.VirtualMachine, generation int) error {
+func (p *recordingProvisioner) DeleteMedia(ctx context.Context, vm domain.VirtualMachine, generation int) error {
+	if p.media.hang != nil {
+		select {
+		case <-p.media.hang:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	p.media.deleted = append(p.media.deleted, fmt.Sprintf("%s %d", vm.ID, generation))
 	return nil
 }
@@ -76,9 +104,24 @@ func (s *fakeCatalogStore) InsertMedia(_ context.Context, projectID, vmID, image
 	return in, nil
 }
 
-func (s *fakeCatalogStore) UndoMediaInsert(_ context.Context, projectID, vmID string, in storepkg.MediaInsert) error {
-	if i := s.findVM(projectID, vmID); i >= 0 && s.vms[i].MediaGeneration == in.Generation && s.vms[i].MediaImageID != "" {
+func (s *fakeCatalogStore) UndoMediaInsert(_ context.Context, projectID, vmID string, in storepkg.MediaInsert, inTheWay bool) error {
+	i := s.findVM(projectID, vmID)
+	if i < 0 {
+		return nil
+	}
+	if s.vms[i].MediaGeneration == in.Generation && s.vms[i].MediaImageID != "" {
 		s.vms[i].MediaImageID, s.vms[i].MediaGeneration = in.Before.MediaImageID, in.Before.MediaGeneration
+	}
+	if inTheWay {
+		s.vms[i].MediaLeft = append(s.vms[i].MediaLeft, in.Generation)
+	}
+	return nil
+}
+
+func (s *fakeCatalogStore) MarkMediaCleared(_ context.Context, read domain.VirtualMachine) error {
+	i := s.findVM(read.ProjectID, read.ID)
+	if i >= 0 && s.vms[i].MediaNewest == read.MediaNewest && s.vms[i].MediaImageID == read.MediaImageID && s.vms[i].MediaGeneration == read.MediaGeneration {
+		s.vms[i].MediaCleared = read.MediaNewest
 	}
 	return nil
 }
@@ -210,6 +253,48 @@ func TestInsertISOThatFailsPutsTheDriveBack(t *testing.T) {
 		if vm := e.media(); vm.MediaImageID != "platform-tools" || vm.MediaGeneration != 1 || vm.MediaNewest != 2 {
 			t.Fatalf("%v: drive %+v", c.err, vm)
 		}
+		if left := e.media().MediaLeft; (c.code == "CDROM_DISK_IN_THE_WAY") != slices.Equal(left, []int{2}) {
+			t.Fatalf("%v: left apart %v", c.err, left)
+		}
+	}
+}
+
+// An insert whose answer was lost after the cluster took it is not put back: the drive is read first.
+func TestAnInsertThatLandedIsKept(t *testing.T) {
+	e := mediaEnv()
+	e.prov.media.insertErr, e.prov.media.insertLands = errors.New("connection reset"), true
+	if code, body := e.do(t, http.MethodPut, "/vms/"+testVM+"/cdrom", `{"imageId":"platform-tools"}`); code != http.StatusAccepted {
+		t.Fatalf("insert: %d %v", code, body)
+	}
+	if vm := e.media(); vm.MediaImageID != "platform-tools" || vm.MediaGeneration != 1 {
+		t.Fatalf("drive %+v", vm)
+	}
+}
+
+// When the drive cannot be read after a failed insert, the ISO stays recorded: it can be taken out, and a wrong
+// "empty" would hide the copy the VM may have.
+func TestAnInsertNotKnownToHaveFailedStaysRecorded(t *testing.T) {
+	e := mediaEnv()
+	e.prov.media.insertErr, e.prov.media.readErrAfterInsert = errors.New("connection reset"), errors.New("cluster down")
+	if code, body := e.do(t, http.MethodPut, "/vms/"+testVM+"/cdrom", `{"imageId":"platform-tools"}`); code != http.StatusBadGateway || errCode(body) != "CDROM_INSERT_FAILED" {
+		t.Fatalf("insert: %d %v", code, body)
+	}
+	if vm := e.media(); vm.MediaImageID != "platform-tools" || vm.MediaGeneration != 1 {
+		t.Fatalf("drive %+v", vm)
+	}
+}
+
+// A drive read with no copy left but the one in it records that, so later reads look for no older copies.
+func TestADriveWithNoOldCopiesIsRecordedCleared(t *testing.T) {
+	e := mediaEnv()
+	i := e.store.findVM("platform", testVM)
+	e.store.vms[i].MediaImageID, e.store.vms[i].MediaGeneration, e.store.vms[i].MediaNewest = "platform-tools", 3, 3
+	e.snaps.media = map[string]kubevirt.MediaState{testVM: {Drive: true, Status: kubevirt.MediaInserted, Cleared: true}}
+	if code, _ := e.do(t, http.MethodGet, "/vms/"+testVM, ""); code != http.StatusOK {
+		t.Fatal(code)
+	}
+	if vm := e.media(); vm.MediaCleared != 3 {
+		t.Fatalf("cleared %d", vm.MediaCleared)
 	}
 }
 
@@ -265,5 +350,40 @@ func TestVMDetailWithTheDriveUnread(t *testing.T) {
 	}
 	if len(e.prov.media.deleted) != 0 {
 		t.Fatalf("deleted %v", e.prov.media.deleted)
+	}
+}
+
+// An old copy that is slow to go does not hold up the list: it is settled beside it, like a revert, and the list does
+// not spend its time for reading on it.
+func TestAListDoesNotWaitForAnOldCopy(t *testing.T) {
+	shortSettle(t)
+	e := mediaEnv()
+	e.store.vms[e.store.findVM("platform", testVM)].MediaNewest = 2
+	e.snaps.media = map[string]kubevirt.MediaState{testVM: {Drive: true, Status: kubevirt.MediaEmpty, Stale: []int{1}}}
+	e.prov.media.hang = make(chan struct{})
+	start := time.Now()
+	code, body := e.do(t, http.MethodGet, "/vms", "")
+	if took := time.Since(start); code != http.StatusOK || took > time.Second {
+		t.Fatalf("list: %d in %v: %v", code, took, body)
+	}
+	close(e.prov.media.hang)
+	settled(t)
+	if want := []string{testVM + " 1"}; !slices.Equal(e.prov.media.deleted, want) {
+		t.Fatalf("deleted %v, want %v", e.prov.media.deleted, want)
+	}
+}
+
+// A look that cannot read the drives says so: what was not read was not settled.
+func TestALookTellsOfDrivesItCouldNotRead(t *testing.T) {
+	e := mediaEnv()
+	e.snaps.mediaErr = errors.New("cluster down")
+	vm := e.media()
+	vm.MediaNewest = 1
+	err := LookAndSettle(t.Context(), func(ctx context.Context) error {
+		settleMedia(ctx, e.store, e.prov, e.snaps, &vpcLocks{}, []domain.VirtualMachine{vm})
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "cluster down") {
+		t.Fatalf("look: %v", err)
 	}
 }

@@ -3,11 +3,13 @@ package kubevirt
 import (
 	"context"
 	"errors"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -53,19 +55,27 @@ func addMediaDrive(vm map[string]any) bool {
 	return true
 }
 
-// MediaDrive says whether the VM has the drive. A VM made before it has none until its first ISO goes in while it is
-// stopped: adding a drive to a running VM takes a restart.
-func (p *Provisioner) MediaDrive(ctx context.Context, vm domain.VirtualMachine) (bool, error) {
+// MediaDrive says whether the VM has the drive, and the number of the copy the VM has in it; 0 when it holds none. A
+// VM made before the drive has none until its first ISO goes in while it is stopped: adding a drive to a running VM
+// takes a restart.
+func (p *Provisioner) MediaDrive(ctx context.Context, vm domain.VirtualMachine) (drive bool, holds int, err error) {
 	if p == nil || p.applier == nil {
-		return false, errors.New("kubevirt applier is not configured")
+		return false, 0, errors.New("kubevirt applier is not configured")
 	}
-	drive := false
-	err := p.applier.MutateVirtualMachine(ctx, p.namespace, vm.ID, func(obj map[string]any) bool {
-		disks, _ := templateSpec(obj)["domain"].(map[string]any)["devices"].(map[string]any)["disks"].([]any)
+	err = p.applier.MutateVirtualMachine(ctx, p.namespace, vm.ID, func(obj map[string]any) bool {
+		spec := templateSpec(obj)
+		disks, _ := spec["domain"].(map[string]any)["devices"].(map[string]any)["disks"].([]any)
 		drive = hasNamed(disks, mediaDisk)
+		for _, v := range asSlice(spec["volumes"]) {
+			if m, _ := v.(map[string]any); m["name"] == mediaDisk {
+				src, _ := m["dataVolume"].(map[string]any)
+				name, _ := src["name"].(string)
+				holds, _ = mediaGeneration(vm.ID, name)
+			}
+		}
 		return false
 	})
-	return drive, err
+	return drive, holds, err
 }
 
 // InsertMedia copies an ISO's cache into the copy of this generation, as an install CD-ROM is made, and has the drive
@@ -145,12 +155,23 @@ type MediaState struct {
 	Message string
 	// Stale are the generations of copies neither the VM nor its instance has, nor the database holds in the drive.
 	Stale []int
+	// Cleared says that no copy numbered up to the newest the database knows is in the cluster, but the one the
+	// database holds in the drive and disks that were in the way of a copy.
+	Cleared bool
 }
 
 // MediaStates reads the drives of these VMs, keyed by VM ID, listing the namespace once for each kind.
 func (r *StatusReader) MediaStates(ctx context.Context, vms []domain.VirtualMachine) (map[string]MediaState, error) {
 	states := make(map[string]MediaState, len(vms))
 	if r == nil || r.client == nil || len(vms) == 0 {
+		return states, nil
+	}
+	if len(vms) == 1 {
+		st, err := r.mediaStateByName(ctx, vms[0])
+		if err != nil {
+			return nil, err
+		}
+		states[vms[0].ID] = st
 		return states, nil
 	}
 	lists := map[string]map[string]*unstructured.Unstructured{}
@@ -175,6 +196,54 @@ func (r *StatusReader) MediaStates(ctx context.Context, vms []domain.VirtualMach
 		states[vm.ID] = mediaState(vm, lists["virtualmachines"][vm.ID], lists["virtualmachineinstances"][vm.ID], dvs, claims)
 	}
 	return states, nil
+}
+
+var (
+	gvrMediaDV  = schema.GroupVersionResource{Group: "cdi.kubevirt.io", Version: "v1beta1", Resource: "datavolumes"}
+	gvrMediaPVC = schema.GroupVersionResource{Version: "v1", Resource: "persistentvolumeclaims"}
+	gvrMediaVM  = schema.GroupVersionResource{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachines"}
+	gvrMediaVMI = schema.GroupVersionResource{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachineinstances"}
+)
+
+// mediaStateByName reads one VM's drive by name, as its detail does, without listing the namespace: the VM, its
+// instance, and the copies that can be there, those after the last one known cleared and the one in the drive.
+func (r *StatusReader) mediaStateByName(ctx context.Context, vm domain.VirtualMachine) (MediaState, error) {
+	get := func(gvr schema.GroupVersionResource, name string) (*unstructured.Unstructured, error) {
+		obj, err := r.client.Resource(gvr).Namespace(r.namespace).Get(ctx, name, v1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return obj, err
+	}
+	obj, err := get(gvrMediaVM, vm.ID)
+	if err != nil {
+		return MediaState{}, err
+	}
+	vmi, err := get(gvrMediaVMI, vm.ID)
+	if err != nil {
+		return MediaState{}, err
+	}
+	dvs, claims := map[string]*unstructured.Unstructured{}, map[string]*unstructured.Unstructured{}
+	generations := []int{}
+	for generation := vm.MediaCleared + 1; generation <= vm.MediaNewest; generation++ {
+		generations = append(generations, generation)
+	}
+	if vm.MediaImageID != "" && vm.MediaGeneration <= vm.MediaCleared {
+		generations = append(generations, vm.MediaGeneration)
+	}
+	for _, generation := range generations {
+		name := MediaName(vm.ID, generation)
+		for gvr, into := range map[schema.GroupVersionResource]map[string]*unstructured.Unstructured{gvrMediaDV: dvs, gvrMediaPVC: claims} {
+			found, err := get(gvr, name)
+			if err != nil {
+				return MediaState{}, err
+			}
+			if found != nil {
+				into[name] = found
+			}
+		}
+	}
+	return mediaState(vm, obj, vmi, dvs, claims), nil
 }
 
 // claimsOf are the DataVolumes and claims an object's volumes name, and, for an instance, those its status has.
@@ -255,15 +324,23 @@ func mediaState(vm domain.VirtualMachine, obj, vmi *unstructured.Unstructured, d
 	for name := range claimsOf(vmi, "spec", "volumes") {
 		held[name] = true
 	}
-	seen := map[int]bool{}
+	seen, other := map[int]bool{}, false
 	for _, byName := range []map[string]*unstructured.Unstructured{dvs, claims} {
 		for name := range byName {
 			generation, ok := mediaGeneration(vm.ID, name)
-			if !ok || seen[generation] || held[name] || (vm.MediaImageID != "" && generation == vm.MediaGeneration) {
+			if !ok || (vm.MediaImageID != "" && generation == vm.MediaGeneration) {
 				continue
 			}
 			if generation > vm.MediaNewest {
 				keptDisks.note(name, "numbered past what the database knows of "+vm.ID+"; left as it is")
+				continue
+			}
+			if slices.Contains(vm.MediaLeft, generation) {
+				keptDisks.note(name, "was in the way of a copy for "+vm.ID+"; left as it is")
+				continue
+			}
+			other = true
+			if seen[generation] || held[name] {
 				continue
 			}
 			seen[generation] = true
@@ -271,6 +348,7 @@ func mediaState(vm domain.VirtualMachine, obj, vmi *unstructured.Unstructured, d
 		}
 	}
 	sort.Ints(st.Stale)
+	st.Cleared = !other
 	return st
 }
 

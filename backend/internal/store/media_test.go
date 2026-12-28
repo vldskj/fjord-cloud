@@ -34,7 +34,7 @@ func TestInsertMediaRecordsANewCopyEachTime(t *testing.T) {
 		t.Fatalf("swap %+v %v", second, err)
 	}
 	// A swap whose copy could not be made puts the ISO before back; its number stays used.
-	if err := db.UndoMediaInsert(ctx, "platform", vm.ID, second); err != nil {
+	if err := db.UndoMediaInsert(ctx, "platform", vm.ID, second, false); err != nil {
 		t.Fatal(err)
 	}
 	got, _ = db.GetVirtualMachine(ctx, "platform", vm.ID)
@@ -67,7 +67,7 @@ func TestUndoMediaInsertLeavesALaterChange(t *testing.T) {
 	if _, err := db.InsertMedia(ctx, "platform", vm.ID, a.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.UndoMediaInsert(ctx, "platform", vm.ID, first); err != nil {
+	if err := db.UndoMediaInsert(ctx, "platform", vm.ID, first, false); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := db.GetVirtualMachine(ctx, "platform", vm.ID)
@@ -150,5 +150,97 @@ func TestInsertMediaKeepsToTheDiskQuota(t *testing.T) {
 	var over *QuotaError
 	if _, err := db.InsertMedia(ctx, "platform", vm.ID, iso.ID); !errors.As(err, &over) {
 		t.Fatalf("expected the quota to refuse, got %v", err)
+	}
+}
+
+// An ISO is copied once for each CD-ROM it is in, also when the same ISO is in more than one of a VM's.
+func TestEveryCDCopyCountsAsDisk(t *testing.T) {
+	db, ctx, sfx := openVolumeTestDB(t)
+	iso := registerReadyISO(t, db, ctx, "each-"+sfx)
+	vm := createTestVM(t, db, ctx, "platform", "each-"+sfx)
+	t.Cleanup(func() { _ = db.DeleteVirtualMachine(context.Background(), "platform", vm.ID) })
+	copyBytes := domain.ImageCacheBytes(*iso.MinRootDiskBytes)
+	before, err := db.GetProjectUsage(ctx, "platform")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.pool.Exec(ctx, `UPDATE virtual_machines SET image_id = $2, install_iso_attached = true, driver_iso_image_id = $2 WHERE id = $1`,
+		vm.ID, iso.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.InsertMedia(ctx, "platform", vm.ID, iso.ID); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := db.GetProjectUsage(ctx, "platform")
+	if grew := after.Usage[domain.QuotaDiskBytes] - before.Usage[domain.QuotaDiskBytes]; grew != 3*copyBytes {
+		t.Fatalf("disk grew by %d, want 3 copies of %d", grew, copyBytes)
+	}
+}
+
+// A disk found in the way of a new copy is left: its number is kept apart, so it is never taken for an old copy.
+func TestADiskInTheWayIsLeftApart(t *testing.T) {
+	db, ctx, sfx := openVolumeTestDB(t)
+	iso := registerReadyISO(t, db, ctx, "way-"+sfx)
+	vm := createTestVM(t, db, ctx, "platform", "way-"+sfx)
+	t.Cleanup(func() { _ = db.DeleteVirtualMachine(context.Background(), "platform", vm.ID) })
+	first, err := db.InsertMedia(ctx, "platform", vm.ID, iso.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UndoMediaInsert(ctx, "platform", vm.ID, first, true); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := db.GetVirtualMachine(ctx, "platform", vm.ID)
+	if got.MediaImageID != "" || got.MediaNewest != 1 || len(got.MediaLeft) != 1 || got.MediaLeft[0] != 1 {
+		t.Fatalf("after a disk in the way %+v", got)
+	}
+	second, err := db.InsertMedia(ctx, "platform", vm.ID, iso.ID)
+	if err != nil || second.Generation != 2 {
+		t.Fatalf("next insert %+v %v", second, err)
+	}
+	if err := db.UndoMediaInsert(ctx, "platform", vm.ID, second, false); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ = db.GetVirtualMachine(ctx, "platform", vm.ID); len(got.MediaLeft) != 1 {
+		t.Fatalf("a copy that failed is not left apart: %+v", got)
+	}
+}
+
+// Once no copy is left in the cluster, that is recorded, unless a copy was made since it was read.
+func TestMediaClearedOnlyForWhatWasRead(t *testing.T) {
+	db, ctx, sfx := openVolumeTestDB(t)
+	iso := registerReadyISO(t, db, ctx, "clr-"+sfx)
+	vm := createTestVM(t, db, ctx, "platform", "clr-"+sfx)
+	t.Cleanup(func() { _ = db.DeleteVirtualMachine(context.Background(), "platform", vm.ID) })
+	for range 2 {
+		if _, err := db.InsertMedia(ctx, "platform", vm.ID, iso.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read, _ := db.GetVirtualMachine(ctx, "platform", vm.ID)
+	older := read
+	older.MediaNewest, older.MediaGeneration = 1, 1
+	if err := db.MarkMediaCleared(ctx, older); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := db.GetVirtualMachine(ctx, "platform", vm.ID); got.MediaCleared != 0 {
+		t.Fatalf("cleared after a newer copy: %+v", got)
+	}
+	// Taken out since it was read: the copy that was in the drive is still there.
+	if err := db.EjectMedia(ctx, "platform", vm.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.MarkMediaCleared(ctx, read); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := db.GetVirtualMachine(ctx, "platform", vm.ID); got.MediaCleared != 0 {
+		t.Fatalf("cleared after an eject: %+v", got)
+	}
+	read, _ = db.GetVirtualMachine(ctx, "platform", vm.ID)
+	if err := db.MarkMediaCleared(ctx, read); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := db.GetVirtualMachine(ctx, "platform", vm.ID); got.MediaCleared != 2 {
+		t.Fatalf("not cleared: %+v", got)
 	}
 }

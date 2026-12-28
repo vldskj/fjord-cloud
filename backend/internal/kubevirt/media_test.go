@@ -138,8 +138,8 @@ func TestInsertMediaLeavesACopyInTheWay(t *testing.T) {
 func TestInsertMediaAddsTheDriveToAnOldVM(t *testing.T) {
 	applier := &recordingApplier{vm: decoded(t, BuildResources("fjord-vms", "kvirt", plainPlan()).VirtualMachine)}
 	p := NewProvisioner("fjord-vms", "kvirt", applier)
-	if drive, err := p.MediaDrive(context.Background(), plainPlan().VirtualMachine); err != nil || drive {
-		t.Fatalf("old VM drive %v %v", drive, err)
+	if drive, holds, err := p.MediaDrive(context.Background(), plainPlan().VirtualMachine); err != nil || drive || holds != 0 {
+		t.Fatalf("old VM drive %v %d %v", drive, holds, err)
 	}
 	if err := p.InsertMedia(context.Background(), plainPlan().VirtualMachine, readyISO(), 1); err != nil {
 		t.Fatal(err)
@@ -147,8 +147,8 @@ func TestInsertMediaAddsTheDriveToAnOldVM(t *testing.T) {
 	if diskNamed(t, applier.vm, "cdrom-media") == nil || diskNamed(t, applier.vm, "rootdisk")["bootOrder"] != int64(1) {
 		t.Fatalf("drive %v root %v", diskNamed(t, applier.vm, "cdrom-media"), diskNamed(t, applier.vm, "rootdisk"))
 	}
-	if drive, err := p.MediaDrive(context.Background(), plainPlan().VirtualMachine); err != nil || !drive {
-		t.Fatalf("drive after insert %v %v", drive, err)
+	if drive, holds, err := p.MediaDrive(context.Background(), plainPlan().VirtualMachine); err != nil || !drive || holds != 1 {
+		t.Fatalf("drive after insert %v %d %v", drive, holds, err)
 	}
 }
 
@@ -161,6 +161,9 @@ func TestEjectMediaEmptiesTheDrive(t *testing.T) {
 	}
 	if err := p.EjectMedia(context.Background(), plainPlan().VirtualMachine); err != nil {
 		t.Fatal(err)
+	}
+	if drive, holds, err := p.MediaDrive(context.Background(), plainPlan().VirtualMachine); err != nil || !drive || holds != 0 {
+		t.Fatalf("drive after eject %v %d %v", drive, holds, err)
 	}
 	if volumeNamed(t, applier.vm, "cdrom-media") != nil || diskNamed(t, applier.vm, "cdrom-media") == nil || len(applier.deletedResources) != 0 {
 		t.Fatalf("drive %v volume %v deleted %v", diskNamed(t, applier.vm, "cdrom-media"), volumeNamed(t, applier.vm, "cdrom-media"), applier.deletedResources)
@@ -183,6 +186,10 @@ func TestVMDiskNamesHoldEveryMediaCopy(t *testing.T) {
 	vm.MediaImageID = ""
 	if !slices.Contains(vmDiskNames(vm), "p-x-cdrom-media-3") {
 		t.Fatal("an ejected copy is left out")
+	}
+	vm.MediaLeft = []int{2}
+	if slices.Contains(vmDiskNames(vm), "p-x-cdrom-media-2") {
+		t.Fatal("a disk that was in the way goes with the VM")
 	}
 }
 
@@ -247,6 +254,8 @@ func TestMediaStates(t *testing.T) {
 			"spec":     map[string]any{"template": map[string]any{"spec": map[string]any{"domain": map[string]any{"devices": map[string]any{"disks": []any{}}}}}}}},
 		// h: the copy failed.
 		mediaVM("p-h", "p-h-cdrom-media-1"), rootDV("p-h-cdrom-media-1", "Failed"),
+		// i: copy 1 was a disk in the way, not ours.
+		mediaVM("p-i", ""), rootDV("p-i-cdrom-media-1", "Succeeded"),
 	)
 	vms := []domain.VirtualMachine{
 		{ID: "p-a", MediaImageID: "iso", MediaGeneration: 1, MediaNewest: 1},
@@ -257,20 +266,22 @@ func TestMediaStates(t *testing.T) {
 		{ID: "p-f", MediaNewest: 3},
 		{ID: "p-g"},
 		{ID: "p-h", MediaImageID: "iso", MediaGeneration: 1, MediaNewest: 1},
+		{ID: "p-i", MediaNewest: 2, MediaLeft: []int{1}},
 	}
 	states, err := r.MediaStates(context.Background(), vms)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]MediaState{
-		"p-a": {Drive: true, Status: MediaInserted},
+		"p-a": {Drive: true, Status: MediaInserted, Cleared: true},
 		"p-b": {Drive: true, Status: MediaInserting},
 		"p-c": {Drive: true, Status: MediaInserted, Stale: []int{1}},
 		"p-d": {Drive: true, Status: MediaEjecting},
-		"p-e": {Drive: true, Status: MediaInserting, Message: "waiting for snapshot"},
-		"p-f": {Drive: true, Status: MediaEmpty},
-		"p-g": {Status: MediaEmpty},
-		"p-h": {Drive: true, Status: MediaFailed, Message: "waiting for snapshot"},
+		"p-e": {Drive: true, Status: MediaInserting, Message: "waiting for snapshot", Cleared: true},
+		"p-f": {Drive: true, Status: MediaEmpty, Cleared: true},
+		"p-g": {Status: MediaEmpty, Cleared: true},
+		"p-h": {Drive: true, Status: MediaFailed, Message: "waiting for snapshot", Cleared: true},
+		"p-i": {Drive: true, Status: MediaEmpty, Cleared: true},
 	}
 	for id, w := range want {
 		if got := states[id]; !reflect.DeepEqual(got, w) {
@@ -282,10 +293,39 @@ func TestMediaStates(t *testing.T) {
 // The state of a drive cannot be told while the cluster cannot be read.
 func TestMediaStatesUnread(t *testing.T) {
 	r := mediaReader()
-	r.client.(*dynamicfake.FakeDynamicClient).PrependReactor("list", "*", func(k8stesting.Action) (bool, runtime.Object, error) {
+	r.client.(*dynamicfake.FakeDynamicClient).PrependReactor("*", "*", func(k8stesting.Action) (bool, runtime.Object, error) {
 		return true, nil, errors.New("cluster down")
 	})
-	if _, err := r.MediaStates(context.Background(), []domain.VirtualMachine{{ID: "p-a"}}); err == nil {
-		t.Fatal("expected an error without list kinds")
+	for _, vms := range [][]domain.VirtualMachine{{{ID: "p-a"}}, {{ID: "p-a"}, {ID: "p-b"}}} {
+		if _, err := r.MediaStates(context.Background(), vms); err == nil {
+			t.Fatalf("%d VMs: expected an error", len(vms))
+		}
+	}
+}
+
+// The drive of one VM, as its detail reads it, is read by name: nothing in the namespace is listed.
+func TestOneDriveIsReadByName(t *testing.T) {
+	r := mediaReader(
+		mediaVM("p-c", "p-c-cdrom-media-2"), mediaVMI("p-c", "p-c-cdrom-media-2", "p-c-cdrom-media-2", "Ready"),
+		rootDV("p-c-cdrom-media-1", "Succeeded"), rootDV("p-c-cdrom-media-2", "Succeeded"),
+	)
+	r.client.(*dynamicfake.FakeDynamicClient).PrependReactor("list", "*", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("listed")
+	})
+	states, err := r.MediaStates(context.Background(), []domain.VirtualMachine{{ID: "p-c", MediaImageID: "iso", MediaGeneration: 2, MediaNewest: 2}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (MediaState{Drive: true, Status: MediaInserted, Stale: []int{1}}); !reflect.DeepEqual(states["p-c"], want) {
+		t.Fatalf("got %+v, want %+v", states["p-c"], want)
+	}
+	// Copies up to the one known cleared are not looked for.
+	r = mediaReader(mediaVM("p-a", ""), rootDV("p-a-cdrom-media-1", "Succeeded"))
+	r.client.(*dynamicfake.FakeDynamicClient).PrependReactor("list", "*", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("listed")
+	})
+	states, err = r.MediaStates(context.Background(), []domain.VirtualMachine{{ID: "p-a", MediaNewest: 1, MediaCleared: 1}})
+	if err != nil || !reflect.DeepEqual(states["p-a"], MediaState{Drive: true, Status: MediaEmpty, Cleared: true}) {
+		t.Fatalf("cleared: %+v %v", states["p-a"], err)
 	}
 }
