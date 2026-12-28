@@ -566,7 +566,7 @@ func backfillImageSize(ctx context.Context, db imageSizes, prober httpapi.ImageP
 	defer crash.Log("image size backfill of " + image.ID)
 	size, err := prober.VirtualSize(ctx, image.SourceURL)
 	if err != nil {
-		log.Printf("image size backfill: %s: %v", image.ID, err)
+		log.Printf("image size backfill: %s: %s", image.ID, imageprobe.Why(image.SourceURL, err))
 		if errors.Is(err, imageprobe.ErrUploadFormat) || errors.Is(err, imageprobe.ErrOtherFiles) {
 			state := domain.ImageCacheState{CacheVolume: image.CacheVolume, CacheStatus: domain.ImageCacheFailed, Status: "Failed", StatusMessage: "쓸 수 없는 형식입니다. qcow2, raw, iso 파일 하나로 다시 등록하세요"}
 			if _, err := db.SetImageCacheState(ctx, image.ID, image.CacheStatus, state); err != nil {
