@@ -90,6 +90,7 @@ func clusterRouter(t *testing.T, answer func(http.ResponseWriter, *http.Request)
 		Version: "test", Store: store, StatusReader: reader, NetworkStatusReader: reader, VolumeStateReader: reader, SnapshotStateReader: reader,
 		BootLogReader: bootLogs, Containers: containers, ConsoleStreamer: consoles, OVNExternalNetwork: "external", FloatingIPNetwork: "external", FloatingIPRanges: ips,
 		VMUsage:    &fakeUsage{},
+		Hosts:      reader,
 		Kubernetes: &Kubernetes{Store: clusters, ControlPlanes: controlPlanes, Tenants: clusters, Workers: fakeWorkers{clusters}, Links: clusters, Versions: []string{"v1.37.4"}},
 	})
 }

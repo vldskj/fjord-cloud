@@ -116,6 +116,9 @@ func main() {
 			log.Fatalf("config: %v", err)
 		}
 		statusReader.UseBackups(cfg.BackupCronJob)
+		statusReader.UseContainers(cfg.ContainerNamespace)
+		go statusReader.WatchHostNames(context.Background())
+		accountOptions.HostNames = statusReader.HostNames
 		usageReader, err := kubevirt.NewDynamicUsageReader(cfg.KubeVirtNamespace, cfg.KubeconfigPath)
 		if err != nil {
 			log.Fatalf("vm usage reader setup failed: %v", err)
@@ -155,6 +158,7 @@ func main() {
 			// And snapshots'; /api/v1/health reports whether the cluster serves them.
 			SnapshotStateReader: statusReader,
 			VMUsage:             db,
+			Hosts:               statusReader,
 		}
 		accountOptions.ProjectLeftovers = func(ctx context.Context, projectID string) ([]string, error) {
 			return statusReader.ProjectLeftovers(ctx, cfg.KubernetesNamespace, projectID)

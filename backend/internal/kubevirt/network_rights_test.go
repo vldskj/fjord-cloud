@@ -26,7 +26,7 @@ func TestNetworkCallsAreTheOnesInAPINeeds(t *testing.T) {
 		ovnIptablesEIPs: "IptablesEIPList", ovnIptablesFIPRules: "IptablesFIPRuleList",
 		{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachines"}: "VirtualMachineList",
 		dataVolumeGVR: "DataVolumeList", pvcGVR: "PersistentVolumeClaimList", volumeSnapshotGVR: "VolumeSnapshotList",
-		vmInstances: "VirtualMachineInstanceList", deployments: "DeploymentList", tenantControlPlanes: "TenantControlPlaneList", corePods: "PodList",
+		vmInstances: "VirtualMachineInstanceList", deployments: "DeploymentList", tenantControlPlanes: "TenantControlPlaneList", corePods: "PodList", leases: "LeaseList",
 		{Version: "v1", Resource: "nodes"}:                                                    "NodeList",
 		{Group: "kubeovn.io", Version: "v1", Resource: "vpc-nat-gateways"}:                    "VpcNatGatewayList",
 		{Group: "k8s.cni.cncf.io", Version: "v1", Resource: "network-attachment-definitions"}: "NetworkAttachmentDefinitionList",
