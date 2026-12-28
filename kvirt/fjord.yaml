@@ -18,6 +18,13 @@ metadata:
   name: fjord-api
   namespace: fjord-system
 ---
+apiVersion: v1
+automountServiceAccountToken: false
+kind: ServiceAccount
+metadata:
+  name: fjord-host-stats
+  namespace: fjord-system
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -81,6 +88,12 @@ rules:
 - apiGroups:
   - ""
   resources:
+  - pods
+  verbs:
+  - list
+- apiGroups:
+  - ""
+  resources:
   - secrets
   verbs:
   - get
@@ -99,6 +112,21 @@ rules:
   - cronjobs
   verbs:
   - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: fjord-api-host-stats
+  namespace: fjord-system
+rules:
+- apiGroups:
+  - ""
+  resourceNames:
+  - fjord-host-stats
+  resources:
+  - serviceaccounts/token
+  verbs:
+  - create
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -240,6 +268,40 @@ rules:
   - create
 ---
 apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: fjord-api-host-leases
+  namespace: kube-node-lease
+rules:
+- apiGroups:
+  - coordination.k8s.io
+  resources:
+  - leases
+  verbs:
+  - list
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: fjord-api-vm-usage
+  namespace: kubevirt
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - pods
+  verbs:
+  - list
+- apiGroups:
+  - ""
+  resourceNames:
+  - kubevirt-ca
+  resources:
+  - configmaps
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: fjord-api
@@ -334,6 +396,18 @@ rules:
   - list
 ---
 apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: fjord-host-stats
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - nodes/stats
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: fjord-api-upload-proxy-ca
@@ -392,12 +466,54 @@ subjects:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
+  name: fjord-api-host-stats
+  namespace: fjord-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: fjord-api-host-stats
+subjects:
+- kind: ServiceAccount
+  name: fjord-api
+  namespace: fjord-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
   name: fjord-api-egress
   namespace: fjord-vms
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: fjord-api-egress
+subjects:
+- kind: ServiceAccount
+  name: fjord-api
+  namespace: fjord-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: fjord-api-host-leases
+  namespace: kube-node-lease
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: fjord-api-host-leases
+subjects:
+- kind: ServiceAccount
+  name: fjord-api
+  namespace: fjord-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: fjord-api-vm-usage
+  namespace: kubevirt
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: fjord-api-vm-usage
 subjects:
 - kind: ServiceAccount
   name: fjord-api
@@ -416,6 +532,19 @@ subjects:
   name: fjord-api
   namespace: fjord-system
 ---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: fjord-host-stats
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: fjord-host-stats
+subjects:
+- kind: ServiceAccount
+  name: fjord-host-stats
+  namespace: fjord-system
+---
 apiVersion: v1
 data:
   backup.sh: |
@@ -426,9 +555,11 @@ data:
     trap 'rm -f "$file.part"' EXIT
     find /backup -name '*.part' -mmin +60 -exec rm -f {} +
     ls -1 /backup | grep "^$1-.*\.sql\.gz\$" | sort -r | tail -n "+$2" | sed 's|^|/backup/|' | xargs -r rm -f --
+    # What VMs and hosts used is of no use a day later. The tables are there all the same, empty.
+    without='--exclude-table-data=vm_usage --exclude-table-data=vm_usage_rounds'
+    without="$without --exclude-table-data=host_usage --exclude-table-data=storage_usage"
     # The audit log grows without end and an API start does not change what is in it. The scheduled backups have it.
-    without=
-    [ "$1" != before-start ] || without=--exclude-table-data=audit_logs
+    [ "$1" != before-start ] || without="$without --exclude-table-data=audit_logs"
     pg_dump --no-password $without > /tmp/dump.sql
     gzip -c /tmp/dump.sql > "$file.part"
     mv "$file.part" "$file"
@@ -524,6 +655,8 @@ spec:
           value: 172.31.0.2
         - name: FJORD_IMAGE_UPLOAD_MAX_BYTES
           value: "21474836480"
+        - name: FJORD_KUBELET_INSECURE_TLS
+          value: "true"
         - name: POSTGRES_PASSWORD
           valueFrom:
             secretKeyRef:
@@ -555,7 +688,7 @@ spec:
           value: "true"
         - name: FJORD_OVN_EXTERNAL_NETWORK
           value: ovn-vpc-external-network
-        image: ghcr.io/vldskj/fjord-api:5d7d33d17f32e369a9490bdb49f3ef64522941bd
+        image: ghcr.io/vldskj/fjord-api:35205a329f61a9231f55b3f2291fafffab3341da
         imagePullPolicy: IfNotPresent
         name: api
         ports:
@@ -629,7 +762,7 @@ spec:
                 operator: DoesNotExist
             weight: 100
       containers:
-      - image: ghcr.io/vldskj/fjord-web:5d7d33d17f32e369a9490bdb49f3ef64522941bd
+      - image: ghcr.io/vldskj/fjord-web:35205a329f61a9231f55b3f2291fafffab3341da
         imagePullPolicy: IfNotPresent
         name: web
         ports:
