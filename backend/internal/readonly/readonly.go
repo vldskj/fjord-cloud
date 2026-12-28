@@ -82,6 +82,13 @@ func (m *mode) note(verb, format string, args ...any) {
 	log.Printf("read only: would %s", what)
 }
 
+// Would notes a change that does not go through a client of Wrap; whoever would make it must leave it when On.
+func Would(verb, format string, args ...any) {
+	if m := active(); m != nil {
+		m.note(verb, format, args...)
+	}
+}
+
 // Round says how a round of a loop ended: err joins what it failed at, nil for nothing.
 func Round(loop string, err error) {
 	m := active()

@@ -375,7 +375,8 @@ func (c *ImageCache) reconcileImage(ctx context.Context, image domain.Image) (er
 	return nil
 }
 
-// dropFailedImport deletes what a failed import left. The image is not looked at again, so neither is this.
+// dropFailedImport deletes what a failed import left. sweepOrphans tries again what fails here, except to delete what is
+// not a cache.
 func (c *ImageCache) dropFailedImport(ctx context.Context, name string) {
 	err := c.deleteVolume(ctx, name)
 	if err == nil {
@@ -383,9 +384,8 @@ func (c *ImageCache) dropFailedImport(ctx context.Context, name string) {
 	}
 	log.Printf("image cache: delete failed import %s: %v", name, err)
 	if errors.Is(err, errNotACache) {
-		err = readonly.Impossible(err)
+		readonly.Missed("delete failed import "+name, readonly.Impossible(err))
 	}
-	readonly.Missed("delete failed import "+name, err)
 }
 
 // snapshotReady reports whether an image's snapshot can be copied now. A snapshot that is gone or failed fails

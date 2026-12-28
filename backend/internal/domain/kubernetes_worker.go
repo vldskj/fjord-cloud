@@ -21,6 +21,12 @@ const (
 	KubernetesWaitImageFailed = "IMAGE_FAILED"
 )
 
+// How full a cluster's storage is. A full one takes no changes but deletions.
+const (
+	KubernetesStorageHigh = "HIGH"
+	KubernetesStorageFull = "FULL"
+)
+
 // How the number of workers can change now.
 const (
 	KubernetesCountAny   = "any"

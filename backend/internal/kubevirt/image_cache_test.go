@@ -117,7 +117,7 @@ func (s *fakeImageCacheStore) SetImageCacheState(_ context.Context, id string, _
 func (s *fakeImageCacheStore) ImageCacheVolumes(context.Context) (map[string]bool, error) {
 	owned := map[string]bool{}
 	for _, img := range s.images {
-		if !s.deleted[img.ID] {
+		if !s.deleted[img.ID] && s.states[img.ID].CacheStatus != domain.ImageCacheFailed { // as the database says
 			owned[domain.ImageCacheVolumeName(img.ID)] = true
 		}
 	}

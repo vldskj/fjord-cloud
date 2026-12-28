@@ -121,7 +121,9 @@ export type MachineType = {
   memoryBytes: number;
   rootDiskBytes: number;
   enabled: boolean;
-  vmCount?: number; // admin listing only
+  // Admin listing only.
+  vmCount?: number;
+  kubernetesClusterCount?: number;
 };
 
 export type AuditEntry = {
@@ -425,12 +427,27 @@ export type KubernetesCluster = KubernetesClusterInput & {
   runningVersion: string; // what the API server runs, empty until it is up
   privateIp: string; // of the API, on port 6443
   workerSize: { cpu: number; memoryBytes: number; rootDiskBytes: number };
+  maintenance?: Maintenance; // upgrades and deletions wait for its end
+  certificates?: { renewBy: string | null }; // for admins: some that nobody renews have to be soon, or at a time that is not known
+  storage: "" | "HIGH" | "FULL"; // of what is kept in the API; a full one takes only deletions
   workersWait: "" | "IMAGE" | "IMAGE_FAILED"; // why no worker is made
   workerCountChange: "any" | "fewer" | "none"; // how the count can change now
   workers: KubernetesWorker[]; // also those that come or go, so there may be more than workerCount
   status: string; // Creating | Running | Upgrading | Error | Deleting | Unknown
   stateUnread?: boolean; // the cluster did not answer in time: what only it knows is left out
   createdAt: string;
+  access: KubernetesAccess | null; // null when it could not be read
+};
+
+export type KubernetesAccess = {
+  mine: { expiresAt: string } | null; // of the kubeconfig the user got last
+  // Who should not be able to use the cluster any more and still can. userId is empty for the certificate the cluster
+  // was made with. by names the policy that refuses.
+  stuck: { userId: string; displayName: string; reason: "REFUSED" | "UNREACHABLE" | "RESTORED" | "PENDING"; by: string }[];
+  unchecked: boolean; // there may be more of them
+  removed: string[]; // accounts that no member had and that went a short time ago
+  admins: { name: string; subjects: string[] }[]; // administrators that Fjord did not make
+  adminsUnknown: boolean; // admins may lack some
 };
 
 export type Container = Omit<ContainerInput, "securityGroupIds"> & {
@@ -631,6 +648,12 @@ export const imageUploadPath = (projectId: string | null, imageId: string) =>
 // Same origin by default: nginx (deployed) and the Vite dev server (npm run dev) proxy /api to the API.
 const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? "";
 
+// Maintenance is an administrator's script at work on a cluster. Only an admin is told which.
+export interface Maintenance {
+  script?: string;
+  since: string;
+}
+
 // ApiError carries the backend's error code (e.g. SUBNET_CIDR_OVERLAP) so the UI can explain the failure.
 export class ApiError extends Error {
   constructor(
@@ -642,6 +665,7 @@ export class ApiError extends Error {
     readonly exceeded: QuotaExcess[] = [], // the limits a refused request would go over
     readonly line = 0, // of a field with several lines, counted from 1, when that one is refused
     readonly existing = "", // the name of what there is already
+    readonly maintenance?: Maintenance,
   ) {
     super(message);
   }
@@ -669,19 +693,23 @@ async function send(method: string, path: string, body?: unknown, signal?: Abort
     let exceeded: QuotaExcess[] | undefined;
     let line: number | undefined;
     let existing: string | undefined;
+    let maintenance: Maintenance | undefined;
     let message = `${method} ${path}: ${response.status}`;
     try {
-      const payload = (await response.json()) as { error?: { code?: string; message?: string; leftovers?: string[]; exceeded?: QuotaExcess[]; line?: number; name?: string } };
+      const payload = (await response.json()) as {
+        error?: { code?: string; message?: string; leftovers?: string[]; exceeded?: QuotaExcess[]; line?: number; name?: string; maintenance?: Maintenance };
+      };
       code = payload.error?.code ?? "";
       message = payload.error?.message ?? message;
       leftovers = payload.error?.leftovers;
       exceeded = payload.error?.exceeded;
       line = payload.error?.line;
       existing = payload.error?.name;
+      maintenance = payload.error?.maintenance;
     } catch {
       // Not a JSON error body (e.g. a proxy error page).
     }
-    throw new ApiError(code, response.status, message, leftovers, Number(response.headers.get("Retry-After")) || 0, exceeded, line, existing);
+    throw new ApiError(code, response.status, message, leftovers, Number(response.headers.get("Retry-After")) || 0, exceeded, line, existing, maintenance);
   }
   return response;
 }
@@ -841,8 +869,9 @@ export const api = {
   upgradeKubernetesCluster: (projectId: string, id: string, version: string) => request<void>("PUT", `${kubernetesPath(projectId, id)}/version`, { version }),
   setKubernetesWorkerCount: (projectId: string, id: string, workerCount: number) =>
     request<void>("PUT", `${kubernetesPath(projectId, id)}/worker-count`, { workerCount }),
-  kubeconfig: (projectId: string, id: string) =>
-    limited(undefined, async (signal) => (await send("GET", `${kubernetesPath(projectId, id)}/kubeconfig`, undefined, signal)).blob()),
+  // Each user has their own. With renew, all that the user got before stop working.
+  kubeconfig: async (projectId: string, id: string, renew: boolean) => (await send("POST", `${kubernetesPath(projectId, id)}/kubeconfig`, { renew })).blob(),
+  revokeKubeconfigs: (projectId: string, id: string) => request<void>("DELETE", `${kubernetesPath(projectId, id)}/kubeconfigs`),
   containers: (projectId: string, signal?: AbortSignal) => readData<Container[]>(`/projects/${projectId}/containers`, signal),
   container: (projectId: string, id: string, signal?: AbortSignal) => readData<Container>(containerPath(projectId, id), signal),
   createContainer: (projectId: string, container: ContainerInput) => data<Container>("POST", `/projects/${projectId}/containers`, container),

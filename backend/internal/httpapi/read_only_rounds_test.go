@@ -10,6 +10,7 @@ import (
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
+	"github.com/vldskj/fjord-cloud/backend/internal/readonly"
 )
 
 // The read-only list decides whether a restored database is let at the cluster. What a round failed at, or has not come
@@ -148,5 +149,29 @@ func TestALoadBalancerThatWaitsForAnAddressIsNotDone(t *testing.T) {
 	}
 	if got := rounds(3); !strings.Contains(got, "the list is complete") {
 		t.Errorf("once written: %s", got)
+	}
+}
+
+// What a script holds up is not in the list: a cluster that is to be deleted would go once the script is done.
+func TestAClusterThatAScriptHoldsIsNotDone(t *testing.T) {
+	for name, hold := range map[string]func(f kubernetesFixture){
+		"locked by restore-cluster.sh": func(f kubernetesFixture) {
+			f.k.held = &domain.KubernetesMaintenance{Script: "restore-cluster.sh", Since: time.Now()}
+		},
+		"no connection": func(f kubernetesFixture) { f.k.lockErr = errors.New("no connection") },
+	} {
+		for _, deleting := range []bool{false, true} {
+			f := newKubernetesFixture(t).up()
+			f.k.clusters[0].Deleting = deleting
+			hold(f)
+			logged := collectLog(t)
+			readonly.Enable("kubernetes sync")
+			f.loop.round(t.Context())
+			readonly.Summarize()
+			readonly.Disable()
+			if got := logged.String(); !strings.Contains(got, "NOT complete") || !strings.Contains(got, name) {
+				t.Errorf("%s, deleting %v: %s", name, deleting, got)
+			}
+		}
 	}
 }

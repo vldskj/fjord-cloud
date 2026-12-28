@@ -193,6 +193,7 @@ func TestSyncFloatingIPs(t *testing.T) {
 }
 
 func TestDynamicFloatingIPs(t *testing.T) {
+	t.Parallel()
 	object := func(kind, name string, ready bool) *unstructured.Unstructured {
 		return &unstructured.Unstructured{Object: map[string]any{"apiVersion": "kubeovn.io/v1", "kind": kind,
 			"metadata": map[string]any{"name": name, "finalizers": []any{"kubeovn.io/kube-ovn-controller"}}, "status": map[string]any{"ready": ready}}}

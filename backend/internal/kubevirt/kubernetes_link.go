@@ -57,9 +57,12 @@ func kubernetesLinkLabels(l KubernetesLink) map[string]any {
 	}
 }
 
+// kubernetesLinkConfig is HAProxy's. Told to stop, HAProxy waits for the connections it has to end, and those of workers
+// and tunnels stay for hours; the pod would take all its grace period to go, and longer than its deletion waits.
 func kubernetesLinkConfig(l KubernetesLink) string {
 	config := `global
   maxconn 4000
+  hard-stop-after 1s
 defaults
   mode tcp
   timeout connect 5s

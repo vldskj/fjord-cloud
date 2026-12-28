@@ -27,6 +27,10 @@ func (e *apiError) write(w http.ResponseWriter) {
 		writeQuotaError(w, quota)
 		return
 	}
+	if maintenance, ok := e.message.(kubernetesMaintenance); ok {
+		writeJSON(w, e.status, map[string]any{"error": map[string]any{"code": e.code, "message": maintenance.String(), "maintenance": maintenance}})
+		return
+	}
 	writeError(w, e.status, e.code, fmt.Sprint(e.message))
 }
 

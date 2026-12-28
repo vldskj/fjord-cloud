@@ -246,11 +246,11 @@ func TestOutsideImagesAreScanned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"FJORD_EGRESS_GATEWAY_IMAGE", "FJORD_LOAD_BALANCER_IMAGE", "FJORD_VPC_DNS_IMAGE"} {
+	for _, name := range []string{"FJORD_EGRESS_GATEWAY_IMAGE", "FJORD_LOAD_BALANCER_IMAGE", "FJORD_VPC_DNS_IMAGE", "FJORD_KUBERNETES_ETCD_IMAGE"} {
 		t.Setenv(name, "")
 	}
 	cfg := Load()
-	images := []string{cfg.EgressGatewayImage, cfg.LoadBalancerImage, cfg.VPCDNSImage}
+	images := []string{cfg.EgressGatewayImage, cfg.LoadBalancerImage, cfg.VPCDNSImage, cfg.KubernetesEtcdImage}
 	inManifest := regexp.MustCompile(`(?m)^[ -]*image: *"?([^\s"]+)`)
 	err = filepath.WalkDir("../../../deploy", func(path string, _ fs.DirEntry, err error) error {
 		if err != nil || filepath.Ext(path) != ".yaml" {

@@ -35,6 +35,7 @@ ghcr.io/k8snetworkplumbingwg/multus-cni:snapshot-thick
 # Managed Kubernetes
 docker.io/clastix/kamaji:26.12.4-edge
 quay.io/coreos/etcd:v3.6.12
+quay.io/coreos/etcd:v3.6.18@sha256:e7cdad1d740f7bc56a7a7e74fcb25a69da77cf73794d9c196023c9d848fc084f
 quay.io/jetstack/cert-manager-controller:v1.22.0
 quay.io/jetstack/cert-manager-cainjector:v1.22.0
 quay.io/jetstack/cert-manager-webhook:v1.22.0

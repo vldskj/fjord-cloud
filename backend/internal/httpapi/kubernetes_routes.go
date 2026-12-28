@@ -16,6 +16,7 @@ import (
 	"github.com/vldskj/fjord-cloud/backend/internal/crash"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
+	"github.com/vldskj/fjord-cloud/backend/internal/readonly"
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 )
 
@@ -26,8 +27,20 @@ type KubernetesControlPlanes interface {
 	Apply(ctx context.Context, cp domain.KubernetesControlPlane) error
 	// State returns nil when there is no control plane, also once a deleted one has gone.
 	State(ctx context.Context, id string) (*domain.KubernetesControlPlaneState, error)
-	Delete(ctx context.Context, id string) error
-	Kubeconfig(ctx context.Context, id string) ([]byte, error)
+	// Delete says whether all of it has gone; until then it is asked again.
+	Delete(ctx context.Context, id string) (bool, error)
+	// Maintenance is nil when no script works on the cluster. Meanwhile Apply, Delete and KeepStorage must not be called.
+	Maintenance(ctx context.Context, id string) (*domain.KubernetesMaintenance, error)
+	// KeepStorage says how full a cluster's storage is, and lets a full one that has room again take changes.
+	KeepStorage(ctx context.Context, id string) (string, error)
+	// CertificatesDue says by when the first of a cluster's certificates that nobody renews has to be renewed. It fails
+	// with kubevirt.ErrNoKubeconfig for a cluster that is still being made.
+	CertificatesDue(ctx context.Context, id string) (time.Time, error)
+	// IssueKubeconfig returns a secret. It keeps the member's account if its UID is keep, and otherwise makes a new one.
+	IssueKubeconfig(ctx context.Context, id, userID, keep string) (domain.KubernetesKubeconfig, error)
+	// KeepAccess takes away the accounts of members with "" in known and those it does not know. Its answer counts also
+	// with an error.
+	KeepAccess(ctx context.Context, id string, known map[string]string) (domain.KubernetesAccessState, error)
 }
 
 // KubernetesTenants work inside users' clusters. Workers' IDs are the names of their nodes.
@@ -84,6 +97,16 @@ type KubernetesStore interface {
 	SetKubernetesWorkerNode(ctx context.Context, id string, joined, ready bool) error
 	// DeleteKubernetesWorker only removes the record.
 	DeleteKubernetesWorker(ctx context.Context, id string) error
+
+	// ListKubernetesAccess returns who has or had an account in a cluster, and whether they still may.
+	ListKubernetesAccess(ctx context.Context, clusterID string) ([]domain.KubernetesAccess, error)
+	// StartKubernetesAccess comes before an account is made, and SetKubernetesAccess after. That fails with ErrNotFound
+	// when the account in the row is not read any more.
+	StartKubernetesAccess(ctx context.Context, clusterID, userID string) error
+	SetKubernetesAccess(ctx context.Context, clusterID, userID, read, accountUID string, expires time.Time) error
+	// ResetKubernetesAccess makes all accounts ones that have to go. The loop does it.
+	ResetKubernetesAccess(ctx context.Context, clusterID string) error
+	DeleteKubernetesAccess(ctx context.Context, clusterID, userID string) error
 }
 
 // Kubernetes is what users' clusters need. Without versions none can be made, and those there are stay.
@@ -100,6 +123,7 @@ type Kubernetes struct {
 var (
 	errKubernetesUnavailable = &apiError{http.StatusConflict, "KUBERNETES_UNAVAILABLE", "this cluster does not run kubernetes clusters"}
 	errKubernetesStatus      = &apiError{http.StatusBadGateway, "KUBERNETES_STATUS_UNAVAILABLE", "failed to read kubernetes clusters from the cluster"}
+	errKubernetesFull        = &apiError{http.StatusConflict, "KUBERNETES_STORAGE_FULL", "the storage of the cluster is full"}
 	errKubernetesSubnetSmall = &apiError{http.StatusConflict, "KUBERNETES_SUBNET_TOO_SMALL", "the subnet has too few free addresses for the workers"}
 	errNoWorkerCount         = &apiError{http.StatusBadRequest, "INVALID_KUBERNETES_REQUEST", "workerCount is required"}
 	errKubernetesProvision   = &apiError{http.StatusBadGateway, "KUBERNETES_PROVISION_FAILED", "failed to start the kubernetes cluster"}
@@ -190,7 +214,8 @@ func (s kubernetesRoutes) register(router chi.Router) {
 		router.Delete("/{clusterID}", s.delete)
 		router.Put("/{clusterID}/version", s.setVersion)
 		router.Put("/{clusterID}/worker-count", s.setWorkerCount)
-		router.Get("/{clusterID}/kubeconfig", s.kubeconfig)
+		router.Post("/{clusterID}/kubeconfig", s.kubeconfig)
+		router.Delete("/{clusterID}/kubeconfigs", s.resetKubeconfigs)
 	})
 }
 
@@ -199,7 +224,9 @@ func (s kubernetesRoutes) write(w http.ResponseWriter, r *http.Request, status i
 	ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
 	defer cancel()
 	s.readState(ctx, &k)
+	s.setKept(r, &k)
 	s.explainWorkers(ctx, &k)
+	s.setAccess(r, &k)
 	writeJSON(w, status, map[string]any{"data": k})
 }
 
@@ -243,6 +270,17 @@ func (s kubernetesRoutes) setState(k *domain.KubernetesCluster, state *domain.Ku
 	}
 }
 
+// setKept puts on a cluster what the loop keeps of it, which is there also while its state cannot be read.
+func (s kubernetesRoutes) setKept(r *http.Request, k *domain.KubernetesCluster) {
+	k.Maintenance = forReader(r, s.sync.heldBy(k.ID))
+	if !k.Deleting {
+		k.Storage = s.sync.storageOf(k.ID)
+		if byAdmin(r) {
+			k.Certificates = s.sync.certificatesOf(k)
+		}
+	}
+}
+
 func (s kubernetesRoutes) list(w http.ResponseWriter, r *http.Request) {
 	clusters, err := s.k.Store.ListKubernetesClusters(r.Context(), chi.URLParam(r, "projectID"))
 	if err != nil {
@@ -251,9 +289,15 @@ func (s kubernetesRoutes) list(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
 	defer cancel()
-	readTogether(clusters, func(k *domain.KubernetesCluster) { s.readState(ctx, k) })
+	readTogether(clusters, func(k *domain.KubernetesCluster) {
+		s.readState(ctx, k)
+		s.setKept(r, k)
+	})
 	// Last, as the list is fine without it.
-	readTogether(clusters, func(k *domain.KubernetesCluster) { s.explainWorkers(ctx, k) })
+	readTogether(clusters, func(k *domain.KubernetesCluster) {
+		s.explainWorkers(ctx, k)
+		s.setAccess(r, k)
+	})
 	writeJSON(w, http.StatusOK, map[string]any{"data": clusters})
 }
 
@@ -436,6 +480,46 @@ func (s kubernetesRoutes) saveWithRoom(r *http.Request, k domain.KubernetesClust
 	return k, nil
 }
 
+// kubernetesMaintenance is told to whoever may not change a cluster meanwhile. Only an admin is told which script.
+type kubernetesMaintenance domain.KubernetesMaintenance
+
+func (m kubernetesMaintenance) String() string {
+	since := m.Since.Format(time.RFC3339)
+	if m.Script == "" {
+		return "an administrator works on the cluster since " + since
+	}
+	return m.Script + " works on the cluster since " + since + "; if it is surely gone, see --unlock in deploy/dev/kamaji/README.md"
+}
+
+// checkMaintenance refuses while a script works on a cluster, and when that cannot be known. A script that starts right
+// after it is safe too: the sync looks again before it changes anything.
+func (s kubernetesRoutes) checkMaintenance(r *http.Request, id string) *apiError {
+	ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
+	defer cancel()
+	held, err := s.k.ControlPlanes.Maintenance(ctx, id)
+	if err != nil {
+		log.Print(err)
+		return errKubernetesStatus
+	}
+	if held == nil {
+		return nil
+	}
+	return &apiError{http.StatusConflict, "KUBERNETES_MAINTENANCE", kubernetesMaintenance(*forReader(r, held))}
+}
+
+func byAdmin(r *http.Request) bool {
+	user, ok := CurrentUser(r.Context())
+	return ok && user.IsAdmin()
+}
+
+// forReader leaves the script out for everybody but admins.
+func forReader(r *http.Request, held *domain.KubernetesMaintenance) *domain.KubernetesMaintenance {
+	if held != nil && !byAdmin(r) {
+		held.Script = ""
+	}
+	return held
+}
+
 func (s kubernetesRoutes) setVersion(w http.ResponseWriter, r *http.Request) {
 	var request struct {
 		Version string `json:"version"`
@@ -449,6 +533,12 @@ func (s kubernetesRoutes) setVersion(w http.ResponseWriter, r *http.Request) {
 		apiErr.write(w)
 		return
 	}
+	if !k.Deleting {
+		if apiErr := s.checkMaintenance(r, k.ID); apiErr != nil {
+			apiErr.write(w)
+			return
+		}
+	}
 	// One step at a time: the control plane must have the version from before.
 	ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
 	defer cancel()
@@ -460,6 +550,10 @@ func (s kubernetesRoutes) setVersion(w http.ResponseWriter, r *http.Request) {
 	}
 	if k.SetState(state); !k.Deleting && k.Status != domain.KubernetesRunning {
 		writeError(w, http.StatusConflict, "KUBERNETES_NOT_RUNNING", "the kubernetes cluster must be running to be upgraded")
+		return
+	}
+	if !k.Deleting && s.sync.storageOf(k.ID) == domain.KubernetesStorageFull {
+		errKubernetesFull.write(w)
 		return
 	}
 	// One more worker for a while: without room for it the upgrade would wait for ever, and it cannot be stopped.
@@ -524,7 +618,15 @@ func (s kubernetesRoutes) setWorkerCount(w http.ResponseWriter, r *http.Request)
 }
 
 func (s kubernetesRoutes) delete(w http.ResponseWriter, r *http.Request) {
-	k, err := s.k.Store.MarkKubernetesClusterDeleting(r.Context(), chi.URLParam(r, "projectID"), chi.URLParam(r, "clusterID"))
+	k, apiErr := s.read(r)
+	if apiErr == nil && !k.Deleting {
+		apiErr = s.checkMaintenance(r, k.ID)
+	}
+	if apiErr != nil {
+		apiErr.write(w)
+		return
+	}
+	k, err := s.k.Store.MarkKubernetesClusterDeleting(r.Context(), k.ProjectID, k.ID)
 	s.changed(w, r, "delete", k, err)
 }
 
@@ -535,37 +637,6 @@ func (s kubernetesRoutes) changed(w http.ResponseWriter, r *http.Request, what s
 	}
 	s.sync.wake()
 	s.write(w, r, http.StatusAccepted, k)
-}
-
-// kubeconfig hands out the administrator's kubeconfig. The log says that, and never what is in it.
-func (s kubernetesRoutes) kubeconfig(w http.ResponseWriter, r *http.Request) {
-	k, apiErr := s.read(r)
-	if apiErr != nil {
-		apiErr.write(w)
-		return
-	}
-	if k.Deleting {
-		kubernetesError("", storepkg.ErrKubernetesDeleting).write(w)
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
-	defer cancel()
-	config, err := s.k.ControlPlanes.Kubeconfig(ctx, k.ID)
-	if errors.Is(err, kubevirt.ErrNoKubeconfig) {
-		writeError(w, http.StatusConflict, "KUBERNETES_NOT_RUNNING", err.Error())
-		return
-	}
-	if err != nil {
-		log.Printf("read kubeconfig of %s: %v", k.ID, err)
-		errKubernetesStatus.write(w)
-		return
-	}
-	log.Printf("kubeconfig of kubernetes cluster %s was handed out", k.ID)
-	w.Header().Set("Content-Type", "application/yaml")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.yaml"`, k.Name))
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	_, _ = w.Write(config)
 }
 
 // KubernetesSync brings users' clusters to what the database says.
@@ -584,9 +655,23 @@ type KubernetesSync struct {
 	refused map[string]bool
 	// image is what all workers wait for; see WorkersWait.
 	image string
+	// storage has how full the clusters' storage is, of those where it is nearly or fully used up.
+	storage map[string]string
+	// storageAsked says when. Only the loop uses it.
+	storageAsked map[string]time.Time
+	// storageErr is what came of it. It counts until it is asked again. Only the loop uses it.
+	storageErr map[string]error
+	// certificates has by when those that nobody renews have to be.
+	certificates map[string]certificatesDue
+	// certificatesLook is what came of the last look at them. Only the loop uses it.
+	certificatesLook map[string]certificatesLook
+	// held has the scripts that work on clusters.
+	held map[string]domain.KubernetesMaintenance
 	// stuck says until when a deleted cluster is left alone, as its pod did not go in time. Only the loop uses it.
 	stuck      map[string]stuckDelete
 	stuckPause time.Duration
+
+	access *kubernetesAccess
 }
 
 // kubernetesStuckPause leaves the VPC to others between two waits for a pod on a dead node.
@@ -595,7 +680,9 @@ const kubernetesStuckPause = 30 * time.Second
 func newKubernetesSync(store Store, k *Kubernetes, locks *vpcLocks) *KubernetesSync {
 	return &KubernetesSync{store: store, k: k, locks: locks, failures: failureLog{"kubernetes sync", map[string]time.Time{}},
 		woken: make(chan struct{}, 1), linked: map[string]string{}, refused: map[string]bool{},
-		stuck: map[string]stuckDelete{}, stuckPause: kubernetesStuckPause}
+		storage: map[string]string{}, storageAsked: map[string]time.Time{}, storageErr: map[string]error{}, held: map[string]domain.KubernetesMaintenance{},
+		certificates: map[string]certificatesDue{}, certificatesLook: map[string]certificatesLook{},
+		stuck: map[string]stuckDelete{}, stuckPause: kubernetesStuckPause, access: newKubernetesAccess(k, locks)}
 }
 
 type stuckDelete struct {
@@ -616,6 +703,7 @@ func (s *KubernetesSync) Run(ctx context.Context, every time.Duration) {
 	if s.k == nil {
 		return
 	}
+	go s.access.run(ctx, kubernetesAccessInterval) // which catches its own panics
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
@@ -649,12 +737,119 @@ func (s *KubernetesSync) round(ctx context.Context) {
 // step does what a cluster needs next: first its control plane, then its workers.
 func (s *KubernetesSync) step(ctx context.Context, listed domain.KubernetesCluster) (err error) {
 	defer crash.Into(&err, "kubernetes cluster "+listed.ID)
-	lateErr := s.removeLateWorkers(ctx, listed)
+	lateErr := errors.Join(s.removeLateWorkers(ctx, listed), s.lookAtCertificates(ctx, listed))
 	k, state, err := s.controlPlane(ctx, listed)
-	if err == nil && state != nil && state.Ready {
-		err = s.workers(ctx, k, state.Version)
+	lateErr = errors.Join(lateErr, s.oldLock(listed.ID))
+	if err != nil || state == nil {
+		return errors.Join(lateErr, err)
 	}
-	return errors.Join(lateErr, err)
+	// Also while the control plane is down: a full storage can be why.
+	storageErr := s.keepStorage(ctx, k.ID)
+	if !state.Ready {
+		if state.Version == "" {
+			storageErr = nil // it was only just made
+		}
+		if state.Version != "" {
+			err = workersUnseen(k, "the control plane is not ready")
+		}
+		return errors.Join(lateErr, storageErr, err)
+	}
+	// A cluster that is full takes no word from its nodes either, so they all look broken, and no new one can join.
+	if s.storageOf(k.ID) != domain.KubernetesStorageFull {
+		err = s.workers(ctx, k, state.Version)
+	} else {
+		err = workersUnseen(k, "the storage is full")
+	}
+	return errors.Join(lateErr, storageErr, err)
+}
+
+// workersUnseen puts on the list of what would be done that it lacks what a cluster's workers would need. They are
+// looked at once the cluster works again, which its users may never let it, so that does not keep the list from being
+// complete.
+func workersUnseen(k domain.KubernetesCluster, why string) error {
+	if !readonly.On() || k.WorkerCount == 0 && len(k.Workers) == 0 {
+		return nil
+	}
+	return readonly.Impossible(errors.New("workers were not looked at: " + why))
+}
+
+// kubernetesStorageInterval is how often a cluster's storage is looked at.
+const kubernetesStorageInterval = 30 * time.Second
+
+// kubernetesStorageTimeout is short as all clusters wait meanwhile. etcd finishes what it has begun all the same.
+const kubernetesStorageTimeout = 5 * time.Second
+
+// kubernetesMaintenanceTime is longer than a script takes. A lock older than that is logged, as it may have been left.
+const kubernetesMaintenanceTime = 2 * time.Hour
+
+func (s *KubernetesSync) oldLock(id string) error {
+	held := s.heldBy(id)
+	// What the script holds up is in no list of what would be done.
+	if held == nil || time.Since(held.Since) <= kubernetesMaintenanceTime && !readonly.On() {
+		return nil
+	}
+	return fmt.Errorf("locked by %s since %s", held.Script, held.Since.Format(time.RFC3339))
+}
+
+func (s *KubernetesSync) heldBy(id string) *domain.KubernetesMaintenance {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if held, ok := s.held[id]; ok {
+		return &held
+	}
+	return nil
+}
+
+func (s *KubernetesSync) setHeld(id string, held *domain.KubernetesMaintenance) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if held == nil {
+		delete(s.held, id)
+	} else {
+		s.held[id] = *held
+	}
+}
+
+func (s *KubernetesSync) keepStorage(ctx context.Context, id string) error {
+	if time.Since(s.storageAsked[id]) < kubernetesStorageInterval {
+		return s.storageErr[id]
+	}
+	s.storageAsked[id] = time.Now()
+	err := s.askStorage(ctx, id)
+	s.storageErr[id] = err
+	return err
+}
+
+func (s *KubernetesSync) askStorage(ctx context.Context, id string) error {
+	ctx, cancel := context.WithTimeout(ctx, kubernetesStorageTimeout)
+	defer cancel()
+	if held, err := s.k.ControlPlanes.Maintenance(ctx, id); err != nil {
+		return err
+	} else if held != nil {
+		return nil
+	}
+	storage, err := s.k.ControlPlanes.KeepStorage(ctx, id)
+	if err != nil {
+		return fmt.Errorf("storage: %w", err)
+	}
+	s.setStorage(id, storage)
+	return nil
+}
+
+func (s *KubernetesSync) storageOf(id string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.storage[id]
+}
+
+func (s *KubernetesSync) setStorage(id, storage string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if storage == "" {
+		delete(s.storage, id)
+	} else {
+		s.storage[id] = storage
+	}
 }
 
 // controlPlane brings a cluster's control plane and the way to it up to date, reading the cluster again under the
@@ -681,7 +876,19 @@ func (s *KubernetesSync) controlPlane(ctx context.Context, listed domain.Kuberne
 	if err != nil {
 		return none, nil, err
 	}
+	// What was asked for just before a script took its lock waits until that is done.
+	held, lockErr := s.k.ControlPlanes.Maintenance(ctx, k.ID)
+	if lockErr != nil && readonly.On() {
+		return none, nil, lockErr // what would be changed is not known
+	}
+	mayChange := held == nil && lockErr == nil
+	if lockErr == nil {
+		s.setHeld(k.ID, held)
+	}
 	if k.Deleting {
+		if !mayChange {
+			return none, nil, lockErr
+		}
 		ctx, cancel := context.WithTimeout(ctx, syncDeleteTimeout)
 		defer cancel()
 		err := s.remove(ctx, k)
@@ -690,11 +897,17 @@ func (s *KubernetesSync) controlPlane(ctx context.Context, listed domain.Kuberne
 		}
 		return none, nil, err
 	}
-	err = s.k.ControlPlanes.Apply(ctx, domain.KubernetesControlPlane{
-		ID: k.ID, ProjectID: k.ProjectID, Version: k.Version, PrivateIP: k.PrivateIP, Replicas: 1,
-	})
+	if mayChange {
+		err = s.k.ControlPlanes.Apply(ctx, domain.KubernetesControlPlane{
+			ID: k.ID, ProjectID: k.ProjectID, Version: k.Version, PrivateIP: k.PrivateIP, Replicas: 1,
+		})
+	}
+	if errors.Is(err, kubevirt.ErrControlPlaneStorageStarting) {
+		s.setRefused(k.ID, false)
+		return k, nil, nil
+	}
 	// Not being able to read it says nothing about the change.
-	if err == nil || errors.Is(err, kubevirt.ErrControlPlaneRefused) {
+	if mayChange && (err == nil || errors.Is(err, kubevirt.ErrControlPlaneRefused)) {
 		s.setRefused(k.ID, err != nil)
 	}
 	if err != nil {
@@ -703,6 +916,9 @@ func (s *KubernetesSync) controlPlane(ctx context.Context, listed domain.Kuberne
 	state, err := s.k.ControlPlanes.State(ctx, k.ID)
 	if err != nil {
 		return none, nil, err
+	}
+	if state == nil && lockErr != nil {
+		return none, nil, lockErr // it cannot be made; the workers of one that is there go on
 	}
 	if state == nil || state.Endpoint == "" || s.linkedTo(k.ID) == state.Endpoint {
 		return k, state, nil
@@ -797,16 +1013,16 @@ func (s *KubernetesSync) remove(ctx context.Context, k domain.KubernetesCluster)
 	if err := s.k.Links.DeleteKubernetesLink(ctx, link); err != nil {
 		return fmt.Errorf("delete link: %w", err)
 	}
-	if err := s.k.ControlPlanes.Delete(ctx, k.ID); err != nil {
-		return err
+	if gone, err := s.k.ControlPlanes.Delete(ctx, k.ID); err != nil || !gone {
+		return err // the next round looks again
 	}
-	state, err := s.k.ControlPlanes.State(ctx, k.ID)
-	if err != nil {
-		return err
-	}
-	if state != nil {
-		return nil // the next round looks again
-	}
+	s.setStorage(k.ID, "")
+	delete(s.storageAsked, k.ID)
+	delete(s.storageErr, k.ID)
+	delete(s.certificatesLook, k.ID)
+	s.mu.Lock()
+	delete(s.certificates, k.ID)
+	s.mu.Unlock()
 	if err := s.k.Store.DeleteKubernetesCluster(ctx, k.ID); err != nil {
 		return fmt.Errorf("delete record: %w", err)
 	}

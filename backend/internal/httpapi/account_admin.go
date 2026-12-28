@@ -188,7 +188,14 @@ func (a *accounts) updateUser(w http.ResponseWriter, r *http.Request) {
 		writeAccountError(w, "update user", err, "user")
 		return
 	}
+	a.accessChanged()
 	writeJSON(w, http.StatusOK, map[string]any{"data": user})
+}
+
+func (a *accounts) accessChanged() {
+	if a.options.AccessChanged != nil {
+		a.options.AccessChanged()
+	}
 }
 
 func (a *accounts) deleteUser(w http.ResponseWriter, r *http.Request) {
@@ -196,6 +203,7 @@ func (a *accounts) deleteUser(w http.ResponseWriter, r *http.Request) {
 		writeAccountError(w, "delete user", err, "user")
 		return
 	}
+	a.accessChanged()
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -411,5 +419,6 @@ func (a *accounts) removeMember(w http.ResponseWriter, r *http.Request) {
 		writeAccountError(w, "remove member", err, "user")
 		return
 	}
+	a.accessChanged()
 	w.WriteHeader(http.StatusNoContent)
 }

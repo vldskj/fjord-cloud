@@ -159,6 +159,15 @@ func parseKubernetesVersion(v string) (minor, patch int, ok bool) {
 	return minor, patch, true
 }
 
+// KubernetesCertificateNotice is how long before they have to be renewed the certificates that nobody renews are told of.
+const KubernetesCertificateNotice = 365 * 24 * time.Hour
+
+// KubernetesCertificates says by when the first of a cluster's certificates that nobody renews has to be renewed: soon,
+// or, when it is null, at a time that is not known.
+type KubernetesCertificates struct {
+	RenewBy *time.Time `json:"renewBy"`
+}
+
 // KubernetesCluster is a user's cluster. It keeps the address of its API until it is deleted.
 type KubernetesCluster struct {
 	ID          string `json:"id"`
@@ -182,6 +191,14 @@ type KubernetesCluster struct {
 	// WorkersWait says why no worker is made: IMAGE while their image is downloaded, IMAGE_FAILED when that takes too
 	// long, or empty.
 	WorkersWait string `json:"workersWait"`
+	// Storage says that what users keep in the cluster's API has nearly or fully used up its room: HIGH, FULL or empty.
+	Storage string `json:"storage"`
+	// Maintenance is set while an administrator's script works on the cluster. Upgrades and deletions wait for its end.
+	Maintenance *KubernetesMaintenance `json:"maintenance,omitempty"`
+	// Certificates is only for administrators, and only set when they have to know.
+	Certificates *KubernetesCertificates `json:"certificates,omitempty"`
+	// Access is left out when it could not be read.
+	Access *KubernetesClusterAccess `json:"access"`
 	// Workers are those there are, also ones that come or go.
 	Workers []KubernetesWorker `json:"workers"`
 	Status  string             `json:"status"`
@@ -264,4 +281,10 @@ func CheckKubernetesWorkerSize(size MachineSize) error {
 			MinKubernetesWorkerCPU, MinKubernetesWorkerMemoryBytes>>30, MinKubernetesWorkerDiskBytes>>30)
 	}
 	return nil
+}
+
+// KubernetesMaintenance is an administrator's script at work on a cluster's data.
+type KubernetesMaintenance struct {
+	Script string    `json:"script,omitempty"`
+	Since  time.Time `json:"since"`
 }

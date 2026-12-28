@@ -2,6 +2,8 @@ package readonly
 
 import (
 	"bytes"
+	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/util/flowcontrol"
 )
 
 // Wrap makes every client of cfg read only while the mode is on. tenant is for a user's own cluster, whose names are
@@ -31,6 +34,9 @@ func Wrap(cfg *rest.Config, tenant bool) *rest.Config {
 		return cfg
 	}
 	cfg.ContentType, cfg.AcceptContentTypes = "application/json", "application/json" // which transport can read
+	if tenant {
+		cfg.RateLimiter = tenantTurns{flowcontrol.NewTokenBucketRateLimiter(cmp.Or(cfg.QPS, rest.DefaultQPS), cmp.Or(cfg.Burst, rest.DefaultBurst))}
+	}
 	cfg.Wrap(func(next http.RoundTripper) http.RoundTripper {
 		if tenant {
 			next = tenantAnswers{next}
@@ -38,6 +44,17 @@ func Wrap(cfg *rest.Config, tenant bool) *rest.Config {
 		return transport{m, next, tenant}
 	})
 	return cfg
+}
+
+// tenantTurns marks requests that are not sent any more as the user's cluster used up their time. They get to no
+// transport, so tenantAnswers does not see them.
+type tenantTurns struct{ flowcontrol.RateLimiter }
+
+func (t tenantTurns) Wait(ctx context.Context) error {
+	if err := t.RateLimiter.Wait(ctx); err != nil {
+		return Impossible(fmt.Errorf("no time left for the user's own cluster: %w", err))
+	}
+	return nil
 }
 
 // tenantAnswers marks what goes wrong in a user's cluster as such. It reads each answer to its end, as that can fail too.

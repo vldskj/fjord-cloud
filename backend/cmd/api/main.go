@@ -31,7 +31,7 @@ func readOnlyLoops(networks bool) []string {
 	loops := []string{"image cache", "disks", "vm delete sync", "floating ip sync"}
 	if networks {
 		loops = append(loops, "security groups", "network guards", "floating ips", "leftover floating ips", "container sync",
-			"kubernetes sync", "load balancer sync", "dns sync", "subnet guard sync", "security group sync")
+			"kubernetes sync", "kubernetes access", "load balancer sync", "dns sync", "subnet guard sync", "security group sync")
 	}
 	return loops
 }
@@ -272,7 +272,7 @@ func main() {
 			if err != nil {
 				log.Fatalf("config: %v", err)
 			}
-			controlPlanes, err := kubevirt.NewControlPlanes(cfg.KubernetesNamespace, cfg.KubeconfigPath)
+			controlPlanes, err := kubevirt.NewControlPlanes(cfg.KubernetesNamespace, cfg.KubeVirtStorageClassName, cfg.KubernetesEtcdImage, cfg.LoadBalancerImage, cfg.KubeconfigPath)
 			if err != nil {
 				log.Fatalf("kubernetes setup failed: %v", err)
 			}
@@ -299,6 +299,7 @@ func main() {
 		if cfg.NetworkProvisioningEnabled {
 			go containers.Run(context.Background(), 10*time.Second)
 			go kubernetes.Run(context.Background(), 5*time.Second)
+			accountOptions.AccessChanged = kubernetes.AccessChanged
 			go loadBalancers.Run(context.Background(), 15*time.Second)
 			go dns.Run(context.Background(), 5*time.Second)
 			go guards.Run(context.Background(), time.Minute)

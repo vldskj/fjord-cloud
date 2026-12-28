@@ -18,18 +18,26 @@ import (
 
 // fakeKubernetes is the store, the control planes and the links of a test. The loop does not run by itself.
 type fakeKubernetes struct {
-	whileAsked func()   // runs once, while the nodes are read
-	noRoom     []string // workers that wait for room
-	imageErr   error
-	onState    func()        // when a control plane is next asked for
-	saveFor    time.Duration // how long saving a change may take, when it was last asked
-	clusters   []domain.KubernetesCluster
-	states     map[string]*domain.KubernetesControlPlaneState
-	missing    bool
-	askErr     error
-	stateErr   error // what reading a control plane fails with
-	calls      []string
-	fail       string // calls that begin so fail
+	fakeAccess
+	whileAsked   func()   // runs once, while the nodes are read
+	noRoom       []string // workers that wait for room
+	imageErr     error
+	storage      string
+	held         *domain.KubernetesMaintenance
+	lockErr      error
+	storageAsked int
+	// certificatesEnd is in ten years when it is zero.
+	certificatesEnd time.Time
+	certificatesErr error
+	onState         func()        // when a control plane is next asked for
+	saveFor         time.Duration // how long saving a change may take, when it was last asked
+	clusters        []domain.KubernetesCluster
+	states          map[string]*domain.KubernetesControlPlaneState
+	missing         bool
+	askErr          error
+	stateErr        error // what reading a control plane fails with
+	calls           []string
+	fail            string // calls that begin so fail
 	// beforeUpgrade stands for what another request does just before an upgrade is saved.
 	beforeUpgrade                   func(k *domain.KubernetesCluster)
 	unlinkFor                       time.Duration // how long deleting a link may take, when it was last asked
@@ -45,6 +53,7 @@ type fakeKubernetes struct {
 	nodesErr, networkErr, createErr error
 	unfinished                      map[string]bool
 	diskStays                       bool
+	onDrain                         func() error
 	keepPlane                       bool // a deleted control plane stays, terminating
 }
 
@@ -155,17 +164,28 @@ func (f *fakeKubernetes) State(_ context.Context, id string) (*domain.Kubernetes
 	}
 	return f.states[id], nil
 }
-func (f *fakeKubernetes) Delete(_ context.Context, id string) error {
+func (f *fakeKubernetes) Delete(_ context.Context, id string) (bool, error) {
 	if !f.keepPlane {
 		delete(f.states, id)
 	}
-	return f.call("delete " + id)
+	return !f.keepPlane, f.call("delete " + id)
 }
-func (f *fakeKubernetes) Kubeconfig(_ context.Context, id string) ([]byte, error) {
-	if s := f.states[id]; s == nil || s.Version == "" {
-		return nil, kubevirt.ErrNoKubeconfig
+func (f *fakeKubernetes) KeepStorage(context.Context, string) (string, error) {
+	f.storageAsked++
+	return f.storage, nil
+}
+func (f *fakeKubernetes) CertificatesDue(context.Context, string) (time.Time, error) {
+	if f.certificatesErr == nil && f.certificatesEnd.IsZero() {
+		return time.Now().AddDate(10, 0, 0), nil
 	}
-	return []byte("client-key-data: hush"), nil
+	return f.certificatesEnd, f.certificatesErr
+}
+func (f *fakeKubernetes) Maintenance(context.Context, string) (*domain.KubernetesMaintenance, error) {
+	if f.held == nil {
+		return nil, f.lockErr
+	}
+	held := *f.held
+	return &held, f.lockErr
 }
 
 func (f *fakeKubernetes) ReserveSubnetIP(_ context.Context, _ string, _ domain.Subnet, ip string) error {
@@ -284,7 +304,9 @@ func TestKubernetesClusterLife(t *testing.T) {
 
 	f.k.keepPlane = true
 	f.answers("DELETE", clusterPath, "", 202, `"status":"Deleting"`)
-	f.expect("GET", clusterPath+"/kubeconfig", "", 409, "KUBERNETES_DELETING")
+	if code, _ := f.kubeconfig("minji", "{}"); code != 409 {
+		t.Errorf("a kubeconfig of a cluster that goes: %d", code)
+	}
 	f.loop.round(ctx)
 	f.wantCalls("delete", "unlink "+ip, "delete k8s-prod")
 	f.k.keepPlane = false
@@ -565,6 +587,40 @@ func TestKubernetesRoomIsCheckedUnderTheLock(t *testing.T) {
 	}
 }
 
+// A full cluster takes in no node and no word from one. Its workers must not be replaced for that.
+func TestKubernetesFullClusterKeepsItsWorkers(t *testing.T) {
+	ctx := context.Background()
+	f := newKubernetesFixture(t).up()
+	k := &f.k.clusters[0]
+	k.WorkerCount = 1
+	k.Workers = []domain.KubernetesWorker{{ID: "w1", Version: k.Version, CreatedAt: time.Now().Add(-time.Hour)}} // long past its time to join
+	f.k.storage = domain.KubernetesStorageFull
+	clear(f.loop.storageAsked)
+	f.loop.round(ctx)
+	if w := f.k.clusters[0].Workers; len(w) != 1 || !w[0].DeletingAt.IsZero() {
+		t.Errorf("workers of a full cluster: %+v", w)
+	}
+	f.answers("GET", clusterPath, "", 200, `"storage":"FULL"`)
+	f.expect("PUT", clusterPath+"/version", `{"version":"v1.37.0"}`, 409, "KUBERNETES_STORAGE_FULL")
+	f.k.storage = ""
+	clear(f.loop.storageAsked)
+	f.loop.round(ctx)
+	if w := f.k.clusters[0].Workers; len(w) < 2 && w[0].DeletingAt.IsZero() {
+		t.Errorf("a worker that did not join stays once there is room: %+v", w)
+	}
+	f.answers("GET", clusterPath, "", 200, `"storage":""`)
+}
+
+// A control plane that is down because its storage is full must not hide that, nor keep the storage from being looked at.
+func TestKubernetesStorageOfAControlPlaneThatIsDown(t *testing.T) {
+	f := newKubernetesFixture(t).up()
+	f.k.states["k8s-prod"].Ready = false
+	f.k.storage = domain.KubernetesStorageFull
+	clear(f.loop.storageAsked)
+	f.loop.round(context.Background())
+	f.answers("GET", clusterPath, "", 200, `"storage":"FULL"`)
+}
+
 func TestKubernetesSaysWhyNoWorkerIsMade(t *testing.T) {
 	ctx := context.Background()
 	f := newKubernetesFixture(t).up()
@@ -610,19 +666,6 @@ func TestSubnetWithKubernetesCluster(t *testing.T) {
 	f.expect("DELETE", "/networks/platform-app/subnets/platform-app-a", "", 409, "SUBNET_HAS_KUBERNETES_CLUSTERS")
 }
 
-func TestKubeconfigIsNotLogged(t *testing.T) {
-	f := newKubernetesFixture(t).up()
-	logged := collectLog(t)
-	w := httptest.NewRecorder()
-	f.router.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/projects/platform"+clusterPath+"/kubeconfig", nil))
-	if w.Code != 200 || !strings.Contains(w.Body.String(), "hush") || w.Header().Get("Cache-Control") != "no-store" {
-		t.Errorf("%d %v", w.Code, w.Header())
-	}
-	if !strings.Contains(logged.String(), "k8s-prod was handed out") || strings.Contains(logged.String(), "hush") {
-		t.Errorf("logged %q", logged.String())
-	}
-}
-
 func TestKubernetesUnavailable(t *testing.T) {
 	health := func(f lbFixture) string {
 		w := httptest.NewRecorder()
@@ -663,6 +706,14 @@ func TestKubernetesUnavailable(t *testing.T) {
 func TestKubernetesStateUnreadable(t *testing.T) {
 	f := newKubernetesFixture(t).up()
 	f.k.stateErr = errors.New("no connection")
+	f.loop.setStorage("k8s-prod", domain.KubernetesStorageFull)
+	f.loop.setHeld("k8s-prod", &domain.KubernetesMaintenance{Script: "restore-cluster.sh"})
+	for _, path := range []string{"/kubernetes-clusters", clusterPath} { // what the loop knows is told all the same
+		for _, kept := range []string{`"storage":"` + domain.KubernetesStorageFull, `"maintenance":{`, `"access":{`} {
+			f.answers("GET", path, "", 200, kept)
+		}
+	}
+	f.loop.setHeld("k8s-prod", nil)
 	for _, path := range []string{"/kubernetes-clusters", clusterPath} {
 		f.answers("GET", path, "", 200, `"status":"Unknown"`)
 		f.answers("GET", path, "", 200, `"workerCountChange":"none"`)

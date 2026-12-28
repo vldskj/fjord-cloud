@@ -89,7 +89,7 @@ func writeMachineTypeError(w http.ResponseWriter, action string, err error) {
 	case errors.Is(err, storepkg.ErrMachineTypeNameTaken):
 		writeError(w, http.StatusConflict, "MACHINE_TYPE_NAME_TAKEN", "a machine type with this name already exists")
 	case errors.Is(err, storepkg.ErrMachineTypeInUse):
-		writeError(w, http.StatusConflict, "MACHINE_TYPE_IN_USE", "virtual machines use this machine type; disable it instead of resizing or deleting it")
+		writeError(w, http.StatusConflict, "MACHINE_TYPE_IN_USE", "virtual machines or Kubernetes clusters use this machine type; disable it instead of resizing or deleting it")
 	default:
 		log.Printf("%s: %v", action, err)
 		writeError(w, http.StatusInternalServerError, "MACHINE_TYPE_UPDATE_FAILED", "failed to change the machine type")

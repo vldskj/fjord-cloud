@@ -56,7 +56,9 @@ const names: Record<string, [ko: string, en: string]> = {
   "POST /projects/{projectID}/kubernetes-clusters": ["클러스터 만들기", "Create cluster"],
   "PUT /projects/{projectID}/kubernetes-clusters/{clusterID}/version": ["클러스터 업그레이드", "Upgrade cluster"],
   "PUT /projects/{projectID}/kubernetes-clusters/{clusterID}/worker-count": ["워커 수 변경", "Change worker count"],
-  "GET /projects/{projectID}/kubernetes-clusters/{clusterID}/kubeconfig": ["kubeconfig 받기", "Get kubeconfig"],
+  "GET /projects/{projectID}/kubernetes-clusters/{clusterID}/kubeconfig": ["kubeconfig 받기", "Get kubeconfig"], // before each member had their own
+  "POST /projects/{projectID}/kubernetes-clusters/{clusterID}/kubeconfig": ["kubeconfig 받기", "Get kubeconfig"],
+  "DELETE /projects/{projectID}/kubernetes-clusters/{clusterID}/kubeconfigs": ["모든 kubeconfig 끊기", "Revoke all kubeconfigs"],
   "DELETE /projects/{projectID}/kubernetes-clusters/{clusterID}": ["클러스터 삭제", "Delete cluster"],
   "POST /projects/{projectID}/networks": ["VPC 만들기", "Create VPC"],
   "DELETE /projects/{projectID}/networks/{networkID}": ["VPC 삭제", "Delete VPC"],

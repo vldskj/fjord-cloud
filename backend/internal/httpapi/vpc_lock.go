@@ -31,6 +31,12 @@ type lockName struct{ kind, project, id string }
 // vpcLock goes by the ID alone, as the loops know no more: take it only for a VPC that was read.
 func vpcLock(id string) lockName { return lockName{kind: "vpc", id: id} }
 
+// kubernetesAccessLock is for the accounts inside a Kubernetes cluster. The cluster's ID is enough: it is made at
+// random, and the loop knows no more.
+func kubernetesAccessLock(clusterID string) lockName {
+	return lockName{kind: "kubernetes access", id: clusterID}
+}
+
 func vmLock(projectID, id string) lockName       { return lockName{"vm", projectID, id} }
 func volumeLock(projectID, id string) lockName   { return lockName{"volume", projectID, id} }
 func snapshotLock(projectID, id string) lockName { return lockName{"snapshot", projectID, id} }
