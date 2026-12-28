@@ -12,8 +12,8 @@ function vm(id: string, name: string) {
 }
 
 async function serve(page: Page, options: { free?: boolean } = {}) {
-  const state = { calls: [] as string[] };
-  const volumes = [
+  const state = { calls: [] as string[], volumeReads: 0, volumesFail: false, volumes: [] as Array<Record<string, unknown>> };
+  state.volumes = [
     { id: "p-data", projectId: "p", name: "web-1-data", sizeBytes: 50 * GiB, vmId: "p-web-1", status: "InUse", devicePath: "/dev/sdb", createdAt },
     { id: "p-logs", projectId: "p", name: "web-1-logs", sizeBytes: 10 * GiB, vmId: "p-web-1", status: "InUse", devicePath: "/dev/sdc", createdAt },
     { id: "p-shared", projectId: "p", name: "shared-2", sizeBytes: 100 * GiB, vmId: "p-web-2", status: "InUse", devicePath: "/dev/sdb", createdAt },
@@ -43,7 +43,11 @@ async function serve(page: Page, options: { free?: boolean } = {}) {
       return reply([vm("p-web-1", "web-1"), vm("p-web-2", "web-2"), vm("p-web-3", "web-3")]);
     }
     if (path === "volumes") {
-      return reply(volumes);
+      state.volumeReads++;
+      if (state.volumesFail) {
+        return route.fulfill({ status: 503, json: { error: { code: "VOLUMES_UNAVAILABLE", message: "no" } } });
+      }
+      return reply(state.volumes);
     }
     if (path === "vms/p-web-1") {
       return reply({ virtualMachine: vm("p-web-1", "web-1"), runtimeStatus: "Running", failureReason: "", failureMessage: "", vmiPhase: "Running",
@@ -53,6 +57,15 @@ async function serve(page: Page, options: { free?: boolean } = {}) {
     return reply([]);
   });
   return state;
+}
+
+// readVolumesAgain has the screen read the volumes again, as it does every 15 seconds, and waits for the answer: when
+// reading fails, for the one retry too, after which the screen takes the read for failed.
+async function readVolumesAgain(page: Page, state: { volumeReads: number; volumesFail: boolean }) {
+  const before = state.volumeReads;
+  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+  await expect.poll(() => state.volumeReads, { timeout: 30_000 }).toBeGreaterThanOrEqual(before + (state.volumesFail ? 2 : 1));
+  await page.waitForTimeout(500);
 }
 
 async function openListDelete(page: Page, names: string[]) {
@@ -129,4 +142,77 @@ test("with no free volume the existing choice is locked and says why", async ({ 
   const existing = page.getByRole("dialog").getByRole("radio", { name: "있는 볼륨" });
   await expect(existing).toBeDisabled();
   await expect(existing.locator("xpath=..")).toHaveAttribute("title", "붙일 수 있는 볼륨이 없습니다");
+});
+
+test("volumes shown and checked are still taken when reading them again fails", async ({ page }) => {
+  const state = await serve(page);
+  const dialog = await openListDelete(page, ["web-1"]);
+  await dialog.getByRole("checkbox", { name: "붙은 볼륨 2개도 삭제" }).check();
+  state.volumesFail = true;
+  await readVolumesAgain(page, state);
+  await expect(dialog.getByRole("listitem").filter({ hasText: "web-1-data · web-1" })).toBeVisible();
+  await expect(dialog.getByRole("checkbox", { name: "붙은 볼륨 2개도 삭제" })).toBeChecked();
+  await expect(dialog.getByText("붙은 볼륨을 확인하지 못했습니다. 볼륨은 남습니다.")).toHaveCount(0);
+  await dialog.getByRole("button", { name: /삭제/ }).last().click();
+  await expect.poll(() => state.calls).toEqual(["DELETE vms/p-web-1 volumes=p-data,p-logs"]);
+});
+
+test("volumes never read are not asked about and not taken", async ({ page }) => {
+  const state = await serve(page);
+  state.volumesFail = true;
+  const dialog = await openListDelete(page, ["web-1"]);
+  await expect(dialog.getByText("붙은 볼륨을 확인하지 못했습니다. 볼륨은 남습니다.")).toBeVisible();
+  await expect(dialog.getByRole("checkbox")).toHaveCount(0);
+  await dialog.getByRole("button", { name: /삭제/ }).last().click();
+  await expect.poll(() => state.calls).toEqual(["DELETE vms/p-web-1"]);
+});
+
+test("a volume attached after the box was checked unchecks it, and one detached is not sent", async ({ page }) => {
+  const state = await serve(page);
+  const dialog = await openListDelete(page, ["web-1"]);
+  await dialog.getByRole("checkbox", { name: "붙은 볼륨 2개도 삭제" }).check();
+  state.volumes = state.volumes.filter((v) => v.id !== "p-logs");
+  await readVolumesAgain(page, state);
+  await expect(dialog.getByRole("checkbox", { name: "붙은 볼륨 1개도 삭제" })).toBeChecked();
+  state.volumes.push({ id: "p-new", projectId: "p", name: "web-1-new", sizeBytes: GiB, vmId: "p-web-1", status: "InUse", devicePath: "/dev/sdd", createdAt });
+  await readVolumesAgain(page, state);
+  const check = dialog.getByRole("checkbox", { name: "붙은 볼륨 2개도 삭제" });
+  await expect(check).not.toBeChecked();
+  await expect(dialog.getByText("붙은 볼륨 2개는 남습니다.")).toBeVisible();
+  await check.check();
+  await dialog.getByRole("button", { name: /삭제/ }).last().click();
+  await expect.poll(() => state.calls).toEqual(["DELETE vms/p-web-1 volumes=p-data,p-new"]);
+});
+
+test("a box checked and closed is off in the next VM's delete", async ({ page }) => {
+  const state = await serve(page);
+  let dialog = await openListDelete(page, ["web-1"]);
+  await dialog.getByRole("checkbox", { name: "붙은 볼륨 2개도 삭제" }).check();
+  await dialog.getByRole("button", { name: "취소" }).click();
+  await page.getByRole("checkbox", { name: /web-1/ }).uncheck();
+  dialog = await openListDelete(page, ["web-2"]);
+  await expect(dialog.getByRole("checkbox", { name: "붙은 볼륨 1개도 삭제" })).not.toBeChecked();
+  await dialog.getByRole("button", { name: /삭제/ }).last().click();
+  await expect.poll(() => state.calls).toEqual(["DELETE vms/p-web-2"]);
+
+  await page.goto("/projects/p/vms/p-web-1");
+  await page.getByRole("button", { name: "삭제", exact: true }).click();
+  dialog = page.getByRole("dialog");
+  await dialog.getByRole("checkbox", { name: "붙은 볼륨 2개도 삭제" }).check();
+  await dialog.getByRole("button", { name: "취소" }).click();
+  await page.getByRole("button", { name: "삭제", exact: true }).click();
+  await expect(dialog.getByRole("checkbox", { name: "붙은 볼륨 2개도 삭제" })).not.toBeChecked();
+});
+
+test("on the detail screen, reading again that fails keeps what is shown and sent the same", async ({ page }) => {
+  const state = await serve(page);
+  await page.goto("/projects/p/vms/p-web-1");
+  await page.getByRole("button", { name: "삭제", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("checkbox", { name: "붙은 볼륨 2개도 삭제" }).check();
+  state.volumesFail = true;
+  await readVolumesAgain(page, state);
+  await expect(dialog.getByRole("checkbox", { name: "붙은 볼륨 2개도 삭제" })).toBeChecked();
+  await dialog.getByRole("button", { name: /삭제/ }).last().click();
+  await expect.poll(() => state.calls).toEqual(["DELETE vms/p-web-1 volumes=p-data,p-logs"]);
 });
