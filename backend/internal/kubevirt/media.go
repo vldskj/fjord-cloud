@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -87,7 +88,22 @@ func (p *Provisioner) InsertMedia(ctx context.Context, vm domain.VirtualMachine,
 	}
 	plan := domain.VirtualMachineProvisioningPlan{VirtualMachine: vm}
 	dv := buildCDROMDataVolume(p.namespace, p.storageClassName, plan, 0, iso)
-	dv["metadata"].(map[string]any)["name"] = MediaName(vm.ID, generation)
+	meta := dv["metadata"].(map[string]any)
+	meta["name"] = MediaName(vm.ID, generation)
+	labels, _ := meta["labels"].(map[string]any)
+	if labels == nil {
+		labels = map[string]any{}
+		meta["labels"] = labels
+	}
+	labels[mediaCopyLabel] = "true"
+	annotations, _ := meta["annotations"].(map[string]any)
+	if annotations == nil {
+		annotations = map[string]any{}
+		meta["annotations"] = annotations
+	}
+	for k, v := range mediaMarks(vm, generation) {
+		annotations[k] = v
+	}
 	if p.diskAccessMode != "" {
 		dv["spec"].(map[string]any)["pvc"].(map[string]any)["accessModes"] = []any{p.diskAccessMode}
 	}
@@ -130,7 +146,86 @@ func (p *Provisioner) DeleteMedia(ctx context.Context, vm domain.VirtualMachine,
 	if p == nil || p.applier == nil {
 		return errors.New("kubevirt applier is not configured")
 	}
-	return p.deleteDisk(ctx, MediaName(vm.ID, generation))
+	name := MediaName(vm.ID, generation)
+	find := func(apiVersion, kind string) (map[string]any, error) {
+		objects, err := p.applier.List(ctx, apiVersion, kind, p.namespace, "")
+		if err != nil {
+			return nil, err
+		}
+		for _, obj := range objects {
+			if nameOf(obj) == name {
+				return obj, nil
+			}
+		}
+		return nil, nil
+	}
+	dv, err := find("cdi.kubevirt.io/v1beta1", "DataVolume")
+	if err != nil {
+		return err
+	}
+	claim, err := find("v1", "PersistentVolumeClaim")
+	if err != nil {
+		return err
+	}
+	// Only what says it is this VM's copy of this number goes: a disk of the name made by something else, or for a VM
+	// of the same name before this one, is left as it is. A claim is the copy's when it is marked, or its DataVolume is.
+	dvOurs := dv != nil && isMediaCopy(dv, vm, generation)
+	claimOurs := claim != nil && (isMediaCopy(claim, vm, generation) || dvOurs && ownedByDataVolume(claim, name))
+	if dv != nil && !dvOurs || claim != nil && !claimOurs {
+		keptDisks.note(name, "is not marked as "+vm.ID+"'s ISO copy "+strconv.Itoa(generation)+"; left as it is")
+		return nil
+	}
+	var errs []error
+	if dvOurs {
+		errs = append(errs, p.applier.Delete(ctx, map[string]any{"apiVersion": "cdi.kubevirt.io/v1beta1", "kind": "DataVolume",
+			"metadata": map[string]any{"name": name, "namespace": p.namespace}}))
+	}
+	if claimOurs {
+		errs = append(errs, p.applier.Delete(ctx, map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim",
+			"metadata": map[string]any{"name": name, "namespace": p.namespace}}))
+	}
+	return errors.Join(errs...)
+}
+
+// What marks a copy of an ISO in a VM's drive as that VM's: a label to find copies by, and annotations naming the VM,
+// when it was made, and the copy's number.
+const (
+	mediaCopyLabel            = "fjord-cloud.io/media-copy"
+	mediaOfAnnotation         = "fjord-cloud.io/media-of"
+	mediaGenerationAnnotation = "fjord-cloud.io/media-generation"
+	mediaVMCreatedAnnotation  = "fjord-cloud.io/vm-created-at"
+)
+
+func mediaMarks(vm domain.VirtualMachine, generation int) map[string]string {
+	return map[string]string{
+		mediaOfAnnotation:         vm.ID,
+		mediaGenerationAnnotation: strconv.Itoa(generation),
+		mediaVMCreatedAnnotation:  vm.CreatedAt.UTC().Format(time.RFC3339Nano),
+	}
+}
+
+// isMediaCopy says whether obj is marked as this VM's copy of this number.
+func isMediaCopy(obj map[string]any, vm domain.VirtualMachine, generation int) bool {
+	meta, _ := obj["metadata"].(map[string]any)
+	annotations, _ := meta["annotations"].(map[string]any)
+	for k, v := range mediaMarks(vm, generation) {
+		if got, _ := annotations[k].(string); got != v {
+			return false
+		}
+	}
+	return true
+}
+
+// ownedByDataVolume says whether a claim belongs to the DataVolume of that name, as CDI makes it.
+func ownedByDataVolume(claim map[string]any, name string) bool {
+	meta, _ := claim["metadata"].(map[string]any)
+	owners, _ := meta["ownerReferences"].([]any)
+	for _, o := range owners {
+		if m, _ := o.(map[string]any); m["kind"] == "DataVolume" && m["name"] == name {
+			return true
+		}
+	}
+	return false
 }
 
 func asSlice(v any) []any {

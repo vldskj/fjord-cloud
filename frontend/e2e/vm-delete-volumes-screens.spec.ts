@@ -273,7 +273,7 @@ test("deleting VMs says how many of their root disk snapshots stay", async ({ pa
   await expect(dialog.getByText("루트 디스크 스냅샷 3개는 남습니다.")).toBeVisible();
 });
 
-test("without root disk snapshots, or when they cannot be read, nothing is said of them", async ({ page }) => {
+test("without root disk snapshots nothing is said of them; when they cannot be read, that any stay", async ({ page }) => {
   const state = await serve(page);
   state.snapshots = [rootSnapshot("s4", "p-web-3")];
   let dialog = await openListDelete(page, ["web-1"]);
@@ -283,6 +283,7 @@ test("without root disk snapshots, or when they cannot be read, nothing is said 
   await page.reload();
   dialog = await openListDelete(page, ["web-1"]);
   await expect(dialog.getByText("붙은 볼륨 2개는 남습니다.")).toBeVisible();
+  await expect(dialog.getByText("스냅샷 목록을 불러오지 못했습니다. 이 가상 머신에서 만든 루트 디스크 스냅샷이 있으면 그대로 남습니다.")).toBeVisible();
   await expect(dialog.getByText(/스냅샷 \d+개는 남습니다/)).toHaveCount(0);
 });
 

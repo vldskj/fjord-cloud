@@ -85,10 +85,14 @@ export function GoingVolumes({
 }
 
 // KeptSnapshots says how many root disk snapshots of the VMs stay when the VMs are deleted: their records are kept, only
-// no longer tied to a VM. Nothing is said when there are none, or when they could not be read.
+// no longer tied to a VM. Nothing is said when there are none; when they could not be read, that any stay, as the
+// volume delete says it.
 export function KeptSnapshots({ projectId, vms }: { projectId: string; vms: Array<{ id: string }> }) {
   const { t } = useI18n();
   const snapshots = useSnapshots(projectId, useSnapshotsOn());
+  if (snapshots.isError && !snapshots.data) {
+    return <p className="muted" style={{ margin: 0 }}>{t.vmDeleteSnapshotsUnknown}</p>;
+  }
   const ids = new Set(vms.map((vm) => vm.id));
   const n = (snapshots.data ?? []).filter((s) => s.source === "rootdisk" && s.vmId !== undefined && ids.has(s.vmId)).length;
   return n > 0 ? <p className="muted" style={{ margin: 0 }}>{fill(t.vmDeleteSnapshotsKept, { n })}</p> : null;

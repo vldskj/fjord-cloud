@@ -31,6 +31,10 @@ type fakeMediaDrives struct {
 	insertLands        bool
 	readErrAfterInsert error
 	tried              bool
+	// duringInsert runs as the cluster is asked to insert, before it answers.
+	duringInsert func()
+	// onDelete runs for each copy deleted.
+	onDelete func(vmID string, generation int)
 }
 
 func (p *recordingProvisioner) MediaDrive(_ context.Context, vm domain.VirtualMachine) (bool, int, error) {
@@ -42,6 +46,9 @@ func (p *recordingProvisioner) MediaDrive(_ context.Context, vm domain.VirtualMa
 
 func (p *recordingProvisioner) InsertMedia(_ context.Context, vm domain.VirtualMachine, iso domain.Image, generation int) error {
 	p.media.tried = true
+	if p.media.duringInsert != nil {
+		p.media.duringInsert()
+	}
 	if p.media.holds == nil {
 		p.media.holds = map[string]int{}
 	}
@@ -75,6 +82,9 @@ func (p *recordingProvisioner) DeleteMedia(ctx context.Context, vm domain.Virtua
 		}
 	}
 	p.media.deleted = append(p.media.deleted, fmt.Sprintf("%s %d", vm.ID, generation))
+	if p.media.onDelete != nil {
+		p.media.onDelete(vm.ID, generation)
+	}
 	return nil
 }
 
@@ -121,7 +131,7 @@ func (s *fakeCatalogStore) UndoMediaInsert(_ context.Context, projectID, vmID st
 func (s *fakeCatalogStore) MarkMediaCleared(_ context.Context, read domain.VirtualMachine) error {
 	i := s.findVM(read.ProjectID, read.ID)
 	if i >= 0 && s.vms[i].MediaNewest == read.MediaNewest && s.vms[i].MediaImageID == read.MediaImageID && s.vms[i].MediaGeneration == read.MediaGeneration {
-		s.vms[i].MediaCleared = read.MediaNewest
+		s.vms[i].MediaCleared = read.MediaClearable()
 	}
 	return nil
 }
@@ -142,6 +152,18 @@ func (f *fakeSnapshotReader) MediaStates(_ context.Context, vms []domain.Virtual
 	out := map[string]kubevirt.MediaState{}
 	for _, vm := range vms {
 		st, ok := f.media[vm.ID]
+		if copies, known := f.copies[vm.ID]; known {
+			st, ok = kubevirt.MediaState{Drive: true, Status: kubevirt.MediaEmpty, Cleared: true}, true
+			if vm.MediaImageID != "" {
+				st.Status = kubevirt.MediaInserted
+			}
+			for _, generation := range copies {
+				if generation <= vm.MediaCleared || generation > vm.MediaNewest || vm.MediaImageID != "" && generation == vm.MediaGeneration {
+					continue
+				}
+				st.Stale, st.Cleared = append(st.Stale, generation), false
+			}
+		}
 		if !ok {
 			st = kubevirt.MediaState{Drive: true, Status: kubevirt.MediaEmpty}
 		}
@@ -293,8 +315,99 @@ func TestADriveWithNoOldCopiesIsRecordedCleared(t *testing.T) {
 	if code, _ := e.do(t, http.MethodGet, "/vms/"+testVM, ""); code != http.StatusOK {
 		t.Fatal(code)
 	}
-	if vm := e.media(); vm.MediaCleared != 3 {
+	// Up to the copy below the one in the drive: that one is still there, to be found once it is taken out.
+	if vm := e.media(); vm.MediaCleared != 2 {
 		t.Fatalf("cleared %d", vm.MediaCleared)
+	}
+}
+
+// mediaCopies has the cluster hold the copies inserts make, and lose the ones deleted.
+func mediaCopies(e *snapEnv) {
+	e.snaps.copies = map[string][]int{testVM: {}}
+	e.prov.media.onDelete = func(vmID string, generation int) {
+		e.snaps.copies[vmID] = slices.DeleteFunc(e.snaps.copies[vmID], func(g int) bool { return g == generation })
+	}
+}
+
+// look reads the VM's detail, as a person opening it does.
+func (e *snapEnv) look(t *testing.T) {
+	t.Helper()
+	if code, body := e.do(t, http.MethodGet, "/vms/"+testVM, ""); code != http.StatusOK {
+		t.Fatalf("look: %d %v", code, body)
+	}
+}
+
+// The copy in the drive is not recorded cleared while it is there: once taken out, the next look finds and deletes it.
+func TestACopyLookedAtInTheDriveIsDeletedOnceTakenOut(t *testing.T) {
+	e := mediaEnv()
+	mediaCopies(e)
+	if code, _ := e.do(t, http.MethodPut, "/vms/"+testVM+"/cdrom", `{"imageId":"platform-tools"}`); code != http.StatusAccepted {
+		t.Fatal(code)
+	}
+	e.snaps.copies[testVM] = append(e.snaps.copies[testVM], 1)
+	e.look(t)
+	if vm := e.media(); vm.MediaCleared != 0 {
+		t.Fatalf("cleared %d with copy 1 in the drive", vm.MediaCleared)
+	}
+	if code, _ := e.do(t, http.MethodDelete, "/vms/"+testVM+"/cdrom", ""); code != http.StatusAccepted {
+		t.Fatal(code)
+	}
+	e.look(t)
+	if !slices.Equal(e.prov.media.deleted, []string{testVM + " 1"}) {
+		t.Fatalf("deleted %v", e.prov.media.deleted)
+	}
+	e.look(t)
+	if vm := e.media(); vm.MediaCleared != 1 || len(e.snaps.copies[testVM]) != 0 {
+		t.Fatalf("cleared %d, copies %v", vm.MediaCleared, e.snaps.copies[testVM])
+	}
+}
+
+// Swapping one ISO for another deletes the first copy, and the second once it is taken out.
+func TestASwappedCopyAndTheLastAreBothDeleted(t *testing.T) {
+	e := mediaEnv()
+	mediaCopies(e)
+	for i, image := range []string{"platform-tools", "public-virtio"} {
+		if code, _ := e.do(t, http.MethodPut, "/vms/"+testVM+"/cdrom", `{"imageId":"`+image+`"}`); code != http.StatusAccepted {
+			t.Fatal(code)
+		}
+		e.snaps.copies[testVM] = append(e.snaps.copies[testVM], i+1)
+		e.look(t)
+	}
+	e.look(t)
+	if vm := e.media(); !slices.Equal(e.prov.media.deleted, []string{testVM + " 1"}) || vm.MediaCleared != 1 {
+		t.Fatalf("after the swap: deleted %v, cleared %d", e.prov.media.deleted, vm.MediaCleared)
+	}
+	if code, _ := e.do(t, http.MethodDelete, "/vms/"+testVM+"/cdrom", ""); code != http.StatusAccepted {
+		t.Fatal(code)
+	}
+	e.look(t)
+	e.look(t)
+	if vm := e.media(); !slices.Equal(e.prov.media.deleted, []string{testVM + " 1", testVM + " 2"}) || vm.MediaCleared != 2 || len(e.snaps.copies[testVM]) != 0 {
+		t.Fatalf("after taking it out: deleted %v, cleared %d, copies %v", e.prov.media.deleted, vm.MediaCleared, e.snaps.copies[testVM])
+	}
+}
+
+// A look while an insert is under way sees the new copy in the drive; when the insert then fails, the copy it may have
+// left is still found and deleted.
+func TestACopyOfAFailedInsertLookedAtMeanwhileIsDeleted(t *testing.T) {
+	e := mediaEnv()
+	mediaCopies(e)
+	e.prov.media.insertErr = errors.New("cluster down")
+	e.prov.media.duringInsert = func() {
+		e.snaps.copies[testVM] = append(e.snaps.copies[testVM], 1)
+		e.look(t)
+	}
+	if code, _ := e.do(t, http.MethodPut, "/vms/"+testVM+"/cdrom", `{"imageId":"platform-tools"}`); code != http.StatusBadGateway {
+		t.Fatal(code)
+	}
+	e.prov.media.duringInsert = nil
+	if vm := e.media(); vm.MediaImageID != "" || vm.MediaCleared != 0 {
+		t.Fatalf("after the failed insert %+v", vm)
+	}
+	e.look(t)
+	e.look(t)
+	if vm := e.media(); !slices.Equal(e.prov.media.deleted, []string{testVM + " 1"}) || vm.MediaCleared != 1 {
+		t.Fatalf("deleted %v, cleared %d", e.prov.media.deleted, vm.MediaCleared)
 	}
 }
 

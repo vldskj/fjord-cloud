@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -327,5 +328,78 @@ func TestOneDriveIsReadByName(t *testing.T) {
 	states, err = r.MediaStates(context.Background(), []domain.VirtualMachine{{ID: "p-a", MediaNewest: 1, MediaCleared: 1}})
 	if err != nil || !reflect.DeepEqual(states["p-a"], MediaState{Drive: true, Status: MediaEmpty, Cleared: true}) {
 		t.Fatalf("cleared: %+v %v", states["p-a"], err)
+	}
+}
+
+// A copy carries whose it is, so that only a copy made for this VM, of this number, is ever deleted as one.
+func TestInsertMediaMarksTheCopyAsTheVMs(t *testing.T) {
+	applier := &recordingApplier{vm: decoded(t, BuildResources("fjord-vms", "kvirt", plainPlan()).VirtualMachine)}
+	addMediaDrive(applier.vm)
+	vm := plainPlan().VirtualMachine
+	vm.CreatedAt = time.Date(2026, 12, 28, 9, 30, 0, 123456000, time.UTC)
+	if err := NewProvisioner("fjord-vms", "kvirt", applier).InsertMedia(context.Background(), vm, readyISO(), 2); err != nil {
+		t.Fatal(err)
+	}
+	dv := decoded(t, applier.resources[0])
+	want := map[string]any{mediaOfAnnotation: vm.ID, mediaGenerationAnnotation: "2", mediaVMCreatedAnnotation: "2026-12-28T09:30:00.123456Z"}
+	got, _ := at(t, dv, "metadata", "annotations").(map[string]any)
+	for k, v := range want {
+		if got[k] != v {
+			t.Fatalf("annotations %v, want %v", got, want)
+		}
+	}
+	if labels, _ := at(t, dv, "metadata", "labels").(map[string]any); labels[mediaCopyLabel] != "true" {
+		t.Fatalf("labels %v", labels)
+	}
+}
+
+// A copy is deleted only when it says it is this VM's, of this number; its claim goes with it. Anything else of that
+// name is left as it is.
+func TestDeleteMediaDeletesOnlyTheVMsOwnCopy(t *testing.T) {
+	vm := plainPlan().VirtualMachine
+	vm.CreatedAt = time.Date(2026, 12, 28, 9, 30, 0, 0, time.UTC)
+	name := MediaName(vm.ID, 3)
+	marks := func(id, gen, created string) map[string]any {
+		return map[string]any{mediaOfAnnotation: id, mediaGenerationAnnotation: gen, mediaVMCreatedAnnotation: created}
+	}
+	dv := func(annotations map[string]any) map[string]any {
+		return map[string]any{"apiVersion": "cdi.kubevirt.io/v1beta1", "kind": "DataVolume",
+			"metadata": map[string]any{"name": name, "labels": map[string]any{mediaCopyLabel: "true"}, "annotations": annotations}}
+	}
+	claim := func(meta map[string]any) map[string]any {
+		meta["name"] = name
+		return map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": meta}
+	}
+	owned := map[string]any{"ownerReferences": []any{map[string]any{"kind": "DataVolume", "name": name}}}
+	ours := marks(vm.ID, "3", "2026-12-28T09:30:00Z")
+	for _, c := range []struct {
+		name     string
+		existing []map[string]any
+		deleted  []string
+	}{
+		{"ours, with its claim", []map[string]any{dv(ours), claim(owned)}, []string{"DataVolume", "PersistentVolumeClaim"}},
+		{"ours, its claim marked", []map[string]any{dv(ours), claim(map[string]any{"annotations": ours})}, []string{"DataVolume", "PersistentVolumeClaim"}},
+		{"a claim left marked as ours", []map[string]any{claim(map[string]any{"annotations": ours})}, []string{"PersistentVolumeClaim"}},
+		{"another VM of the name, made before", []map[string]any{dv(marks(vm.ID, "3", "2026-12-27T09:30:00Z")), claim(owned)}, nil},
+		{"another number", []map[string]any{dv(marks(vm.ID, "2", "2026-12-28T09:30:00Z"))}, nil},
+		{"unmarked", []map[string]any{dv(nil), claim(owned)}, nil},
+		{"a claim alone, unmarked", []map[string]any{claim(owned)}, nil},
+		{"nothing", nil, nil},
+	} {
+		applier := &recordingApplier{existing: c.existing}
+		if err := NewProvisioner("fjord-vms", "kvirt", applier).DeleteMedia(context.Background(), vm, 3); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		var deleted []string
+		for _, r := range applier.deletedResources {
+			deleted = append(deleted, r["kind"].(string))
+		}
+		if !reflect.DeepEqual(deleted, c.deleted) {
+			t.Errorf("%s: deleted %v, want %v", c.name, deleted, c.deleted)
+		}
+	}
+	applier := &recordingApplier{existing: []map[string]any{dv(ours)}, listErr: errors.New("cluster down")}
+	if err := NewProvisioner("fjord-vms", "kvirt", applier).DeleteMedia(context.Background(), vm, 3); err == nil || len(applier.deletedResources) != 0 {
+		t.Fatalf("unread: %v, deleted %v", err, applier.deletedResources)
 	}
 }
