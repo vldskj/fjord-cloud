@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math/rand/v2"
 	"net/http"
+	"slices"
 
 	"github.com/go-chi/chi/v5"
 
@@ -38,7 +40,10 @@ func registerMediaRoutes(router chi.Router, store Store, provisioner Provisioner
 			return
 		}
 		defer unlock()
-		drive, _, err := provisioner.MediaDrive(r.Context(), vm)
+		// The cluster may not answer: the VM's lock is not kept past the change timeout, whoever waits.
+		ctx, cancel := changeContext(r)
+		defer cancel()
+		drive, holds, err := provisioner.MediaDrive(ctx, vm)
 		if err != nil {
 			log.Printf("read the drive of %s: %v", vm.ID, err)
 			writeError(w, http.StatusBadGateway, "CDROM_INSERT_FAILED", "could not read the virtual machine in the cluster; try again")
@@ -50,7 +55,7 @@ func registerMediaRoutes(router chi.Router, store Store, provisioner Provisioner
 				writeError(w, http.StatusServiceUnavailable, "VM_STATUS_UNAVAILABLE", "could not tell whether the virtual machine is stopped; try again")
 				return
 			}
-			halted, err := snapshots.VirtualMachineHalted(r.Context(), vm.ID)
+			halted, err := snapshots.VirtualMachineHalted(ctx, vm.ID)
 			if err != nil {
 				log.Printf("read VM %s: %v", vm.ID, err)
 				writeError(w, http.StatusServiceUnavailable, "VM_STATUS_UNAVAILABLE", "could not tell whether the virtual machine is stopped; try again")
@@ -62,13 +67,11 @@ func registerMediaRoutes(router chi.Router, store Store, provisioner Provisioner
 			}
 		}
 		// Under the VM's lock, as every copy is made under it: two inserts at once do not both find the drive cleared.
-		// Copies of failed inserts beside the ISO in the drive are numbered past it, where the cleared mark does not reach.
-		if (vm.MediaCleared < vm.MediaClearable() || vm.MediaImageID != "" && vm.MediaNewest > vm.MediaGeneration) &&
-			!clearOldMedia(r.Context(), store, provisioner, snapshots, vm) {
+		if vm.MediaToClear() && !clearOldMedia(ctx, store, provisioner, snapshots, vm, holds) {
 			writeError(w, http.StatusConflict, "CDROM_OLD_COPY_LEFT", "the ISO put in before is still being cleared away; try again shortly")
 			return
 		}
-		in, err := store.InsertMedia(r.Context(), vm.ProjectID, vm.ID, request.ImageID)
+		in, err := store.InsertMedia(ctx, vm.ProjectID, vm.ID, request.ImageID)
 		if err != nil {
 			if writeQuotaError(w, err) {
 				return
@@ -90,13 +93,13 @@ func registerMediaRoutes(router chi.Router, store Store, provisioner Provisioner
 			}
 			return
 		}
-		if err := provisioner.InsertMedia(r.Context(), in.Before, in.Image, in.Generation); err != nil {
+		if err := provisioner.InsertMedia(ctx, in.Before, in.Image, in.Generation); err != nil {
 			log.Printf("insert ISO %s in %s as copy %d: %v", in.Image.ID, vm.ID, in.Generation, err)
-			if !undoMediaInsert(context.WithoutCancel(r.Context()), store, provisioner, vm, in, err, w) {
+			if !undoMediaInsert(ctx, store, provisioner, vm, in, err, w) {
 				return
 			}
 		}
-		cur, err := store.GetVirtualMachine(r.Context(), vm.ProjectID, vm.ID)
+		cur, err := store.GetVirtualMachine(ctx, vm.ProjectID, vm.ID)
 		if err != nil {
 			cur = vm
 		}
@@ -176,6 +179,12 @@ func mediaVM(w http.ResponseWriter, r *http.Request, store Store, vmLocks *vpcLo
 // its lock, as every copy is made under it. Like a revert it goes on beside the look, which waits for it no longer than
 // settleWait. It returns the states read; nil when they could not be read, which the look is told of.
 func settleMedia(ctx context.Context, store Store, provisioner Provisioner, reader SnapshotStateReader, locks *vpcLocks, vms []domain.VirtualMachine) map[string]kubevirt.MediaState {
+	return settleMediaOf(ctx, store, provisioner, reader, locks, vms, 0)
+}
+
+// settleMediaOf is settleMedia deleting the copies of at most most VMs, taken in no fixed order so ones whose copies
+// stay do not keep the others waiting; 0 is all of them.
+func settleMediaOf(ctx context.Context, store Store, provisioner Provisioner, reader SnapshotStateReader, locks *vpcLocks, vms []domain.VirtualMachine, most int) map[string]kubevirt.MediaState {
 	if reader == nil || len(vms) == 0 {
 		return nil
 	}
@@ -187,6 +196,11 @@ func settleMedia(ctx context.Context, store Store, provisioner Provisioner, read
 	}
 	wait, cancel := context.WithTimeout(ctx, settleWait)
 	defer cancel()
+	if most > 0 {
+		vms = slices.Clone(vms)
+		rand.Shuffle(len(vms), func(i, j int) { vms[i], vms[j] = vms[j], vms[i] })
+	}
+	deleting := 0
 	for _, read := range vms {
 		if states[read.ID].Cleared && read.MediaCleared < read.MediaClearable() {
 			if err := store.MarkMediaCleared(ctx, read); err != nil {
@@ -194,9 +208,10 @@ func settleMedia(ctx context.Context, store Store, provisioner Provisioner, read
 			}
 		}
 		stale := states[read.ID].Stale
-		if len(stale) == 0 {
+		if len(stale) == 0 || most > 0 && deleting >= most {
 			continue
 		}
+		deleting++
 		// Not under the VM's own name: a revert settled meanwhile would be taken for this.
 		settle(wait, locks, lockName{"vm-media", read.ProjectID, read.ID}, func(ctx context.Context) (bool, error) {
 			return true, removeStaleMedia(ctx, store, provisioner, locks, read, stale)
@@ -223,22 +238,32 @@ func removeStaleMedia(ctx context.Context, store Store, provisioner Provisioner,
 
 // deleteStaleMedia deletes these old copies of the VM's drive, read under its lock.
 func deleteStaleMedia(ctx context.Context, provisioner Provisioner, vm domain.VirtualMachine, stale []int) error {
-	var errs []error
+	var old []int
 	for _, generation := range stale {
 		// The copy in the drive, and one numbered past what the database knows, as after a restored backup, stay.
 		if (vm.MediaImageID != "" && generation == vm.MediaGeneration) || generation > vm.MediaNewest {
 			continue
 		}
-		if err := provisioner.DeleteMedia(ctx, vm, generation); err != nil {
-			errs = append(errs, fmt.Errorf("remove VM %s's old ISO copy %d: %w", vm.ID, generation, err))
-		}
+		old = append(old, generation)
 	}
-	return errors.Join(errs...)
+	if len(old) == 0 {
+		return nil
+	}
+	if err := provisioner.DeleteMedia(ctx, vm, old); err != nil {
+		return fmt.Errorf("remove VM %s's old ISO copies %v: %w", vm.ID, old, err)
+	}
+	return nil
 }
 
-// clearOldMedia deletes the old copies of the VM's drive, read under its lock, and says whether none is left: read once,
-// deleted, and read again. What is left is recorded cleared, as a look would.
-func clearOldMedia(ctx context.Context, store Store, provisioner Provisioner, reader SnapshotStateReader, vm domain.VirtualMachine) bool {
+// clearOldMedia deletes the old copies of the VM's drive, read under its lock, and says whether a new one may be made:
+// read once, deleted, and read again. None left is recorded cleared, as a look would. The copy the VM holds, holds, when
+// the database does not have it in the drive, may be left: an insert recorded as failed reached the VM after all, and the
+// new insert takes its place, after which it is an old copy like any other.
+func clearOldMedia(ctx context.Context, store Store, provisioner Provisioner, reader SnapshotStateReader, vm domain.VirtualMachine, holds int) bool {
+	inUse := 0
+	if vm.MediaImageID != "" {
+		inUse = vm.MediaGeneration
+	}
 	if reader == nil {
 		return false
 	}
@@ -254,6 +279,9 @@ func clearOldMedia(ctx context.Context, store Store, provisioner Provisioner, re
 				log.Printf("record that %s has no old ISO copies: %v", vm.ID, err)
 				return false
 			}
+			return true
+		}
+		if holds != 0 && holds != inUse && len(st.Stale) == 0 && slices.Equal(st.Held, []int{holds}) {
 			return true
 		}
 		if try > 0 {
@@ -302,5 +330,5 @@ func sweepMedia(ctx context.Context, store Store, provisioner Provisioner, reade
 		log.Printf("list VMs with ISO copies: %v", err)
 		return
 	}
-	settleMedia(ctx, store, provisioner, reader, locks, vms)
+	settleMediaOf(ctx, store, provisioner, reader, locks, vms, deletesAtOnce)
 }

@@ -355,6 +355,10 @@ func TestMediaStates(t *testing.T) {
 		// leaves both, so neither keeps the drive from being cleared.
 		mediaVM("p-j", ""), copyDV("p-j", 1, "Succeeded"), copyClaim("p-j-cdrom-media-1", nil),
 		mediaVM("p-k", ""), rootDV("p-k-cdrom-media-1", "Succeeded"),
+		// l: an insert of copy 2 recorded as failed and put back reached the VM later; m: the same with the drive put
+		// back empty. The copy the VM holds is held, not stale.
+		mediaVM("p-l", "p-l-cdrom-media-2"), copyDV("p-l", 1, "Succeeded"), copyDV("p-l", 2, "Succeeded"),
+		mediaVM("p-m", "p-m-cdrom-media-1"), copyDV("p-m", 1, "Succeeded"),
 	)
 	vms := []domain.VirtualMachine{
 		{ID: "p-a", MediaImageID: "iso", MediaGeneration: 1, MediaNewest: 1},
@@ -368,6 +372,8 @@ func TestMediaStates(t *testing.T) {
 		{ID: "p-i", MediaNewest: 2, MediaLeft: []int{1}},
 		{ID: "p-j", MediaNewest: 1},
 		{ID: "p-k", MediaNewest: 1},
+		{ID: "p-l", MediaImageID: "iso", MediaGeneration: 1, MediaNewest: 2},
+		{ID: "p-m", MediaNewest: 1},
 	}
 	states, err := r.MediaStates(context.Background(), vms)
 	if err != nil {
@@ -375,9 +381,9 @@ func TestMediaStates(t *testing.T) {
 	}
 	want := map[string]MediaState{
 		"p-a": {Drive: true, Status: MediaInserted, Cleared: true},
-		"p-b": {Drive: true, Status: MediaInserting},
+		"p-b": {Drive: true, Status: MediaInserting, Held: []int{1}},
 		"p-c": {Drive: true, Status: MediaInserted, Stale: []int{1}},
-		"p-d": {Drive: true, Status: MediaEjecting},
+		"p-d": {Drive: true, Status: MediaEjecting, Held: []int{1}},
 		"p-e": {Drive: true, Status: MediaInserting, Message: "waiting for snapshot", Cleared: true},
 		"p-f": {Drive: true, Status: MediaEmpty, Cleared: true},
 		"p-g": {Status: MediaEmpty, Cleared: true},
@@ -385,6 +391,8 @@ func TestMediaStates(t *testing.T) {
 		"p-i": {Drive: true, Status: MediaEmpty, Cleared: true},
 		"p-j": {Drive: true, Status: MediaEmpty, Cleared: true},
 		"p-k": {Drive: true, Status: MediaEmpty, Cleared: true},
+		"p-l": {Drive: true, Status: MediaFailed, Message: "the drive does not hold the copy; put the ISO in again", Held: []int{2}},
+		"p-m": {Drive: true, Status: MediaEmpty, Held: []int{1}},
 	}
 	for id, w := range want {
 		if got := states[id]; !reflect.DeepEqual(got, w) {
@@ -489,7 +497,7 @@ func TestDeleteMediaDeletesOnlyTheVMsOwnCopy(t *testing.T) {
 		{"nothing", nil, nil},
 	} {
 		applier := &recordingApplier{existing: c.existing}
-		if err := NewProvisioner("fjord-vms", "kvirt", applier).DeleteMedia(context.Background(), vm, 3); err != nil {
+		if err := NewProvisioner("fjord-vms", "kvirt", applier).DeleteMedia(context.Background(), vm, []int{3}); err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
 		var deleted []string
@@ -505,7 +513,7 @@ func TestDeleteMediaDeletesOnlyTheVMsOwnCopy(t *testing.T) {
 	read["metadata"].(map[string]any)["uid"] = "dv-uid"
 	readClaim := claim(map[string]any{"uid": "claim-uid", "ownerReferences": owned["ownerReferences"]})
 	applier := &recordingApplier{existing: []map[string]any{read, readClaim}}
-	if err := NewProvisioner("fjord-vms", "kvirt", applier).DeleteMedia(context.Background(), vm, 3); err != nil {
+	if err := NewProvisioner("fjord-vms", "kvirt", applier).DeleteMedia(context.Background(), vm, []int{3}); err != nil {
 		t.Fatal(err)
 	}
 	var uids []any
@@ -519,11 +527,11 @@ func TestDeleteMediaDeletesOnlyTheVMsOwnCopy(t *testing.T) {
 	conflict := apierrors.NewConflict(schema.GroupResource{Resource: "persistentvolumeclaims"}, name, errors.New("uid differs"))
 	applier = &recordingApplier{existing: []map[string]any{read, readClaim},
 		deleteErrs: map[string]error{"DataVolume": conflict, "PersistentVolumeClaim": conflict}}
-	if err := NewProvisioner("fjord-vms", "kvirt", applier).DeleteMedia(context.Background(), vm, 3); err != nil {
+	if err := NewProvisioner("fjord-vms", "kvirt", applier).DeleteMedia(context.Background(), vm, []int{3}); err != nil {
 		t.Fatalf("replaced meanwhile: %v", err)
 	}
 	applier = &recordingApplier{existing: []map[string]any{dv(ours)}, listErr: errors.New("cluster down")}
-	if err := NewProvisioner("fjord-vms", "kvirt", applier).DeleteMedia(context.Background(), vm, 3); err == nil || len(applier.deletedResources) != 0 {
+	if err := NewProvisioner("fjord-vms", "kvirt", applier).DeleteMedia(context.Background(), vm, []int{3}); err == nil || len(applier.deletedResources) != 0 {
 		t.Fatalf("unread: %v, deleted %v", err, applier.deletedResources)
 	}
 }

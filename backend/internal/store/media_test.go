@@ -275,13 +275,21 @@ func TestListVMsWithMediaCopies(t *testing.T) {
 	plain := createTestVM(t, db, ctx, "platform", "lc-plain-"+sfx)
 	used := createTestVM(t, db, ctx, "platform", "lc-used-"+sfx)
 	gone := createTestVM(t, db, ctx, "platform", "lc-gone-"+sfx)
-	for _, vm := range []domain.VirtualMachine{plain, used, gone} {
+	// in: one ISO in, nothing before it; swapped: the second in, the first to clear; beside: one in and a failed insert
+	// numbered past it.
+	in := createTestVM(t, db, ctx, "platform", "lc-in-"+sfx)
+	swapped := createTestVM(t, db, ctx, "platform", "lc-swapped-"+sfx)
+	beside := createTestVM(t, db, ctx, "platform", "lc-beside-"+sfx)
+	for _, vm := range []domain.VirtualMachine{plain, used, gone, in, swapped, beside} {
 		t.Cleanup(func() { _ = db.DeleteVirtualMachine(context.Background(), "platform", vm.ID) })
 	}
-	for _, vm := range []domain.VirtualMachine{used, gone} {
+	for _, vm := range []domain.VirtualMachine{used, gone, in, swapped, swapped, beside} {
 		if _, err := db.InsertMedia(ctx, "platform", vm.ID, iso.ID); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if _, err := db.pool.Exec(ctx, `UPDATE virtual_machines SET media_newest = media_generation + 1 WHERE id = $1`, beside.ID); err != nil {
+		t.Fatal(err)
 	}
 	if err := db.EjectMedia(ctx, "platform", used.ID); err != nil {
 		t.Fatal(err)
@@ -297,7 +305,7 @@ func TestListVMsWithMediaCopies(t *testing.T) {
 	for _, vm := range vms {
 		listed[vm.ID] = true
 	}
-	if !listed[used.ID] || listed[plain.ID] || listed[gone.ID] {
+	if !listed[used.ID] || !listed[swapped.ID] || !listed[beside.ID] || listed[plain.ID] || listed[gone.ID] || listed[in.ID] {
 		t.Fatalf("listed %v", listed)
 	}
 }

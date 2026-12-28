@@ -17,15 +17,16 @@ import (
 
 // fakeMediaDrives is what recordingProvisioner does with VMs' CD-ROM drives.
 type fakeMediaDrives struct {
-	noDrive   map[string]bool // VMs made before the drive
-	driveErr  error
-	inserted  []string // "vm gen image"
-	insertErr error
-	ejected   []string
-	ejectErr  error
-	deleted   []string       // "vm gen"
-	hang      chan struct{}  // when set, deleting a copy waits for it to close, or for its context
-	holds     map[string]int // the copy each VM's drive holds
+	noDrive     map[string]bool // VMs made before the drive
+	driveErr    error
+	inserted    []string // "vm gen image"
+	insertErr   error
+	ejected     []string
+	ejectErr    error
+	deleted     []string       // "vm gen"
+	deleteCalls []string       // the VM of each call, which lists the namespace once
+	hang        chan struct{}  // when set, deleting a copy waits for it to close, or for its context
+	holds       map[string]int // the copy each VM's drive holds
 	// insertLands has an insert that fails change the drive all the same, as when the cluster's answer is lost;
 	// readErrAfterInsert is what reading the drive gives once an insert was tried.
 	insertLands        bool
@@ -73,7 +74,7 @@ func (p *recordingProvisioner) EjectMedia(_ context.Context, vm domain.VirtualMa
 	return nil
 }
 
-func (p *recordingProvisioner) DeleteMedia(ctx context.Context, vm domain.VirtualMachine, generation int) error {
+func (p *recordingProvisioner) DeleteMedia(ctx context.Context, vm domain.VirtualMachine, generations []int) error {
 	if p.media.hang != nil {
 		select {
 		case <-p.media.hang:
@@ -81,9 +82,12 @@ func (p *recordingProvisioner) DeleteMedia(ctx context.Context, vm domain.Virtua
 			return ctx.Err()
 		}
 	}
-	p.media.deleted = append(p.media.deleted, fmt.Sprintf("%s %d", vm.ID, generation))
-	if p.media.onDelete != nil {
-		p.media.onDelete(vm.ID, generation)
+	p.media.deleteCalls = append(p.media.deleteCalls, vm.ID)
+	for _, generation := range generations {
+		p.media.deleted = append(p.media.deleted, fmt.Sprintf("%s %d", vm.ID, generation))
+		if p.media.onDelete != nil {
+			p.media.onDelete(vm.ID, generation)
+		}
 	}
 	return nil
 }
@@ -159,6 +163,10 @@ func (f *fakeSnapshotReader) MediaStates(_ context.Context, vms []domain.Virtual
 			}
 			for _, generation := range copies {
 				if generation <= vm.MediaCleared || generation > vm.MediaNewest || vm.MediaImageID != "" && generation == vm.MediaGeneration {
+					continue
+				}
+				if f.holds != nil && generation == f.holds(vm.ID) {
+					st.Held, st.Cleared = append(st.Held, generation), false
 					continue
 				}
 				st.Stale, st.Cleared = append(st.Stale, generation), false
@@ -324,6 +332,7 @@ func TestADriveWithNoOldCopiesIsRecordedCleared(t *testing.T) {
 // mediaCopies has the cluster hold the copies inserts make, and lose the ones deleted.
 func mediaCopies(e *snapEnv) {
 	e.snaps.copies = map[string][]int{testVM: {}}
+	e.snaps.holds = func(vmID string) int { return e.prov.media.holds[vmID] }
 	e.prov.media.onDelete = func(vmID string, generation int) {
 		e.snaps.copies[vmID] = slices.DeleteFunc(e.snaps.copies[vmID], func(g int) bool { return g == generation })
 	}
@@ -556,6 +565,46 @@ func TestFailedInsertsBesideAnISOKeepAtMostTwoCopies(t *testing.T) {
 	}
 }
 
+// An insert recorded as failed and put back may reach the VM after all: the VM then holds its copy, which the database
+// does not have in the drive. A new ISO still goes in, in its place, and the copy left goes with the next clearing.
+func TestAnInsertGoesInPastAFailedOneThatLandedLate(t *testing.T) {
+	for name, first := range map[string]string{"an ISO in the drive": "platform-tools", "the drive empty": ""} {
+		t.Run(name, func(t *testing.T) {
+			e := mediaEnv()
+			mediaCopies(e)
+			if first != "" {
+				if code, body := e.putISO(t, first); code != http.StatusAccepted {
+					t.Fatalf("first insert: %d %v", code, body)
+				}
+			}
+			e.prov.media.insertErr = errors.New("cluster down")
+			if code, body := e.putISO(t, "public-virtio"); code != http.StatusBadGateway {
+				t.Fatalf("failed insert: %d %v", code, body)
+			}
+			late := e.media().MediaNewest
+			if vm := e.media(); vm.MediaImageID != first {
+				t.Fatalf("not put back: %+v", vm)
+			}
+			// It lands after all.
+			e.prov.media.holds[testVM] = late
+			e.snaps.copies[testVM] = append(e.snaps.copies[testVM], late)
+			e.prov.media.insertErr = nil
+			if code, body := e.putISO(t, "public-virtio"); code != http.StatusAccepted {
+				t.Fatalf("insert with copy %d left in the VM: %d %v", late, code, body)
+			}
+			if vm := e.media(); vm.MediaImageID != "public-virtio" || e.prov.media.holds[testVM] != vm.MediaGeneration {
+				t.Fatalf("drive %+v, the VM holds %d", vm, e.prov.media.holds[testVM])
+			}
+			if code, body := e.putISO(t, "platform-tools"); code != http.StatusAccepted {
+				t.Fatalf("next insert: %d %v", code, body)
+			}
+			if copies := e.snaps.copies[testVM]; len(copies) > 2 || slices.Contains(copies, late) {
+				t.Fatalf("copies %v; the one that landed late is %d", copies, late)
+			}
+		})
+	}
+}
+
 // An old copy that does not go when deleted keeps a new ISO out until it has gone, and nothing is recorded meanwhile.
 func TestAnInsertWaitsForAnOldCopyToGo(t *testing.T) {
 	e := mediaEnv()
@@ -605,6 +654,38 @@ func TestOldCopiesGoWithoutALook(t *testing.T) {
 	}
 }
 
+// A round of the sweep deletes the old copies of a few VMs only, each VM's in one go; the next round takes the rest.
+func TestTheSweepTakesAFewVMsARound(t *testing.T) {
+	e := mediaEnv()
+	e.snaps.copies = map[string][]int{}
+	e.prov.media.onDelete = func(vmID string, generation int) {
+		e.snaps.copies[vmID] = slices.DeleteFunc(e.snaps.copies[vmID], func(g int) bool { return g == generation })
+	}
+	var ids []string
+	for i := range deletesAtOnce + 2 {
+		vm := domain.VirtualMachine{ID: fmt.Sprintf("platform-old-%d", i), ProjectID: "platform", MediaNewest: 2}
+		e.store.vms = append(e.store.vms, vm)
+		e.snaps.copies[vm.ID] = []int{1, 2}
+		ids = append(ids, vm.ID)
+	}
+	sweepMedia(context.Background(), e.store, e.prov, e.snaps, &vpcLocks{})
+	if calls := e.prov.media.deleteCalls; len(calls) != deletesAtOnce || len(e.prov.media.deleted) != 2*deletesAtOnce {
+		t.Fatalf("first round: calls %v, deleted %v", calls, e.prov.media.deleted)
+	}
+	sweepMedia(context.Background(), e.store, e.prov, e.snaps, &vpcLocks{})
+	for _, id := range ids {
+		if len(e.snaps.copies[id]) != 0 {
+			t.Fatalf("after two rounds %s has %v", id, e.snaps.copies[id])
+		}
+	}
+}
+
 func (s *fakeCatalogStore) ListVMsWithMediaCopies(context.Context) ([]domain.VirtualMachine, error) {
-	return withMediaCopies(s.vms), nil
+	var out []domain.VirtualMachine
+	for _, vm := range s.vms {
+		if vm.MediaToClear() {
+			out = append(out, vm)
+		}
+	}
+	return out, nil
 }
