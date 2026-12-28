@@ -18,7 +18,7 @@ const (
 )
 
 // clusterWords are the fields that may have the cluster's own words. None has something that a user wrote.
-var clusterWords = map[string]bool{"message": true, "statusMessage": true, "failureMessage": true, "revertError": true, "reason": true}
+var clusterWords = map[string]bool{"message": true, "statusMessage": true, "failureMessage": true, "revertError": true, "restoreError": true, "reason": true}
 
 // memberWriter answers somebody who is no admin: which hosts there are is only for admins to know. The answers of all
 // routes go through writeJSON, so a route that is added is covered too.
@@ -89,8 +89,10 @@ func hideHosts(value any, names []string, known bool) {
 			case !clusterWords[key]:
 			case !known && !code && strings.Contains(text, " "): // a single word is a reason such as BackOff
 				value[key] = wordsUnknown
+			case code:
+				value[key] = hideHostNames(text, names) // an address in it is one that the user gave
 			default:
-				value[key] = hideHostNames(text, names)
+				value[key] = hideServers(hideHostNames(hideStorage(text), names))
 			}
 		}
 	}

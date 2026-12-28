@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -306,6 +307,17 @@ func TestImageCacheIsRequestedAndCleanedUp(t *testing.T) {
 	router.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/v1/admin/images/public-noble", nil))
 	if rec.Code != http.StatusNotFound || len(cache.deleted) != 1 {
 		t.Fatalf("expected 404 and no cache delete, got %d %#v", rec.Code, cache.deleted)
+	}
+}
+
+// A mistyped name is answered with the name, not with which server was asked for it.
+func TestUnreachableImageURLHidesServers(t *testing.T) {
+	err := fmt.Errorf(`%w: Get "https://nowhere.example/a.img": dial tcp: lookup nowhere.example on 10.96.0.10:53: no such host`, imageprobe.ErrUnreachable)
+	router := NewRouterWithDependencies(Dependencies{Version: "test", Store: &fakeCatalogStore{}, ImageProber: fakeImageProber{err: err}})
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/projects/data/images", bytes.NewBufferString(`{"name":"gone","sourceUrl":"https://nowhere.example/a.img"}`)))
+	if body := rec.Body.String(); errorCode(t, rec) != "IMAGE_SOURCE_UNREACHABLE" || strings.Contains(body, "10.96") || !strings.Contains(body, "lookup nowhere.example on an internal address: no such host") {
+		t.Fatalf("%d %s", rec.Code, body)
 	}
 }
 
