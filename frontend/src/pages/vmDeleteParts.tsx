@@ -26,9 +26,17 @@ export function GoingVolumes({
   const volumes = useVolumes(projectId);
   const [checked, setChecked] = useState<string[] | null>(null);
   const names = new Map(vms.map((vm) => [vm.id, vm.name]));
-  const attached = (volumes.data ?? []).filter((v) => v.vmId && names.has(v.vmId));
-  const added = checked !== null && attached.some((v) => !checked.includes(v.id));
-  const taken = checked !== null && !added && attached.length > 0;
+  const read = (volumes.data ?? []).filter((v) => v.vmId && names.has(v.vmId));
+  const added = checked !== null && read.some((v) => !checked.includes(v.id));
+  // While the delete runs, what was shown when it was pressed stays shown: that is what goes.
+  const [pressed, setPressed] = useState<{ attached: typeof read; taken: boolean } | null>(null);
+  if (locked && pressed === null) {
+    setPressed({ attached: read, taken: checked !== null && !added && read.length > 0 });
+  } else if (!locked && pressed !== null) {
+    setPressed(null);
+  }
+  const attached = pressed?.attached ?? read;
+  const taken = pressed?.taken ?? (checked !== null && !added && attached.length > 0);
   const going = taken ? attached : [];
   const key = going.map((v) => `${v.vmId}/${v.id}`).join(",");
   useEffect(() => {
@@ -48,7 +56,7 @@ export function GoingVolumes({
     }
     onChange(byVM);
   }, [key, onChange]);
-  if (volumes.data === undefined) {
+  if (volumes.data === undefined && pressed === null) {
     return volumes.isError ? <Alert tone="warning">{t.vmDeleteVolumesUnknown}</Alert> : null;
   }
   const n = attached.length;
