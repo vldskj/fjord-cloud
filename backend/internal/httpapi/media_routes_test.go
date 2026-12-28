@@ -500,3 +500,85 @@ func TestALookTellsOfDrivesItCouldNotRead(t *testing.T) {
 		t.Fatalf("look: %v", err)
 	}
 }
+
+// putISO puts an ISO in the test VM's drive and has the cluster hold the copy made.
+func (e *snapEnv) putISO(t *testing.T, image string) (int, map[string]any) {
+	t.Helper()
+	code, body := e.do(t, http.MethodPut, "/vms/"+testVM+"/cdrom", `{"imageId":"`+image+`"}`)
+	if code == http.StatusAccepted {
+		e.snaps.copies[testVM] = append(e.snaps.copies[testVM], e.media().MediaGeneration)
+	}
+	return code, body
+}
+
+// However often an ISO is swapped, with nobody looking at the VM, the old copy goes before a new one is made: the
+// cluster holds at most the copy in use and the new one.
+func TestRepeatedInsertsKeepAtMostTwoCopies(t *testing.T) {
+	e := mediaEnv()
+	mediaCopies(e)
+	for i := range 20 {
+		image := []string{"platform-tools", "public-virtio"}[i%2]
+		if code, body := e.putISO(t, image); code != http.StatusAccepted {
+			t.Fatalf("insert %d: %d %v", i+1, code, body)
+		}
+		if copies := e.snaps.copies[testVM]; len(copies) > 2 {
+			t.Fatalf("after insert %d the cluster holds copies %v", i+1, copies)
+		}
+	}
+	if len(e.prov.media.deleted) != 18 {
+		t.Fatalf("deleted %v", e.prov.media.deleted)
+	}
+}
+
+// An old copy that does not go when deleted keeps a new ISO out until it has gone, and nothing is recorded meanwhile.
+func TestAnInsertWaitsForAnOldCopyToGo(t *testing.T) {
+	e := mediaEnv()
+	mediaCopies(e)
+	e.prov.media.onDelete = nil
+	for _, image := range []string{"platform-tools", "public-virtio"} {
+		if code, _ := e.putISO(t, image); code != http.StatusAccepted {
+			t.Fatal(code)
+		}
+	}
+	before := e.media()
+	code, body := e.putISO(t, "platform-tools")
+	if code != http.StatusConflict || errCode(body) != "CDROM_OLD_COPY_LEFT" {
+		t.Fatalf("insert with copy 1 left: %d %v", code, body)
+	}
+	if after := e.media(); after.MediaNewest != before.MediaNewest || after.MediaImageID != before.MediaImageID {
+		t.Fatalf("a refused insert was recorded: %+v", after)
+	}
+	// Once it has gone, the ISO goes in.
+	e.snaps.copies[testVM] = []int{2}
+	if code, body := e.putISO(t, "platform-tools"); code != http.StatusAccepted {
+		t.Fatalf("insert once copy 1 went: %d %v", code, body)
+	}
+}
+
+// Old copies go with nobody looking at the VM: the loop that finishes deletes also sweeps the drives, and a round
+// that cannot read the cluster leaves it to the next.
+func TestOldCopiesGoWithoutALook(t *testing.T) {
+	e := mediaEnv()
+	mediaCopies(e)
+	if code, _ := e.putISO(t, "platform-tools"); code != http.StatusAccepted {
+		t.Fatal(code)
+	}
+	if code, _ := e.do(t, http.MethodDelete, "/vms/"+testVM+"/cdrom", ""); code != http.StatusAccepted {
+		t.Fatal(code)
+	}
+	e.snaps.mediaErr = errors.New("cluster down")
+	sweepMedia(context.Background(), e.store, e.prov, e.snaps, &vpcLocks{})
+	if len(e.prov.media.deleted) != 0 {
+		t.Fatalf("deleted %v with the cluster unread", e.prov.media.deleted)
+	}
+	e.snaps.mediaErr = nil
+	sweepMedia(context.Background(), e.store, e.prov, e.snaps, &vpcLocks{})
+	sweepMedia(context.Background(), e.store, e.prov, e.snaps, &vpcLocks{})
+	if vm := e.media(); !slices.Equal(e.prov.media.deleted, []string{testVM + " 1"}) || vm.MediaCleared != 1 {
+		t.Fatalf("deleted %v, cleared %d", e.prov.media.deleted, vm.MediaCleared)
+	}
+}
+
+func (s *fakeCatalogStore) ListVMsWithMediaCopies(context.Context) ([]domain.VirtualMachine, error) {
+	return withMediaCopies(s.vms), nil
+}

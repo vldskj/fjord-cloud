@@ -473,6 +473,12 @@ func mediaState(vm domain.VirtualMachine, obj, vmi *unstructured.Unstructured, d
 				keptDisks.note(name, "was in the way of a copy for "+vm.ID+"; left as it is")
 				continue
 			}
+			// What a delete of the copy leaves, as not wholly marked as this VM's, is not waited for either.
+			copyName := MediaName(vm.ID, generation)
+			if _, _, kept := mediaCopyToDelete(objectOf(dvs[copyName]), objectOf(claims[copyName]), vm, generation); kept {
+				keptDisks.note(name, "is not marked as "+vm.ID+"'s ISO copy "+strconv.Itoa(generation)+"; left as it is")
+				continue
+			}
 			other = true
 			if seen[generation] || held[name] {
 				continue
@@ -504,4 +510,12 @@ func mediaCopyState(vm domain.VirtualMachine, inVM string, vmi *unstructured.Uns
 		return MediaInserting, ""
 	}
 	return MediaInserted, ""
+}
+
+// objectOf is an object's content, nil for none.
+func objectOf(obj *unstructured.Unstructured) map[string]any {
+	if obj == nil {
+		return nil
+	}
+	return obj.Object
 }

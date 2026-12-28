@@ -16,7 +16,8 @@ import (
 )
 
 // registerMediaRoutes serves a VM's own CD-ROM drive: an ISO is put in, swapped and taken out, also while the VM runs.
-// Each insert copies the ISO anew; the copy it replaces goes once the VM has let it go (settleMedia).
+// Each insert copies the ISO anew; the copy it replaces goes once the VM has let it go (settleMedia, sweepMedia). An
+// insert waits for the old copies to have gone first, so a drive has at most the copy in use and the new one.
 func registerMediaRoutes(router chi.Router, store Store, provisioner Provisioner, snapshots SnapshotStateReader, vmLocks *vpcLocks) {
 	router.Put("/api/v1/projects/{projectID}/vms/{vmID}/cdrom", func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
@@ -59,6 +60,11 @@ func registerMediaRoutes(router chi.Router, store Store, provisioner Provisioner
 				writeError(w, http.StatusConflict, "CDROM_DRIVE_MISSING", "this virtual machine has no drive an ISO can go in while it runs; stop it and put the ISO in")
 				return
 			}
+		}
+		// Under the VM's lock, as every copy is made under it: two inserts at once do not both find the drive cleared.
+		if vm.MediaCleared < vm.MediaClearable() && !clearOldMedia(r.Context(), store, provisioner, snapshots, vm) {
+			writeError(w, http.StatusConflict, "CDROM_OLD_COPY_LEFT", "the ISO put in before is still being cleared away; try again shortly")
+			return
 		}
 		in, err := store.InsertMedia(r.Context(), vm.ProjectID, vm.ID, request.ImageID)
 		if err != nil {
@@ -210,6 +216,11 @@ func removeStaleMedia(ctx context.Context, store Store, provisioner Provisioner,
 	if err != nil {
 		return fmt.Errorf("read VM %s: %w", read.ID, err)
 	}
+	return deleteStaleMedia(ctx, provisioner, vm, stale)
+}
+
+// deleteStaleMedia deletes these old copies of the VM's drive, read under its lock.
+func deleteStaleMedia(ctx context.Context, provisioner Provisioner, vm domain.VirtualMachine, stale []int) error {
 	var errs []error
 	for _, generation := range stale {
 		// The copy in the drive, and one numbered past what the database knows, as after a restored backup, stay.
@@ -221,6 +232,35 @@ func removeStaleMedia(ctx context.Context, store Store, provisioner Provisioner,
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// clearOldMedia deletes the old copies of the VM's drive, read under its lock, and says whether none is left: read once,
+// deleted, and read again. What is left is recorded cleared, as a look would.
+func clearOldMedia(ctx context.Context, store Store, provisioner Provisioner, reader SnapshotStateReader, vm domain.VirtualMachine) bool {
+	if reader == nil {
+		return false
+	}
+	for try := 0; ; try++ {
+		states, err := reader.MediaStates(ctx, []domain.VirtualMachine{vm})
+		if err != nil {
+			log.Printf("read the drive of %s before an insert: %v", vm.ID, err)
+			return false
+		}
+		st := states[vm.ID]
+		if st.Cleared {
+			if err := store.MarkMediaCleared(ctx, vm); err != nil {
+				log.Printf("record that %s has no old ISO copies: %v", vm.ID, err)
+				return false
+			}
+			return true
+		}
+		if try > 0 {
+			return false
+		}
+		if err := deleteStaleMedia(ctx, provisioner, vm, st.Stale); err != nil {
+			log.Printf("clear the drive of %s before an insert: %v", vm.ID, err)
+		}
+	}
 }
 
 // mediaOf is the drive the VM detail shows; nil when it was not read.
@@ -241,4 +281,24 @@ func withMediaCopies(vms []domain.VirtualMachine) []domain.VirtualMachine {
 		}
 	}
 	return out
+}
+
+// mediaCopyLister lists the VMs of every project whose drive may have copies.
+type mediaCopyLister interface {
+	ListVMsWithMediaCopies(ctx context.Context) ([]domain.VirtualMachine, error)
+}
+
+// sweepMedia clears the old copies of every VM that may have some, as a look at them would, so that they go with
+// nobody looking. A round that cannot list or read them leaves them to the next.
+func sweepMedia(ctx context.Context, store Store, provisioner Provisioner, reader SnapshotStateReader, locks *vpcLocks) {
+	lister, ok := store.(mediaCopyLister)
+	if !ok || reader == nil {
+		return
+	}
+	vms, err := lister.ListVMsWithMediaCopies(ctx)
+	if err != nil {
+		log.Printf("list VMs with ISO copies: %v", err)
+		return
+	}
+	settleMedia(ctx, store, provisioner, reader, locks, vms)
 }
