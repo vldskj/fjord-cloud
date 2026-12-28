@@ -127,13 +127,22 @@ func (v *VMMover) Look(ctx context.Context, move domain.VMMove) (domain.VMMoveLo
 // disksChanging says whether an instance has not yet, or not any more, all the disks that its VM is to have while it runs.
 func disksChanging(vm, vmi *unstructured.Unstructured) bool {
 	volumes, _, _ := unstructured.NestedSlice(vmi.Object, "status", "volumeStatus")
+	ready := map[string]bool{}
 	for _, volume := range volumes {
 		volume, _ := volume.(map[string]any)
-		if _, plugged := volume["hotplugVolume"]; plugged && volume["phase"] != "Ready" {
+		name, _ := volume["name"].(string)
+		ready[name] = volume["phase"] == "Ready"
+		if _, plugged := volume["hotplugVolume"]; plugged && !ready[name] {
 			return true
 		}
 	}
-	return !maps.Equal(pluggedClaims(vm, "spec", "template", "spec", "volumes"), pluggedClaims(vmi, "spec", "volumes"))
+	plugged := pluggedClaims(vmi, "spec", "volumes")
+	for name := range plugged {
+		if !ready[name] { // KubeVirt says nothing of a disk it has only just been given
+			return true
+		}
+	}
+	return !maps.Equal(pluggedClaims(vm, "spec", "template", "spec", "volumes"), plugged)
 }
 
 // pluggedClaims is what each disk that can come and go while the VM runs is made of. A CD's drive stays as its disc changes.
