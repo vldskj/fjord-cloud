@@ -73,6 +73,8 @@ type LoadBalancerTarget struct {
 	Status    string `json:"status"` // healthy | unhealthy | unknown
 	// BlockedBySecurityGroup is set when the VM's groups refuse the load balancer's connections to the target port.
 	BlockedBySecurityGroup bool `json:"blockedBySecurityGroup"`
+	// Stopped is set for a container that a user has stopped.
+	Stopped bool `json:"-"`
 	// Subnet is the VM's, and ReservedIPs are the addresses load balancers hold in it. The address reported for
 	// the VM is checked against them.
 	Subnet      Subnet   `json:"-"`

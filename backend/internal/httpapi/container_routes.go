@@ -94,6 +94,7 @@ type containerRoutes struct {
 	provisioner   NetworkProvisioner
 	locks         *vpcLocks
 	loadBalancers loadBalancerRoutes
+	balancerSync  *LoadBalancerSync
 	sync          *ContainerSync
 }
 
@@ -107,7 +108,11 @@ func (s containerRoutes) register(router chi.Router) {
 		router.Delete("/", s.delete)
 		router.Post("/start", s.start)
 		router.Post("/stop", s.change("stop", func(ctx context.Context, projectID, id string, _ *http.Request) (domain.Container, error) {
-			return s.store.StopContainer(ctx, projectID, id)
+			c, err := s.store.StopContainer(ctx, projectID, id)
+			if err == nil {
+				s.balancerSync.followContainer(ctx, c)
+			}
+			return c, err
 		}))
 		router.Post("/restart", s.change("restart", func(ctx context.Context, projectID, id string, _ *http.Request) (domain.Container, error) {
 			if err := s.checkSavedImage(ctx, projectID, id); err != nil {
@@ -362,7 +367,11 @@ func (s containerRoutes) start(w http.ResponseWriter, r *http.Request) {
 		if err := s.checkSavedImage(ctx, projectID, id); err != nil {
 			return domain.Container{}, err
 		}
-		return s.store.StartContainer(ctx, projectID, id)
+		c, err := s.store.StartContainer(ctx, projectID, id)
+		if err == nil {
+			s.balancerSync.followContainer(ctx, c)
+		}
+		return c, err
 	})(w, r)
 }
 
