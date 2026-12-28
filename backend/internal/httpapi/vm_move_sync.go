@@ -2,11 +2,13 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 )
 
 // VMMover moves running VMs between hosts in the cluster.
@@ -14,14 +16,19 @@ type VMMover interface {
 	Look(ctx context.Context, move domain.VMMove) (domain.VMMoveLook, error)
 	Ask(ctx context.Context, move domain.VMMove) error
 	TakeBack(ctx context.Context, moveID string) error
+	// LookAtRestart and Restart are for a move that turns the VM off and on again.
+	LookAtRestart(ctx context.Context, vmID string) (domain.VMRestartLook, error)
+	Restart(ctx context.Context, move domain.VMMove, act string) error
 }
 
 // VMMoveStore keeps the moves.
 type VMMoveStore interface {
-	StartVMMove(ctx context.Context, vm domain.VirtualMachine, fromHost, chosenHost, requestedBy string) (domain.VMMove, error)
+	StartVMMove(ctx context.Context, vm domain.VirtualMachine, fromHost, chosenHost string, restarts bool, requestedBy string) (domain.VMMove, error)
+	GetVMMove(ctx context.Context, id string) (domain.VMMove, error)
+	UserStopsVM(ctx context.Context, vmID string) error
 	StopVMMoveOf(ctx context.Context, vmID, reason string) (domain.VMMove, error)
 	ListVMMoves(ctx context.Context, since time.Time) ([]domain.VMMove, error)
-	VMMoving(ctx context.Context, vmID string) (bool, error)
+	VMMoving(ctx context.Context, vmID string) (moving, restarts bool, err error)
 	ListUnendedVMMoves(ctx context.Context) ([]domain.VMMove, error)
 	StopVMMove(ctx context.Context, id, reason string) (domain.VMMove, error)
 	RecordVMMove(ctx context.Context, id string, step domain.VMMoveStep) error
@@ -32,13 +39,20 @@ type VMMoveStore interface {
 type VMMoveSync struct {
 	store    VMMoveStore
 	mover    VMMover
+	vms      vmReader
+	locks    *vpcLocks
 	now      func() time.Time
 	retries  syncRetries
 	failures failureLog
 }
 
-func NewVMMoveSync(store VMMoveStore, mover VMMover) *VMMoveSync {
-	return &VMMoveSync{store: store, mover: mover, now: time.Now, failures: failureLog{loop: "vm moves", logged: map[string]time.Time{}}}
+type vmReader interface {
+	GetVirtualMachine(ctx context.Context, projectID, vmID string) (domain.VirtualMachine, error)
+}
+
+// NewVMMoveSync is for moves that a router was made with, whose locks it shares.
+func NewVMMoveSync(moves *VMMoves, vms vmReader) *VMMoveSync {
+	return &VMMoveSync{store: moves.Store, mover: moves.Mover, vms: vms, locks: moves.locks, now: time.Now, failures: failureLog{loop: "vm moves", logged: map[string]time.Time{}}}
 }
 
 // Run goes over the moves once and then at every interval until ctx ends.
@@ -65,7 +79,12 @@ func (s *VMMoveSync) round(ctx context.Context) {
 	}
 	round := s.retries.begin(s.now())
 	inGroups(moves, func(m domain.VMMove) string { return m.ID }, func(m domain.VMMove) {
-		_ = round.try("move "+m.VMID, func() error { return s.step(ctx, m) })
+		_ = round.try("move "+m.VMID, func() error {
+			if m.Restarts {
+				return s.stepRestart(ctx, m)
+			}
+			return s.step(ctx, m)
+		})
 	})
 	s.failures.log(round.end())
 }
@@ -106,4 +125,56 @@ func (s *VMMoveSync) step(ctx context.Context, m domain.VMMove) error {
 		return nil
 	}
 	return s.store.RecordVMMove(ctx, m.ID, step)
+}
+
+// stepRestart takes a move by a restart one step on, under the VM's lock: what its user or a delete does comes before or
+// after the step, and is seen by it.
+func (s *VMMoveSync) stepRestart(ctx context.Context, m domain.VMMove) error {
+	ctx, cancel := context.WithTimeout(ctx, changeTimeout)
+	defer cancel()
+	wait, stop := context.WithTimeout(ctx, briefWait)
+	defer stop()
+	unlock, err := s.locks.lock(wait, vmLock(m.ProjectID, m.VMID))
+	if err != nil {
+		return nil // another change is under way; the next round comes soon
+	}
+	defer unlock()
+	m, err = s.store.GetVMMove(ctx, m.ID)
+	if errors.Is(err, storepkg.ErrNotFound) || err == nil && m.EndedAt != nil {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read: %w", err)
+	}
+	vm, err := s.vms.GetVirtualMachine(ctx, m.ProjectID, m.VMID)
+	if errors.Is(err, storepkg.ErrNotFound) || err == nil && vm.Status == domain.VirtualMachineDeleting {
+		return nil // the move goes with it
+	}
+	if err != nil {
+		return fmt.Errorf("read the vm: %w", err)
+	}
+	look, err := s.mover.LookAtRestart(ctx, m.VMID)
+	if err != nil {
+		return fmt.Errorf("look: %w", err)
+	}
+	step := m.NextRestart(look, s.now())
+	record := func() error { return s.store.RecordVMMove(ctx, m.ID, step.VMMoveStep) }
+	act := func() error {
+		if step.Act == "" {
+			return nil
+		}
+		if err := s.mover.Restart(ctx, m, step.Act); err != nil {
+			return fmt.Errorf("%s: %w", step.Act, err)
+		}
+		return nil
+	}
+	first, then := record, act
+	switch step.State {
+	case domain.VMMoveDone, domain.VMMoveFailed, domain.VMMoveCanceled:
+		first, then = act, record
+	}
+	if err := first(); err != nil {
+		return err
+	}
+	return then()
 }

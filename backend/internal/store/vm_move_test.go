@@ -19,20 +19,20 @@ VALUES ('platform-web', 'platform', 'web', 'platform-cirros', 'Running', 2, 100,
 	}
 	anew := vm
 	anew.CreatedAt = vm.CreatedAt.Add(-time.Second)
-	if _, err := db.StartVMMove(ctx, anew, "kvm1", "", "root"); !errors.Is(err, ErrNotFound) {
+	if _, err := db.StartVMMove(ctx, anew, "kvm1", "", false, "root"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("a vm made anew: %v", err)
 	}
-	if moving, err := db.VMMoving(ctx, vm.ID); err != nil || moving {
+	if moving, _, err := db.VMMoving(ctx, vm.ID); err != nil || moving {
 		t.Errorf("moving %v %v", moving, err)
 	}
-	move, err := db.StartVMMove(ctx, vm, "kvm1", "kvm2", "root")
+	move, err := db.StartVMMove(ctx, vm, "kvm1", "kvm2", false, "root")
 	if err != nil || move.State != domain.VMMoveWaiting || move.VMName != "web" || move.ProjectID != "platform" || move.ChosenHost != "kvm2" || move.EndedAt != nil {
 		t.Fatalf("%+v %v", move, err)
 	}
-	if _, err := db.StartVMMove(ctx, vm, "kvm1", "", "root"); !errors.Is(err, ErrVMMoving) {
+	if _, err := db.StartVMMove(ctx, vm, "kvm1", "", false, "root"); !errors.Is(err, ErrVMMoving) {
 		t.Errorf("a second one: %v", err)
 	}
-	if moving, err := db.VMMoving(ctx, vm.ID); err != nil || !moving {
+	if moving, _, err := db.VMMoving(ctx, vm.ID); err != nil || !moving {
 		t.Errorf("moving %v %v", moving, err)
 	}
 
@@ -64,7 +64,7 @@ VALUES ('platform-web', 'platform', 'web', 'platform-cirros', 'Running', 2, 100,
 		t.Errorf("under way after the end: %+v %v", list, err)
 	}
 
-	next, err := db.StartVMMove(ctx, vm, "kvm1", "", "root")
+	next, err := db.StartVMMove(ctx, vm, "kvm1", "", false, "root")
 	if err != nil {
 		t.Fatalf("after the first one ended: %v", err)
 	}
@@ -81,11 +81,73 @@ VALUES ('platform-web', 'platform', 'web', 'platform-cirros', 'Running', 2, 100,
 		t.Errorf("stop the move of a vm: %+v %v", m, err)
 	}
 	exec(t, db, `UPDATE vm_moves SET ended_at = now()`)
-	if _, err := db.StartVMMove(ctx, vm, "kvm1", "", "root"); !errors.Is(err, ErrNotFound) {
+	if _, err := db.StartVMMove(ctx, vm, "kvm1", "", false, "root"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("a vm being deleted: %v", err)
 	}
 	exec(t, db, `DELETE FROM virtual_machines WHERE id = 'platform-web'`)
 	if list, err := db.ListVMMoves(ctx, time.Time{}); err != nil || len(list) != 0 {
 		t.Errorf("after the vm is gone: %+v %v", list, err)
+	}
+}
+
+func TestVMMovesByRestart(t *testing.T) {
+	db, ctx := accountDB(t), context.Background()
+	exec(t, db, `INSERT INTO virtual_machines (id, project_id, name, image_id, status, cpu, memory_bytes, root_disk_bytes)
+VALUES ('platform-web', 'platform', 'web', 'platform-cirros', 'Running', 2, 100, 1000)`)
+	vm, err := db.GetVirtualMachine(ctx, "platform", "platform-web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, err := db.StartVMMove(ctx, vm, "kvm1", "", false, "root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UserStopsVM(ctx, vm.ID); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := db.GetVMMove(ctx, live.ID); err != nil || m.Stopping != "" || m.Restarts {
+		t.Errorf("a move of a running vm: %+v %v", m, err)
+	}
+	exec(t, db, `UPDATE vm_moves SET ended_at = now()`)
+	if moving, restarts, err := db.VMMoving(ctx, vm.ID); moving || restarts || err != nil {
+		t.Errorf("ended: %v %v %v", moving, restarts, err)
+	}
+
+	move, err := db.StartVMMove(ctx, vm, "kvm1", "", true, "root")
+	if err != nil || !move.Restarts || move.MemoryBytes != 100 {
+		t.Fatalf("%+v %v", move, err)
+	}
+	if moving, restarts, err := db.VMMoving(ctx, vm.ID); !moving || !restarts || err != nil {
+		t.Errorf("under way: %v %v %v", moving, restarts, err)
+	}
+	record := func(step domain.VMMoveStep) domain.VMMove {
+		t.Helper()
+		exec(t, db, `UPDATE vm_moves SET step_at = now() - interval '1 hour', seen_at = now() - interval '1 hour' WHERE ended_at IS NULL`)
+		if err := db.RecordVMMove(ctx, move.ID, step); err != nil {
+			t.Fatal(err)
+		}
+		m, err := db.GetVMMove(ctx, move.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	fresh := func(at time.Time) bool { return time.Since(at).Abs() < time.Minute }
+	if m := record(domain.VMMoveStep{State: domain.VMMoveStarting}); !fresh(m.StepAt) || !fresh(m.SeenAt) {
+		t.Errorf("a new state: %+v", m)
+	}
+	if m := record(domain.VMMoveStep{State: domain.VMMoveStarting}); fresh(m.StepAt) || !fresh(m.SeenAt) {
+		t.Errorf("the same state: %+v", m)
+	}
+	record(domain.VMMoveStep{State: domain.VMMoveReturning, Stopping: domain.VMMoveNotStartedThere})
+	if m := record(domain.VMMoveStep{State: domain.VMMoveReturning, Stopping: domain.VMMoveByAdmin}); m.Stopping != domain.VMMoveNotStartedThere {
+		t.Errorf("the first reason stays: %+v", m)
+	}
+	// But for that of the user, who wants the vm off.
+	if err := db.UserStopsVM(ctx, vm.ID); err != nil {
+		t.Fatal(err)
+	}
+	if m := record(domain.VMMoveStep{State: domain.VMMoveReturning}); m.Stopping != domain.VMMoveStopped {
+		t.Errorf("the user's: %+v", m)
 	}
 }

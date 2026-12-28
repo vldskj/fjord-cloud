@@ -21,6 +21,8 @@ import (
 type VMMoves struct {
 	Store VMMoveStore
 	Mover VMMover
+	// locks are those of VMs of the router that the moves were given to.
+	locks *vpcLocks
 }
 
 // vmMovesShown is how long a move that ended is listed.
@@ -32,7 +34,20 @@ func (m *VMMoves) refuse(w http.ResponseWriter, r *http.Request, vmID string) bo
 	if m == nil {
 		return true
 	}
-	moving, err := m.Store.VMMoving(r.Context(), vmID)
+	moving, _, err := m.Store.VMMoving(r.Context(), vmID)
+	return answerMoving(w, vmID, moving, err)
+}
+
+// refuseRestarting is refuse for what only a move by a restart is in the way of: it turns the VM off and on by itself.
+func (m *VMMoves) refuseRestarting(w http.ResponseWriter, r *http.Request, vmID string) bool {
+	if m == nil {
+		return true
+	}
+	_, restarts, err := m.Store.VMMoving(r.Context(), vmID)
+	return answerMoving(w, vmID, restarts, err)
+}
+
+func answerMoving(w http.ResponseWriter, vmID string, moving bool, err error) bool {
 	if err != nil {
 		log.Printf("read whether %s is being moved: %v", vmID, err)
 		writeError(w, http.StatusServiceUnavailable, "VM_STATUS_UNAVAILABLE", "could not tell whether the virtual machine is being moved; try again")
@@ -45,12 +60,56 @@ func (m *VMMoves) refuse(w http.ResponseWriter, r *http.Request, vmID string) bo
 	return true
 }
 
+// userStops has a move by a restart leave the VM off that its user is about to stop, under the VM's lock. It answers the
+// request and returns false when that cannot be written down.
+func (m *VMMoves) userStops(w http.ResponseWriter, r *http.Request, vmID string) bool {
+	if m == nil {
+		return true
+	}
+	if err := m.Store.UserStopsVM(r.Context(), vmID); err != nil {
+		log.Printf("have the move of %s leave it off: %v", vmID, err)
+		writeError(w, http.StatusServiceUnavailable, "VM_STATUS_UNAVAILABLE", "could not tell whether the virtual machine is being moved; try again")
+		return false
+	}
+	return true
+}
+
+var errVMRestartsToMove = errors.New("the virtual machine is off only while it is moved")
+
+// movesAware is a SnapshotStateReader to which a VM that a move has turned off is not stopped: it starts again by itself,
+// and what needs it stopped must not begin.
+type movesAware struct {
+	SnapshotStateReader
+	moves *VMMoves
+}
+
+func (m movesAware) VirtualMachineHalted(ctx context.Context, vmID string) (bool, error) {
+	_, restarts, err := m.moves.Store.VMMoving(ctx, vmID)
+	if err != nil {
+		return false, err
+	}
+	if restarts {
+		return false, errVMRestartsToMove
+	}
+	return m.SnapshotStateReader.VirtualMachineHalted(ctx, vmID)
+}
+
+// haltedUnknown answers a request that VirtualMachineHalted gave an error for.
+func haltedUnknown(w http.ResponseWriter, err error) {
+	if errors.Is(err, errVMRestartsToMove) {
+		writeError(w, http.StatusConflict, "VM_MOVING", "an admin is moving the virtual machine; try again once it is done")
+		return
+	}
+	writeError(w, http.StatusServiceUnavailable, "VM_STATUS_UNAVAILABLE", "could not tell whether the virtual machine is stopped; try again")
+}
+
 type vmMoveRoutes struct {
-	store   Store
-	reader  StatusReader
-	hosts   HostReader
-	moves   *VMMoves
-	vmLocks *vpcLocks
+	store     Store
+	reader    StatusReader
+	snapshots SnapshotStateReader
+	hosts     HostReader
+	moves     *VMMoves
+	vmLocks   *vpcLocks
 }
 
 // registerVMMoveRoutes has the moves of running VMs to other hosts, which only admins get to (WithAccounts).
@@ -87,6 +146,8 @@ func (s vmMoveRoutes) start(w http.ResponseWriter, r *http.Request) {
 	var request struct {
 		// Host is where it is to go; empty for any.
 		Host string `json:"host"`
+		// Restart turns the VM off and starts it there, for one that cannot be moved while it runs.
+		Restart bool `json:"restart"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil && !errors.Is(err, io.EOF) {
 		writeError(w, http.StatusBadRequest, "INVALID_JSON", "request body must be valid json")
@@ -98,7 +159,7 @@ func (s vmMoveRoutes) start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer unlock()
-	if !refuseWhileVMReverting(w, vm) {
+	if !refuseWhileVMReverting(w, vm) || request.Restart && !s.refuseWhileSnapshotting(w, r, vm) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), statusReadTimeout)
@@ -106,11 +167,15 @@ func (s vmMoveRoutes) start(w http.ResponseWriter, r *http.Request) {
 	status, err := s.reader.GetVirtualMachineStatus(ctx, vm)
 	var look domain.VMMoveLook
 	var hosts []domain.Host
+	var others []domain.VMMove
 	if err == nil {
 		look, err = s.moves.Mover.Look(ctx, domain.VMMove{VMID: vm.ID})
 	}
 	if err == nil {
 		hosts, err = s.hosts.Hosts(ctx)
+	}
+	if err == nil {
+		others, err = s.moves.Store.ListUnendedVMMoves(ctx)
 	}
 	if err != nil {
 		log.Printf("move %s: read the cluster: %v", vm.ID, err)
@@ -121,16 +186,20 @@ func (s vmMoveRoutes) start(w http.ResponseWriter, r *http.Request) {
 	case status != "Running" || !look.Running || look.Host == "":
 		writeError(w, http.StatusConflict, "VM_MOVE_NOT_RUNNING", "only a running virtual machine can be moved")
 		return
-	case !look.Movable:
+	case !request.Restart && !look.Movable:
 		writeError(w, http.StatusConflict, "VM_NOT_MOVABLE", "the virtual machine cannot be moved while it runs: "+look.NotMovable)
 		return
 	}
-	if !refuseHost(w, hosts, look.Host, request.Host, vm.MemoryBytes) {
+	if !refuseHost(w, keepRoom(hosts, others), look.Host, request.Host, vm.MemoryBytes) {
 		return
 	}
-	auditDetail(w, "from:"+look.Host, "to:"+cmp.Or(request.Host, "any"))
+	how := "how:running"
+	if request.Restart {
+		how = "how:restart"
+	}
+	auditDetail(w, "from:"+look.Host, "to:"+cmp.Or(request.Host, "any"), how)
 	user, _ := CurrentUser(r.Context())
-	move, err := s.moves.Store.StartVMMove(r.Context(), vm, look.Host, request.Host, user.ID)
+	move, err := s.moves.Store.StartVMMove(r.Context(), vm, look.Host, request.Host, request.Restart, user.ID)
 	switch {
 	case errors.Is(err, storepkg.ErrVMMoving):
 		writeError(w, http.StatusConflict, "VM_MOVING", err.Error())
@@ -142,6 +211,44 @@ func (s vmMoveRoutes) start(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSON(w, http.StatusAccepted, map[string]any{"data": move})
 	}
+}
+
+// refuseWhileSnapshotting refuses a VM that could not be started again because a snapshot of its disks is being taken.
+func (s vmMoveRoutes) refuseWhileSnapshotting(w http.ResponseWriter, r *http.Request, vm domain.VirtualMachine) bool {
+	attached, err := s.store.ListVolumesOfVM(r.Context(), vm.ProjectID, vm.ID)
+	if err != nil {
+		writeVolumeError(w, 0, err)
+		return false
+	}
+	ids := make([]string, len(attached))
+	for i, v := range attached {
+		ids[i] = v.ID
+	}
+	return refuseWhileSnapshotting(w, r, s.store, s.snapshots, vm.ProjectID, ids) && refuseWhileRootSnapshotting(w, r, s.store, s.snapshots, vm)
+}
+
+// keepRoom returns the hosts without the memory that VMs need which are being turned off to start there: they are not on
+// their new host yet, so the cluster still says that it is free. One that goes to any host is taken to go to the
+// emptiest.
+func keepRoom(hosts []domain.Host, moves []domain.VMMove) []domain.Host {
+	hosts = slices.Clone(hosts)
+	for _, m := range moves {
+		if !m.Restarts || m.State != domain.VMMoveWaiting && m.State != domain.VMMoveStopping {
+			continue
+		}
+		to := -1
+		for i, h := range hosts {
+			if h.Load != nil && h.Name != m.FromHost && (m.ChosenHost == "" || h.Name == m.ChosenHost) && (to < 0 || h.FreeMemory() > hosts[to].FreeMemory()) {
+				to = i
+			}
+		}
+		if to >= 0 {
+			load := *hosts[to].Load
+			load.MemoryBytes += m.MemoryBytes
+			hosts[to].Load = &load
+		}
+	}
+	return hosts
 }
 
 // refuseHost answers the request and returns false when a VM on a host cannot go to the chosen one, or to any when none

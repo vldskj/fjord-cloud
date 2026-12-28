@@ -28,7 +28,8 @@ const VMMoveNoRoomAfter = time.Minute
 // days before must not begin by itself.
 const VMMoveOverdueAfter = 10 * time.Minute
 
-// VMMove is one move of a running VM to another host. The VM keeps running where it was until it is there.
+// VMMove is one move of a running VM to another host. The VM keeps running where it was until it is there, unless
+// Restarts: then it is turned off and started there.
 type VMMove struct {
 	ID          string    `json:"id"`
 	ProjectID   string    `json:"projectId"`
@@ -36,7 +37,8 @@ type VMMove struct {
 	VMName      string    `json:"vmName"`
 	FromHost    string    `json:"fromHost"`
 	ChosenHost  string    `json:"chosenHost"` // empty for any
-	ToHost      string    `json:"toHost"`     // where it went
+	Restarts    bool      `json:"restarts"`
+	ToHost      string    `json:"toHost"` // where it went
 	State       string    `json:"state"`
 	Reason      string    `json:"reason"`
 	Detail      string    `json:"detail"` // in the cluster's words
@@ -46,6 +48,11 @@ type VMMove struct {
 	EndedAt *time.Time `json:"endedAt"`
 	// Stopping is the reason it is being given up for, while the cluster has not done so yet.
 	Stopping string `json:"stopping"`
+	// StepAt is when State became what it is, and SeenAt when the API last looked after the move.
+	StepAt time.Time `json:"-"`
+	SeenAt time.Time `json:"-"`
+	// MemoryBytes is what the VM needs where it goes.
+	MemoryBytes int64 `json:"-"`
 }
 
 // VMMoveLook is what the cluster has of a move.

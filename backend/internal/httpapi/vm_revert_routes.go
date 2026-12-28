@@ -63,7 +63,7 @@ func refuseUnlessHalted(w http.ResponseWriter, r *http.Request, reader SnapshotS
 	halted, err := reader.VirtualMachineHalted(r.Context(), vm.ID)
 	if err != nil {
 		log.Printf("read VM %s: %v", vm.ID, err)
-		writeError(w, http.StatusServiceUnavailable, "VM_STATUS_UNAVAILABLE", "could not tell whether the virtual machine is stopped; try again")
+		haltedUnknown(w, err)
 		return false
 	}
 	if !halted {

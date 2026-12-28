@@ -15,6 +15,8 @@ type fakeMoves struct {
 	look  domain.VMMoveLook
 	did   []string
 	fails string
+	// restart is what the cluster has of a VM moved by a restart.
+	restart domain.VMRestartLook
 }
 
 func (f *fakeMoves) do(what string) error {
@@ -45,7 +47,11 @@ func (f *fakeMoves) RecordVMMove(_ context.Context, _ string, step domain.VMMove
 		return err
 	}
 	f.move.State, f.move.Reason, f.move.ToHost, f.move.Detail = step.State, step.Reason, step.ToHost, step.Detail
-	if step.State != domain.VMMoveMoving && step.State != domain.VMMoveWaiting {
+	if f.move.Stopping == "" {
+		f.move.Stopping = step.Stopping
+	}
+	switch step.State {
+	case domain.VMMoveDone, domain.VMMoveFailed, domain.VMMoveCanceled:
 		f.move.EndedAt = &time.Time{}
 	}
 	return nil
@@ -63,12 +69,36 @@ func (f *fakeMoves) Ask(context.Context, domain.VMMove) error {
 	return err
 }
 
+func (f *fakeMoves) LookAtRestart(context.Context, string) (domain.VMRestartLook, error) {
+	return f.restart, f.do("look")
+}
+
+func (f *fakeMoves) Restart(_ context.Context, _ domain.VMMove, act string) error {
+	return f.do(act)
+}
+
+func (f *fakeMoves) GetVMMove(context.Context, string) (domain.VMMove, error) { return f.move, nil }
+
+func (f *fakeMoves) UserStopsVM(context.Context, string) error {
+	err := f.do("user stops")
+	if err == nil && f.move.Restarts && f.move.EndedAt == nil {
+		f.move.Stopping = domain.VMMoveStopped
+	}
+	return err
+}
+
 func (f *fakeMoves) TakeBack(context.Context, string) error {
 	err := f.do("take back")
 	if err == nil {
 		f.look.Asked = false
 	}
 	return err
+}
+
+// moveSync is the loop over a fake's move, of a VM that is there.
+func moveSync(f *fakeMoves) *VMMoveSync {
+	vm := domain.VirtualMachine{ID: f.move.VMID, ProjectID: f.move.ProjectID, Status: "Running"}
+	return NewVMMoveSync(&VMMoves{Store: f, Mover: f, locks: &vpcLocks{}}, &fakeCatalogStore{vms: []domain.VirtualMachine{vm}})
 }
 
 func newMove() *fakeMoves {
@@ -78,7 +108,7 @@ func newMove() *fakeMoves {
 
 func TestVMMoveSyncCarriesAMoveThrough(t *testing.T) {
 	f := newMove()
-	s := NewVMMoveSync(f, f)
+	s := moveSync(f)
 	s.round(context.Background())
 	s.round(context.Background())
 	if want := []string{"look", "ask", "record Moving", "look"}; !slices.Equal(f.did, want) {
@@ -95,9 +125,9 @@ func TestVMMoveSyncCarriesAMoveThrough(t *testing.T) {
 func TestVMMoveSyncGoesOnAfterARestart(t *testing.T) {
 	f := newMove()
 	f.fails = "record Moving"
-	NewVMMoveSync(f, f).round(context.Background())
+	moveSync(f).round(context.Background())
 	f.fails, f.did = "", nil
-	NewVMMoveSync(f, f).round(context.Background())
+	moveSync(f).round(context.Background())
 	if want := []string{"look", "record Moving"}; !slices.Equal(f.did, want) {
 		t.Fatalf("did %v, want %v", f.did, want)
 	}
@@ -105,7 +135,7 @@ func TestVMMoveSyncGoesOnAfterARestart(t *testing.T) {
 
 func TestVMMoveSyncGivesUpWithoutRoom(t *testing.T) {
 	f := newMove()
-	s := NewVMMoveSync(f, f)
+	s := moveSync(f)
 	s.round(context.Background())
 	f.did = nil
 	f.look.NoRoomSince = time.Now().Add(-2 * domain.VMMoveNoRoomAfter)
@@ -126,7 +156,7 @@ func TestVMMoveSyncGivesUpWithoutRoom(t *testing.T) {
 func TestVMMoveSyncSaysNothingOfAClusterThatDoesNotAnswer(t *testing.T) {
 	f := newMove()
 	f.move.State, f.fails = domain.VMMoveMoving, "look"
-	NewVMMoveSync(f, f).round(context.Background())
+	moveSync(f).round(context.Background())
 	if !slices.Equal(f.did, []string{"look"}) || f.move.EndedAt != nil {
 		t.Fatalf("did %v; %+v", f.did, f.move)
 	}
@@ -136,13 +166,13 @@ func TestVMMoveSyncSaysNothingOfAClusterThatDoesNotAnswer(t *testing.T) {
 func TestVMMoveSyncKeepsWhyTheClusterRefuses(t *testing.T) {
 	f := newMove()
 	f.fails = "ask"
-	NewVMMoveSync(f, f).round(context.Background())
-	NewVMMoveSync(f, f).round(context.Background())
+	moveSync(f).round(context.Background())
+	moveSync(f).round(context.Background())
 	if want := []string{"look", "ask", "record Waiting", "look", "ask"}; !slices.Equal(f.did, want) || f.move.Detail != "ask failed" || f.move.EndedAt != nil {
 		t.Fatalf("did %v, want %v; %+v", f.did, want, f.move)
 	}
 	f.fails = ""
-	NewVMMoveSync(f, f).round(context.Background())
+	moveSync(f).round(context.Background())
 	if f.move.State != domain.VMMoveMoving || f.move.Detail != "" {
 		t.Fatalf("%+v", f.move)
 	}

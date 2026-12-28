@@ -15,11 +15,11 @@ import (
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 )
 
-func (f *fakeMoves) StartVMMove(_ context.Context, vm domain.VirtualMachine, from, chosen, by string) (domain.VMMove, error) {
+func (f *fakeMoves) StartVMMove(_ context.Context, vm domain.VirtualMachine, from, chosen string, restarts bool, by string) (domain.VMMove, error) {
 	if f.move.State != "" && f.move.EndedAt == nil {
 		return domain.VMMove{}, storepkg.ErrVMMoving
 	}
-	f.move = domain.VMMove{ID: "move-1", VMID: vm.ID, FromHost: from, ChosenHost: chosen, RequestedBy: by, State: domain.VMMoveWaiting}
+	f.move = domain.VMMove{ID: "move-1", VMID: vm.ID, FromHost: from, ChosenHost: chosen, RequestedBy: by, Restarts: restarts, State: domain.VMMoveWaiting}
 	return f.move, nil
 }
 
@@ -34,8 +34,9 @@ func (f *fakeMoves) ListVMMoves(context.Context, time.Time) ([]domain.VMMove, er
 	return []domain.VMMove{f.move}, nil
 }
 
-func (f *fakeMoves) VMMoving(context.Context, string) (bool, error) {
-	return f.move.State != "" && f.move.EndedAt == nil, f.do("moving")
+func (f *fakeMoves) VMMoving(context.Context, string) (moving, restarts bool, err error) {
+	moving = f.move.State != "" && f.move.EndedAt == nil
+	return moving, moving && f.move.Restarts, f.do("moving")
 }
 
 func moveHost(name, why string, free int64) domain.Host {
@@ -56,7 +57,7 @@ func newMoveFixture(t *testing.T, status string, hosts ...domain.Host) moveFixtu
 	store := &fakeCatalogStore{vms: []domain.VirtualMachine{vm}, volumes: []domain.Volume{{ID: "mine-v", ProjectID: "mine", VMID: vm.ID}, {ID: "mine-free", ProjectID: "mine"}}}
 	return moveFixture{newAccountTest(t, NewRouterWithDependencies(Dependencies{Store: store, Provisioner: provisioner,
 		StatusReader: fakeStatusReader{statuses: map[string]string{vm.ID: status}},
-		Hosts:        fakeHosts{hosts: append([]domain.Host{moveHost("kvm1", "", 0)}, hosts...)}, VMMoves: &VMMoves{f, f}}), AccountOptions{Audit: audit}), f, provisioner, audit}
+		Hosts:        fakeHosts{hosts: append([]domain.Host{moveHost("kvm1", "", 0)}, hosts...)}, VMMoves: &VMMoves{Store: f, Mover: f}}), AccountOptions{Audit: audit}), f, provisioner, audit}
 }
 
 const movePath = "/api/v1/admin/moves/mine/mine-web"
@@ -124,7 +125,7 @@ func TestMoveVMRefuses(t *testing.T) {
 
 // The log, which only admins read, says from where to where. Nothing else tells a member.
 func TestMovesAreAudited(t *testing.T) {
-	for body, want := range map[string]string{`{"host":"kvm2"}`: "from:kvm1 to:kvm2", `{}`: "from:kvm1 to:any", `{"host":"hunter2"}`: ""} {
+	for body, want := range map[string]string{`{"host":"kvm2"}`: "from:kvm1 to:kvm2 how:running", `{"restart":true}`: "from:kvm1 to:any how:restart", `{"host":"hunter2"}`: ""} {
 		f := newMoveFixture(t, "Running", moveHost("kvm2", "", 4<<30))
 		f.send("root", "POST", movePath, body)
 		if got := f.audit.take(); len(got) != 1 || got[0].Detail != want || got[0].TargetID != "mine-web" || got[0].ProjectID != "mine" {
@@ -170,7 +171,7 @@ func TestMovesDoNotWaitLong(t *testing.T) {
 	}
 	defer unlock()
 	router := chi.NewRouter()
-	registerVMMoveRoutes(router, vmMoveRoutes{&fakeCatalogStore{vms: []domain.VirtualMachine{vm}}, fakeStatusReader{}, fakeHosts{}, &VMMoves{f, f}, locks})
+	registerVMMoveRoutes(router, vmMoveRoutes{&fakeCatalogStore{vms: []domain.VirtualMachine{vm}}, fakeStatusReader{}, nil, fakeHosts{}, &VMMoves{Store: f, Mover: f}, locks})
 	for method, want := range map[string]int{http.MethodPost: http.StatusConflict, http.MethodDelete: http.StatusAccepted} {
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, httptest.NewRequest(method, movePath, nil))

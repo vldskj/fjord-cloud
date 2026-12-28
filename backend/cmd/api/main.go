@@ -305,7 +305,7 @@ func main() {
 			go httpapi.NewVMUsageSync(usageReader, db).Run(context.Background(), domain.VMUsageEvery)
 			// Nor here: a copy of the database may have moves going on that ended since.
 			if deps.VMMoves != nil {
-				go httpapi.NewVMMoveSync(deps.VMMoves.Store, deps.VMMoves.Mover).Run(context.Background(), 5*time.Second)
+				go httpapi.NewVMMoveSync(deps.VMMoves, db).Run(context.Background(), 5*time.Second)
 			}
 		}
 		log.Printf("kubevirt provisioning enabled: namespace=%s storageClass=%s", cfg.KubeVirtNamespace, cfg.KubeVirtStorageClassName)

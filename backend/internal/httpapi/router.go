@@ -631,6 +631,12 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 	}
 	locks := &vpcLocks{}
 	vmLocks := &vpcLocks{}
+	if deps.VMMoves != nil {
+		deps.VMMoves.locks = vmLocks
+		if deps.SnapshotStateReader != nil {
+			deps.SnapshotStateReader = movesAware{deps.SnapshotStateReader, deps.VMMoves}
+		}
+	}
 	floatingIPs := floatingIPRoutes{deps, store, networkProvisioner, locks}
 	loadBalancers := loadBalancerRoutes{deps, store, networkProvisioner, locks, &sync.Map{}}
 	dns := vpcDNS{deps, store, networkProvisioner, locks, &sync.Map{}}
@@ -780,7 +786,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 	// Public images. Only admins get to /api/v1/admin (WithAccounts).
 	registerMachineTypeRoutes(router, store)
 	registerHostRoutes(router, store, deps.Hosts)
-	registerVMMoveRoutes(router, vmMoveRoutes{store, statusReader, deps.Hosts, deps.VMMoves, vmLocks})
+	registerVMMoveRoutes(router, vmMoveRoutes{store, statusReader, deps.SnapshotStateReader, deps.Hosts, deps.VMMoves, vmLocks})
 
 	router.Get("/api/v1/admin/images", func(w http.ResponseWriter, r *http.Request) {
 		images, err := store.ListPublicImages(r.Context())
@@ -866,6 +872,11 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		}
 		if vm.Status == domain.VirtualMachineDeleting {
 			detail.RuntimeStatus, detail.VirtualMachine.Status = vm.Status, vm.Status
+		}
+		if deps.VMMoves != nil {
+			if _, detail.Moving, err = deps.VMMoves.Store.VMMoving(r.Context(), vm.ID); err != nil {
+				log.Printf("vm %s: read whether it is being moved: %v", vm.ID, err)
+			}
 		}
 		attachVirtualMachineNetwork(r.Context(), store, dns, vm, &detail)
 		detail.SecurityGroups, err = store.ListVirtualMachineSecurityGroups(r.Context(), vm.ProjectID, vm.ID)
@@ -1229,6 +1240,9 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		if !refuseWhileVMReverting(w, vm) || !refuseWhileRootSnapshotting(w, r, store, deps.SnapshotStateReader, vm) {
 			return
 		}
+		if !deps.VMMoves.refuseRestarting(w, r, vm.ID) {
+			return
+		}
 		if err := provisioner.StartVirtualMachine(r.Context(), vm); err != nil {
 			writeError(w, http.StatusBadGateway, "VM_START_FAILED", "failed to start virtual machine")
 			return
@@ -1256,6 +1270,9 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			return
 		}
 		if !refuseWhileVMDeleting(w, vm) {
+			return
+		}
+		if !deps.VMMoves.userStops(w, r, vm.ID) {
 			return
 		}
 		if err := provisioner.StopVirtualMachine(r.Context(), vm); err != nil {
@@ -1289,6 +1306,9 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		if refuseRecreated(w, createdAt, vm.CreatedAt) {
 			return
 		}
+		if !deps.VMMoves.userStops(w, r, vm.ID) {
+			return
+		}
 		if err := provisioner.ForceStopVirtualMachine(r.Context(), vm); err != nil {
 			log.Printf("force stop %s: %v", vm.ID, err)
 			writeError(w, http.StatusBadGateway, "VM_FORCE_STOP_FAILED", "failed to force stop virtual machine")
@@ -1317,6 +1337,9 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			return
 		}
 		if !refuseWhileVMDeleting(w, vm) {
+			return
+		}
+		if !deps.VMMoves.refuseRestarting(w, r, vm.ID) {
 			return
 		}
 		status, err := statusReader.GetVirtualMachineStatus(r.Context(), vm)
