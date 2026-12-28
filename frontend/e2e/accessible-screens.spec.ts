@@ -129,3 +129,33 @@ test("Tab goes round inside a dialog, both ways, and leaves it with the dialog",
   await expect(dialog).toHaveCount(0);
   await expect(opener).toBeFocused();
 });
+
+test("in a dialog Tab stops once at radio buttons, and passes what takes no focus", async ({ page }) => {
+  await open(page, "/projects/p/volumes", "user");
+  await page.getByRole("button", { name: "볼륨 만들기" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.locator(".modal-body").evaluate((body) => {
+    const radios = (name: string, ...more: string[]) => more.map((m, i) => `<input type="radio" name="${name}" aria-label="${name} ${i + 1}" ${m}>`).join("");
+    body.innerHTML = `${radios("none", "disabled", "", "", "")}${radios("chosen", "", "checked", "")}${radios("chosen-off", "", "", "checked disabled")}
+      <details><summary aria-label="more">more</summary><button aria-label="in closed details">x</button></details>
+      <button style="visibility: hidden" aria-label="hidden">x</button><div inert><button aria-label="inert">x</button></div>
+      <button aria-label="end">x</button>`;
+  });
+  const close = dialog.getByRole("button", { name: "close" });
+  const go = async (key: string, times: number) => {
+    const way = [];
+    for (let i = 0; i < times; i++) {
+      await page.keyboard.press(key);
+      way.push(await focused(page));
+    }
+    return way;
+  };
+  await close.focus();
+  expect(await go("Tab", 7)).toEqual(["none 2", "chosen 2", "chosen-off 1", "more", "end", "취소", "close"]);
+  expect(await go("Shift+Tab", 7)).toEqual(["취소", "end", "more", "chosen-off 2", "chosen 2", "none 4", "close"]);
+  // A key that an input method still uses is left alone.
+  await close.focus();
+  const taken = await close.evaluate((element) => !element.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", isComposing: true, bubbles: true, cancelable: true })));
+  expect(taken).toBe(false);
+  await expect(close).toBeFocused();
+});
