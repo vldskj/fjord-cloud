@@ -62,7 +62,9 @@ func registerMediaRoutes(router chi.Router, store Store, provisioner Provisioner
 			}
 		}
 		// Under the VM's lock, as every copy is made under it: two inserts at once do not both find the drive cleared.
-		if vm.MediaCleared < vm.MediaClearable() && !clearOldMedia(r.Context(), store, provisioner, snapshots, vm) {
+		// Copies of failed inserts beside the ISO in the drive are numbered past it, where the cleared mark does not reach.
+		if (vm.MediaCleared < vm.MediaClearable() || vm.MediaImageID != "" && vm.MediaNewest > vm.MediaGeneration) &&
+			!clearOldMedia(r.Context(), store, provisioner, snapshots, vm) {
 			writeError(w, http.StatusConflict, "CDROM_OLD_COPY_LEFT", "the ISO put in before is still being cleared away; try again shortly")
 			return
 		}
