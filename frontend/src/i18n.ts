@@ -981,6 +981,7 @@ const ko = {
   errorIMAGE_TOO_LARGE: "업로드할 수 있는 크기를 넘었습니다",
   errorIMAGE_DISK_TOO_LARGE: "이미지의 디스크가 가상 머신에 줄 수 있는 루트 디스크보다 큽니다",
   volCreatedNotAttached: "볼륨은 만들었지만 가상 머신에 붙이지 못했습니다: {reason}. 볼륨은 볼륨 목록에 있습니다",
+  volNotAttachedByCluster: "클러스터에서 오류가 났습니다",
   errorVOLUME_CREATED_NOT_ATTACHED: "볼륨은 만들었지만 가상 머신에 붙이지 못했습니다. 볼륨은 볼륨 목록에 있습니다",
   errorVOLUME_VM_RECREATED: "볼륨은 만들었지만 연결하지 않았습니다. 고른 가상 머신은 이미 삭제되었고 같은 이름으로 새로 만든 것이 있습니다. 볼륨은 볼륨 목록에 있습니다",
   errorRECREATED: "화면에서 본 것은 이미 삭제되었고 같은 이름으로 새로 만든 것이 있습니다. 새것은 그대로 두었습니다. 목록을 다시 확인하세요",
@@ -2536,6 +2537,7 @@ const en: Messages = {
   errorIMAGE_TOO_LARGE: "The file is larger than uploads may be",
   errorIMAGE_DISK_TOO_LARGE: "The image's disk is larger than any VM's root disk may be",
   volCreatedNotAttached: "The volume was created but not attached to the virtual machine: {reason}. It is in the volume list",
+  volNotAttachedByCluster: "The cluster reported an error",
   errorVOLUME_CREATED_NOT_ATTACHED: "The volume was created but not attached to the virtual machine. It is in the volume list",
   errorVOLUME_VM_RECREATED: "The volume was created but not attached. The virtual machine you picked was deleted, and a new one was made with the same name. The volume is in the volume list",
   errorRECREATED: "What you saw was deleted, and a new one was made with the same name. The new one was left as it is. Check the list again",
@@ -3222,7 +3224,8 @@ export function errorText(t: Messages, error: unknown): string {
       // Only a reason there is a text for is told; the API's own sentence is not shown.
       const why = "reason" in error && error.reason ? (`error${String(error.reason)}` as keyof Messages) : undefined;
       if (error.code === "VOLUME_CREATED_NOT_ATTACHED" && why && why in t) {
-        return fill(t.volCreatedNotAttached, { reason: t[why] });
+        // Its own text would say a second time that it was not attached.
+        return fill(t.volCreatedNotAttached, { reason: why === "errorVOLUME_ATTACH_FAILED" ? t.volNotAttachedByCluster : t[why] });
       }
       const leftovers = "leftovers" in error && Array.isArray(error.leftovers) ? error.leftovers : [];
       if ("diskBytes" in error && typeof error.diskBytes === "number" && error.diskBytes > 0) {
