@@ -41,6 +41,7 @@ func newHAProxyLab(t *testing.T) haproxyLab {
 	if image == "" {
 		t.Skip("FJORD_HAPROXY_TEST_IMAGE is not set")
 	}
+	t.Parallel() // each has containers of its own
 	name := fmt.Sprintf("fjord-haproxy-test-%d-%d", os.Getpid(), time.Now().UnixNano())
 	l := haproxyLab{t, name + "-net", name + "-lb"}
 	t.Cleanup(func() {
@@ -60,7 +61,7 @@ func newHAProxyLab(t *testing.T) haproxyLab {
 		targets += fmt.Sprintf("frontend t%d\n  bind %s:8080\n  http-request return status 200 content-type text/plain string %s\n", i, address, address)
 	}
 	l.must(targets, "exec", "-i", l.net, "sh", "-c", `ip link set lo up; for a in 5 6 7 8 252; do ip addr add 10.0.0.$a/32 dev lo; done; cat > /tmp/t.cfg; haproxy -D -f /tmp/t.cfg`)
-	l.must("", "run", "-d", "--name", l.lb, "--memory", "512m", "--network", "container:"+l.net, "--user=99", "--cap-drop=ALL", "--tmpfs", "/cfg:mode=777", image,
+	l.must("", "run", "-d", "--name", l.lb, "--memory", "512m", "--network", "container:"+l.net, "--user=99", "--cap-drop=ALL", "--tmpfs", "/cfg:mode=777", "--env", "FJORD_RETRY_SECONDS=2", image,
 		"/bin/sh", "-c", `until [ -e /cfg/haproxy.cfg ]; do sleep 0.1; done; exec /bin/sh -c "$0"`, loadBalancerScript)
 	return l
 }
@@ -282,6 +283,22 @@ func TestTargetsAreRepairedInHAProxy(t *testing.T) {
 	l.waitOn("back from an older version", targetsOn("10.0.0.6"))
 	l.waitAnswers("back from an older version", "10.0.0.5", "10.0.0.6", "10.0.0.7")
 
+	// HAProxy loses a target again and again: one reload, and one line that it did not help.
+	l.write(all)
+	l.waitOn("all on", targetsOn("10.0.0.6"))
+	before, helpless := l.logged("reload requested"), "targets are not as configured after a reload either"
+	for deadline := time.Now().Add(60 * time.Second); time.Now().Before(deadline) && l.logged(helpless) == 0; time.Sleep(100 * time.Millisecond) {
+		l.query("set server l80-8080/ctr-b state maint; del server l80-8080/ctr-b")
+	}
+	time.Sleep(11 * time.Second)
+	if n, lines := l.logged("reload requested")-before, l.logged(helpless); n != 1 || lines != 1 {
+		t.Errorf("a target that is lost again and again: %d reloads, said %d times", n, lines)
+	}
+	l.write(otherSetting(all))
+	l.waitOn("whole again", targetsOn("10.0.0.6"))
+	l.write(all)
+	l.waitOn("as before", targetsOn("10.0.0.6"))
+
 	// A name with a sign that no target has never gets into a command, though HAProxy would take it.
 	reloads := l.logged("reload requested")
 	l.write(strings.Replace(all, "server ctr-b", "server ctr_b", 1))
@@ -290,5 +307,75 @@ func TestTargetsAreRepairedInHAProxy(t *testing.T) {
 	l.waitOn("off by a reload", targetsOn(""))
 	if n := l.logged("reload requested") - reloads; n != 2 {
 		t.Errorf("%d reloads for a name with another sign", n)
+	}
+}
+
+// A valid config that HAProxy cannot start with is tried again, but not for ever, and the targets go on being followed.
+func TestAFailedReloadIsTriedAgainInHAProxy(t *testing.T) {
+	l := newHAProxyLab(t)
+	config := func(b, extra string) string {
+		return strings.Replace(BuildLoadBalancerConfig(labConfig(b)), "  bind 10.0.0.252:80\n", "  bind 10.0.0.252:80\n"+extra, 1)
+	}
+	const more = "  bind 10.0.0.9:80\n" // an address that the pod does not have
+	l.write(config("10.0.0.6", ""))
+	l.waitAnswers("at the start", "10.0.0.5", "10.0.0.6", "10.0.0.7")
+	l.must("", "exec", "-d", l.net, "sh", "-c", "sleep 1000 | nc 10.0.0.252 80 > /dev/null")
+	waitLogged := func(text string, n int) {
+		t.Helper()
+		for deadline := time.Now().Add(60 * time.Second); l.logged(text) < n; time.Sleep(200 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%q is logged %d times, want %d", text, l.logged(text), n)
+			}
+		}
+	}
+
+	l.write(config("10.0.0.6", more))
+	waitLogged("reload failed", 1)
+	l.write(config("", more)) // a target goes off meanwhile
+	l.waitOn("off though the config cannot be read", targetsOn(""))
+	waitLogged("reload failed", 3)
+	l.must("", "exec", l.net, "ip", "addr", "add", "10.0.0.9/32", "dev", "lo")
+	for deadline := time.Now().Add(100 * time.Second); ; time.Sleep(time.Second) { // the last try comes 50 s after the one before
+		if out, err := podman("", "exec", l.net, "wget", "-q", "-T", "2", "-O", "-", "http://10.0.0.9/"); err == nil && strings.HasPrefix(out, "10.0.0.") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the config was not read once it could be")
+		}
+	}
+	if n := l.open(); n != 1 {
+		t.Errorf("%d of 1 connections are open after the tries", n)
+	}
+	l.waitOn("after the tries", targetsOn(""))
+	reloads := l.logged("reload requested")
+	l.write(config("10.0.0.6", more))
+	l.waitOn("on again", targetsOn("10.0.0.6"))
+	if n := l.logged("reload requested"); n != reloads {
+		t.Errorf("%d reloads for a target after the config was read", n-reloads)
+	}
+}
+
+// One that never works is given up, and the next config is taken as ever.
+func TestAConfigThatNeverRunsIsGivenUpInHAProxy(t *testing.T) {
+	l := newHAProxyLab(t)
+	good := BuildLoadBalancerConfig(labConfig("10.0.0.6"))
+	l.write(good)
+	l.waitAnswers("at the start", "10.0.0.5", "10.0.0.6", "10.0.0.7")
+	l.write(strings.Replace(good, "  bind 10.0.0.252:80\n", "  bind 10.0.0.252:80\n  bind 10.0.0.9:80\n", 1))
+	for deadline := time.Now().Add(3 * time.Minute); l.logged("is not tried again") == 0; time.Sleep(time.Second) {
+		if time.Now().After(deadline) {
+			t.Fatal("it is still being tried")
+		}
+	}
+	time.Sleep(15 * time.Second)
+	if tries, given := l.logged("reload requested"), l.logged("is not tried again"); tries != 4 || given != 1 {
+		t.Errorf("%d tries, given up %d times", tries, given)
+	}
+	l.waitAnswers("after giving up", "10.0.0.5", "10.0.0.6", "10.0.0.7")
+	l.write(otherSetting(BuildLoadBalancerConfig(labConfig(""))))
+	l.waitOn("the next config", targetsOn(""))
+	l.waitAnswers("the next config", "10.0.0.5", "10.0.0.7")
+	if n := l.logged("reload requested"); n != 5 {
+		t.Errorf("%d reloads", n)
 	}
 }

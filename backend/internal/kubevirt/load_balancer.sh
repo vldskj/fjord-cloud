@@ -55,43 +55,68 @@ follow() {
   running > /tmp/running && cmp -s /tmp/wanted /tmp/running
 }
 
+# Every config HAProxy is given has a number, which it tells once it runs it. /tmp/fixed is of the config it runs: one that it
+# could not start with, though it was valid, leaves it as it was.
+reads=1 taken=1
+see_what_runs() {
+  told=$(query "get var proc.fjord_read" | sed -n 's/.*value=<\([0-9]*\)>.*/\1/p')
+  if [ "$told" = $reads ] && [ $taken != $reads ]; then
+    mv /tmp/fixed.new /tmp/fixed
+    taken=$reads
+  fi
+  [ $taken = $reads ]
+}
+numbered() { sed "s/^global\$/&\n  set-var proc.fjord_read int($reads)/" "$1"; }
+
 # Has HAProxy read the config $1. The new process gets the states of the targets that stay as they are. A saved state would win
-# over the config: a target that was off would stay off, and one that is off now would come on.
+# over the config: a target that was off would stay off, and one that is off now would come on. It fails when the config does
+# not run a few seconds later.
 reload() {
   query "show servers state" > /tmp/state
   wanted "$1" > /tmp/wanted
   awk "FILENAME == ARGV[1] { on[\$0] = 1; next } !/^[0-9]+ / || ($is_on && ((\$2 \"/\" \$4 \" \" \$5 \":\" \$19) in on))" /tmp/wanted /tmp/state > /tmp/server-state.new
   mv /tmp/server-state.new /tmp/server-state
-  cp "$1" /tmp/live.new
+  reads=$((reads + 1))
+  numbered "$1" > /tmp/live.new
   used=$(cat /sys/fs/cgroup/memory.current)
   if [ "${used:-999999999}" -gt 209715200 ]; then
     sed -i 's/^  mworker-max-reloads .*/  mworker-max-reloads 0/' /tmp/live.new
     echo "memory in use: ${used:-unknown}, closing the connections of old processes"
   fi
   mv /tmp/live.new /tmp/live.cfg
-  fixed "$1" > /tmp/fixed
+  fixed "$1" > /tmp/fixed.new
   kill -USR2 $pid
   echo "reload requested"
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    see_what_runs && return 0
+    sleep 0.25
+  done
+  echo "reload failed, the config before goes on"
+  return 1
 }
 
 cp /cfg/haproxy.cfg /tmp/seen.cfg
 cp /tmp/seen.cfg /tmp/good.cfg
-cp /tmp/seen.cfg /tmp/live.cfg
-fixed /tmp/live.cfg > /tmp/fixed
+numbered /tmp/seen.cfg > /tmp/live.cfg
+fixed /tmp/seen.cfg > /tmp/fixed
 : > /tmp/server-state
 haproxy -W -db -f /tmp/live.cfg & pid=$!
 trap 'kill -TERM $pid; wait $pid; exit 0' TERM USR1
-tick=0 wrong=0
+# A failed reload is tried three times more, after 1, 5 and 25 minutes. Each one refuses new connections for a second or two,
+# and counts for mworker-max-reloads: the fourth is the last that keeps the open connections when it works.
+first_wait=${FJORD_RETRY_SECONDS:-60}
+tick=0 wrong=0 tries=0 wait=$first_wait next=0
 while kill -0 $pid 2>/dev/null; do
   if ! cmp -s /cfg/haproxy.cfg /tmp/seen.cfg; then
     cp /cfg/haproxy.cfg /tmp/seen.cfg
     if haproxy -c -q -f /tmp/seen.cfg; then
       cp /tmp/seen.cfg /tmp/good.cfg
-      wrong=0
+      wrong=0 tries=0 wait=$first_wait
       if can_follow /tmp/good.cfg && follow /tmp/good.cfg; then
         echo "targets changed"
       else
         reload /tmp/good.cfg
+        next=$((tick + wait))
       fi
     else
       echo "config refused, keeping the last one"
@@ -99,13 +124,23 @@ while kill -0 $pid 2>/dev/null; do
   fi
   if [ $((tick % 5)) = 0 ]; then
     query "show stat -1 4 -1" | awk -F, '/^l[0-9]/ { split(substr($1, 2), port, "-"); print "KLB " port[1] "/" $2 " " ($37 ~ /INI/ ? "INI" : $18) }'
-    # A change may have gone to a process that was just being replaced. What keeps going wrong gets one reload for a config.
     if [ $tick -gt 0 ]; then
-      if follow /tmp/good.cfg; then
+      see_what_runs
+      if ! can_follow /tmp/good.cfg; then
+        # What runs is another config than the last one. Its targets can still go on and off.
+        follow /tmp/good.cfg
+        if [ $tries -lt 3 ] && [ $tick -ge $next ]; then
+          tries=$((tries + 1)) wait=$((wait * 5))
+          next=$((tick + wait))
+          reload /tmp/good.cfg || [ $tries -lt 3 ] || echo "the last config does not run, and is not tried again"
+        fi
+      # A change may have gone to a process that was just being replaced. What keeps going wrong gets one reload for a config.
+      elif follow /tmp/good.cfg; then
         [ $wrong -ge 2 ] || wrong=0
       else
         wrong=$((wrong + 1))
         [ $wrong != 2 ] || { echo "targets are not as configured"; reload /tmp/good.cfg; }
+        [ $wrong != 4 ] || echo "targets are not as configured after a reload either"
       fi
     fi
   fi
