@@ -37,6 +37,10 @@ func (s *fakeCatalogStore) GrowVolume(_ context.Context, projectID string, id st
 	return s.volumes[i], nil
 }
 
+func (s *fakeCatalogStore) VMMoving(context.Context, string) (bool, bool, error) {
+	return false, false, nil
+}
+
 func (s *fakeCatalogStore) ListAllVolumes(context.Context) ([]domain.Volume, error) {
 	return append([]domain.Volume{}, s.volumes...), nil
 }

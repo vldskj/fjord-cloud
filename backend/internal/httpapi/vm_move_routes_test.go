@@ -64,13 +64,18 @@ func newMoveFixture(t *testing.T, status string, hosts ...domain.Host) moveFixtu
 }
 
 func newMoveFixtureWith(t *testing.T, reader fakeStatusReader, hosts ...domain.Host) moveFixture {
+	return newMoveFixtureOn(t, Dependencies{StatusReader: reader, VolumeGrowth: fakeGrowth(true)}, hosts...)
+}
+
+// newMoveFixtureOn is on a cluster that deps read.
+func newMoveFixtureOn(t *testing.T, deps Dependencies, hosts ...domain.Host) moveFixture {
 	vm := domain.VirtualMachine{ID: "mine-web", ProjectID: "mine", Name: "web", Status: "Running", MemoryBytes: 2 << 30, CreatedAt: time.Unix(1000, 0).UTC()}
 	f := &fakeMoves{look: domain.VMMoveLook{Running: true, Host: "kvm1", Movable: true}}
 	provisioner, audit := &recordingProvisioner{}, &fakeAudit{}
 	store := &fakeCatalogStore{vms: []domain.VirtualMachine{vm}, volumes: []domain.Volume{{ID: "mine-v", ProjectID: "mine", Name: "data", VMID: vm.ID}, {ID: "mine-free", ProjectID: "mine"}}}
-	return moveFixture{newAccountTest(t, NewRouterWithDependencies(Dependencies{Store: store, Provisioner: provisioner,
-		StatusReader: reader,
-		Hosts:        fakeHosts{hosts: append([]domain.Host{moveHost("kvm1", "", 0)}, hosts...)}, VMMoves: &VMMoves{Store: f, Mover: f}, VolumeGrowth: fakeGrowth(true)}), AccountOptions{Audit: audit}), f, provisioner, audit}
+	deps.Store, deps.Provisioner, deps.VMMoves = store, provisioner, &VMMoves{Store: f, Mover: f}
+	deps.Hosts = fakeHosts{hosts: append([]domain.Host{moveHost("kvm1", "", 0)}, hosts...)}
+	return moveFixture{newAccountTest(t, NewRouterWithDependencies(deps), AccountOptions{Audit: audit}), f, provisioner, audit}
 }
 
 const movePath = "/api/v1/admin/moves/mine/mine-web"
@@ -190,7 +195,7 @@ func TestMovesDoNotWaitLong(t *testing.T) {
 	}
 	defer unlock()
 	router := chi.NewRouter()
-	registerVMMoveRoutes(router, vmMoveRoutes{&fakeCatalogStore{vms: []domain.VirtualMachine{vm}}, fakeStatusReader{}, nil, fakeHosts{}, &VMMoves{Store: f, Mover: f}, locks})
+	registerVMMoveRoutes(router, vmMoveRoutes{&fakeCatalogStore{vms: []domain.VirtualMachine{vm}}, fakeStatusReader{}, nil, nil, nil, fakeHosts{}, &VMMoves{Store: f, Mover: f}, locks})
 	for method, want := range map[string]int{http.MethodPost: http.StatusConflict, http.MethodDelete: http.StatusAccepted} {
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, httptest.NewRequest(method, movePath, nil))

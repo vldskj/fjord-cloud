@@ -46,6 +46,44 @@ func currentVM(store rowStore) func(context.Context, domain.VirtualMachine) (dom
 	}
 }
 
+// moveReader says whether a VM is being moved to another host.
+type moveReader interface {
+	VMMoving(ctx context.Context, vmID string) (moving, restarts bool, err error)
+}
+
+// volumeToGrow and vmToGrow are currentVolume and currentVM for the loop, which holds no lock: the disks of a VM that is
+// being moved stay as they are until it is there. The requests refuse that themselves.
+func volumeToGrow(store diskGrowStore) func(context.Context, domain.Volume) (domain.Volume, error) {
+	return func(ctx context.Context, v domain.Volume) (domain.Volume, error) {
+		now, err := currentVolume(store)(ctx, v)
+		if err != nil || now.VMID == "" {
+			return now, err
+		}
+		return now, staysWhileMoving(ctx, store, now.VMID)
+	}
+}
+
+func vmToGrow(store diskGrowStore) func(context.Context, domain.VirtualMachine) (domain.VirtualMachine, error) {
+	return func(ctx context.Context, vm domain.VirtualMachine) (domain.VirtualMachine, error) {
+		now, err := currentVM(store)(ctx, vm)
+		if err != nil {
+			return now, err
+		}
+		return now, staysWhileMoving(ctx, store, now.ID)
+	}
+}
+
+func staysWhileMoving(ctx context.Context, moves moveReader, vmID string) error {
+	moving, _, err := moves.VMMoving(ctx, vmID)
+	switch {
+	case err != nil:
+		return fmt.Errorf("read whether %s is being moved: %w", vmID, err)
+	case moving:
+		return fmt.Errorf("%w: %s is being moved", kubevirt.ErrDiskStays, vmID)
+	}
+	return nil
+}
+
 func rowGone(err error) error {
 	if errors.Is(err, storepkg.ErrNotFound) || errors.Is(err, storepkg.ErrVolumeNotFound) {
 		return fmt.Errorf("%w: %w", kubevirt.ErrRowGone, err)
@@ -274,6 +312,7 @@ type diskGrowStore interface {
 	ListAllVirtualMachines(context.Context) ([]domain.VirtualMachine, error)
 	GetVolume(context.Context, string, string) (domain.Volume, error)
 	GetVirtualMachine(context.Context, string, string) (domain.VirtualMachine, error)
+	moveReader
 }
 
 type diskGrowProvisioner interface {
@@ -337,7 +376,7 @@ func (s *DiskGrowSync) growVolumes(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return s.provisioner.GrowVolumeDisks(ctx, volumes, currentVolume(s.store))
+	return s.provisioner.GrowVolumeDisks(ctx, volumes, volumeToGrow(s.store))
 }
 
 func (s *DiskGrowSync) growRootDisks(ctx context.Context) error {
@@ -347,7 +386,7 @@ func (s *DiskGrowSync) growRootDisks(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return s.provisioner.GrowRootDisks(ctx, vms, currentVM(s.store))
+	return s.provisioner.GrowRootDisks(ctx, vms, vmToGrow(s.store))
 }
 
 // writeDiskLarger refuses a grow to a size the disk has already, with how large it is in diskBytes.

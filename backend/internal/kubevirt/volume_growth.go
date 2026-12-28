@@ -94,6 +94,9 @@ const (
 // ErrRowGone is what reading a disk's row again says when the row is gone: its claim is left, as nothing is to grow.
 var ErrRowGone = errors.New("the row is gone")
 
+// ErrDiskStays is what it says when the disk must stay as it is for now: its claim is left too, for a later round.
+var ErrDiskStays = errors.New("the disk stays as it is for now")
+
 // claimWant is what one claim is to be asked for.
 type claimWant struct {
 	what string // the disk, for logs
@@ -106,10 +109,10 @@ type claimWant struct {
 	again func(ctx context.Context) (int64, bool, error)
 }
 
-// rowRead is again's answer to a row that could not be read: one that is gone leaves its claim, any other failure is
+// rowRead is again's answer to a row that could not be read: one that is gone, or whose disk stays, leaves its claim, any other failure is
 // an error, so that a round that read nothing is not taken for done.
 func rowRead(err error) (int64, bool, error) {
-	if errors.Is(err, ErrRowGone) {
+	if errors.Is(err, ErrRowGone) || errors.Is(err, ErrDiskStays) {
 		return 0, false, nil
 	}
 	return 0, false, fmt.Errorf("read the row again: %w", err)

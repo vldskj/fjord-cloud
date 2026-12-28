@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -10,6 +12,7 @@ import (
 	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
 )
 
 // The disks of a VM do not change on its way to another host.
@@ -72,5 +75,78 @@ func TestHealthSaysWhetherDisksGrow(t *testing.T) {
 		if !strings.Contains(w.Body.String(), want) {
 			t.Errorf("%v: %s", growth, w.Body)
 		}
+	}
+}
+
+// growingFixture has a running VM with a volume, whose disks can be said to grow.
+func growingFixture(t *testing.T, root bool, volumes VolumeStateReader, growth VolumeGrowthReader) moveFixture {
+	reader := fakeStatusReader{statuses: map[string]string{"mine-web": "Running"},
+		details: map[string]domain.VirtualMachineDetail{"mine-web": {RootDiskGrowing: root}}}
+	return newMoveFixtureOn(t, Dependencies{StatusReader: reader, VolumeStateReader: volumes, VolumeGrowth: growth}, moveHost("kvm2", "", 4<<30))
+}
+
+// A VM does not set off while it runs with a disk that still grows. Turned off for the move, it reads its disks anew.
+func TestAVMWithAGrowingDiskIsNotMovedWhileItRuns(t *testing.T) {
+	still := fakeVolumeStates{"mine-v": {Status: kubevirt.VolumeInUse}}
+	grows := fakeVolumeStates{"mine-v": {Status: kubevirt.VolumeInUse, Growing: true}}
+	for name, c := range map[string]struct {
+		root    bool
+		volumes VolumeStateReader
+		growth  VolumeGrowthReader
+		body    string
+		status  int
+		code    string
+	}{
+		"the root disk":              {true, still, fakeGrowth(true), `{}`, http.StatusConflict, "VM_DISK_GROWING"},
+		"a volume":                   {false, grows, fakeGrowth(true), `{}`, http.StatusConflict, "VM_DISK_GROWING"},
+		"by a restart":               {true, grows, fakeGrowth(true), `{"restart":true}`, http.StatusAccepted, ""},
+		"no disk":                    {false, still, fakeGrowth(true), `{}`, http.StatusAccepted, ""},
+		"where disks cannot grow":    {true, grows, fakeGrowth(false), `{}`, http.StatusAccepted, ""},
+		"volumes that were not read": {false, stuckVolumeStates{}, fakeGrowth(true), `{}`, http.StatusServiceUnavailable, "VM_STATUS_UNAVAILABLE"},
+		"growth that was not read":   {false, still, unreadableGrowth{}, `{}`, http.StatusServiceUnavailable, "VM_STATUS_UNAVAILABLE"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			defer func(d time.Duration) { statusReadTimeout = d }(statusReadTimeout)
+			statusReadTimeout = 200 * time.Millisecond
+			f := growingFixture(t, c.root, c.volumes, c.growth)
+			if w := f.send("root", "POST", movePath, c.body); w.Code != c.status || c.code != "" && errorCode(t, w) != c.code {
+				t.Errorf("%d %s", w.Code, w.Body)
+			}
+		})
+	}
+}
+
+// movingStore says of one VM that it is being moved.
+type movingStore struct {
+	*fakeCatalogStore
+	vm  string
+	err error
+}
+
+func (s movingStore) VMMoving(_ context.Context, vmID string) (bool, bool, error) {
+	return vmID == s.vm, false, s.err
+}
+
+// Just before the loop asks for a disk's size it looks whether the disk's VM is being moved, and then leaves it.
+func TestTheGrowLoopLeavesTheDisksOfAVMThatMoves(t *testing.T) {
+	volumes := []domain.Volume{{ID: "a", VMID: "web"}, {ID: "b", VMID: "db"}, {ID: "free"}}
+	vms := []domain.VirtualMachine{{ID: "web"}, {ID: "db"}}
+	store := movingStore{fakeCatalogStore: &fakeCatalogStore{volumes: volumes, vms: vms}, vm: "web"}
+	for _, v := range volumes {
+		if _, err := volumeToGrow(store)(t.Context(), v); errors.Is(err, kubevirt.ErrDiskStays) != (v.VMID == "web") || err != nil && v.VMID != "web" {
+			t.Errorf("volume %s: %v", v.ID, err)
+		}
+	}
+	for _, vm := range vms {
+		if _, err := vmToGrow(store)(t.Context(), vm); errors.Is(err, kubevirt.ErrDiskStays) != (vm.ID == "web") || err != nil && vm.ID != "web" {
+			t.Errorf("vm %s: %v", vm.ID, err)
+		}
+	}
+	store.err = errors.New("no")
+	if _, err := volumeToGrow(store)(t.Context(), volumes[1]); err == nil || errors.Is(err, kubevirt.ErrDiskStays) {
+		t.Errorf("a move that could not be read: %v", err)
+	}
+	if _, err := volumeToGrow(store)(t.Context(), volumes[2]); err != nil {
+		t.Errorf("a volume of no VM asks for no move: %v", err)
 	}
 }

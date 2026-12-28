@@ -107,6 +107,8 @@ type vmMoveRoutes struct {
 	store     Store
 	reader    StatusReader
 	snapshots SnapshotStateReader
+	volumes   VolumeStateReader
+	growth    VolumeGrowthReader
 	hosts     HostReader
 	moves     *VMMoves
 	vmLocks   *vpcLocks
@@ -168,6 +170,7 @@ func (s vmMoveRoutes) start(w http.ResponseWriter, r *http.Request) {
 	var look domain.VMMoveLook
 	var hosts []domain.Host
 	var others []domain.VMMove
+	var growing bool
 	if err == nil {
 		look, err = s.moves.Mover.Look(ctx, domain.VMMove{VMID: vm.ID})
 	}
@@ -176,6 +179,9 @@ func (s vmMoveRoutes) start(w http.ResponseWriter, r *http.Request) {
 	}
 	if err == nil {
 		others, err = s.moves.Store.ListUnendedVMMoves(ctx)
+	}
+	if err == nil && !request.Restart {
+		growing, err = s.disksGrowing(ctx, vm)
 	}
 	if err != nil {
 		log.Printf("move %s: read the cluster: %v", vm.ID, err)
@@ -193,6 +199,9 @@ func (s vmMoveRoutes) start(w http.ResponseWriter, r *http.Request) {
 		return
 	case look.DisksChanging: // one that then cannot be made would keep the VM from starting again
 		writeError(w, http.StatusConflict, "VM_DISKS_CHANGING", "a disk is being attached to the virtual machine or detached from it; try again once that is done")
+		return
+	case growing:
+		writeError(w, http.StatusConflict, "VM_DISK_GROWING", "a disk of the virtual machine is still growing; try again once that is done")
 		return
 	}
 	if !refuseHost(w, keepRoom(hosts, others), look.Host, request.Host, vm.MemoryBytes) {
@@ -216,6 +225,41 @@ func (s vmMoveRoutes) start(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSON(w, http.StatusAccepted, map[string]any{"data": move})
 	}
+}
+
+// disksGrowing says whether a disk of a VM has yet to get its size: where the VM goes, the new one would take the size
+// it finds for one that the guest has been told of. Where disks do not grow, none ever gets it, and none is waited for.
+func (s vmMoveRoutes) disksGrowing(ctx context.Context, vm domain.VirtualMachine) (bool, error) {
+	if s.growth == nil {
+		return false, nil
+	}
+	if grow, err := s.growth.VolumeGrowthSupported(ctx); err != nil || !grow {
+		return false, err
+	}
+	detail, err := s.reader.GetVirtualMachineDetail(ctx, vm)
+	if err != nil {
+		return false, err
+	}
+	if detail.StateUnread {
+		return false, errors.New("the root disk could not be read")
+	}
+	if detail.RootDiskGrowing || s.volumes == nil {
+		return detail.RootDiskGrowing, nil
+	}
+	attached, err := s.store.ListVolumesOfVM(ctx, vm.ProjectID, vm.ID)
+	if err != nil || len(attached) == 0 {
+		return false, err
+	}
+	states, err := s.volumes.VolumeStates(ctx, attached)
+	if err != nil {
+		return false, err
+	}
+	for _, v := range attached {
+		if states[v.ID].Growing {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // refuseWhileSnapshotting refuses a VM that could not be started again because a snapshot of its disks is being taken.

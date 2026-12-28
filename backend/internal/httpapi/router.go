@@ -841,7 +841,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 	registerMachineTypeRoutes(router, store)
 	registerHostRoutes(router, store, deps.Hosts, deps.HostUsage)
 	registerHostUsageRoutes(router, deps.HostUsage)
-	registerVMMoveRoutes(router, vmMoveRoutes{store, statusReader, deps.SnapshotStateReader, deps.Hosts, deps.VMMoves, vmLocks})
+	registerVMMoveRoutes(router, vmMoveRoutes{store, statusReader, deps.SnapshotStateReader, deps.VolumeStateReader, deps.VolumeGrowth, deps.Hosts, deps.VMMoves, vmLocks})
 
 	router.Get("/api/v1/admin/images", func(w http.ResponseWriter, r *http.Request) {
 		images, err := store.ListPublicImages(r.Context())
