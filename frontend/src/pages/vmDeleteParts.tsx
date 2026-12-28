@@ -10,13 +10,16 @@ import { BulkDeleteDialog, type DeleteFailure } from "./listParts";
 // VMs. What goes is what is shown checked: onChange is told it, by VM, whenever it changes, and nothing when the box is
 // not shown or not checked. A list read once stays shown when reading it again fails. A volume attached after the box
 // was checked unchecks it, so the person looks again; one detached meanwhile is no longer shown and does not go.
+// While the delete runs the box is locked: what goes was fixed when delete was pressed.
 export function GoingVolumes({
   projectId,
   vms,
+  locked = false,
   onChange,
 }: {
   projectId: string;
   vms: Array<{ id: string; name: string }>;
+  locked?: boolean;
   onChange: (going: Map<string, string[]> | undefined) => void;
 }) {
   const { t } = useI18n();
@@ -29,10 +32,10 @@ export function GoingVolumes({
   const going = taken ? attached : [];
   const key = going.map((v) => `${v.vmId}/${v.id}`).join(",");
   useEffect(() => {
-    if (added) {
+    if (added && !locked) {
       setChecked(null);
     }
-  }, [added]);
+  }, [added, locked]);
   useEffect(() => {
     if (key === "") {
       onChange(undefined);
@@ -65,7 +68,7 @@ export function GoingVolumes({
         ))}
       </ul>
       <label className="row">
-        <input type="checkbox" checked={taken} onChange={(event) => setChecked(event.target.checked ? attached.map((v) => v.id) : null)} />
+        <input type="checkbox" checked={taken} disabled={locked} onChange={(event) => setChecked(event.target.checked ? attached.map((v) => v.id) : null)} />
         {fill(t.vmDeleteVolumesCheck, { n })}
       </label>
       {taken ? <Alert tone="warning">{t.vmDeleteVolumesWarn}</Alert> : <span className="muted">{fill(t.vmDeleteVolumesKept, { n })}</span>}
@@ -88,8 +91,9 @@ export function VMDeleteDialog({
   onDone: (failures: DeleteFailure[]) => void;
 }) {
   const { t } = useI18n();
-  // What is shown checked when the delete is pressed.
+  // What is shown checked, and what was when delete was pressed: every remove takes that, also when tried again.
   const going = useRef<Map<string, string[]>>(undefined);
+  const pressed = useRef<Map<string, string[]>>(undefined);
   const setGoing = useCallback((next: Map<string, string[]> | undefined) => {
     going.current = next;
   }, []);
@@ -98,8 +102,9 @@ export function VMDeleteDialog({
       noun={t.nounVm}
       message={fill(t.vmDeleteConfirm, { names: vms.map((vm) => vm.name).join(", ") })}
       picks={vms.map((vm) => ({ id: vm.id, name: vm.name, detail: detail?.(vm.id), createdAt: vm.createdAt }))}
-      extra={<GoingVolumes projectId={projectId} vms={vms} onChange={setGoing} />}
-      remove={(pick) => api.deleteVM(projectId, pick.id, pick.createdAt!, going.current?.get(pick.id))}
+      extra={(running) => <GoingVolumes projectId={projectId} vms={vms} locked={running} onChange={setGoing} />}
+      onStart={() => (pressed.current = going.current)}
+      remove={(pick) => api.deleteVM(projectId, pick.id, pick.createdAt!, pressed.current?.get(pick.id))}
       onClose={onClose}
       onDone={onDone}
     />
