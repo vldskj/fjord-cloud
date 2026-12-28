@@ -7,7 +7,7 @@ import type { VirtualMachineDetail } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { useSession } from "../app/session";
 import { useNavigateHere, useTellElsewhere } from "../app/leaving";
-import { BUSY_REFRESH_MS, isVMBusy, keys, LIST_REFRESH_MS, machineTypeName, nameOr, noteVMAction, readVM, untilLost, useAllMachineTypes, useBackups, useBackupsOn, useFloatingIPs, useFloatingIPsOn, useImages, useMonitoringOn, useSecurityGroups, useSnapshots, useSnapshotsOn, useVolumes, useVPCNetworking, vmActionSettling } from "../app/queries";
+import { BUSY_REFRESH_MS, isVMBusy, keys, LIST_REFRESH_MS, machineTypeName, nameOr, noteVMAction, readVM, untilLost, useAllMachineTypes, useBackups, useBackupsOn, useDiskGrowthOn, useFloatingIPs, useFloatingIPsOn, useImages, useMonitoringOn, useSecurityGroups, useSnapshots, useSnapshotsOn, useVolumes, useVPCNetworking, vmActionSettling } from "../app/queries";
 import { fill, formatBytes, formatQuantity, formatDateTime, formatRelative } from "../format";
 import { statusTone, useI18n } from "../i18n";
 import { Alert, Badge, Button, Card, DescriptionList, Empty, PageHeader, Segmented, Spinner, Tabs, useConfirm } from "../ui";
@@ -23,7 +23,7 @@ import { CreateBackupDialog, useBackupRefresh, vmBackupBlockReason, vmBackupWait
 import { StaleAlert } from "./listParts";
 import { GoingVolumes, KeptSnapshots } from "./vmDeleteParts";
 import { hostPath } from "./admin/hostParts";
-import { backupHold, snapshotHold, WhyNot } from "./holdParts";
+import { backupHold, growthHold, snapshotHold, WhyNot } from "./holdParts";
 
 const tabValues = ["overview", "network", "volumes", "snapshots", "console", "monitoring", "events"] as const;
 type ConsoleView = "screen" | "serial";
@@ -47,6 +47,7 @@ export function VMDetail() {
   const images = useImages(projectId);
   const snapshotsOn = useSnapshotsOn();
   const snapshots = useSnapshots(projectId, snapshotsOn);
+  const growthOn = useDiskGrowthOn();
   const monitoringOn = useMonitoringOn();
   const [makingImage, setMakingImage] = useState(false);
   const [backingUp, setBackingUp] = useState(false);
@@ -154,7 +155,7 @@ export function VMDetail() {
       ? t.backupStoreUnknown
       : backup
         ? fill(t.vmBackupWaiting, { name: backup.name })
-        : (vmBackupBlockReason(t, vm, status) ?? going ?? diskHold ?? (data.rootDiskGrowing || attached.some((v) => v.growing) ? t.growBusy : undefined));
+        : (vmBackupBlockReason(t, vm, status) ?? going ?? diskHold ?? growthHold(t, growthOn, data.rootDiskGrowing, data.rootDiskGrowMessage) ?? attached.map((v) => growthHold(t, growthOn, v.growing, v.growMessage)).find(Boolean));
   // Off at once, for a guest that does not shut down when asked or holds up its deletion. A VM being deleted whose
   // guest is gone already waits only for its disks, which a force stop does nothing for.
   const forceStoppable = status === "Stopping" || (deleting && data.vmiPhase !== "");

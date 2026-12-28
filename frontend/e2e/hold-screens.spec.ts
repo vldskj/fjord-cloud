@@ -6,7 +6,7 @@ const createdAt = "2026-12-27T00:00:00Z";
 const GIB = 2 ** 30;
 
 type Row = Record<string, unknown>;
-type Mock = { vm?: Row; detail?: Row; volume?: Row; snapshots?: Row[]; backups?: Row[] };
+type Mock = { growth?: boolean; vm?: Row; detail?: Row; volume?: Row; snapshots?: Row[]; backups?: Row[] };
 
 async function open(page: Page, path: string, m: Mock) {
   const vm = {
@@ -29,7 +29,7 @@ async function open(page: Page, path: string, m: Mock) {
   await page.route("**/api/v1/**", (route) => {
     const at = new URL(route.request().url()).pathname.replace("/api/v1", "");
     if (at === "/health") {
-      return route.fulfill({ json: { status: "ok", vpcNetworking: true, snapshots: true, volumeGrowth: true, vmMoves: true, backups: Boolean(m.backups) } });
+      return route.fulfill({ json: { status: "ok", vpcNetworking: true, snapshots: true, volumeGrowth: m.growth ?? true, vmMoves: true, backups: Boolean(m.backups) } });
     }
     if (at === "/projects/p/backups") {
       return route.fulfill({ json: { data: m.backups ?? [], store: { known: true } } });
@@ -56,7 +56,8 @@ async function on(page: Page, names: string[]) {
 }
 
 const snapshot = (id: string, status: string, extra: Row = {}) => ({
-  id, projectId: "p", name: id, source: "rootdisk", volumeId: "", volumeName: "", vmId: "x", vmName: "web", sizeBytes: 20 * GIB, status, createdAt, ...extra,
+  id, projectId: "p", name: id, source: "rootdisk", volumeId: "", volumeName: "", vmId: "x", vmName: "web", sizeBytes: 20 * GIB, status, createdAt,
+  holdsDisk: status !== "Ready", ...extra,
 });
 const ofVolume = { source: "volume", volumeId: "d", volumeName: "data-1", vmId: undefined };
 const attached = { status: "InUse", vmId: "x" };
@@ -149,3 +150,33 @@ test("a VM held after it was made from a backup can be deleted, and nothing else
   await page.getByRole("tab", { name: "스냅샷" }).click();
   await off(page, ["스냅샷 뜨기", "스냅샷으로 되돌리기"], reason);
 });
+
+test("a snapshot that was ready once holds nothing, however it reads later", async ({ page }) => {
+  const read = [{}, ofVolume].flatMap((of, i) => [
+    snapshot(`ready${i}`, "Ready", of),
+    snapshot(`lost${i}`, "Failed", { ...of, holdsDisk: false }),
+    snapshot(`late${i}`, "Creating", { ...of, holdsDisk: false }),
+  ]);
+  await open(page, "vms/x", { snapshots: read, backups: [] });
+  await on(page, ["시작", "삭제", "백업 만들기"]);
+  await page.goto("/projects/p/volumes/d");
+  await on(page, ["가상 머신에 붙이기", "백업 만들기", "삭제"]);
+});
+
+for (const [name, growth, growMessage, blocked] of [
+  ["still grows", true, undefined, true],
+  ["stopped growing with an error", true, "no space left", false],
+  ["does not grow on this storage", false, undefined, false],
+] as const) {
+  test(`a disk that ${name} is ${blocked ? "not " : ""}backed up`, async ({ page }) => {
+    const check = () => (blocked ? off(page, ["백업 만들기"], "늘리는 중입니다") : on(page, ["백업 만들기"]));
+    await open(page, "volumes/d", { growth, volume: { growing: true, growMessage }, backups: [] });
+    await check();
+    await page.unrouteAll();
+    await open(page, "vms/x", { growth, volume: { ...attached, growing: true, growMessage }, backups: [] });
+    await check();
+    await page.unrouteAll();
+    await open(page, "vms/x", { growth, detail: { rootDiskGrowing: true, rootDiskGrowMessage: growMessage }, backups: [] });
+    await check();
+  });
+}

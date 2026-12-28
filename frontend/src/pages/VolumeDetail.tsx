@@ -15,7 +15,7 @@ import { AttachToVMDialog, DetachDialog, useVolumeRefresh, volumeMessage, Volume
 import { Alert, Badge, Button, Card, DescriptionList, Empty, PageHeader, Spinner, TableWrap, useConfirm } from "../ui";
 import { GrowDiskDialog } from "./growParts";
 import { StaleAlert } from "./listParts";
-import { backupHold, snapshotHold, WhyNot } from "./holdParts";
+import { backupHold, growthHold, snapshotHold, WhyNot } from "./holdParts";
 
 export function VolumeDetail() {
   const { t, language, statusText, errorText } = useI18n();
@@ -98,7 +98,7 @@ export function VolumeDetail() {
   const detachBlocked = vm?.status === "Deleting" ? t.errorVM_DELETING : busy;
   const notAvailable = volume.status === "Available" ? undefined : fill(t.revertBlockedBusy, { status: volumeStatusText(t, volume.status) });
   const attachBlocked = notAvailable ?? ownHold;
-  const backupBlocked = !backups.data ? unknown(backups) : !backups.data.store.known ? t.backupStoreUnknown : (backupBlockReason(t, volume) ?? ownHold ?? (volume.growing ? t.growBusy : undefined));
+  const backupBlocked = !backups.data ? unknown(backups) : !backups.data.store.known ? t.backupStoreUnknown : (backupBlockReason(t, volume) ?? ownHold ?? growthHold(t, growthOn, volume.growing, volume.growMessage));
   const revertReason = volume.vmId || volume.status !== "Available" ? revertBlockReason(t, volume, own) : (ownHold ?? revertBlockReason(t, volume, own));
   const revertBlocked = reverting ? undefined : snapshots.data ? revertReason : unknown(snapshots);
   const growBlocked = !growthOn

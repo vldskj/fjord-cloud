@@ -679,6 +679,7 @@ export type Snapshot = {
   vmName?: string;
   sizeBytes: number; // the volume's size, which a volume made from it gets
   storedBytes?: number; // compressed size it takes, once ready
+  holdsDisk?: boolean; // its disk cannot start to be used, change or go: it was never ready, and is being taken or failed
   // Creating | Ready | Failed | Missing | Unknown
   status: string;
   statusMessage?: string;

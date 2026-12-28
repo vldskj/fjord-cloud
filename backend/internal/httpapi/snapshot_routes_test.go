@@ -501,6 +501,31 @@ func TestMissingSnapshotDoesNotHoldVolume(t *testing.T) {
 	}
 }
 
+// The screens turn off what a snapshot keeps from happening by holdsDisk, so it must say what a request is told.
+func TestHoldsDiskSaysWhatRequestsAreRefusedFor(t *testing.T) {
+	for _, seenReady := range []bool{false, true} {
+		for _, status := range []string{kubevirt.SnapshotCreating, kubevirt.SnapshotFailed, kubevirt.SnapshotMissing, kubevirt.SnapshotReady} {
+			e := newSnapEnv()
+			vol := e.volume(t, "data-01")
+			id := e.snapshot(t, "snap-01", vol)
+			if seenReady {
+				e.ready(id)
+				e.do(t, http.MethodGet, "/snapshots/"+id, "")
+			}
+			e.snaps.states[id] = kubevirt.SnapshotState{Status: status}
+			_, body := e.do(t, http.MethodGet, "/snapshots/"+id, "")
+			holds := body["data"].(map[string]any)["holdsDisk"] == true
+			code, body := e.do(t, http.MethodPost, "/volumes/"+vol+"/attach", `{"vmId":"platform-web-01"}`)
+			if refused := code == http.StatusConflict; refused != holds {
+				t.Errorf("%s, seen ready before %t: holdsDisk %t, attach %d %v", status, seenReady, holds, code, body)
+			}
+			if want := !seenReady && (status == kubevirt.SnapshotCreating || status == kubevirt.SnapshotFailed); holds != want {
+				t.Errorf("%s, seen ready before %t: holdsDisk %t", status, seenReady, holds)
+			}
+		}
+	}
+}
+
 // Restoring reads the cluster even for a snapshot once seen ready: one deleted behind Fjord Cloud's back would
 // leave a volume stuck creating that neither it nor the snapshot could be deleted past.
 func TestRestoreRechecksSnapshotInCluster(t *testing.T) {
