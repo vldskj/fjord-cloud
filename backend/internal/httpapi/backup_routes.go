@@ -168,6 +168,7 @@ func createVMBackup(w http.ResponseWriter, r *http.Request, backups *Backups, st
 		writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
 		return
 	}
+	auditDetail(w, "vm:"+detailName(vm.Name))
 	if !refuseWhileVMDeleting(w, vm) || !refuseWhileVMReverting(w, vm) || !refuseUnlessHalted(w, r, snapshots, vm) ||
 		!refuseWhileRootSnapshotting(w, r, store, snapshots, vm) {
 		return
@@ -299,6 +300,7 @@ func registerBackupRoutes(router chi.Router, backups *Backups, store Store, prov
 			writeBackupError(w, err)
 			return
 		}
+		auditDetail(w, "volumes:"+detailName(v.Name))
 		if !refuseWhileSnapshotting(w, r, store, snapshots, projectID, []string{v.ID}) {
 			return
 		}
