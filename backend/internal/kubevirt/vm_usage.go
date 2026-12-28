@@ -77,6 +77,7 @@ func (r *UsageReader) VirtualMachineUsage(ctx context.Context) (samples []domain
 		return nil, nil, fmt.Errorf("list running vms: %w", err)
 	}
 	nodes := map[string]map[string]*domain.VMUsageSample{}
+	staying := map[string]bool{} // the nodes with a VM that is not being stopped
 	samples = make([]domain.VMUsageSample, 0, len(list.Items)) // room for all, as nodes points into it
 	for i := range list.Items {
 		vmi := &list.Items[i]
@@ -89,6 +90,7 @@ func (r *UsageReader) VirtualMachineUsage(ctx context.Context) (samples []domain
 			nodes[node] = map[string]*domain.VMUsageSample{}
 		}
 		nodes[node][vmi.GetName()] = &samples[len(samples)-1]
+		staying[node] = staying[node] || vmi.GetDeletionTimestamp() == nil
 	}
 	if len(nodes) == 0 {
 		return samples, nil, nil
@@ -111,7 +113,10 @@ func (r *UsageReader) VirtualMachineUsage(ctx context.Context) (samples []domain
 	together(reads...)
 	for i, err := range errs {
 		if err != nil {
-			unread[names[i]] = err
+			// A VM being stopped may have ended since it was listed: then there is nothing to tell.
+			if !errors.Is(err, errToldNothing) || staying[names[i]] {
+				unread[names[i]] = err
+			}
 			for _, sample := range nodes[names[i]] {
 				*sample = domain.VMUsageSample{VMID: sample.VMID, StartedAt: sample.StartedAt, VCPUs: sample.VCPUs}
 			}
@@ -161,6 +166,8 @@ func (r *UsageReader) handlers(ctx context.Context) (map[string]string, *http.Cl
 	}, nil
 }
 
+var errToldNothing = errors.New("virt-handler told nothing")
+
 func (r *UsageReader) readNode(ctx context.Context, client *http.Client, address string, vms map[string]*domain.VMUsageSample) error {
 	if address == "" {
 		return errors.New("no virt-handler runs there")
@@ -191,7 +198,7 @@ func (r *UsageReader) readNode(ctx context.Context, client *http.Client, address
 	if told {
 		return nil
 	}
-	return fmt.Errorf("virt-handler told nothing of the %d VMs there", len(vms))
+	return fmt.Errorf("%w of the %d VMs there", errToldNothing, len(vms))
 }
 
 // readUsage fills in the samples of vms, by name, from metrics in the text format of Prometheus. What the metrics do
