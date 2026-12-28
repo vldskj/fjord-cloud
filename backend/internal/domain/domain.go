@@ -381,8 +381,12 @@ type VirtualMachineDetail struct {
 	DataVolumeStatus string         `json:"dataVolumeStatus"`
 	PVCPhase         string         `json:"pvcPhase"`
 	PVCCapacity      string         `json:"pvcCapacity"`
-	ConsoleAvailable bool           `json:"consoleAvailable"`
-	Events           []RuntimeEvent `json:"events"`
+	// RootDiskGrowing says the cluster has not given the root disk the VM's root disk size yet; RootDiskGrowMessage
+	// is what it says against it. How large the disk the guest sees has become cannot be read.
+	RootDiskGrowing     bool           `json:"rootDiskGrowing,omitempty"`
+	RootDiskGrowMessage string         `json:"rootDiskGrowMessage,omitempty"`
+	ConsoleAvailable    bool           `json:"consoleAvailable"`
+	Events              []RuntimeEvent `json:"events"`
 	// Subnet and Network describe where the VM is attached; both are nil for a VM on the pod network.
 	Subnet  *Subnet  `json:"subnet,omitempty"`
 	Network *Network `json:"network,omitempty"`

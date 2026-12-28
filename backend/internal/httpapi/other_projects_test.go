@@ -160,6 +160,8 @@ var projectCalls = map[string][]projectCall{
 	"GET /vms/{vmID}/backup-estimate":         {{path: "/vms/<vm>/backup-estimate"}},
 	"POST /vms/{vmID}/restore/cancel":         {{path: "/vms/<vm>/restore/cancel", own: http.StatusConflict}},
 	"POST /vms/{vmID}/restore/accept":         {{path: "/vms/<vm>/restore/accept", own: http.StatusConflict}},
+	"POST /vms/{vmID}/grow-root-disk":         {{path: "/vms/<vm>/grow-root-disk", body: `{"sizeGiB":900}`}},
+	"POST /volumes/{volumeID}/grow":           {{path: "/volumes/<volume>/grow", body: `{"sizeGiB":900}`}},
 	"POST /volumes": {
 		{path: "/volumes", body: `{"name":"new","sizeGiB":1,"vmId":"<vm>"}`},
 		{path: "/volumes", body: `{"name":"new","snapshotId":"<snapshot>"}`}},
@@ -219,7 +221,7 @@ func newTwoProjects(t *testing.T, database string, before *twoProjects) *twoProj
 		StatusReader: running{}, ConsoleStreamer: w.console, NetworkStatusReader: w.reader, BootLogReader: &fakeBootLogReader{log: "log"},
 		ImageCache: w.cache, ImageUploader: &fakeUploader{}, ImageUploads: NewUploadTable(), ImageUploadMaxBytes: 1 << 30,
 		FloatingIPNetwork: "external", FloatingIPRanges: []domain.IPRange{{First: netip.MustParseAddr("192.0.2.10"), Last: netip.MustParseAddr("192.0.2.40")}},
-		VolumeStateReader: w.volumes, SnapshotStateReader: w.halted, Containers: w.pods, VMUsage: store,
+		VolumeStateReader: w.volumes, VolumeGrowth: fakeGrowth(true), SnapshotStateReader: w.halted, Containers: w.pods, VMUsage: store,
 		Kubernetes: &Kubernetes{Store: store, ControlPlanes: w.k8s, Tenants: w.k8s, Workers: fakeWorkers{w.k8s}, Links: w.k8s,
 			Versions: []string{"v1.37.0", "v1.36.0"}, MaxClusters: 9}}
 	w.deps.Backups = &Backups{Store: store, Line: NewBackupLine(store, newFakeMover(), w.volumes, w.vms, 0), ReadMiBps: 40}
@@ -239,7 +241,7 @@ func (running) GetVirtualMachineStatus(context.Context, domain.VirtualMachine) (
 }
 
 func (running) GetVirtualMachineDetail(_ context.Context, vm domain.VirtualMachine) (domain.VirtualMachineDetail, error) {
-	return domain.VirtualMachineDetail{VirtualMachine: vm, RuntimeStatus: "Running", ConsoleAvailable: true}, nil
+	return domain.VirtualMachineDetail{VirtualMachine: vm, RuntimeStatus: "Running", DataVolumePhase: "Succeeded", ConsoleAvailable: true}, nil
 }
 
 func (w *twoProjects) ask(method, project, path, body string) (int, string) {

@@ -79,6 +79,10 @@ type Store interface {
 	ListVolumesGoingWithVM(ctx context.Context, projectID, vmID string) ([]domain.Volume, error)
 	DeleteVolumeWithVM(ctx context.Context, projectID, id, vmID string, clusterDelete func(domain.Volume) error) error
 	KeepVolumeFromVMDelete(ctx context.Context, projectID, id string) error
+	GrowVolume(ctx context.Context, projectID string, id string, sizeBytes int64) (domain.Volume, error)
+	ListAllVolumes(ctx context.Context) ([]domain.Volume, error)
+	GrowRootDisk(ctx context.Context, projectID string, vmID string, sizeBytes int64) (domain.VirtualMachine, error)
+	ListAllVirtualMachines(ctx context.Context) ([]domain.VirtualMachine, error)
 	AttachVolume(ctx context.Context, projectID string, volumeID string, vmID string) error
 	DetachVolume(ctx context.Context, projectID string, volumeID string) error
 	ListVolumesOfVM(ctx context.Context, projectID string, vmID string) ([]domain.Volume, error)
@@ -192,6 +196,11 @@ type Provisioner interface {
 	SetVirtualMachineDNS(ctx context.Context, vm domain.VirtualMachine, vpcDNS bool) error
 	CreateVolume(ctx context.Context, v domain.Volume) error
 	DeleteVolume(ctx context.Context, v domain.Volume) error
+	// GrowVolumeDisks asks the cluster for the size of each volume whose disk asks for less; never for less.
+	// current reads a volume again just before its claim is asked.
+	GrowVolumeDisks(ctx context.Context, volumes []domain.Volume, current func(context.Context, domain.Volume) (domain.Volume, error)) error
+	// GrowRootDisks does the same for each VM's current root disk.
+	GrowRootDisks(ctx context.Context, vms []domain.VirtualMachine, current func(context.Context, domain.VirtualMachine) (domain.VirtualMachine, error)) error
 	// VolumeDisksUnknown and RootDisksUnknown name and log the disks a delete leaves for not being known to the
 	// database, as after a restored backup. They never fail.
 	VolumeDisksUnknown(ctx context.Context, v domain.Volume) []string
@@ -305,7 +314,13 @@ func (noopProvisioner) SetVirtualMachineDNS(context.Context, domain.VirtualMachi
 	return nil
 }
 
-func (noopProvisioner) CreateVolume(context.Context, domain.Volume) error                 { return nil }
+func (noopProvisioner) CreateVolume(context.Context, domain.Volume) error { return nil }
+func (noopProvisioner) GrowVolumeDisks(context.Context, []domain.Volume, func(context.Context, domain.Volume) (domain.Volume, error)) error {
+	return nil
+}
+func (noopProvisioner) GrowRootDisks(context.Context, []domain.VirtualMachine, func(context.Context, domain.VirtualMachine) (domain.VirtualMachine, error)) error {
+	return nil
+}
 func (noopProvisioner) DeleteVolume(context.Context, domain.Volume) error                 { return nil }
 func (noopProvisioner) VolumeDisksUnknown(context.Context, domain.Volume) []string        { return nil }
 func (noopProvisioner) RootDisksUnknown(context.Context, domain.VirtualMachine) []string  { return nil }
@@ -604,6 +619,8 @@ type Dependencies struct {
 	ImageUploadMaxBytes int64
 	// VolumeStateReader works out volumes' status from the cluster; nil reports them from the store alone.
 	VolumeStateReader VolumeStateReader
+	// VolumeGrowth says whether volumes' disks can grow; nil says they cannot.
+	VolumeGrowth VolumeGrowthReader
 	// SnapshotStateReader reads snapshots from the cluster; nil turns snapshots off.
 	SnapshotStateReader SnapshotStateReader
 	// Containers runs containers; nil turns them off.
@@ -699,6 +716,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			"snapshots":     func(ctx context.Context) (bool, error) { return readSnapshots(ctx, deps.SnapshotStateReader) },
 			"containers":    func(ctx context.Context) (bool, error) { return readContainers(ctx, deps) },
 			"kubernetes":    func(ctx context.Context) (bool, error) { return readKubernetes(ctx, deps) },
+			"volumeGrowth":  func(ctx context.Context) (bool, error) { return readVolumeGrowth(ctx, deps.VolumeGrowth) },
 		})
 		status := "ok"
 		if store != nil {
@@ -716,6 +734,8 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			"publicSubnets": has["publicSubnets"],
 			// The console hides floating IPs when this is false.
 			"floatingIps": has["floatingIps"],
+			// The console offers to grow disks only when this is true.
+			"volumeGrowth": has["volumeGrowth"],
 			// The console hides snapshots when this is false.
 			"snapshots": has["snapshots"],
 			// The console offers key pairs only when this is true: an older API has none.
@@ -829,7 +849,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 	registerMachineTypeRoutes(router, store)
 	registerHostRoutes(router, store, deps.Hosts, deps.HostUsage)
 	registerHostUsageRoutes(router, deps.HostUsage)
-	registerVMMoveRoutes(router, vmMoveRoutes{store, statusReader, deps.SnapshotStateReader, deps.Hosts, deps.VMMoves, vmLocks})
+	registerVMMoveRoutes(router, vmMoveRoutes{store, statusReader, deps.SnapshotStateReader, deps.VolumeStateReader, deps.VolumeGrowth, deps.Hosts, deps.VMMoves, vmLocks})
 
 	router.Get("/api/v1/admin/images", func(w http.ResponseWriter, r *http.Request) {
 		images, err := store.ListPublicImages(r.Context())
@@ -1471,6 +1491,8 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 	router.With(ownPages).Get("/api/v1/projects/{projectID}/vms/{vmID}/vnc", streamWhileRunning(consoleStreamer.StreamVirtualMachineScreen))
 
 	registerVolumeRoutes(router, store, provisioner, deps.VolumeStateReader, deps.SnapshotStateReader, deps.VMMoves, vmLocks)
+	registerVolumeGrowthRoute(router, store, provisioner, deps.VolumeStateReader, deps.VolumeGrowth, deps.VMMoves, vmLocks)
+	registerRootDiskGrowthRoute(router, store, provisioner, statusReader, deps.VolumeGrowth, deps.VMMoves, vmLocks)
 	registerSnapshotRoutes(router, store, provisioner, deps.SnapshotStateReader, deps.VolumeStateReader, vmLocks)
 	registerBackupRoutes(router, deps.Backups, store, provisioner, deps.VolumeStateReader, deps.SnapshotStateReader, vmLocks)
 	registerVMRestoreRoutes(router, deps, store, provisioner, networkProvisioner, locks, vmLocks)

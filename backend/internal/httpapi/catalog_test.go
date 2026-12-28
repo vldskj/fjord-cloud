@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -275,7 +276,7 @@ func (s *fakeCatalogStore) GetVirtualMachine(_ context.Context, projectID string
 			return vm, nil
 		}
 	}
-	return domain.VirtualMachine{}, errors.New("virtual machine not found")
+	return domain.VirtualMachine{}, fmt.Errorf("virtual machine %w", storepkg.ErrNotFound)
 }
 
 func (s *fakeCatalogStore) DeleteVirtualMachine(_ context.Context, projectID string, vmID string) error {

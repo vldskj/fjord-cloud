@@ -65,6 +65,10 @@ func newVolume(ctx context.Context, reader VolumeStateReader, v domain.Volume) d
 	return applyVolumeStates([]domain.Volume{v}, states)[0]
 }
 
+// stateToChangeTimeout bounds the read of the state of a volume a request is to change: longer than a list's, since
+// the request is refused without it, but not without end, so that a cluster that does not answer holds no request.
+var stateToChangeTimeout = 10 * time.Second
+
 // volumeStateToChange reads the state of a volume a request is to change. When the cluster cannot say, the volume
 // would pass for one in the state the store alone implies, available if detached; so the request is answered 503
 // and false returned.
@@ -72,7 +76,10 @@ func volumeStateToChange(ctx context.Context, w http.ResponseWriter, reader Volu
 	var states map[string]kubevirt.VolumeState
 	if reader != nil {
 		var err error
-		if states, err = reader.VolumeStates(ctx, []domain.Volume{v}); err != nil {
+		read, cancel := context.WithTimeout(ctx, stateToChangeTimeout)
+		states, err = reader.VolumeStates(read, []domain.Volume{v})
+		cancel()
+		if err != nil {
 			log.Printf("read the state of volume %s: %v", v.ID, err)
 			writeError(w, http.StatusServiceUnavailable, "VOLUME_STATE_UNAVAILABLE", "the volume's state could not be read from the cluster; try again")
 			return v, false
@@ -88,6 +95,7 @@ func applyVolumeStates(volumes []domain.Volume, states map[string]kubevirt.Volum
 		v := &volumes[i]
 		if st, ok := states[v.ID]; ok {
 			v.Status, v.StatusMessage = st.Status, st.Message
+			v.Growing, v.GrowMessage = st.Growing, st.GrowMessage
 		} else if v.RevertingTo != "" {
 			v.Status = kubevirt.VolumeReverting
 		} else if v.VMID != "" {
@@ -243,6 +251,8 @@ func writeVolumeError(w http.ResponseWriter, code int, err error) {
 		writeError(w, code, "VOLUME_PROVISION_FAILED", err.Error())
 	case errors.Is(err, storepkg.ErrVolumeNameInvalid):
 		writeError(w, http.StatusBadRequest, "INVALID_VOLUME_NAME", err.Error())
+	case errors.Is(err, storepkg.ErrVolumeNotLarger):
+		writeError(w, http.StatusBadRequest, "VOLUME_SIZE_NOT_LARGER", err.Error())
 	case errors.Is(err, storepkg.ErrVolumeSizeOutOfRange):
 		writeError(w, http.StatusBadRequest, "VOLUME_SIZE_OUT_OF_RANGE", err.Error())
 	case errors.Is(err, storepkg.ErrVolumeNameTaken):
@@ -504,7 +514,7 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 		if v.VMID == "" && !deletable(state.Status) {
 			why := state.Status
 			if state.StatusMessage != "" {
-				why += " (" + state.StatusMessage + ")"
+				why += " (" + hideServers(state.StatusMessage) + ")"
 			}
 			writeError(w, http.StatusConflict, "VOLUME_BUSY", "the volume is "+why+"; delete it once it is available")
 			return

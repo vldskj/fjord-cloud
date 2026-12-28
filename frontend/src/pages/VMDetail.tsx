@@ -65,7 +65,11 @@ export function VMDetail() {
     queryKey: keys.vm(projectId, vmId),
     queryFn: ({ signal }) => readVM(queryClient, projectId, vmId, signal),
     refetchInterval: untilLost<VirtualMachineDetail>((query) =>
-      vmActionSettling(projectId) || query.state.data?.moving || isVMBusy(query.state.data?.runtimeStatus ?? "") || isMediaBusy(query.state.data?.media)
+      vmActionSettling(projectId) ||
+      query.state.data?.moving ||
+      query.state.data?.rootDiskGrowing ||
+      isVMBusy(query.state.data?.runtimeStatus ?? "") ||
+      isMediaBusy(query.state.data?.media)
         ? BUSY_REFRESH_MS
         : LIST_REFRESH_MS,
     ),
@@ -442,6 +446,10 @@ export function VMDetail() {
           projectId={projectId}
           vm={vm}
           rootSize={formatQuantity(data.pvcCapacity) || formatBytes(vm.rootDiskBytes)}
+          rootGrowing={Boolean(data.rootDiskGrowing)}
+          rootGrowMessage={data.rootDiskGrowMessage}
+          rootBusy={reverting ? t.errorVM_REVERTING : deleting ? t.errorVM_DELETING : data.moving ? t.errorVM_MOVING : undefined}
+          onRootGrown={refresh}
           imageName={nameOf(vm.imageId)}
           fromIso={fromIso}
           cdroms={cdroms}

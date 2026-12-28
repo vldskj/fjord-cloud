@@ -69,6 +69,8 @@ type AccountOptions struct {
 	ProjectLeftovers func(ctx context.Context, projectID string) ([]string, error)
 	// HostNames has the names and addresses of the cluster's hosts, and whether these are all; nil without a cluster.
 	HostNames func() (names []string, known bool)
+	// StorageShares has where the disks are kept, as far as that is known; nil without a cluster. It must not wait.
+	StorageShares func() []domain.StorageShare
 	// BodyWait is how long a change waits for more of its body; 0 is a minute.
 	BodyWait time.Duration
 	// Cost is bcrypt's; 0 is 12. Tests take less.
@@ -315,7 +317,7 @@ func (a *accounts) shownTo(w http.ResponseWriter, user domain.User) http.Respons
 	if user.IsAdmin() {
 		return w
 	}
-	return &memberWriter{w, a.options.HostNames}
+	return &memberWriter{w, a.options.HostNames, a.options.StorageShares}
 }
 
 func hashToken(token string) string {

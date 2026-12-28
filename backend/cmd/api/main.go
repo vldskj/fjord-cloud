@@ -28,7 +28,7 @@ import (
 
 // readOnlyLoops is what the list of what would be done waits for: everything that says how its round went.
 func readOnlyLoops(networks bool, backups bool) []string {
-	loops := []string{"image cache", "disks", "vm delete sync", "floating ip sync"}
+	loops := []string{"image cache", "disks", "vm delete sync", "floating ip sync", "disk grow sync"}
 	if backups {
 		loops = append(loops, "backup line")
 	}
@@ -122,6 +122,7 @@ func main() {
 		statusReader.UsePodsIn(cfg.ContainerNamespace, cfg.KubernetesNamespace)
 		go statusReader.WatchHosts(context.Background())
 		accountOptions.HostNames = statusReader.HostNames
+		accountOptions.StorageShares = statusReader.StorageShares
 		usageReader, err := kubevirt.NewDynamicUsageReader(cfg.KubeVirtNamespace, cfg.KubeconfigPath)
 		if err != nil {
 			log.Fatalf("vm usage reader setup failed: %v", err)
@@ -137,6 +138,9 @@ func main() {
 		imageCache := kubevirt.NewImageCache(cfg.KubeVirtNamespace, cfg.KubeVirtStorageClassName, cfg.KubeVirtDiskAccessMode, applier, statusReader, db,
 			httpapi.NewImageSnapshotSource(db, statusReader)).WithUploads(uploads, time.Now())
 		go imageCache.Run(context.Background(), 15*time.Second)
+		// A volume or root disk grown in the database whose claim was not asked for the size yet is asked again.
+		go httpapi.NewDiskGrowSync(db, kubevirt.NewProvisioner(cfg.KubeVirtNamespace, cfg.KubeVirtStorageClassName, applier), statusReader).
+			Run(context.Background(), 30*time.Second)
 		provisioner := kubevirt.NewProvisioner(cfg.KubeVirtNamespace, cfg.KubeVirtStorageClassName, applier)
 		vmDNSServers, err := cfg.VMDNSServerList()
 		if err != nil {
@@ -165,6 +169,7 @@ func main() {
 			ImageUploadMaxBytes: uploadMaxBytes,
 			// The status reader also works out volumes' status.
 			VolumeStateReader: statusReader,
+			VolumeGrowth:      statusReader,
 			// And snapshots'; /api/v1/health reports whether the cluster serves them.
 			SnapshotStateReader: statusReader,
 			VMUsage:             db,

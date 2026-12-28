@@ -33,9 +33,13 @@ rules:
   - apiGroups: ["kubeovn.io"]
     resources: ["ips"]
     verbs: ["list"]
+  # Whether the storage class lets disks grow, and the room CDI leaves for the file system when it sizes a disk.
   - apiGroups: ["storage.k8s.io"]
     resources: ["storageclasses"]
     verbs: ["get"]
+  - apiGroups: ["cdi.kubevirt.io"]
+    resources: ["cdiconfigs"]
+    verbs: ["list"]
   # Whether the cluster runs containers: only one with Kata has the RuntimeClass.
   - apiGroups: ["node.k8s.io"]
     resources: ["runtimeclasses"]
@@ -95,10 +99,11 @@ rules:
   - apiGroups: ["k8s.cni.cncf.io"]
     resources: ["network-attachment-definitions"]
     verbs: ["get", "list", "create", "update", "delete"]
-  # An image cache's volume is deleted with the image, also when CDI has already removed its DataVolume.
+  # An image cache's volume is deleted with the image, also when CDI has already removed its DataVolume. A disk is
+  # grown by asking its claim for more: the API patches a claim's size and nothing else, and never asks for less.
   - apiGroups: [""]
     resources: ["persistentvolumeclaims"]
-    verbs: ["get", "list", "delete"]
+    verbs: ["get", "list", "patch", "delete"]
   - apiGroups: [""]
     resources: ["events"]
     verbs: ["list"]

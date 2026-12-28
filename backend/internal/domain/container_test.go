@@ -158,3 +158,23 @@ func TestContainerUnread(t *testing.T) {
 		}
 	}
 }
+
+// Whether a message is the user's program's own goes with the message, and does not stay when that goes.
+func TestContainerMessageFromProgram(t *testing.T) {
+	for _, own := range []bool{true, false} {
+		c := Container{Generation: 1, Launched: true, RestartPolicy: RestartAlways}
+		exit := &ContainerExit{Code: 1, Message: "m", FromProgram: own}
+		c.SetState(&ContainerPod{Generation: 1, Waiting: "CrashLoopBackOff", Exit: exit})
+		if c.Message != "m" || c.MessageFromProgram != own {
+			t.Errorf("waits: %q %v, want %v", c.Message, c.MessageFromProgram, own)
+		}
+		c.SetState(&ContainerPod{Generation: 1, Exit: exit, Finished: true})
+		if c.Message != "m" || c.MessageFromProgram != own {
+			t.Errorf("ended: %q %v, want %v", c.Message, c.MessageFromProgram, own)
+		}
+		c.SetState(&ContainerPod{Generation: 1, Failed: true, Message: "The node was low", Exit: exit})
+		if c.MessageFromProgram {
+			t.Error("the cluster's words are taken for the program's")
+		}
+	}
+}

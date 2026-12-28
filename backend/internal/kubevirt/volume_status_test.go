@@ -2,14 +2,18 @@ package kubevirt
 
 import (
 	"context"
+	"errors"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
+	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
@@ -113,6 +117,8 @@ var volumeLists = map[schema.GroupVersionResource]string{
 	{Group: "cdi.kubevirt.io", Version: "v1beta1", Resource: "datavolumes"}:    "DataVolumeList",
 	{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachineinstances"}: "VirtualMachineInstanceList",
 	{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachines"}:         "VirtualMachineList",
+	{Version: "v1", Resource: "persistentvolumeclaims"}:                        "PersistentVolumeClaimList",
+	{Group: "cdi.kubevirt.io", Version: "v1beta1", Resource: "cdiconfigs"}:     "CDIConfigList",
 }
 
 // A database restored from a backup older than a revert has a volume on disk 0, which the revert deleted, and
@@ -170,6 +176,109 @@ func TestVMDiskStates(t *testing.T) {
 	for i, w := range want {
 		if states[i].Status != w {
 			t.Errorf("disk %d: %+v, want %s", i, states[i], w)
+		}
+	}
+}
+
+// A volume whose disk asks for less than its size, or has been given less than it asks for, is growing; what the
+// cluster says against it is passed on. Growing does not change what the volume is otherwise.
+func TestVolumeStatesSayWhenADiskIsGrowing(t *testing.T) {
+	want := claimBytes(40<<30, 0.06)
+	pvc := func(volumeID string, request, capacity int64, condition map[string]any) *unstructured.Unstructured {
+		status := map[string]any{"capacity": map[string]any{"storage": strconv.FormatInt(capacity, 10)}}
+		if condition != nil {
+			status["conditions"] = []any{condition}
+		}
+		return &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim",
+			"metadata": map[string]any{"name": VolumeDataVolumeName(volumeID), "namespace": "fjord-vms"},
+			"spec":     map[string]any{"resources": map[string]any{"requests": map[string]any{"storage": strconv.FormatInt(request, 10)}}},
+			"status":   status}}
+	}
+	config := &unstructured.Unstructured{Object: cdiConfig(map[string]any{"global": "0.06"})}
+	growable := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass",
+		"metadata": map[string]any{"name": "kvirt"}, "allowVolumeExpansion": true}}
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), volumeLists, config, growable,
+		dvObject("asked", "Succeeded"), pvc("asked", claimBytes(20<<30, 0.06), claimBytes(20<<30, 0.06), nil),
+		dvObject("given", "Succeeded"), pvc("given", want, claimBytes(20<<30, 0.06), nil),
+		dvObject("grown", "Succeeded"), pvc("grown", want, want, nil),
+		dvObject("refused", "Succeeded"), pvc("refused", want, claimBytes(20<<30, 0.06),
+			map[string]any{"type": "ControllerResizeError", "status": "True", "message": "no room on the server"}))
+	r := NewStatusReader("fjord-vms", "kvirt", client)
+	var volumes []domain.Volume
+	for _, id := range []string{"asked", "given", "grown", "refused"} {
+		volumes = append(volumes, domain.Volume{ID: id, SizeBytes: 40 << 30})
+	}
+	states, err := r.VolumeStates(context.Background(), volumes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, growing := range map[string]bool{"asked": true, "given": true, "grown": false, "refused": true} {
+		if st := states[id]; st.Growing != growing || st.Status != VolumeAvailable {
+			t.Errorf("%s: %+v, want growing %v", id, st, growing)
+		}
+	}
+	if states["refused"].GrowMessage != "no room on the server" || states["given"].GrowMessage != "" {
+		t.Errorf("messages %q %q", states["refused"].GrowMessage, states["given"].GrowMessage)
+	}
+	// Where disks cannot grow, a volume the database grew still shows as growing and says why; a claim that only asks
+	// for less than CDI would now, as after its room for the file system changed, is as it is.
+	if err := client.Resource(schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "storageclasses"}).
+		Delete(context.Background(), "kvirt", v1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "persistentvolumeclaims"}).Namespace("fjord-vms").
+		Create(context.Background(), pvc("older", claimBytes(40<<30, 0.03), claimBytes(40<<30, 0.03), nil), v1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	volumes = append(volumes, domain.Volume{ID: "older", SizeBytes: 40 << 30})
+	r = NewStatusReader("fjord-vms", "kvirt", client) // what the class said is kept a while
+	if states, err = r.VolumeStates(context.Background(), volumes); err != nil {
+		t.Fatal(err)
+	}
+	for id, growing := range map[string]bool{"asked": true, "given": true, "refused": true, "grown": false, "older": false} {
+		st := states[id]
+		message := map[bool]string{true: notGrownMessage}[growing]
+		if id == "refused" {
+			message = "no room on the server" // what the cluster says comes first
+		}
+		if st.Growing != growing || st.GrowMessage != message {
+			t.Errorf("where disks cannot grow, %s: %+v, want growing %v", id, st, growing)
+		}
+	}
+}
+
+// A storage class that cannot be read says nothing of whether disks grow: a volume whose claim asks for less than its
+// size is not said to be on storage that does not let disks grow.
+func TestAnUnreadStorageClassSaysNothingOfGrowth(t *testing.T) {
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), volumeLists,
+		&unstructured.Unstructured{Object: growClaim(VolumeClaimName("asked", 0), strconv.FormatInt(claimBytes(20<<30, 0.06), 10),
+			strconv.FormatInt(claimBytes(20<<30, 0.06), 10))})
+	client.PrependReactor("get", "storageclasses", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("the cluster did not answer")
+	})
+	states, err := NewStatusReader("fjord-vms", "kvirt", client).VolumeStates(context.Background(), []domain.Volume{{ID: "asked", SizeBytes: 40 << 30}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := states["asked"]; st.GrowMessage == notGrownMessage {
+		t.Errorf("an unread class is said not to let disks grow: %+v", st)
+	}
+}
+
+// Disks can grow only where the storage class lets them.
+func TestVolumeGrowthOnlyWhereTheStorageClassAllowsIt(t *testing.T) {
+	class := func(name string, allow any) *unstructured.Unstructured {
+		sc := map[string]any{"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass", "metadata": map[string]any{"name": name}, "provisioner": "x"}
+		if allow != nil {
+			sc["allowVolumeExpansion"] = allow
+		}
+		return &unstructured.Unstructured{Object: sc}
+	}
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), volumeLists, class("grows", true), class("fixed", false), class("unsaid", nil))
+	for name, want := range map[string]bool{"grows": true, "fixed": false, "unsaid": false, "gone": false, "": false} {
+		got, _ := NewStatusReader("fjord-vms", name, client).VolumeGrowthSupported(context.Background())
+		if got != want {
+			t.Errorf("%q: %v, want %v", name, got, want)
 		}
 	}
 }

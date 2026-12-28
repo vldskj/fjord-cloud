@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -88,6 +90,15 @@ type Provisioner struct {
 	diskAccessMode   string
 	snapshotClass    string
 	networkGuard     bool
+	// toldLarger holds the claims, with what they asked for, logged as larger than the database says.
+	toldLarger sync.Map
+	// growTurn moves the claim a round of growClaims begins with on by one each round, so that claims the cluster does
+	// not answer for do not keep the same place in front.
+	growTurn atomic.Uint64
+	// conflicts counts, for volumes and root disks apart and by claim name and uid, the rounds in a row whose grow of
+	// the claim the cluster refused because the claim had changed since it was read.
+	conflicts   map[growSide]map[string]int
+	conflictsMu sync.Mutex
 }
 
 // UseNetworkGuard has new VMs on a subnet start with the network guard's groups.
