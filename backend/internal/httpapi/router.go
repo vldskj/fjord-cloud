@@ -572,6 +572,8 @@ type Dependencies struct {
 	Containers ContainerCluster
 	// Kubernetes runs users' Kubernetes clusters; nil turns them off.
 	Kubernetes *Kubernetes
+	// VMMoves moves running VMs between hosts; nil turns that off.
+	VMMoves *VMMoves
 	// VMUsage has what VMs used, which VMUsageSync writes; nil turns monitoring off.
 	VMUsage VMUsageStore
 	// Hosts tells admins of the servers that VMs run on; nil without a cluster.
@@ -682,6 +684,8 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			// The console hides Kubernetes clusters when this is false, and offers these versions.
 			"kubernetes":         has["kubernetes"],
 			"kubernetesVersions": kubernetesVersions(deps),
+			// The console offers admins to move VMs between hosts only when this is true.
+			"vmMoves": deps.VMMoves != nil,
 			// Those of the above that the cluster did not tell of and never did before. They are true, so that nothing is
 			// hidden that may be there.
 			"unread": unread,
@@ -779,6 +783,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 	// Public images. Only admins get to /api/v1/admin (WithAccounts).
 	registerMachineTypeRoutes(router, store)
 	registerHostRoutes(router, store, deps.Hosts)
+	registerVMMoveRoutes(router, vmMoveRoutes{store, statusReader, deps.Hosts, deps.VMMoves, vmLocks})
 
 	router.Get("/api/v1/admin/images", func(w http.ResponseWriter, r *http.Request) {
 		images, err := store.ListPublicImages(r.Context())
@@ -1417,7 +1422,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 	router.With(ownPages).Get("/api/v1/projects/{projectID}/vms/{vmID}/console/stream", streamWhileRunning(consoleStreamer.StreamVirtualMachineConsole))
 	router.With(ownPages).Get("/api/v1/projects/{projectID}/vms/{vmID}/vnc", streamWhileRunning(consoleStreamer.StreamVirtualMachineScreen))
 
-	registerVolumeRoutes(router, store, provisioner, deps.VolumeStateReader, deps.SnapshotStateReader, vmLocks)
+	registerVolumeRoutes(router, store, provisioner, deps.VolumeStateReader, deps.SnapshotStateReader, deps.VMMoves, vmLocks)
 	registerSnapshotRoutes(router, store, provisioner, deps.SnapshotStateReader, deps.VolumeStateReader, vmLocks)
 	registerRevertRoutes(router, store, provisioner, deps.VolumeStateReader, deps.SnapshotStateReader, vmLocks)
 	registerVMRevertRoutes(router, store, provisioner, deps.SnapshotStateReader, vmLocks)

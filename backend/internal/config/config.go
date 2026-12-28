@@ -82,6 +82,8 @@ type Config struct {
 	// BackupCronJob is the CronJob that backs up the database, as "namespace/name", whose last success the cluster page
 	// shows. Empty shows none.
 	BackupCronJob string
+	// VMMoves is "on" to let admins move running VMs to other hosts, or "off".
+	VMMoves string
 }
 
 func Load() Config {
@@ -122,19 +124,25 @@ func Load() Config {
 		ReservedCIDRs:          env("FJORD_RESERVED_CIDRS", "10.244.0.0/16,10.96.0.0/12,10.16.0.0/16,100.64.0.0/16"),
 		ReadOnlyMode:           env("FJORD_READ_ONLY", "off"),
 		BackupCronJob:          env("FJORD_BACKUP_CRONJOB", ""),
+		VMMoves:                env("FJORD_VM_MOVES", "off"),
 	}
 }
 
 // ReadOnly tells whether the API may change nothing. Anything but "on" and "off" is an error: somebody who writes
 // "true" must not find out by what is gone.
-func (c Config) ReadOnly() (bool, error) {
-	switch c.ReadOnlyMode {
+func (c Config) ReadOnly() (bool, error) { return onOrOff("FJORD_READ_ONLY", c.ReadOnlyMode) }
+
+// MoveVMs tells whether admins may move running VMs to other hosts.
+func (c Config) MoveVMs() (bool, error) { return onOrOff("FJORD_VM_MOVES", c.VMMoves) }
+
+func onOrOff(name, value string) (bool, error) {
+	switch value {
 	case "on":
 		return true, nil
 	case "off":
 		return false, nil
 	}
-	return false, fmt.Errorf("FJORD_READ_ONLY: %q is neither on nor off", c.ReadOnlyMode)
+	return false, fmt.Errorf("%s: %q is neither on nor off", name, value)
 }
 
 // VPCDNS returns the image and address of the VPCs' DNS servers. The image is empty when they are turned off; the

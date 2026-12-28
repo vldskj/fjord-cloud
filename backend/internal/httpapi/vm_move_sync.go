@@ -17,6 +17,10 @@ type VMMover interface {
 
 // VMMoveStore keeps the moves.
 type VMMoveStore interface {
+	StartVMMove(ctx context.Context, vm domain.VirtualMachine, fromHost, chosenHost, requestedBy string) (domain.VMMove, error)
+	StopVMMoveOf(ctx context.Context, vmID, reason string) (domain.VMMove, error)
+	ListVMMoves(ctx context.Context, since time.Time) ([]domain.VMMove, error)
+	VMMoving(ctx context.Context, vmID string) (bool, error)
 	ListUnendedVMMoves(ctx context.Context) ([]domain.VMMove, error)
 	StopVMMove(ctx context.Context, id, reason string) (domain.VMMove, error)
 	RecordVMMove(ctx context.Context, id string, step domain.VMMoveStep) error

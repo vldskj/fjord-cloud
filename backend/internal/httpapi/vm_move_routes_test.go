@@ -1,0 +1,140 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
+)
+
+func (f *fakeMoves) StartVMMove(_ context.Context, vm domain.VirtualMachine, from, chosen, by string) (domain.VMMove, error) {
+	if f.move.State != "" && f.move.EndedAt == nil {
+		return domain.VMMove{}, storepkg.ErrVMMoving
+	}
+	f.move = domain.VMMove{ID: "move-1", VMID: vm.ID, FromHost: from, ChosenHost: chosen, RequestedBy: by, State: domain.VMMoveWaiting}
+	return f.move, nil
+}
+
+func (f *fakeMoves) StopVMMoveOf(ctx context.Context, _, reason string) (domain.VMMove, error) {
+	if f.move.State == "" {
+		return domain.VMMove{}, storepkg.ErrNotFound
+	}
+	return f.StopVMMove(ctx, "", reason)
+}
+
+func (f *fakeMoves) ListVMMoves(context.Context, time.Time) ([]domain.VMMove, error) {
+	return []domain.VMMove{f.move}, nil
+}
+
+func (f *fakeMoves) VMMoving(context.Context, string) (bool, error) {
+	return f.move.State != "" && f.move.EndedAt == nil, f.do("moving")
+}
+
+func moveHost(name, why string, free int64) domain.Host {
+	return domain.Host{Name: name, Status: domain.HostReady, WhyNoVMs: why, MemoryBytes: free + domain.HostSystemMemory, Load: &domain.HostLoad{}}
+}
+
+type moveFixture struct {
+	accountTest
+	moves       *fakeMoves
+	provisioner *recordingProvisioner
+}
+
+func newMoveFixture(t *testing.T, status string, hosts ...domain.Host) moveFixture {
+	vm := domain.VirtualMachine{ID: "mine-web", ProjectID: "mine", Name: "web", Status: "Running", MemoryBytes: 2 << 30, CreatedAt: time.Unix(1000, 0).UTC()}
+	f := &fakeMoves{look: domain.VMMoveLook{Running: true, Host: "kvm1", Movable: true}}
+	provisioner := &recordingProvisioner{}
+	store := &fakeCatalogStore{vms: []domain.VirtualMachine{vm}, volumes: []domain.Volume{{ID: "mine-v", ProjectID: "mine", VMID: vm.ID}, {ID: "mine-free", ProjectID: "mine"}}}
+	return moveFixture{newAccountTest(t, NewRouterWithDependencies(Dependencies{Store: store, Provisioner: provisioner,
+		StatusReader: fakeStatusReader{statuses: map[string]string{vm.ID: status}},
+		Hosts:        fakeHosts{hosts: append([]domain.Host{moveHost("kvm1", "", 0)}, hosts...)}, VMMoves: &VMMoves{f, f}}), AccountOptions{}), f, provisioner}
+}
+
+const movePath = "/api/v1/admin/moves/mine/mine-web"
+
+func TestMoveVM(t *testing.T) {
+	f := newMoveFixture(t, "Running", moveHost("kvm2", "", 4<<30))
+	f.want(f.send("member", "POST", movePath, `{}`), http.StatusForbidden, "ADMIN_REQUIRED")
+	f.want(f.send("member", "GET", "/api/v1/admin/moves", ""), http.StatusForbidden, "ADMIN_REQUIRED")
+	f.want(f.send("member", "DELETE", movePath, ""), http.StatusForbidden, "ADMIN_REQUIRED")
+	f.want(f.send("root", "DELETE", movePath, ""), http.StatusConflict, "VM_NOT_MOVING")
+	f.want(f.send("root", "POST", movePath+"?createdAt=2020-01-01T00:00:00Z", `{}`), http.StatusConflict, "RECREATED")
+	w := f.send("root", "POST", movePath, `{"host":"kvm2"}`)
+	var made struct{ Data domain.VMMove }
+	if err := json.Unmarshal(w.Body.Bytes(), &made); err != nil || w.Code != http.StatusAccepted || made.Data.FromHost != "kvm1" || made.Data.ChosenHost != "kvm2" || made.Data.RequestedBy != "root" {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	f.want(f.send("root", "POST", movePath, ``), http.StatusConflict, "VM_MOVING")
+	if w := f.send("root", "DELETE", movePath, ""); w.Code != http.StatusAccepted || f.moves.move.Stopping != domain.VMMoveByAdmin {
+		t.Errorf("cancel: %d %+v", w.Code, f.moves.move)
+	}
+}
+
+func TestMoveVMRefuses(t *testing.T) {
+	room := moveHost("kvm2", "", 4<<30)
+	unread := domain.Host{Name: "kvm2", Status: domain.HostReady}
+	for name, c := range map[string]struct {
+		status string
+		look   func(*domain.VMMoveLook)
+		hosts  []domain.Host
+		body   string
+		want   int
+		code   string
+	}{
+		"stopped":                  {"Stopped", nil, []domain.Host{room}, `{}`, 409, "VM_MOVE_NOT_RUNNING"},
+		"paused":                   {"Paused", nil, []domain.Host{room}, `{}`, 409, "VM_MOVE_NOT_RUNNING"},
+		"cannot move":              {"Running", func(l *domain.VMMoveLook) { l.Movable = false }, []domain.Host{room}, `{}`, 409, "VM_NOT_MOVABLE"},
+		"where it is":              {"Running", nil, []domain.Host{room}, `{"host":"kvm1"}`, 400, "HOST_IS_THE_SAME"},
+		"no such host":             {"Running", nil, []domain.Host{room}, `{"host":"kvm9"}`, 404, "HOST_NOT_FOUND"},
+		"the only host":            {"Running", nil, nil, `{}`, 409, "HOST_UNAVAILABLE"},
+		"no kvm":                   {"Running", nil, []domain.Host{moveHost("kvm2", domain.HostNoKVM, 4<<30)}, `{}`, 409, "HOST_UNAVAILABLE"},
+		"chosen one has no kvm":    {"Running", nil, []domain.Host{room, moveHost("kvm3", domain.HostNoKVM, 4<<30)}, `{"host":"kvm3"}`, 409, "HOST_UNAVAILABLE"},
+		"no room":                  {"Running", nil, []domain.Host{moveHost("kvm2", "", 1<<30)}, `{}`, 409, "HOST_FULL"},
+		"no room on the chosen":    {"Running", nil, []domain.Host{room, moveHost("kvm3", "", 1<<30)}, `{"host":"kvm3"}`, 409, "HOST_FULL"},
+		"room not known":           {"Running", nil, []domain.Host{unread}, `{}`, 202, ""},
+		"room on one of the hosts": {"Running", nil, []domain.Host{moveHost("kvm3", "", 1<<30), room}, `{}`, 202, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newMoveFixture(t, c.status, c.hosts...)
+			if c.look != nil {
+				c.look(&f.moves.look)
+			}
+			w := f.send("root", "POST", movePath, c.body)
+			if w.Code != c.want || c.code != "" && errorCode(t, w) != c.code {
+				t.Errorf("%d %s", w.Code, w.Body)
+			}
+			if (f.moves.move.State != "") != (c.want == 202) {
+				t.Errorf("recorded: %+v", f.moves.move)
+			}
+		})
+	}
+	f := newMoveFixture(t, "Running", room)
+	f.moves.fails = "look"
+	f.want(f.send("root", "POST", movePath, `{}`), http.StatusServiceUnavailable, "VM_STATUS_UNAVAILABLE")
+}
+
+func TestVolumesStayPutWhileAVMMoves(t *testing.T) {
+	const volumes = "/api/v1/projects/mine/volumes/"
+	f := newMoveFixture(t, "Running", moveHost("kvm2", "", 4<<30))
+	f.moves.move.State = domain.VMMoveMoving
+	f.want(f.send("root", "POST", volumes+"mine-v/detach", ""), http.StatusConflict, "VM_MOVING")
+	f.want(f.send("root", "POST", volumes+"mine-free/attach", `{"vmId":"mine-web"}`), http.StatusConflict, "VM_MOVING")
+	f.moves.fails = "moving"
+	f.want(f.send("root", "POST", volumes+"mine-v/detach", ""), http.StatusServiceUnavailable, "VM_STATUS_UNAVAILABLE")
+	f.moves.fails, f.moves.move.EndedAt = "", &time.Time{}
+	if w := f.send("root", "POST", volumes+"mine-v/detach", ""); w.Code != http.StatusNoContent {
+		t.Errorf("once it is there: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestMovesTurnedOff(t *testing.T) {
+	a := hostsAPI(t, fakeHosts{})
+	for _, method := range []string{"POST", "DELETE"} {
+		a.want(a.send("root", method, movePath, ""), http.StatusNotImplemented, "VM_MOVES_DISABLED")
+	}
+	a.want(a.send("root", "GET", "/api/v1/admin/moves", ""), http.StatusNotImplemented, "VM_MOVES_DISABLED")
+}

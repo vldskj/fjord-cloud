@@ -28,18 +28,39 @@ func NewVMMover(namespace string, client dynamic.Interface) *VMMover {
 	return &VMMover{namespace: namespace, client: client}
 }
 
-// Ask asks the cluster to move a VM. Asking again changes nothing.
+// NewDynamicVMMover builds a VMMover from a kubeconfig, or in-cluster config when empty.
+func NewDynamicVMMover(namespace, kubeconfigPath string) (*VMMover, error) {
+	cfg, err := buildRESTConfig(kubeconfigPath)
+	if err != nil {
+		return nil, err
+	}
+	client, err := dynamic.NewForConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return NewVMMover(namespace, client), nil
+}
+
+// Ask asks the cluster to move a VM. Asking again changes nothing. The migration goes with the VM's instance, as
+// nothing else clears away one whose VM was deleted meanwhile.
 func (v *VMMover) Ask(ctx context.Context, move domain.VMMove) error {
+	vmi, err := v.client.Resource(vmInstances).Namespace(v.namespace).Get(ctx, move.VMID, metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
 	spec := map[string]any{"vmiName": move.VMID}
 	if move.ChosenHost != "" {
 		spec["addedNodeSelector"] = map[string]any{"kubernetes.io/hostname": move.ChosenHost}
 	}
-	_, err := v.client.Resource(vmMigrations).Namespace(v.namespace).Create(ctx, &unstructured.Unstructured{Object: map[string]any{
+	_, err = v.client.Resource(vmMigrations).Namespace(v.namespace).Create(ctx, &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "kubevirt.io/v1",
 		"kind":       "VirtualMachineInstanceMigration",
 		"metadata": map[string]any{
 			"name": move.ID, "namespace": v.namespace,
 			"labels": map[string]any{"app.kubernetes.io/managed-by": "fjord-cloud", "fjord-cloud.io/project": move.ProjectID},
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": vmi.GetAPIVersion(), "kind": vmi.GetKind(), "name": vmi.GetName(), "uid": string(vmi.GetUID()),
+			}},
 		},
 		"spec": spec,
 	}}, metav1.CreateOptions{})

@@ -36,6 +36,9 @@ VALUES ('platform-web', 'platform', 'web', 'platform-cirros', 'Running', 2, 100,
 		t.Errorf("moving %v %v", moving, err)
 	}
 
+	if _, err := db.StopVMMoveOf(ctx, "platform-db", domain.VMMoveByAdmin); !errors.Is(err, ErrNotFound) {
+		t.Errorf("stop the move of a vm that has none: %v", err)
+	}
 	for _, reason := range []string{domain.VMMoveNoRoom, domain.VMMoveByAdmin} {
 		if m, err := db.StopVMMove(ctx, move.ID, reason); err != nil || m.Stopping != domain.VMMoveNoRoom {
 			t.Errorf("stop for %s: %+v %v", reason, m, err)
@@ -74,6 +77,9 @@ VALUES ('platform-web', 'platform', 'web', 'platform-cirros', 'Running', 2, 100,
 	}
 
 	exec(t, db, `UPDATE virtual_machines SET status = 'Deleting' WHERE id = 'platform-web'`)
+	if m, err := db.StopVMMoveOf(ctx, vm.ID, domain.VMMoveByAdmin); err != nil || m.ID != next.ID || m.Stopping != domain.VMMoveByAdmin {
+		t.Errorf("stop the move of a vm: %+v %v", m, err)
+	}
 	exec(t, db, `UPDATE vm_moves SET ended_at = now()`)
 	if _, err := db.StartVMMove(ctx, vm, "kvm1", "", "root"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("a vm being deleted: %v", err)

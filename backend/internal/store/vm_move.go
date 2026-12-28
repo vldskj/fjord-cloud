@@ -112,6 +112,18 @@ WHERE id = $1 AND ended_at IS NULL`, id, reason)
 	return p.getVMMove(ctx, id)
 }
 
+// StopVMMoveOf is StopVMMove for the move of a VM that goes on.
+func (p *Postgres) StopVMMoveOf(ctx context.Context, vmID, reason string) (domain.VMMove, error) {
+	moves, err := p.listVMMoves(ctx, `WHERE m.vm_id = $1 AND m.ended_at IS NULL`, vmID)
+	if err == nil && len(moves) == 0 {
+		err = ErrNotFound
+	}
+	if err != nil {
+		return domain.VMMove{}, err
+	}
+	return p.StopVMMove(ctx, moves[0].ID, reason)
+}
+
 // RecordVMMove writes down where a move that goes on is. An end is final.
 func (p *Postgres) RecordVMMove(ctx context.Context, id string, step domain.VMMoveStep) error {
 	ended := step.State == domain.VMMoveDone || step.State == domain.VMMoveFailed || step.State == domain.VMMoveCanceled

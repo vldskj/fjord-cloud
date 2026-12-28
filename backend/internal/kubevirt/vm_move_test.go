@@ -2,6 +2,7 @@ package kubevirt
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,7 +26,8 @@ func moveObject(apiVersion, kind, name string, labels, status map[string]any) *u
 }
 
 func TestVMMoverAsksOnceAndTakesBack(t *testing.T) {
-	ctx, mover := context.Background(), moverOf()
+	ctx := context.Background()
+	mover := moverOf(moveObject("kubevirt.io/v1", "VirtualMachineInstance", "platform-web", nil, nil), moveObject("kubevirt.io/v1", "VirtualMachineInstance", "platform-db", nil, nil))
 	move := domain.VMMove{ID: "move-1", ProjectID: "platform", VMID: "platform-web", ChosenHost: "kvm2"}
 	for range 2 {
 		if err := mover.Ask(ctx, move); err != nil {
@@ -42,6 +44,9 @@ func TestVMMoverAsksOnceAndTakesBack(t *testing.T) {
 		}
 		if host, found, _ := unstructured.NestedString(made.Object, "spec", "addedNodeSelector", "kubernetes.io/hostname"); host != want || found != (want != "") {
 			t.Errorf("%s goes to %q, want %q", id, host, want)
+		}
+		if owners := made.GetOwnerReferences(); len(owners) != 1 || owners[0].Kind != "VirtualMachineInstance" || !strings.HasPrefix(string(owners[0].UID), "uid-platform-") {
+			t.Errorf("%s goes with %+v", id, owners)
 		}
 	}
 	for range 2 {

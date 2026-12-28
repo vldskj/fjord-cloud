@@ -307,7 +307,7 @@ func lockVM(w http.ResponseWriter, r *http.Request, vmLocks *vpcLocks, projectID
 // registerVolumeRoutes serves volumes. Attach, detach and VM delete hold the VM's lock across their store
 // and cluster steps, so two requests for one VM cannot interleave and leave the store and the VM spec
 // disagreeing about which volumes are attached.
-func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisioner, reader VolumeStateReader, snapshots SnapshotStateReader, vmLocks *vpcLocks) {
+func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisioner, reader VolumeStateReader, snapshots SnapshotStateReader, moves *VMMoves, vmLocks *vpcLocks) {
 	const base = "/api/v1/projects/{projectID}/volumes"
 
 	router.Get(base, func(w http.ResponseWriter, r *http.Request) {
@@ -413,6 +413,9 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 				writeError(w, http.StatusConflict, "VOLUME_VM_RECREATED", "the volume was created but not attached: "+storepkg.ErrRecreated.Error())
 				return
 			}
+			if !moves.refuse(w, r, vm.ID) {
+				return
+			}
 			if err := store.AttachVolume(r.Context(), projectID, v.ID, request.VMID); err != nil {
 				writeVolumeError(w, 0, err)
 				return
@@ -515,6 +518,9 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 			writeVolumeError(w, 0, storepkg.ErrVolumeOtherVM)
 			return
 		}
+		if !moves.refuse(w, r, vm.ID) {
+			return
+		}
 		if attachVolume(r.Context(), w, store, provisioner, reader, v, request.VMID) {
 			w.WriteHeader(http.StatusNoContent)
 		}
@@ -557,6 +563,9 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 		}
 		// A VM being deleted may still run on it; the volume comes free with the VM's record.
 		if vm, err := store.GetVirtualMachine(r.Context(), projectID, v.VMID); err == nil && !refuseWhileVMDeleting(w, vm) {
+			return
+		}
+		if !moves.refuse(w, r, v.VMID) {
 			return
 		}
 		if err := provisioner.DetachVolume(r.Context(), v.VMID, v.ID); err != nil {

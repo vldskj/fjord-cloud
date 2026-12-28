@@ -19,6 +19,8 @@ const names: Record<string, [ko: string, en: string]> = {
   "DELETE /admin/projects/{projectID}": ["프로젝트 삭제", "Delete project"],
   "POST /admin/projects/{projectID}/members": ["멤버 추가", "Add members"],
   "DELETE /admin/projects/{projectID}/members/{userID}": ["멤버 제거", "Remove member"],
+  "POST /admin/moves/{projectID}/{vmID}": ["가상 머신 옮기기", "Move virtual machine"],
+  "DELETE /admin/moves/{projectID}/{vmID}": ["가상 머신 옮기기 취소", "Cancel moving virtual machine"],
   "POST /admin/machine-types": ["머신 타입 추가", "Add machine type"],
   "PATCH /admin/machine-types/{machineTypeID}": ["머신 타입 수정", "Edit machine type"],
   "PUT /admin/machine-types/custom": ["직접 입력 한도 수정", "Edit custom size limits"],
