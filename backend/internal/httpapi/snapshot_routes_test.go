@@ -142,14 +142,17 @@ func (p *recordingProvisioner) DeleteSnapshot(ctx context.Context, s domain.Snap
 
 // fakeSnapshotReader answers snapshot states from a map, unknown ones as Creating.
 type fakeSnapshotReader struct {
-	states      map[string]kubevirt.SnapshotState
-	halted      map[string]bool
-	roots       map[string]kubevirt.RootDiskState // missing VMs read as a ready root disk
-	media       map[string]kubevirt.MediaState    // missing VMs read as an empty drive
-	mediaErr    error                             // MediaStates fails with it
-	missing     map[string]bool                   // VMs gone from the cluster
-	err         error                             // SnapshotStates fails with it
-	rootsErr    error                             // RootDiskStates fails with it
+	states map[string]kubevirt.SnapshotState
+	halted map[string]bool
+	roots  map[string]kubevirt.RootDiskState // missing VMs read as a ready root disk
+	media  map[string]kubevirt.MediaState    // missing VMs read as an empty drive
+	// copies, when set for a VM, are the numbers of its ISO copies in the cluster: its drive is then read as the cluster
+	// reader reads it, looking only past the number known cleared.
+	copies      map[string][]int
+	mediaErr    error           // MediaStates fails with it
+	missing     map[string]bool // VMs gone from the cluster
+	err         error           // SnapshotStates fails with it
+	rootsErr    error           // RootDiskStates fails with it
 	reads       int
 	unserved    bool
 	unservedErr error // what asking whether snapshots are served fails with

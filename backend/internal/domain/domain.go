@@ -217,7 +217,8 @@ type VirtualMachine struct {
 	MediaImageID    string `json:"mediaImageId,omitempty"`
 	MediaGeneration int    `json:"-"`
 	MediaNewest     int    `json:"-"`
-	// MediaCleared is the newest number up to which no copy is left in the cluster but the one in the drive.
+	// MediaCleared is the newest number up to which no copy is left in the cluster. It stays below the copy in the
+	// drive, which is looked for again once it is taken out: see MediaClearable.
 	// MediaLeft numbers disks that were in the way of a copy: they are not the VM's, and never deleted with it.
 	MediaCleared int   `json:"-"`
 	MediaLeft    []int `json:"-"`
@@ -363,4 +364,14 @@ type VPCRanges struct {
 type SubnetInside struct {
 	OVNSubnetName string
 	CIDRs         []string
+}
+
+// MediaClearable is what MediaCleared may become when a read of the cluster finds no old copy of the VM's drive: the
+// number below the copy in the drive, as that copy is still there and is to be found and deleted once it is taken
+// out; the newest when the drive is empty.
+func (vm VirtualMachine) MediaClearable() int {
+	if vm.MediaImageID != "" {
+		return min(vm.MediaGeneration-1, vm.MediaNewest)
+	}
+	return vm.MediaNewest
 }
