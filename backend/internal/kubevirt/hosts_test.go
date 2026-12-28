@@ -39,6 +39,7 @@ func parsed(t *testing.T, text string) *unstructured.Unstructured {
 type testNode struct {
 	name, labels, kvm, conditions string
 	cordoned                      bool
+	taints                        string
 }
 
 func (n testNode) object(t *testing.T) *unstructured.Unstructured {
@@ -46,10 +47,10 @@ func (n testNode) object(t *testing.T) *unstructured.Unstructured {
 	if n.conditions == "" {
 		n.conditions = `{"type":"Ready","status":"True"}`
 	}
-	return parsed(t, fmt.Sprintf(`{"apiVersion":"v1","kind":"Node","metadata":{"name":%q,"labels":{%s}},"spec":{"unschedulable":%v},
+	return parsed(t, fmt.Sprintf(`{"apiVersion":"v1","kind":"Node","metadata":{"name":%q,"labels":{%s}},"spec":{"unschedulable":%v,"taints":[%s]},
 "status":{"capacity":{"cpu":"16","memory":"32Gi"},"allocatable":{"cpu":"16","memory":"30Gi","devices.kubevirt.io/kvm":%q},"conditions":[%s],
 "addresses":[{"type":"InternalIP","address":"10.0.0.9"},{"type":"Hostname","address":%q}],"nodeInfo":{"osImage":"Rocky","kubeletVersion":"v1.37.2"}}}`,
-		n.name, n.labels, n.cordoned, n.kvm, n.conditions, n.name))
+		n.name, n.labels, n.cordoned, n.taints, n.kvm, n.conditions, n.name))
 }
 
 func leaseOf(t *testing.T, node string, ago time.Duration) *unstructured.Unstructured {
@@ -129,6 +130,40 @@ func TestHostWithAWrongClock(t *testing.T) {
 	}
 }
 
+// The API's own loop looks often enough that a clock that is slow does not matter to who looks once.
+func TestHostWithASlowClockAnswers(t *testing.T) {
+	client := hostsClient(testNode{name: "slow", labels: canRunVMs, kvm: "1k"}.object(t), leaseOf(t, "slow", 65*time.Second))
+	r := NewStatusReader("fjord-vms", "fast", client)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	r.WatchHosts(ctx)
+	if err := client.Tracker().Update(leases, leaseOf(t, "slow", 55*time.Second), nodeLeaseNamespace); err != nil {
+		t.Fatal(err)
+	}
+	r.WatchHosts(ctx)
+	hosts, err := r.Hosts(t.Context())
+	if err != nil || hosts[0].Status != domain.HostReady || !hosts[0].RunsVMs() {
+		t.Errorf("%+v %v", hosts, err)
+	}
+	if hostsEvery >= nodeLeaseFor {
+		t.Errorf("a lease of %s is looked at every %s", nodeLeaseFor, hostsEvery)
+	}
+}
+
+func TestHostWithATaint(t *testing.T) {
+	for taints, want := range map[string]string{
+		`{"key":"gpu","effect":"NoSchedule"}`:                                        domain.HostTainted,
+		`{"key":"gpu","effect":"PreferNoSchedule"},{"key":"x","effect":"NoExecute"}`: domain.HostTainted,
+		`{"key":"gpu","effect":"PreferNoSchedule"}`:                                  "",
+		`{"key":"node-role.kubernetes.io/control-plane","effect":"NoSchedule"}`:      domain.HostControlPlane,
+	} {
+		r := NewStatusReader("fjord-vms", "fast", hostsClient(testNode{name: "a", labels: canRunVMs, kvm: "1k", taints: taints}.object(t), leaseOf(t, "a", time.Second)))
+		if hosts, err := r.Hosts(t.Context()); err != nil || hosts[0].WhyNoVMs != want {
+			t.Errorf("%s: %+v %v", taints, hosts, err)
+		}
+	}
+}
+
 func hostPod(t *testing.T, namespace, name, node, phase, cpu, memory string) *unstructured.Unstructured {
 	t.Helper()
 	return parsed(t, fmt.Sprintf(`{"apiVersion":"v1","kind":"Pod","metadata":{"name":%q,"namespace":%q},"spec":{"nodeName":%q,"containers":[{"name":"c","resources":{"requests":{"cpu":%q,"memory":%q}}}]},"status":{"phase":%q}}`,
@@ -148,10 +183,11 @@ func TestHostLoad(t *testing.T) {
 		hostVMI(t, "one", "a", "Running"), hostVMI(t, "two", "a", "Running"), hostVMI(t, "ended", "a", "Succeeded"), hostVMI(t, "waits", "", "Pending"),
 		hostPod(t, "fjord-vms", "launcher-one", "a", "Running", "200m", "2300Mi"), hostPod(t, "fjord-vms", "launcher-two", "a", "Running", "200m", "2300Mi"),
 		hostPod(t, "fjord-vms", "launcher-ended", "a", "Succeeded", "200m", "2300Mi"), hostPod(t, "fjord-vms", "launcher-waits", "", "Pending", "200m", "2300Mi"),
-		hostPod(t, "fjord-containers", "web", "a", "Running", "2", "1Gi"), hostPod(t, "other", "not-ours", "a", "Running", "4", "8Gi"),
+		hostPod(t, "fjord-containers", "web", "a", "Running", "250m", "512Mi"), hostPod(t, "fjord-containers", "db", "a", "Running", "250m", "168Mi"),
+		hostPod(t, "fjord-kubernetes", "control-plane", "a", "Running", "750m", "344Mi"), hostPod(t, "other", "not-ours", "a", "Running", "4", "8Gi"),
 	)
 	r := NewStatusReader("fjord-vms", "fast", client)
-	r.UseContainers("fjord-containers")
+	r.UsePodsIn("fjord-containers", "fjord-kubernetes")
 	hosts, err := r.Hosts(t.Context())
 	if err != nil || len(hosts) != 2 {
 		t.Fatalf("%v %v", hosts, err)
@@ -221,11 +257,11 @@ func TestHostNamesAreRemembered(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	r.WatchHostNames(ctx) // looks once
+	r.WatchHosts(ctx) // looks once
 	if err := client.Resource(clusterNodes).Delete(t.Context(), "b", metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	r.WatchHostNames(ctx)
+	r.WatchHosts(ctx)
 	if names, known := r.HostNames(); !known || !slices.Equal(names, []string{"10.0.0.9", "a", "b"}) {
 		t.Errorf("%v %v", names, known)
 	}

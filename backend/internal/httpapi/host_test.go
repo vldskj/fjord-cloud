@@ -69,19 +69,25 @@ func TestHosts(t *testing.T) {
 func TestHideHostNames(t *testing.T) {
 	names := []string{"kvm1.example.com", "10.0.0.12", "kvm10", "kvm1"}
 	for text, want := range map[string]string{
-		"kvm1":                              "a host",
-		"kvm1 and kvm10, kvm1.":             "a host and a host, a host.",
-		"the VM kvm1-test and my-kvm1":      "the VM kvm1-test and my-kvm1",
-		"kvm1-test on kvm1":                 "kvm1-test on a host",
-		"kvm11 kvm1kvm1 xkvm1":              "kvm11 kvm1kvm1 xkvm1",
-		"kvm1kvm1 kvm1":                     "kvm1kvm1 a host",
-		"dial https://10.0.0.12:10250/x":    "dial https://a host:10250/x",
-		"10.0.0.120 is another":             "10.0.0.120 is another",
-		"at kvm1.example.com":               "at a host",
-		`node "old-7" not found`:            `node a host not found`,
-		"Successfully assigned a/b to old7": "Successfully assigned a/b to a host",
-		"0/3 nodes are available: 3 no":     "0/3 nodes are available: 3 no",
-		"":                                  "",
+		"kvm1":                                             "a host",
+		"kvm1 and kvm10, kvm1.":                            "a host and a host, a host.",
+		"the VM kvm1-test and my-kvm1":                     "the VM kvm1-test and my-kvm1",
+		"kvm1-test on kvm1":                                "kvm1-test on a host",
+		"kvm11 kvm1kvm1 xkvm1":                             "kvm11 kvm1kvm1 xkvm1",
+		"kvm1kvm1 kvm1":                                    "kvm1kvm1 a host",
+		"dial https://10.0.0.12:10250/x":                   "dial https://a host:10250/x",
+		"10.0.0.120 is another":                            "10.0.0.120 is another",
+		"at kvm1.example.com":                              "at a host",
+		`node "old-7" not found`:                           `node a host not found`,
+		"kvm1.lab.example.com. Next":                       "a host. Next",
+		"Node kvm9 is not ready":                           "Node a host is not ready",
+		"Node worker-a status is now: Node":                "Node a host status is now: Node",
+		"node old.example.com: gone":                       "node a host: gone",
+		"1 node(s) had untolerated taint, 2 node affinity": "1 node(s) had untolerated taint, 2 node affinity",
+		"node is not ready, nodes are available":           "node is not ready, nodes are available",
+		"Successfully assigned a/b to old7":                "Successfully assigned a/b to a host",
+		"0/3 nodes are available: 3 no":                    "0/3 nodes are available: 3 no",
+		"":                                                 "",
 	} {
 		if got := hideHostNames(text, names); got != want {
 			t.Errorf("%q: got %q, want %q", text, got, want)
