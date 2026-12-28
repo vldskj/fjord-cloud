@@ -61,14 +61,20 @@ func consoleShell(session string) []string {
 //
 // Once the session's owner is dead the kernel sends SIGHUP to the foreground, but not to the shell that waits for it,
 // nor does that shell see its terminal end: the runtime may keep the other side open. So it is killed, as are those between
-// it and the foreground when a shell was started in the shell. SIGHUP would have bash end its background jobs as well.
+// it and the foreground when a shell was started in the shell: bash would end its background jobs upon SIGHUP. A bash that
+// was started in the shell and waits at its prompt is the foreground itself, gets SIGHUP and does end them.
 //
-// It has nothing but the shell to work with. In /proc/N/stat there follow on the name, which is in brackets: the state, the
-// parent, the group, the session, the terminal and the group in its foreground.
+// It has nothing but the shell to work with. In /proc/N/stat there follow on the name, which is in brackets and may have
+// brackets and line breaks in it: the state, the parent, the group, the session, the terminal and the group in its
+// foreground.
 func hangUp(session string) []string {
 	return []string{shellPath, "-c", `stat() {
-  read -r line 2>/dev/null <"/proc/$1/stat" || return
+  line=
+  while read -r more || [ -n "$more" ]; do line="$line $more"; done 2>/dev/null <"/proc/$1/stat"
+  if [ -z "$line" ]; then return 1; fi
+  set -f
   set -- ${line##*) }
+  set +f
   parent=$2 group=$3 session=$4 front=$6
 }
 for f in /proc/[0-9]*/cmdline; do
@@ -86,6 +92,7 @@ for f in /proc/[0-9]*/cmdline; do
     while [ "$parent" != "$owner" ] && [ "$parent" -gt 1 ]; do
       p=$parent
       stat "$p" || break
+      if [ "$session" != "$owner" ]; then break; fi
       if [ "$group" != "$shown" ]; then shells="$shells $p"; fi
     done
   done

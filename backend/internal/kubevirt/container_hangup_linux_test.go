@@ -32,6 +32,33 @@ func processes(t *testing.T, session int) []string {
 	return found
 }
 
+// sleeper has this test binary do nothing, as a process of another name.
+const sleeper = "FJORD_TEST_SLEEP"
+
+func init() {
+	if name, ok := os.LookupEnv(sleeper); ok {
+		_ = os.WriteFile("/proc/self/comm", []byte(name), 0)
+		time.Sleep(time.Hour)
+	}
+}
+
+// named is a process whose name, in /proc/N/stat, is this.
+func named(t *testing.T, name string) *exec.Cmd {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(self)
+	cmd.Env = []string{sleeper + "=" + name}
+	return cmd
+}
+
+func zombie(pid int) bool {
+	stat, _ := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	return strings.HasPrefix(string(stat[strings.LastIndex(string(stat), ")")+1:]), " Z")
+}
+
 // TestHangUp runs consoles on real terminals, with the shells there are. The other side of the terminal stays open, as a
 // container runtime may leave it.
 func TestHangUp(t *testing.T) {
@@ -115,6 +142,31 @@ func TestHangUp(t *testing.T) {
 				if _, err := terminal.WriteString(c.typed); err != nil {
 					t.Fatal(err)
 				}
+				// What the container itself runs, and processes with names that are hard to read. They are in the test's session.
+				var others []*exec.Cmd
+				like := fmt.Sprintf(") S %d 1 %d", owner, owner)
+				for i, name := range []string{"sleep", "a b", "*) *", "\n", "a\nb", "a\n) S 1 1\n", like, like[:min(len(like), 14)] + "\n"} {
+					other := exec.Command(filepath.Join(bin, "sleep"), "1005")
+					if i > 0 {
+						other = named(t, name)
+					}
+					if err := other.Start(); err != nil {
+						t.Fatal(err)
+					}
+					others = append(others, other)
+					for i > 0 {
+						if now, _ := os.ReadFile(fmt.Sprintf("/proc/%d/comm", other.Process.Pid)); string(now) == name[:min(len(name), 15)]+"\n" {
+							break
+						}
+						time.Sleep(time.Millisecond)
+					}
+				}
+				defer func() {
+					for _, other := range others {
+						_ = other.Process.Kill()
+						_ = other.Wait()
+					}
+				}()
 				until("not all runs", func(now []string) bool {
 					return slices.Contains(now, left[0]) && slices.Contains(now, left[1]) && (c.front == "" || slices.Contains(now, c.front))
 				})
@@ -140,6 +192,11 @@ func TestHangUp(t *testing.T) {
 				time.Sleep(200 * time.Millisecond)
 				if now := processes(t, owner); !slices.Equal(now, left) {
 					t.Errorf("then there is %q", now)
+				}
+				for i, other := range others {
+					if err := syscall.Kill(other.Process.Pid, 0); err != nil || zombie(other.Process.Pid) {
+						t.Errorf("process %d that is not of the console has ended: %v", i, err)
+					}
 				}
 			})
 		}
