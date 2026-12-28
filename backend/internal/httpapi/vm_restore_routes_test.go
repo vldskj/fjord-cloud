@@ -62,6 +62,9 @@ func TestVMRestoreRoutes(t *testing.T) {
 	}
 
 	vmPath := projectBase + "/vms/" + id
+	if code, out := e.do(t, http.MethodGet, vmPath+"/backup-estimate", ""); code != http.StatusOK || data(out)["seconds"] == nil {
+		t.Fatalf("estimate: %d %v", code, out)
+	}
 	refused := func(what, method, path string) {
 		t.Helper()
 		if code, out := e.do(t, method, path, ""); code != http.StatusConflict || errCode(out) != "VM_RESTORING" {

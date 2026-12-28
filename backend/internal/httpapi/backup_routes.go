@@ -205,6 +205,7 @@ func registerBackupRoutes(router chi.Router, backups *Backups, store Store, prov
 		router.Post("/api/v1/projects/{projectID}/volumes/{volumeID}/restore/cancel", off)
 		router.Post("/api/v1/projects/{projectID}/volumes/{volumeID}/restore/accept", off)
 		router.Get("/api/v1/projects/{projectID}/volumes/{volumeID}/backup-estimate", off)
+		router.Get("/api/v1/projects/{projectID}/vms/{vmID}/backup-estimate", off)
 		router.Get("/api/v1/admin/backup-store", off)
 		return
 	}
@@ -425,6 +426,31 @@ func registerBackupRoutes(router chi.Router, backups *Backups, store Store, prov
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"data": applyVolumeStates([]domain.Volume{v}, nil)[0]})
+	})
+
+	// The estimate is about how long a backup of the VM, its root disk and attached volumes, asked for now, would hold it.
+	router.Get("/api/v1/projects/{projectID}/vms/{vmID}/backup-estimate", func(w http.ResponseWriter, r *http.Request) {
+		projectID := chi.URLParam(r, "projectID")
+		vm, err := store.GetVirtualMachine(r.Context(), projectID, chi.URLParam(r, "vmID"))
+		if err != nil {
+			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
+			return
+		}
+		volumes, err := store.ListVolumesOfVM(r.Context(), projectID, vm.ID)
+		if err != nil {
+			writeBackupError(w, err)
+			return
+		}
+		size := vm.RootDiskBytes
+		for _, v := range volumes {
+			size += v.SizeBytes
+		}
+		seconds, err := backups.estimate(r.Context(), size)
+		if err != nil {
+			writeBackupError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"data": map[string]int64{"seconds": seconds}})
 	})
 
 	// The estimate is about how long a backup of the volume, asked for now, would hold it.
