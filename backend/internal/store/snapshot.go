@@ -58,6 +58,13 @@ func (p *Postgres) CreateRootDiskSnapshot(ctx context.Context, projectID string,
 		return domain.Snapshot{}, ErrSnapshotNameInvalid
 	}
 	s, err := inQuota(ctx, p, projectID, func(tx pgx.Tx) (domain.Snapshot, error) {
+		var locked string
+		if err := tx.QueryRow(ctx, `SELECT id FROM virtual_machines WHERE project_id = $1 AND id = $2 FOR UPDATE`, projectID, vm.ID).Scan(&locked); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return domain.Snapshot{}, err
+		}
+		if err := vmBackedUp(ctx, tx, vm.ID); err != nil {
+			return domain.Snapshot{}, err
+		}
 		return scanSnapshot(tx.QueryRow(ctx, `
 INSERT INTO snapshots (id, project_id, name, source, volume_id, volume_name, vm_id, vm_name, size_bytes)
 VALUES ($1, $2, $3, 'rootdisk', '', '', $4, $5, $6)

@@ -318,7 +318,7 @@ SELECT * FROM (VALUES
 ) AS defaults (id, project_id, name, os_type, source_url, status, scope)
 WHERE EXISTS (SELECT 1 FROM first)
 ON CONFLICT (id) DO NOTHING;
-`+securityGroupSchema+seedDefaultSecurityGroups+floatingIPSchema+loadBalancerSchema+vpcDNSSchema+vmAddressSchema+containerSchema+accountSchema+projectQuotaSchema+kubernetesClusterSchema+kubernetesWorkerSchema+auditSchema+backupSchema)
+`+securityGroupSchema+seedDefaultSecurityGroups+floatingIPSchema+loadBalancerSchema+vpcDNSSchema+vmAddressSchema+containerSchema+accountSchema+projectQuotaSchema+kubernetesClusterSchema+kubernetesWorkerSchema+auditSchema+backupSchema+vmBackupSchema)
 	return err
 }
 
@@ -441,16 +441,22 @@ WHERE project_id = $1 AND id = $2`, projectID, vmID))
 }
 
 // MarkVirtualMachineDeleting records that a VM's deletion was asked for. Its row goes when the cluster has let it go.
+// Not while a backup of it waits or is copied.
 func (p *Postgres) MarkVirtualMachineDeleting(ctx context.Context, projectID string, vmID string) error {
-	tag, err := p.pool.Exec(ctx, `UPDATE virtual_machines SET status = $3 WHERE project_id = $1 AND id = $2`,
-		projectID, vmID, domain.VirtualMachineDeleting)
-	if err != nil {
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		var id string
+		if err := tx.QueryRow(ctx, `SELECT id FROM virtual_machines WHERE project_id = $1 AND id = $2 FOR UPDATE`, projectID, vmID).Scan(&id); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNotFound
+			}
+			return err
+		}
+		if err := vmBackedUp(ctx, tx, vmID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE virtual_machines SET status = $2 WHERE id = $1`, vmID, domain.VirtualMachineDeleting)
 		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
+	})
 }
 
 // ListDeletingVirtualMachines lists the VMs of every project whose deletion was asked for.

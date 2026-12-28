@@ -161,6 +161,9 @@ func (p *Postgres) AttachVolume(ctx context.Context, projectID string, volumeID 
 		}
 		return err
 	}
+	if err := vmBackedUp(ctx, tx, vmID); err != nil {
+		return err
+	}
 	v, err := scanVolume(tx.QueryRow(ctx, `SELECT `+volumeSelectColumns+` FROM volumes WHERE project_id = $1 AND id = $2 FOR UPDATE`, projectID, volumeID))
 	if err != nil {
 		return err
@@ -194,13 +197,23 @@ func (p *Postgres) AttachVolume(ctx context.Context, projectID string, volumeID 
 }
 
 // DetachVolume records a volume as detached. Detaching a detached volume succeeds.
+// Not while a backup of its VM waits or is copied: the volume is in it.
 func (p *Postgres) DetachVolume(ctx context.Context, projectID string, volumeID string) error {
-	result, err := p.pool.Exec(ctx, `UPDATE volumes SET vm_id = NULL WHERE project_id = $1 AND id = $2`, projectID, volumeID)
-	if err != nil {
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		var vmID *string
+		if err := tx.QueryRow(ctx, `SELECT vm_id FROM volumes WHERE project_id = $1 AND id = $2 FOR UPDATE`, projectID, volumeID).Scan(&vmID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrVolumeNotFound
+			}
+			return err
+		}
+		if vmID == nil {
+			return nil
+		}
+		if err := vmBackedUp(ctx, tx, *vmID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE volumes SET vm_id = NULL WHERE id = $1`, volumeID)
 		return err
-	}
-	if result.RowsAffected() == 0 {
-		return ErrVolumeNotFound
-	}
-	return nil
+	})
 }

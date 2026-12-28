@@ -115,14 +115,15 @@ const (
 )
 
 const backupSelectColumns = `id, project_id, name, kind, source_id, source_name, source_disk_generation, size_bytes, stored_bytes, disks,
-  status, status_message, progress_bytes, progress_at, store_state, store_checked_at, created_by, created_at, started_at, finished_at`
+  status, status_message, progress_bytes, progress_at, store_state, store_checked_at, created_by, created_at, started_at, finished_at,
+  parts, vm_settings`
 
 func scanBackup(row pgx.Row) (domain.Backup, error) {
 	var b domain.Backup
-	var disks []byte
+	var disks, parts, settings []byte
 	err := row.Scan(&b.ID, &b.ProjectID, &b.Name, &b.Kind, &b.SourceID, &b.SourceName, &b.SourceDiskGeneration, &b.SizeBytes,
 		&b.StoredBytes, &disks, &b.Status, &b.StatusMessage, &b.ProgressBytes, &b.ProgressAt, &b.StoreState, &b.StoreCheckedAt,
-		&b.CreatedBy, &b.CreatedAt, &b.StartedAt, &b.FinishedAt)
+		&b.CreatedBy, &b.CreatedAt, &b.StartedAt, &b.FinishedAt, &parts, &settings)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Backup{}, ErrBackupNotFound
 	}
@@ -131,6 +132,18 @@ func scanBackup(row pgx.Row) (domain.Backup, error) {
 	}
 	if err := json.Unmarshal(disks, &b.Disks); err != nil {
 		return domain.Backup{}, err
+	}
+	if err := json.Unmarshal(parts, &b.Parts); err != nil {
+		return domain.Backup{}, err
+	}
+	if len(b.Parts) == 0 {
+		b.Parts = nil
+	}
+	if settings != nil {
+		b.VM = &domain.BackupVM{}
+		if err := json.Unmarshal(settings, b.VM); err != nil {
+			return domain.Backup{}, err
+		}
 	}
 	return b, nil
 }
@@ -692,11 +705,15 @@ func volumeBackedUp(ctx context.Context, q queryer, v domain.Volume) error {
 		return ErrVolumeRestoring
 	}
 	var held bool
-	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM backups WHERE source_id = $1 AND status IN ('Queued', 'Running', 'Cancelling'))`, v.ID).Scan(&held); err != nil {
+	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM backups WHERE kind = 'volume' AND source_id = $1 AND status IN ('Queued', 'Running', 'Cancelling'))`, v.ID).Scan(&held); err != nil {
 		return err
 	}
 	if held {
 		return ErrBackupInProgress
+	}
+	// An attached volume is in its VM's backup.
+	if v.VMID != "" {
+		return vmBackedUp(ctx, q, v.VMID)
 	}
 	return nil
 }
