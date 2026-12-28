@@ -367,7 +367,14 @@ export function VMDetail() {
           {data.pauseReason === "IOError" ? t.vmPausedIOError : data.pauseReason === "User" ? t.vmPausedUser : t.vmPausedOther}
         </Alert>
       )}
-      {(data.failureReason || data.failureMessage) && (
+      {data.failedDisk && (
+        <Alert tone="error" title={t.detailFailure}>
+          {data.failedDisk.kind === "volume"
+            ? fill(t.detailFailedVolume, { name: data.failedDisk.name ?? "" })
+            : { root: t.detailFailedRoot, media: t.detailFailedMedia, installIso: t.detailFailedCdrom, driverIso: t.detailFailedCdrom }[data.failedDisk.kind]}
+        </Alert>
+      )}
+      {!data.failedDisk && (data.failureReason || data.failureMessage) && (
         <Alert tone="error" title={t.detailFailure}>
           {data.failureReason && <strong className="mono">{data.failureReason}</strong>}{" "}
           {data.failureReason === "FailedBackendStorageCreate" ? t.detailNoVMStateStorage : data.failureMessage}

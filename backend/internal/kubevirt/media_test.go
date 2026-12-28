@@ -330,27 +330,35 @@ func mediaReader(objs ...runtime.Object) *StatusReader {
 func TestMediaStates(t *testing.T) {
 	r := mediaReader(
 		// a: stopped, copy 1 made and in the drive.
-		mediaVM("p-a", "p-a-cdrom-media-1"), rootDV("p-a-cdrom-media-1", "Succeeded"),
+		mediaVM("p-a", "p-a-cdrom-media-1"), copyDV("p-a", 1, "Succeeded"),
 		// b: running, swapped from 1 to 2; the instance still has 1, so 1 stays.
 		mediaVM("p-b", "p-b-cdrom-media-2"), mediaVMI("p-b", "p-b-cdrom-media-1", "p-b-cdrom-media-1", "Ready"),
-		rootDV("p-b-cdrom-media-1", "Succeeded"), rootDV("p-b-cdrom-media-2", "Succeeded"),
+		copyDV("p-b", 1, "Succeeded"), copyDV("p-b", 2, "Succeeded"),
 		// c: running, swapped and in: 1 is free to go.
 		mediaVM("p-c", "p-c-cdrom-media-2"), mediaVMI("p-c", "p-c-cdrom-media-2", "p-c-cdrom-media-2", "Ready"),
-		rootDV("p-c-cdrom-media-1", "Succeeded"), rootDV("p-c-cdrom-media-2", "Succeeded"),
+		copyDV("p-c", 1, "Succeeded"), copyDV("p-c", 2, "Succeeded"),
 		// d: running, ejected, the instance still lists it in its status: ejecting, and it stays.
-		mediaVM("p-d", ""), mediaVMI("p-d", "", "p-d-cdrom-media-1", "Detaching"), rootDV("p-d-cdrom-media-1", "Succeeded"),
+		mediaVM("p-d", ""), mediaVMI("p-d", "", "p-d-cdrom-media-1", "Detaching"), copyDV("p-d", 1, "Succeeded"),
 		// e: the copy is still being made.
-		mediaVM("p-e", "p-e-cdrom-media-1"), rootDV("p-e-cdrom-media-1", "CloneInProgress"),
+		mediaVM("p-e", "p-e-cdrom-media-1"), copyDV("p-e", 1, "CloneInProgress"),
 		// f: a copy numbered past what the database knows is left.
-		mediaVM("p-f", ""), rootDV("p-f-cdrom-media-4", "Succeeded"),
+		mediaVM("p-f", ""), copyDV("p-f", 4, "Succeeded"),
 		// g: made before the drive.
 		&unstructured.Unstructured{Object: map[string]any{"apiVersion": "kubevirt.io/v1", "kind": "VirtualMachine",
 			"metadata": map[string]any{"name": "p-g", "namespace": "fjord-vms"},
 			"spec":     map[string]any{"template": map[string]any{"spec": map[string]any{"domain": map[string]any{"devices": map[string]any{"disks": []any{}}}}}}}},
 		// h: the copy failed.
-		mediaVM("p-h", "p-h-cdrom-media-1"), rootDV("p-h-cdrom-media-1", "Failed"),
+		mediaVM("p-h", "p-h-cdrom-media-1"), copyDV("p-h", 1, "Failed"),
 		// i: copy 1 was a disk in the way, not ours.
 		mediaVM("p-i", ""), rootDV("p-i-cdrom-media-1", "Succeeded"),
+		// j: copy 1's DataVolume is ours but its claim another's; k: a disk of copy 1's name not marked at all. A delete
+		// leaves both, so neither keeps the drive from being cleared.
+		mediaVM("p-j", ""), copyDV("p-j", 1, "Succeeded"), copyClaim("p-j-cdrom-media-1", nil),
+		mediaVM("p-k", ""), rootDV("p-k-cdrom-media-1", "Succeeded"),
+		// l: an insert of copy 2 recorded as failed and put back reached the VM later; m: the same with the drive put
+		// back empty. The copy the VM holds is held, not stale.
+		mediaVM("p-l", "p-l-cdrom-media-2"), copyDV("p-l", 1, "Succeeded"), copyDV("p-l", 2, "Succeeded"),
+		mediaVM("p-m", "p-m-cdrom-media-1"), copyDV("p-m", 1, "Succeeded"),
 	)
 	vms := []domain.VirtualMachine{
 		{ID: "p-a", MediaImageID: "iso", MediaGeneration: 1, MediaNewest: 1},
@@ -362,6 +370,10 @@ func TestMediaStates(t *testing.T) {
 		{ID: "p-g"},
 		{ID: "p-h", MediaImageID: "iso", MediaGeneration: 1, MediaNewest: 1},
 		{ID: "p-i", MediaNewest: 2, MediaLeft: []int{1}},
+		{ID: "p-j", MediaNewest: 1},
+		{ID: "p-k", MediaNewest: 1},
+		{ID: "p-l", MediaImageID: "iso", MediaGeneration: 1, MediaNewest: 2},
+		{ID: "p-m", MediaNewest: 1},
 	}
 	states, err := r.MediaStates(context.Background(), vms)
 	if err != nil {
@@ -369,14 +381,18 @@ func TestMediaStates(t *testing.T) {
 	}
 	want := map[string]MediaState{
 		"p-a": {Drive: true, Status: MediaInserted, Cleared: true},
-		"p-b": {Drive: true, Status: MediaInserting},
+		"p-b": {Drive: true, Status: MediaInserting, Held: []int{1}},
 		"p-c": {Drive: true, Status: MediaInserted, Stale: []int{1}},
-		"p-d": {Drive: true, Status: MediaEjecting},
+		"p-d": {Drive: true, Status: MediaEjecting, Held: []int{1}},
 		"p-e": {Drive: true, Status: MediaInserting, Message: "waiting for snapshot", Cleared: true},
 		"p-f": {Drive: true, Status: MediaEmpty, Cleared: true},
 		"p-g": {Status: MediaEmpty, Cleared: true},
 		"p-h": {Drive: true, Status: MediaFailed, Message: "waiting for snapshot", Cleared: true},
 		"p-i": {Drive: true, Status: MediaEmpty, Cleared: true},
+		"p-j": {Drive: true, Status: MediaEmpty, Cleared: true},
+		"p-k": {Drive: true, Status: MediaEmpty, Cleared: true},
+		"p-l": {Drive: true, Status: MediaFailed, Message: "the drive does not hold the copy; put the ISO in again", Held: []int{2}},
+		"p-m": {Drive: true, Status: MediaEmpty, Held: []int{1}},
 	}
 	for id, w := range want {
 		if got := states[id]; !reflect.DeepEqual(got, w) {
@@ -402,7 +418,7 @@ func TestMediaStatesUnread(t *testing.T) {
 func TestOneDriveIsReadByName(t *testing.T) {
 	r := mediaReader(
 		mediaVM("p-c", "p-c-cdrom-media-2"), mediaVMI("p-c", "p-c-cdrom-media-2", "p-c-cdrom-media-2", "Ready"),
-		rootDV("p-c-cdrom-media-1", "Succeeded"), rootDV("p-c-cdrom-media-2", "Succeeded"),
+		copyDV("p-c", 1, "Succeeded"), copyDV("p-c", 2, "Succeeded"),
 	)
 	r.client.(*dynamicfake.FakeDynamicClient).PrependReactor("list", "*", func(k8stesting.Action) (bool, runtime.Object, error) {
 		return true, nil, errors.New("listed")
@@ -415,7 +431,7 @@ func TestOneDriveIsReadByName(t *testing.T) {
 		t.Fatalf("got %+v, want %+v", states["p-c"], want)
 	}
 	// Copies up to the one known cleared are not looked for.
-	r = mediaReader(mediaVM("p-a", ""), rootDV("p-a-cdrom-media-1", "Succeeded"))
+	r = mediaReader(mediaVM("p-a", ""), copyDV("p-a", 1, "Succeeded"))
 	r.client.(*dynamicfake.FakeDynamicClient).PrependReactor("list", "*", func(k8stesting.Action) (bool, runtime.Object, error) {
 		return true, nil, errors.New("listed")
 	})
@@ -481,7 +497,7 @@ func TestDeleteMediaDeletesOnlyTheVMsOwnCopy(t *testing.T) {
 		{"nothing", nil, nil},
 	} {
 		applier := &recordingApplier{existing: c.existing}
-		if err := NewProvisioner("fjord-vms", "kvirt", applier).DeleteMedia(context.Background(), vm, 3); err != nil {
+		if err := NewProvisioner("fjord-vms", "kvirt", applier).DeleteMedia(context.Background(), vm, []int{3}); err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
 		var deleted []string
@@ -497,7 +513,7 @@ func TestDeleteMediaDeletesOnlyTheVMsOwnCopy(t *testing.T) {
 	read["metadata"].(map[string]any)["uid"] = "dv-uid"
 	readClaim := claim(map[string]any{"uid": "claim-uid", "ownerReferences": owned["ownerReferences"]})
 	applier := &recordingApplier{existing: []map[string]any{read, readClaim}}
-	if err := NewProvisioner("fjord-vms", "kvirt", applier).DeleteMedia(context.Background(), vm, 3); err != nil {
+	if err := NewProvisioner("fjord-vms", "kvirt", applier).DeleteMedia(context.Background(), vm, []int{3}); err != nil {
 		t.Fatal(err)
 	}
 	var uids []any
@@ -511,11 +527,31 @@ func TestDeleteMediaDeletesOnlyTheVMsOwnCopy(t *testing.T) {
 	conflict := apierrors.NewConflict(schema.GroupResource{Resource: "persistentvolumeclaims"}, name, errors.New("uid differs"))
 	applier = &recordingApplier{existing: []map[string]any{read, readClaim},
 		deleteErrs: map[string]error{"DataVolume": conflict, "PersistentVolumeClaim": conflict}}
-	if err := NewProvisioner("fjord-vms", "kvirt", applier).DeleteMedia(context.Background(), vm, 3); err != nil {
+	if err := NewProvisioner("fjord-vms", "kvirt", applier).DeleteMedia(context.Background(), vm, []int{3}); err != nil {
 		t.Fatalf("replaced meanwhile: %v", err)
 	}
 	applier = &recordingApplier{existing: []map[string]any{dv(ours)}, listErr: errors.New("cluster down")}
-	if err := NewProvisioner("fjord-vms", "kvirt", applier).DeleteMedia(context.Background(), vm, 3); err == nil || len(applier.deletedResources) != 0 {
+	if err := NewProvisioner("fjord-vms", "kvirt", applier).DeleteMedia(context.Background(), vm, []int{3}); err == nil || len(applier.deletedResources) != 0 {
 		t.Fatalf("unread: %v, deleted %v", err, applier.deletedResources)
 	}
+}
+
+// copyDV is copy generation of the drive of a VM made at the zero time, as the tests' VMs are, marked as that VM's.
+func copyDV(vmID string, generation int, phase string) *unstructured.Unstructured {
+	dv := rootDV(MediaName(vmID, generation), phase)
+	annotations := map[string]any{}
+	for k, v := range mediaMarks(domain.VirtualMachine{ID: vmID}, generation) {
+		annotations[k] = v
+	}
+	dv.Object["metadata"].(map[string]any)["annotations"] = annotations
+	return dv
+}
+
+// copyClaim is a claim of a copy's name with these annotations, owned by nothing.
+func copyClaim(name string, annotations map[string]any) *unstructured.Unstructured {
+	meta := map[string]any{"name": name, "namespace": "fjord-vms"}
+	if annotations != nil {
+		meta["annotations"] = annotations
+	}
+	return &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": meta}}
 }

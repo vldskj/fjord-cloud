@@ -96,6 +96,20 @@ func TestInsertMediaTakesOnlyAReadyISO(t *testing.T) {
 	if _, err := db.InsertMedia(ctx, "platform", vm.ID, "no-such-image"); !errors.Is(err, ErrImageNotFound) {
 		t.Fatalf("missing image: %v", err)
 	}
+	// Another project's ISO, ready, is not this project's to use.
+	other, err := db.CreateImage(ctx, "data", domain.CreateImageInput{Name: "other-" + sfx, OSType: "linux",
+		SourceURL: "https://example.com/o.iso", Format: domain.ImageFormatISO, VirtualSizeBytes: &size})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.DeleteImage(context.Background(), "data", other.ID, time.Time{}, nil) })
+	if ok, err := db.SetImageCacheState(ctx, other.ID, other.CacheStatus, domain.ImageCacheState{CacheVolume: domain.ImageCacheVolumeName(other.ID),
+		CacheStatus: domain.ImageCacheReady, Status: "Ready"}); err != nil || !ok {
+		t.Fatalf("cache ready: %v %v", ok, err)
+	}
+	if _, err := db.InsertMedia(ctx, "platform", vm.ID, other.ID); !errors.Is(err, ErrImageNotFound) {
+		t.Fatalf("another project's iso: %v", err)
+	}
 	if _, err := db.InsertMedia(ctx, "platform", "no-such-vm", pending.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing vm: %v", err)
 	}
@@ -250,5 +264,48 @@ func TestMediaClearedOnlyForWhatWasRead(t *testing.T) {
 	}
 	if got, _ := db.GetVirtualMachine(ctx, "platform", vm.ID); got.MediaCleared != 2 {
 		t.Fatalf("not cleared: %+v", got)
+	}
+}
+
+// The VMs whose drive may have copies are listed for the sweep: one with an ISO in, or whose old copies are not all
+// known gone; not one with nothing, nor one being deleted, whose delete takes its copies.
+func TestListVMsWithMediaCopies(t *testing.T) {
+	db, ctx, sfx := openVolumeTestDB(t)
+	iso := registerReadyISO(t, db, ctx, "lc-"+sfx)
+	plain := createTestVM(t, db, ctx, "platform", "lc-plain-"+sfx)
+	used := createTestVM(t, db, ctx, "platform", "lc-used-"+sfx)
+	gone := createTestVM(t, db, ctx, "platform", "lc-gone-"+sfx)
+	// in: one ISO in, nothing before it; swapped: the second in, the first to clear; beside: one in and a failed insert
+	// numbered past it.
+	in := createTestVM(t, db, ctx, "platform", "lc-in-"+sfx)
+	swapped := createTestVM(t, db, ctx, "platform", "lc-swapped-"+sfx)
+	beside := createTestVM(t, db, ctx, "platform", "lc-beside-"+sfx)
+	for _, vm := range []domain.VirtualMachine{plain, used, gone, in, swapped, beside} {
+		t.Cleanup(func() { _ = db.DeleteVirtualMachine(context.Background(), "platform", vm.ID) })
+	}
+	for _, vm := range []domain.VirtualMachine{used, gone, in, swapped, swapped, beside} {
+		if _, err := db.InsertMedia(ctx, "platform", vm.ID, iso.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.pool.Exec(ctx, `UPDATE virtual_machines SET media_newest = media_generation + 1 WHERE id = $1`, beside.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.EjectMedia(ctx, "platform", used.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.MarkVirtualMachineDeleting(ctx, "platform", gone.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	vms, err := db.ListVMsWithMediaCopies(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := map[string]bool{}
+	for _, vm := range vms {
+		listed[vm.ID] = true
+	}
+	if !listed[used.ID] || !listed[swapped.ID] || !listed[beside.ID] || listed[plain.ID] || listed[gone.ID] || listed[in.ID] {
+		t.Fatalf("listed %v", listed)
 	}
 }

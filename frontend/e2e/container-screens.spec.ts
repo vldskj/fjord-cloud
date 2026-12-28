@@ -306,6 +306,12 @@ test("the log is read again while the container runs, and the console sends its 
   await socket!.close({ code: 1000 });
   await page.getByRole("button", { name: "다시 연결" }).click();
   await expect(page.getByText("연결됨")).toBeVisible();
+  await socket!.close({ code: 4408 });
+  await expect(page.getByText("입력을 읽는 프로그램이 없어 연결을 끊었습니다")).toBeVisible();
+  await shot(page, "ctr-console-stuck");
+  await page.getByRole("button", { name: "다시 연결" }).click();
+  await expect(page.getByText("연결됨")).toBeVisible();
+  await expect(page.getByText("입력을 읽는 프로그램이 없어 연결을 끊었습니다")).toBeHidden();
   await socket!.close({ code: 4404 });
   await expect(page.getByText("이 이미지에는 셸이 없어 콘솔을 쓸 수 없습니다")).toBeVisible();
   await expect(page.getByRole("button", { name: "새 창에서 열기" })).toBeDisabled();

@@ -36,6 +36,9 @@ type VMDeleteSync struct {
 	reported func(failures map[string]error)
 	// timeout is how long one try at one VM may take; changeTimeout when zero.
 	timeout time.Duration
+	// sweepMedia, when set, clears the old ISO copies of every VM's drive; Run calls it every mediaSweepEvery, beside
+	// the deletes and never holding them up.
+	sweepMedia func(ctx context.Context)
 	// every is how often rounds come, which a failing VM's wait grows from; now tells the time. Run sets every.
 	every time.Duration
 	now   func() time.Time
@@ -66,12 +69,17 @@ const (
 	deletesAtOnce = 4
 	// longestDeleteWait is the longest a VM whose delete keeps failing waits between tries.
 	longestDeleteWait = 5 * time.Minute
+	// mediaSweepEvery is how often old ISO copies are swept.
+	mediaSweepEvery = time.Minute
 )
 
 func (s *VMDeleteSync) Run(ctx context.Context, every time.Duration) {
 	s.mu.Lock()
 	s.every = every
 	s.mu.Unlock()
+	if s.sweepMedia != nil {
+		go s.runMediaSweep(ctx)
+	}
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
@@ -454,4 +462,21 @@ func refuseWhileVMDeleting(w http.ResponseWriter, vm domain.VirtualMachine) bool
 		return false
 	}
 	return true
+}
+
+// runMediaSweep sweeps old ISO copies every mediaSweepEvery until ctx ends; a sweep that panics is logged and the
+// next one comes all the same.
+func (s *VMDeleteSync) runMediaSweep(ctx context.Context) {
+	ticker := time.NewTicker(mediaSweepEvery)
+	defer ticker.Stop()
+	for {
+		if err := crash.Call("ISO copy sweep", func() error { s.sweepMedia(ctx); return nil }); err != nil {
+			log.Printf("ISO copy sweep: %v", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }

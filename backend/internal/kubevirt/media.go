@@ -141,9 +141,9 @@ func (p *Provisioner) EjectMedia(ctx context.Context, vm domain.VirtualMachine) 
 	return err
 }
 
-// DeleteMedia deletes a copy the VM's drive held.
-func (p *Provisioner) DeleteMedia(ctx context.Context, vm domain.VirtualMachine, generation int) error {
-	return p.deleteMediaCopies(ctx, vm, []int{generation})
+// DeleteMedia deletes copies the VM's drive held, reading the namespace once for them all.
+func (p *Provisioner) DeleteMedia(ctx context.Context, vm domain.VirtualMachine, generations []int) error {
+	return p.deleteMediaCopies(ctx, vm, generations)
 }
 
 // deleteMediaCopies deletes these copies of the VM's drive, reading the namespace once. Only what says it is this VM's
@@ -289,6 +289,9 @@ type MediaState struct {
 	Message string
 	// Stale are the generations of copies neither the VM nor its instance has, nor the database holds in the drive.
 	Stale []int
+	// Held are the generations of old copies the VM or its instance still has: the one an insert recorded as failed
+	// and put back may have reached the VM after all. They are not deleted.
+	Held []int
 	// Cleared says that no copy numbered up to the newest the database knows is in the cluster, but the one the
 	// database holds in the drive and disks that were in the way of a copy.
 	Cleared bool
@@ -473,15 +476,26 @@ func mediaState(vm domain.VirtualMachine, obj, vmi *unstructured.Unstructured, d
 				keptDisks.note(name, "was in the way of a copy for "+vm.ID+"; left as it is")
 				continue
 			}
+			// What a delete of the copy leaves, as not wholly marked as this VM's, is not waited for either.
+			copyName := MediaName(vm.ID, generation)
+			if _, _, kept := mediaCopyToDelete(objectOf(dvs[copyName]), objectOf(claims[copyName]), vm, generation); kept {
+				keptDisks.note(name, "is not marked as "+vm.ID+"'s ISO copy "+strconv.Itoa(generation)+"; left as it is")
+				continue
+			}
 			other = true
-			if seen[generation] || held[name] {
+			if seen[generation] {
 				continue
 			}
 			seen[generation] = true
-			st.Stale = append(st.Stale, generation)
+			if held[name] {
+				st.Held = append(st.Held, generation)
+			} else {
+				st.Stale = append(st.Stale, generation)
+			}
 		}
 	}
 	sort.Ints(st.Stale)
+	sort.Ints(st.Held)
 	st.Cleared = !other
 	return st
 }

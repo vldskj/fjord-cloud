@@ -175,7 +175,7 @@ func (r *StatusReader) VirtualMachineStatuses(ctx context.Context, projectID str
 	for _, vm := range importing {
 		disk := RootDiskName(vm.ID, vm.RootDiskGeneration)
 		statuses[vm.ID] = "Importing"
-		if importFailure(importEventsOf(eventsOf, disk, disks.byName[disk], claims.byName[disk])) != "" {
+		if importFailure(importEventsOf(eventsOf, disk, disks.byName[disk], claims.byName[disk])) != "" || dataVolumeFailed(disks.byName[disk]) {
 			statuses[vm.ID] = "Failed"
 		}
 	}

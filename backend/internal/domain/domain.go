@@ -347,6 +347,22 @@ type MediaDrive struct {
 	Message string `json:"message,omitempty"`
 }
 
+// Kinds of a VM's disks. The two ISOs are those that a VM was installed from; Media is what is in its own drive.
+const (
+	DiskRoot       = "root"
+	DiskVolume     = "volume"
+	DiskInstallISO = "installIso"
+	DiskDriverISO  = "driverIso"
+	DiskMedia      = "media"
+)
+
+// FailedDisk is a disk that could not be made, which keeps its VM from starting.
+type FailedDisk struct {
+	Kind string `json:"kind"`
+	Name string `json:"name,omitempty"` // of a volume
+	Disk string `json:"-"`              // what the cluster calls it in the VM
+}
+
 type VirtualMachineDetail struct {
 	VirtualMachine   VirtualMachine `json:"virtualMachine"`
 	RuntimeStatus    string         `json:"runtimeStatus"`
@@ -378,6 +394,8 @@ type VirtualMachineDetail struct {
 	StateUnread bool `json:"stateUnread,omitempty"`
 	// Moving says that an admin moves the VM to another host by turning it off and on.
 	Moving bool `json:"moving,omitempty"`
+	// FailedDisk is why the VM does not start; nil unless it has Failed for one.
+	FailedDisk *FailedDisk `json:"failedDisk,omitempty"`
 }
 
 type RuntimeEvent struct {
@@ -417,4 +435,10 @@ func (vm VirtualMachine) MediaClearable() int {
 		return min(vm.MediaGeneration-1, vm.MediaNewest)
 	}
 	return vm.MediaNewest
+}
+
+// MediaToClear says whether the VM's drive may have old copies to clear: not all of them are known gone, or an insert
+// beside the ISO in the drive failed, whose copy is numbered past it, where the cleared mark does not reach.
+func (vm VirtualMachine) MediaToClear() bool {
+	return vm.MediaCleared < vm.MediaClearable() || vm.MediaImageID != "" && vm.MediaNewest > vm.MediaGeneration
 }

@@ -60,12 +60,16 @@ type moveFixture struct {
 }
 
 func newMoveFixture(t *testing.T, status string, hosts ...domain.Host) moveFixture {
+	return newMoveFixtureWith(t, fakeStatusReader{statuses: map[string]string{"mine-web": status}}, hosts...)
+}
+
+func newMoveFixtureWith(t *testing.T, reader fakeStatusReader, hosts ...domain.Host) moveFixture {
 	vm := domain.VirtualMachine{ID: "mine-web", ProjectID: "mine", Name: "web", Status: "Running", MemoryBytes: 2 << 30, CreatedAt: time.Unix(1000, 0).UTC()}
 	f := &fakeMoves{look: domain.VMMoveLook{Running: true, Host: "kvm1", Movable: true}}
 	provisioner, audit := &recordingProvisioner{}, &fakeAudit{}
-	store := &fakeCatalogStore{vms: []domain.VirtualMachine{vm}, volumes: []domain.Volume{{ID: "mine-v", ProjectID: "mine", VMID: vm.ID}, {ID: "mine-free", ProjectID: "mine"}}}
+	store := &fakeCatalogStore{vms: []domain.VirtualMachine{vm}, volumes: []domain.Volume{{ID: "mine-v", ProjectID: "mine", Name: "data", VMID: vm.ID}, {ID: "mine-free", ProjectID: "mine"}}}
 	return moveFixture{newAccountTest(t, NewRouterWithDependencies(Dependencies{Store: store, Provisioner: provisioner,
-		StatusReader: fakeStatusReader{statuses: map[string]string{vm.ID: status}},
+		StatusReader: reader,
 		Hosts:        fakeHosts{hosts: append([]domain.Host{moveHost("kvm1", "", 0)}, hosts...)}, VMMoves: &VMMoves{Store: f, Mover: f}}), AccountOptions{Audit: audit}), f, provisioner, audit}
 }
 

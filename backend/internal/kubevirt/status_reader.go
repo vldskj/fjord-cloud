@@ -124,7 +124,7 @@ func (r *StatusReader) GetVirtualMachineStatus(ctx context.Context, vm domain.Vi
 		if err != nil {
 			return status, err
 		}
-		if importFailure(importEvents) != "" {
+		if importFailure(importEvents) != "" || dataVolumeFailed(found.dv) {
 			return "Failed", nil
 		}
 	}
@@ -188,10 +188,17 @@ func (r *StatusReader) GetVirtualMachineDetail(ctx context.Context, vm domain.Vi
 	for i := range names {
 		applyCDROMState(&detail, cdroms[i], cdromEvents[i])
 	}
+	var diskErr error
+	switch detail.RuntimeStatus {
+	case "Failed", "Importing", "Provisioning":
+		if detail.FailedDisk, diskErr = r.failedDiskOf(ctx, found.vm); detail.FailedDisk != nil {
+			detail.RuntimeStatus = "Failed"
+		}
+	}
 	if eventsErr != nil {
 		detail.Events = nil
 	}
-	if err := errors.Join(append(cdromErrs, pvcErr, eventsErr, importErr)...); err != nil {
+	if err := errors.Join(append(cdromErrs, pvcErr, eventsErr, importErr, diskErr)...); err != nil {
 		log.Printf("read what belongs to VM %s: %v", vm.ID, err)
 		detail.StateUnread = true
 	}
@@ -217,7 +224,7 @@ func dataVolumeDone(dv *unstructured.Unstructured) bool {
 // applyCDROMState says why a VM waits for a CD-ROM that is still being copied from its ISO: the copy's latest
 // warning, or its error when the copy is not going to succeed.
 func applyCDROMState(detail *domain.VirtualMachineDetail, cdrom *unstructured.Unstructured, events []*unstructured.Unstructured) {
-	if cdrom == nil || dataVolumeDone(cdrom) {
+	if cdrom == nil || dataVolumeDone(cdrom) || detail.RuntimeStatus == "Stopped" {
 		return
 	}
 	if failure := importFailure(events); failure != "" {
@@ -456,6 +463,10 @@ func runtimeStatus(vm *unstructured.Unstructured, vmi *unstructured.Unstructured
 	if vmStatus == "ErrorPvcNotFound" && dv != nil && dvPhase == "" {
 		return "Importing"
 	}
+	// KubeVirt says this of a VM that is turned off as well.
+	if strategy, _, _ := unstructured.NestedString(objectOf(vm), "spec", "runStrategy"); vmStatus == "DataVolumeError" && strategy == "Halted" && vmi == nil {
+		return "Stopped"
+	}
 	if strings.Contains(strings.ToLower(vmStatus), "error") || strings.Contains(strings.ToLower(vmStatus), "failed") {
 		return "Failed"
 	}
@@ -471,6 +482,14 @@ func runtimeStatus(vm *unstructured.Unstructured, vmi *unstructured.Unstructured
 		return "Stopped"
 	}
 	return "Provisioning"
+}
+
+// objectOf is an object's content, nil for none.
+func objectOf(obj *unstructured.Unstructured) map[string]any {
+	if obj == nil {
+		return nil
+	}
+	return obj.Object
 }
 
 func statusField(obj *unstructured.Unstructured, field string) string {
