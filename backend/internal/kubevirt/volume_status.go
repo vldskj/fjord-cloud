@@ -2,6 +2,7 @@ package kubevirt
 
 import (
 	"context"
+	"log"
 	"slices"
 	"sort"
 	"strconv"
@@ -39,6 +40,11 @@ type VolumeState struct {
 	Message string
 	// Revert says how a revert's new disk turned out, for the caller to finish or end the revert.
 	Revert string
+	// Growing says the volume's disk asks for less than its size, or has been given less than it asks for;
+	// GrowMessage is what the cluster says against it, if anything. The size the guest sees cannot be read: KubeVirt
+	// grows a disk no further than its storage has room for.
+	Growing     bool
+	GrowMessage string
 	// StaleDisks are the generations of disks the volume has in the cluster but neither uses nor is making:
 	// an old disk whose removal failed, or the disk of a revert the cluster refused halfway.
 	StaleDisks []int
@@ -77,6 +83,7 @@ func (r *StatusReader) VolumeStates(ctx context.Context, volumes []domain.Volume
 	for i := range vmList.Items {
 		vms[i] = &vmList.Items[i]
 	}
+	claimByName, growable, growableKnown, overhead, overheadKnown := r.volumeGrowthReads(ctx)
 	states := make(map[string]VolumeState, len(volumes))
 	for _, v := range volumes {
 		var st VolumeState
@@ -84,6 +91,19 @@ func (r *StatusReader) VolumeStates(ctx context.Context, volumes []domain.Volume
 			st = revertState(byName[VolumeClaimName(v.ID, v.RevertDisk)])
 		} else {
 			st = volumeState(v, byName[VolumeClaimName(v.ID, v.DiskGeneration)], vmis, vms)
+		}
+		if pvc, ok := claimByName[VolumeClaimName(v.ID, v.DiskGeneration)]; ok {
+			if growable {
+				st.Growing, st.GrowMessage = diskGrowth(v, pvc, overhead, overheadKnown)
+			} else if growing, message := claimGrowth(v.SizeBytes, pvc); growing {
+				// Grown in the database while disks could grow, and not since: the claim asks for less than the size
+				// even without the room CDI adds, which a change of that room cannot make it do, or has not been
+				// given what it asks for.
+				st.Growing, st.GrowMessage = true, message
+				if message == "" && growableKnown {
+					st.GrowMessage = notGrownMessage
+				}
+			}
 		}
 		st.StaleDisks = staleDisks(v, byVolume[volumeHash(v.ID)])
 		states[v.ID] = st
@@ -229,4 +249,32 @@ func conditionMessage(obj *unstructured.Unstructured) string {
 		}
 	}
 	return ""
+}
+
+// volumeGrowthReads reads what tells how volumes' disks grow, within a short time of its own: their claims, whether
+// disks can grow and the room CDI leaves for the file system. When the claims cannot be read none is returned, and
+// the volumes show as they would without growing.
+func (r *StatusReader) volumeGrowthReads(ctx context.Context) (claims map[string]map[string]any, growable, growableKnown bool, overhead float64, overheadKnown bool) {
+	growable, overhead, overheadErr, err := r.growthSettings(ctx)
+	growableKnown = err == nil
+	if err != nil {
+		log.Printf("volume states: %v; growing disks are not told", err)
+		growable = false
+	}
+	if overheadErr != nil && growable {
+		log.Printf("volume states: %v; a disk asking for less than its size is taken for grown", overheadErr)
+	}
+	readCtx, cancel := context.WithTimeout(ctx, growthReadTimeout)
+	defer cancel()
+	list, err := r.client.Resource(schema.GroupVersionResource{Version: "v1", Resource: "persistentvolumeclaims"}).
+		Namespace(r.namespace).List(readCtx, v1.ListOptions{})
+	if err != nil {
+		log.Printf("volume states: read claims: %v; growing disks are not told", err)
+		return nil, false, false, 0, false
+	}
+	claims = make(map[string]map[string]any, len(list.Items))
+	for i := range list.Items {
+		claims[list.Items[i].GetName()] = list.Items[i].Object
+	}
+	return claims, growable, growableKnown, overhead, overheadErr == nil
 }

@@ -23,10 +23,12 @@ func TestANewVMHasAnEmptyDrive(t *testing.T) {
 	const project = "platform"
 	name := "e2e-media-drive-" + strconv.FormatInt(time.Now().Unix()%100000, 10)
 	id := project + "-" + name
+	// The subnet is asked for first: its cleanup then runs after the VM's, which must be gone before it.
+	subnet := e.someSubnet(t, project, "public")
 	t.Cleanup(func() { e.deleteVM(t, project, id) })
 	// CirrOS takes no account settings; its own login works.
 	e.mustCall(t, http.MethodPost, "/projects/"+project+"/vms", map[string]any{
-		"name": name, "imageId": "platform-cirros", "machineTypeId": "small", "subnetId": e.someSubnet(t, project, "public"),
+		"name": name, "imageId": "platform-cirros", "machineTypeId": "small", "subnetId": subnet,
 		"cloudInit": map[string]string{},
 	}, http.StatusCreated, nil)
 	e.waitRunning(t, project, id)
@@ -65,10 +67,12 @@ func TestISOInARunningVMsDrive(t *testing.T) {
 	isoID := e.importAlpineISO(t, project, "media-"+suffix)
 	name := "e2e-media-" + suffix
 	id := project + "-" + name
+	// The subnet is asked for first: its cleanup then runs after the VM's, which must be gone before it.
+	subnet := e.someSubnet(t, project, "public")
 	t.Cleanup(func() { e.deleteVM(t, project, id) })
 	// CirrOS takes no account settings; its own login works.
 	e.mustCall(t, http.MethodPost, base+"/vms", map[string]any{
-		"name": name, "imageId": "platform-cirros", "machineTypeId": "small", "subnetId": e.someSubnet(t, project, "public"),
+		"name": name, "imageId": "platform-cirros", "machineTypeId": "small", "subnetId": subnet,
 		"cloudInit": map[string]string{},
 	}, http.StatusCreated, nil)
 	e.waitRunning(t, project, id)
@@ -155,12 +159,18 @@ func TestISOInARunningVMsDrive(t *testing.T) {
 	noRestart("made")
 	c := e.openConsole(t, project, id)
 	c.login()
-	discSize := func() string {
-		_, out := c.run("cat /sys/block/sr0/size", 30*time.Second)
-		return strings.TrimSpace(out)
+	// disc says what the guest reads from its drive: "empty" when nothing can be read, otherwise the ISO 9660 volume
+	// descriptor's identifier, CD001 for an ISO. The size the kernel tells is no help: it is 0x1fffff both before a
+	// disc is read and when there is none (drivers/scsi/sr.c).
+	disc := func() string {
+		if rc, _ := c.value("sudo dd if=/dev/sr0 of=/dev/null bs=2048 count=1 2>/dev/null", 30*time.Second); rc != 0 {
+			return "empty"
+		}
+		_, id := c.value("sudo dd if=/dev/sr0 bs=1 skip=32769 count=5 2>/dev/null", 30*time.Second)
+		return id
 	}
-	if size := discSize(); size != "0" {
-		t.Fatalf("the empty drive in the guest: %q", size)
+	if got := disc(); got != "empty" {
+		t.Fatalf("the empty drive in the guest: %q", got)
 	}
 
 	e.mustCall(t, http.MethodPut, base+"/vms/"+id+"/cdrom", map[string]string{"imageId": isoID}, http.StatusAccepted, nil)
@@ -182,8 +192,8 @@ func TestISOInARunningVMsDrive(t *testing.T) {
 	}
 	t.Logf("copy marks: datavolume %v; claim %v", marks(gvrDV), marks(gvrPVC))
 	eventually(t, 2*time.Minute, "the guest to see the disc", func() (bool, string) {
-		size := discSize()
-		return size != "0" && size != "", size
+		got := disc()
+		return got == "CD001", got
 	})
 	noRestart("inserted")
 
@@ -198,8 +208,8 @@ func TestISOInARunningVMsDrive(t *testing.T) {
 	copyGone(2)
 	noCopiesLeft("ejected", 0)
 	eventually(t, 2*time.Minute, "the guest to see the drive empty", func() (bool, string) {
-		size := discSize()
-		return size == "0", size
+		got := disc()
+		return got == "empty", got
 	})
 	noRestart("ejected")
 

@@ -15,6 +15,9 @@ const VMMoveStartWithin = 3 * time.Minute
 // VMMoveNotStartedThere is the Reason of a VM that did not start on another host.
 const VMMoveNotStartedThere = "NOT_STARTED_THERE"
 
+// VMMoveNotOnAgain is the Reason of a VM that was started on any host after its move was given up, and does not run.
+const VMMoveNotOnAgain = "NOT_ON_AGAIN"
+
 // VMMoveLeftOff is the Reason of a VM that is off when the API comes back to its move, where its user may have turned it
 // off meanwhile. It is left so, for the admin to see.
 const VMMoveLeftOff = "LEFT_OFF"
@@ -48,7 +51,8 @@ type VMRestartStep struct {
 }
 
 // NextRestart is the step that follows for a move by a restart. As long as the VM's host answers, a VM that the move
-// turned off is turned on again however the move goes, unless its user has stopped it.
+// turned off is turned on again however the move goes, unless its user has stopped it. Whether it then runs is no longer the
+// move's to wait for.
 func (m VMMove) NextRestart(look VMRestartLook, now time.Time) VMRestartStep {
 	to := func(state, act, stopping string) VMRestartStep {
 		return VMRestartStep{Act: act, VMMoveStep: VMMoveStep{State: state, Stopping: stopping}}
@@ -140,6 +144,10 @@ func (m VMMove) NextRestart(look VMRestartLook, now time.Time) VMRestartStep {
 		return to(VMMoveReturning, VMMoveHalt, "") // what waits for a host keeps the tie it was made with
 	case look.Halted && !look.Instance:
 		return to(VMMoveReturning, VMMoveStartAnywhere, "")
+	case !look.Halted && now.Sub(m.StepAt) >= VMMoveStartWithin:
+		// It is to run, on any host, and does not: for want of room or of one of its disks. While the move goes on, nobody
+		// can take that disk off.
+		return end(VMMoveFailed, VMMoveNotOnAgain, "")
 	}
 	return to(VMMoveReturning, "", "")
 }

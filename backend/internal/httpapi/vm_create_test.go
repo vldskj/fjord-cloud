@@ -26,7 +26,10 @@ type recordingProvisioner struct {
 	deleteErr       error  // of volumes and snapshots
 	deleteVMErr     error  // of VMs
 	volumes         volumeCalls
-	unknownAsked    []string // "volume <id>" and "vm <id>", each time a delete asked for disks the database does not know
+	grown           []domain.Volume // what GrowVolumeDisks was asked, volume by volume
+	growErr         error
+	grownRoots      []domain.VirtualMachine // what GrowRootDisks was asked, VM by VM
+	unknownAsked    []string                // "volume <id>" and "vm <id>", each time a delete asked for disks the database does not know
 	snaps           snapshotCalls
 	reverts         revertCalls
 	dnsCalls        []string

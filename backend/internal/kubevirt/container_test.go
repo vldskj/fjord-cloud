@@ -99,7 +99,7 @@ func TestContainerPodState(t *testing.T) {
 	}{
 		{"running", "Always", `{"phase":"Running","containerStatuses":[{"restartCount":2,"state":{"running":{"startedAt":"2026-12-24T05:31:14Z"}},"lastState":{"terminated":{"exitCode":137,"reason":"OOMKilled"}}}]}`,
 			func(p domain.ContainerPod) bool {
-				return p.Running && p.StartedAt != nil && p.Restarts == 2 && p.Exit.Code == 137 && p.Exit.Message == "OOMKilled" && !p.Finished && !p.Failed
+				return p.Running && p.StartedAt != nil && p.Restarts == 2 && p.Exit.Code == 137 && p.Exit.Message == "OOMKilled" && p.Exit.FromProgram && !p.Finished && !p.Failed
 			}},
 		{"pulling", "Always", `{"phase":"Pending","containerStatuses":[{"state":{"waiting":{"reason":"ContainerCreating"}}}]}`,
 			func(p domain.ContainerPod) bool { return p.Waiting == "ContainerCreating" && p.Exit == nil }},
@@ -202,6 +202,14 @@ func TestRuntimeMessage(t *testing.T) {
 	} {
 		if got := runtimeMessage(text); got != want {
 			t.Errorf("%q, want %q", got, want)
+		}
+	}
+}
+
+func TestWhoseWordsAnExitHas(t *testing.T) {
+	for reason, own := range map[string]bool{"Completed": true, "Error": true, "OOMKilled": true, "StartError": false, "ContainerCannotRun": false, "": false} {
+		if programEnded[reason] != own {
+			t.Errorf("%q: %v", reason, !own)
 		}
 	}
 }

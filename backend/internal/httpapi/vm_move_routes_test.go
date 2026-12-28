@@ -64,13 +64,18 @@ func newMoveFixture(t *testing.T, status string, hosts ...domain.Host) moveFixtu
 }
 
 func newMoveFixtureWith(t *testing.T, reader fakeStatusReader, hosts ...domain.Host) moveFixture {
+	return newMoveFixtureOn(t, Dependencies{StatusReader: reader, VolumeGrowth: fakeGrowth(true)}, hosts...)
+}
+
+// newMoveFixtureOn is on a cluster that deps read.
+func newMoveFixtureOn(t *testing.T, deps Dependencies, hosts ...domain.Host) moveFixture {
 	vm := domain.VirtualMachine{ID: "mine-web", ProjectID: "mine", Name: "web", Status: "Running", MemoryBytes: 2 << 30, CreatedAt: time.Unix(1000, 0).UTC()}
 	f := &fakeMoves{look: domain.VMMoveLook{Running: true, Host: "kvm1", Movable: true}}
 	provisioner, audit := &recordingProvisioner{}, &fakeAudit{}
 	store := &fakeCatalogStore{vms: []domain.VirtualMachine{vm}, volumes: []domain.Volume{{ID: "mine-v", ProjectID: "mine", Name: "data", VMID: vm.ID}, {ID: "mine-free", ProjectID: "mine"}}}
-	return moveFixture{newAccountTest(t, NewRouterWithDependencies(Dependencies{Store: store, Provisioner: provisioner,
-		StatusReader: reader,
-		Hosts:        fakeHosts{hosts: append([]domain.Host{moveHost("kvm1", "", 0)}, hosts...)}, VMMoves: &VMMoves{Store: f, Mover: f}}), AccountOptions{Audit: audit}), f, provisioner, audit}
+	deps.Store, deps.Provisioner, deps.VMMoves = store, provisioner, &VMMoves{Store: f, Mover: f}
+	deps.Hosts = fakeHosts{hosts: append([]domain.Host{moveHost("kvm1", "", 0)}, hosts...)}
+	return moveFixture{newAccountTest(t, NewRouterWithDependencies(deps), AccountOptions{Audit: audit}), f, provisioner, audit}
 }
 
 const movePath = "/api/v1/admin/moves/mine/mine-web"
@@ -112,7 +117,7 @@ func TestMoveVMRefuses(t *testing.T) {
 		"paused":                   {"Paused", nil, []domain.Host{room}, `{}`, 409, "VM_MOVE_NOT_RUNNING"},
 		"cannot move":              {"Running", func(l *domain.VMMoveLook) { l.Movable = false }, []domain.Host{room}, `{}`, 409, "VM_NOT_MOVABLE"},
 		"a disk comes or goes":     {"Running", func(l *domain.VMMoveLook) { l.DisksChanging = true }, []domain.Host{room}, `{}`, 409, "VM_DISKS_CHANGING"},
-		"the same, by a restart":   {"Running", func(l *domain.VMMoveLook) { l.DisksChanging = true }, []domain.Host{room}, `{"restart":true}`, 202, ""},
+		"the same, by a restart":   {"Running", func(l *domain.VMMoveLook) { l.DisksChanging = true }, []domain.Host{room}, `{"restart":true}`, 409, "VM_DISKS_CHANGING"},
 		"where it is":              {"Running", nil, []domain.Host{room}, `{"host":"kvm1"}`, 400, "HOST_IS_THE_SAME"},
 		"no such host":             {"Running", nil, []domain.Host{room}, `{"host":"kvm9"}`, 404, "HOST_NOT_FOUND"},
 		"the only host":            {"Running", nil, nil, `{}`, 409, "HOST_UNAVAILABLE"},
@@ -190,7 +195,7 @@ func TestMovesDoNotWaitLong(t *testing.T) {
 	}
 	defer unlock()
 	router := chi.NewRouter()
-	registerVMMoveRoutes(router, vmMoveRoutes{&fakeCatalogStore{vms: []domain.VirtualMachine{vm}}, fakeStatusReader{}, nil, fakeHosts{}, &VMMoves{Store: f, Mover: f}, locks})
+	registerVMMoveRoutes(router, vmMoveRoutes{&fakeCatalogStore{vms: []domain.VirtualMachine{vm}}, fakeStatusReader{}, nil, nil, nil, fakeHosts{}, &VMMoves{Store: f, Mover: f}, locks})
 	for method, want := range map[string]int{http.MethodPost: http.StatusConflict, http.MethodDelete: http.StatusAccepted} {
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, httptest.NewRequest(method, movePath, nil))

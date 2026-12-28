@@ -14,7 +14,7 @@ func TestLoadBalancerConfigAlgorithms(t *testing.T) {
 	} {
 		lb := testLoadBalancer()
 		lb.Listeners[0].Algorithm = algorithm
-		want := "\nlisten l80-8080\n  bind 10.0.0.252:80\n  balance " + balance + "\n  server data-vm-a 10.0.0.5:8080 check inter 5s fall 3 rise 2 init-state down tcp-ut 1m"
+		want := "\nlisten l80-8080\n  bind 10.0.0.252:80\n  balance " + balance + "\n  retries 9\n  server data-vm-a 10.0.0.5:8080 check inter 5s fall 3 rise 2 init-state down tcp-ut 1m"
 		if algorithm == domain.AlgorithmSourceIP {
 			want += " hash-key addr weight 20"
 		}
@@ -22,6 +22,19 @@ func TestLoadBalancerConfigAlgorithms(t *testing.T) {
 		if got := BuildLoadBalancerConfig(lb); !strings.HasSuffix(got, want) {
 			t.Errorf("%s:\n%s\nwant the end to be%s", algorithm, got, want)
 		}
+	}
+}
+
+// Only where there is no other target does a connection wait longer for the one there is; one without an address is none.
+func TestLoadBalancerConfigWaitsForItsOnlyTarget(t *testing.T) {
+	lb := testLoadBalancer()
+	lb.Listeners[0].Targets = append(lb.Listeners[0].Targets, domain.LoadBalancerTarget{VMID: "data-vm-off"})
+	if got := BuildLoadBalancerConfig(lb); strings.Count(got, "\n  retries 9\n") != 1 {
+		t.Errorf("one target:\n%s", got)
+	}
+	lb.Listeners[0].Targets[1].PrivateIP = "10.0.0.6"
+	if got := BuildLoadBalancerConfig(lb); strings.Contains(got, "retries") || strings.Count(got, "\n  server ") != 2 {
+		t.Errorf("two targets:\n%s", got)
 	}
 }
 
