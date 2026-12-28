@@ -150,16 +150,17 @@ func (p stuckStart) StartVirtualMachine(context.Context, domain.VirtualMachine) 
 	return nil
 }
 
-func stuckStartRouter() (http.Handler, stuckStart) {
+func stuckStartRouter() (http.Handler, stuckStart, *fakeCatalogStore) {
 	vm := domain.VirtualMachine{ID: "platform-web-01", ProjectID: "platform", Name: "web-01", Status: "Running"}
 	provisioner := stuckStart{&recordingProvisioner{}, make(chan struct{}), make(chan struct{})}
-	return NewRouterWithDependencies(Dependencies{Store: &fakeCatalogStore{vms: []domain.VirtualMachine{vm}},
-		Provisioner: provisioner, StatusReader: fakeStatusReader{statuses: map[string]string{vm.ID: "Running"}}}), provisioner
+	store := &fakeCatalogStore{vms: []domain.VirtualMachine{vm}}
+	return NewRouterWithDependencies(Dependencies{Store: store,
+		Provisioner: provisioner, StatusReader: fakeStatusReader{statuses: map[string]string{vm.ID: "Running"}}}), provisioner, store
 }
 
 // What starts and stops a VM waits for the change of it that is under way, so none acts on what is no longer so.
 func TestStopsWaitForTheChangeUnderWay(t *testing.T) {
-	router, provisioner := stuckStartRouter()
+	router, provisioner, _ := stuckStartRouter()
 	type answer struct {
 		action string
 		code   int
@@ -196,7 +197,7 @@ func TestStopsWaitForTheChangeUnderWay(t *testing.T) {
 func TestForceStopDoesNotWaitLong(t *testing.T) {
 	defer func(wait time.Duration) { forceStopWait = wait }(forceStopWait)
 	forceStopWait = 20 * time.Millisecond
-	router, provisioner := stuckStartRouter()
+	router, provisioner, store := stuckStartRouter()
 	started := make(chan struct{})
 	go func() {
 		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/v1/projects/platform/vms/platform-web-01/start", nil))
@@ -207,6 +208,13 @@ func TestForceStopDoesNotWaitLong(t *testing.T) {
 	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/projects/platform/vms/platform-web-01/force-stop", nil))
 	if rec.Code != http.StatusConflict || errorCode(t, rec) != "VM_BUSY" || len(provisioner.forceStoppedVMs) != 0 {
 		t.Errorf("%d %s, %d force stops", rec.Code, rec.Body, len(provisioner.forceStoppedVMs))
+	}
+	// Of one being deleted it is what ends the delete, which holds the lock.
+	store.vms[0].Status = domain.VirtualMachineDeleting
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/projects/platform/vms/platform-web-01/force-stop", nil))
+	if rec.Code != http.StatusAccepted || len(provisioner.forceStoppedVMs) != 1 {
+		t.Errorf("while it is deleted: %d %s, %d force stops", rec.Code, rec.Body, len(provisioner.forceStoppedVMs))
 	}
 	close(provisioner.letGo)
 	<-started

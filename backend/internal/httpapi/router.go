@@ -1270,16 +1270,20 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			return
 		}
 		projectID, vmID := chi.URLParam(r, "projectID"), chi.URLParam(r, "vmID")
-		// The last resort for a VM that is stuck, so it does not wait long for a change that may be stuck too.
-		wait, cancel := context.WithTimeout(r.Context(), forceStopWait)
-		defer cancel()
-		unlockVM, err := vmLocks.lock(wait, vmLock(projectID, vmID))
-		if err != nil {
-			writeError(w, http.StatusConflict, "VM_BUSY", "another change of the virtual machine is under way; try again")
-			return
-		}
-		defer unlockVM()
 		vm, err := store.GetVirtualMachine(r.Context(), projectID, vmID)
+		// One being deleted waits for nothing: the delete holds the lock time and again, and may only end by this.
+		if err == nil && vm.Status != domain.VirtualMachineDeleting {
+			// The last resort for a VM that is stuck, so it does not wait long for a change that may be stuck too.
+			wait, cancel := context.WithTimeout(r.Context(), forceStopWait)
+			defer cancel()
+			unlockVM, lockErr := vmLocks.lock(wait, vmLock(projectID, vmID))
+			if lockErr != nil {
+				writeError(w, http.StatusConflict, "VM_BUSY", "another change of the virtual machine is under way; try again")
+				return
+			}
+			defer unlockVM()
+			vm, err = store.GetVirtualMachine(r.Context(), projectID, vmID)
+		}
 		if err != nil {
 			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
 			return
