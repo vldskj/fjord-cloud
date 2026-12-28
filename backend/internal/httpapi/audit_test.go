@@ -252,7 +252,7 @@ func TestAuditKnowsEveryParameter(t *testing.T) {
 	_ = chi.Walk(NewRouter("test", &fakeCatalogStore{}).(chi.Routes), func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
 		for _, param := range pathParam.FindAllString(route, -1) {
 			param = strings.Trim(param, "{}")
-			if _, ok := storepkg.AuditNames[param]; !ok && !slices.Contains([]string{"projectID", "index", "ruleID", "hostName"}, param) {
+			if _, ok := storepkg.AuditNames[param]; !ok && !slices.Contains([]string{"projectID", "index", "ruleID", "hostName", "storageName"}, param) {
 				t.Errorf("%s %s: no name for %s", method, route, param)
 			}
 		}

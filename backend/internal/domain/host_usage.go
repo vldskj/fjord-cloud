@@ -24,9 +24,10 @@ type HostUsageReading struct {
 	HostUsageSample
 }
 
-// StorageUsage is how full the storage that VMs' disks are on is. It is one host's word, whose certificate may not have
+// StorageUsage is how full a storage is. It is one host's word, whose certificate may not have
 // been checked: it is for showing, and nothing may be refused or done by it.
 type StorageUsage struct {
+	Storage    string    `json:"-"` // its name
 	At         time.Time `json:"at"`
 	UsedBytes  int64     `json:"usedBytes"`
 	TotalBytes int64     `json:"totalBytes"`

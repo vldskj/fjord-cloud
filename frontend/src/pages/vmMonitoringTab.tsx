@@ -2,9 +2,9 @@ import { useQuery } from "@tanstack/react-query";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent, PointerEvent } from "react";
 import { api } from "../api";
-import type { UsagePoint, UsageRange, VirtualMachine } from "../api";
+import type { StorageRange, UsagePoint, UsageRange, VirtualMachine } from "../api";
 import { keys, untilLost } from "../app/queries";
-import { fill, formatBytes, formatRate, formatTime } from "../format";
+import { fill, formatBytes, formatDay, formatRate, formatTime } from "../format";
 import { useI18n } from "../i18n";
 import type { Language, Messages } from "../i18n";
 import { Alert, Card, Empty, Segmented, Spinner } from "../ui";
@@ -15,7 +15,8 @@ type Point = Pick<UsagePoint, "at" | "state">;
 type Usage = { from: string; to: string; stepSeconds: number; points: Point[] };
 type Line = { measure: string; name: string; format: (value: number) => string };
 // max is the top of the scale; without one it follows the values. of says how much there is, beside the latest value.
-export type Chart = { title: string; lines: Line[]; max?: number; tick: (value: number) => string; of?: string; silent?: string };
+// marks are values drawn as lines across it. rest names what is left up to max, told beside each value.
+export type Chart = { title: string; lines: Line[]; max?: number; tick: (value: number) => string; of?: string; silent?: string; marks?: Array<{ value: number; label: string; error?: boolean }>; rest?: string };
 
 function chartsOf(vm: VirtualMachine, t: Messages): Chart[] {
   const percent = (value: number) => `${Math.round(value)}%`;
@@ -52,17 +53,18 @@ export function MonitoringTab({ projectId, vm }: { projectId: string; vm: Virtua
   );
 }
 
-type UsageChartsProps<T> = {
+type UsageChartsProps<T, R> = {
   queryKey: readonly unknown[];
-  load: (range: UsageRange, signal: AbortSignal) => Promise<T>;
+  ranges?: readonly R[];
+  load: (range: R, signal: AbortSignal) => Promise<T>;
   charts: (data?: T) => Chart[];
   off: string; // what the state "off" is called
 };
 
 // UsageCharts shows what something used. While it was off, and where nobody could read it, there is a gap that says so, never 0.
-export function UsageCharts<T extends Usage>({ queryKey, load, charts: chartsFor, off }: UsageChartsProps<T>) {
+export function UsageCharts<T extends Usage, R extends StorageRange = UsageRange>({ queryKey, ranges = ["1h", "24h"] as R[], load, charts: chartsFor, off }: UsageChartsProps<T, R>) {
   const { t, errorText } = useI18n();
-  const [range, setRange] = useState<UsageRange>("1h");
+  const [range, setRange] = useState<R>(ranges[0]);
   const [view, setView] = useState<"chart" | "table">("chart");
   // The step under the pointer, by its time: the four charts share it, and it stays in place when newer ones come.
   const [picked, setPicked] = useState<string>();
@@ -80,7 +82,7 @@ export function UsageCharts<T extends Usage>({ queryKey, load, charts: chartsFor
     <div className="stack">
       <div className="vm-usage-top">
         <div className="vm-usage-options">
-          <Segmented<UsageRange>
+          <Segmented<R>
             name="usage-range"
             label={t.usageRange}
             value={range}
@@ -88,10 +90,7 @@ export function UsageCharts<T extends Usage>({ queryKey, load, charts: chartsFor
               setRange(next);
               setPicked(undefined);
             }}
-            options={[
-              { value: "1h", label: t.usageHour },
-              { value: "24h", label: t.usageDay },
-            ]}
+            options={ranges.map((value) => ({ value, label: { "1h": t.usageHour, "24h": t.usageDay, "7d": t.usageWeek }[value as StorageRange] }))}
           />
           {seen("off") && <span className="vm-usage-key"><i className="vm-usage-off" />{off}</span>}
           {seen("unread") && <span className="vm-usage-key"><i className="vm-usage-unread" />{t.statusUnknown}</span>}
@@ -130,15 +129,17 @@ function stateText(state: UsagePoint["state"], off: string, t: Messages) {
   return state === "off" ? off : t.statusUnknown;
 }
 
-// when names a step: a minute by its time, a longer one from when to when.
+// when names a step: a minute by its time, a longer one from when to when. A step of a range of days has its day too.
 function when(at: string, step: number, language: Language) {
-  const start = formatTime(at, language);
+  const start = `${step > 5 * 60000 ? `${formatDay(at, language)} ` : ""}${formatTime(at, language)}`;
   return step <= 60000 ? start : `${start} ~ ${formatTime(new Date(Date.parse(at) + step).toISOString(), language)}`;
 }
 
 function UsageTable({ charts, points, stepSeconds, off }: { charts: Chart[]; points: Point[]; stepSeconds: number; off: string }) {
   const { t, language } = useI18n();
-  const lines = charts.flatMap((chart) => chart.lines.map((line) => ({ ...line, label: chart.lines.length > 1 ? `${chart.title} ${line.name}` : chart.title })));
+  const lines = charts.flatMap((chart) => chart.lines.map((line) => ({
+    ...line, rest: undefined as number | undefined, label: chart.lines.length > 1 ? `${chart.title} ${line.name}` : chart.title,
+  })).concat(chart.rest && chart.max ? chart.lines.map((line) => ({ ...line, rest: chart.max, label: chart.rest! })) : []));
   return (
     <Card flush>
       <div className="table-wrap vm-usage-table" tabIndex={0} role="region" aria-label={t.usageTable}>
@@ -146,7 +147,7 @@ function UsageTable({ charts, points, stepSeconds, off }: { charts: Chart[]; poi
           <thead>
             <tr>
               <th>{t.usageTime}</th>
-              {lines.map((line) => <th key={line.measure} className="num">{line.label}</th>)}
+              {lines.map((line) => <th key={line.label} className="num">{line.label}</th>)}
             </tr>
           </thead>
           <tbody>
@@ -154,9 +155,9 @@ function UsageTable({ charts, points, stepSeconds, off }: { charts: Chart[]; poi
               <tr key={point.at}>
                 <td>{when(point.at, stepSeconds * 1000, language)}</td>
                 {point.state === "ok" ? (
-                  lines.map(({ measure, format }) => {
+                  lines.map(({ measure, format, rest, label }) => {
                     const value = valueOf(point, measure);
-                    return <td key={measure} className="num">{value === null ? "—" : format(value)}</td>;
+                    return <td key={label} className="num">{value === null ? "—" : format(rest === undefined ? value : Math.max(0, rest - value))}</td>;
                   })
                 ) : (
                   <td colSpan={lines.length} className="muted">{stateText(point.state, off, t)}</td>
@@ -217,7 +218,8 @@ function UsageCard({ chart, from, to, step, points, picked, onPick, off }: CardP
   }, [untold]);
 
   const max = chart.max ?? scaleTop(Math.max(...points.flatMap((point) => lines.map((line) => valueOf(point, line.measure) ?? 0))));
-  const xAt = (time: number) => LEFT + ((width - LEFT - RIGHT) * (time - from)) / (to - from);
+  const right = chart.marks ? 44 : RIGHT;
+  const xAt = (time: number) => LEFT + ((width - LEFT - right) * (time - from)) / (to - from);
   const x = (point: Point) => xAt(Date.parse(point.at) + step / 2);
   const bottom = HEIGHT - BOTTOM;
   const y = (value: number) => TOP + (bottom - TOP) * (1 - Math.min(value, max) / max);
@@ -252,7 +254,7 @@ function UsageCard({ chart, from, to, step, points, picked, onPick, off }: CardP
     }).join("");
 
   const point = (event: PointerEvent<SVGSVGElement>) => {
-    const time = from + ((event.clientX - event.currentTarget.getBoundingClientRect().left - LEFT) / (width - LEFT - RIGHT)) * (to - from);
+    const time = from + ((event.clientX - event.currentTarget.getBoundingClientRect().left - LEFT) / (width - LEFT - right)) * (to - from);
     const index = Math.floor((time - Date.parse(points[0].at)) / step);
     onPick(points[Math.max(0, Math.min(points.length - 1, index))].at);
   };
@@ -290,7 +292,7 @@ function UsageCard({ chart, from, to, step, points, picked, onPick, off }: CardP
             onPointerMove={point} onPointerDown={point} onKeyDown={move} onBlur={() => onPick(undefined)}>
             {[0, max / 2, max].map((value) => (
               <g key={value}>
-                <line className="vm-usage-grid-line" x1={LEFT} x2={width - RIGHT} y1={y(value)} y2={y(value)} />
+                <line className="vm-usage-grid-line" x1={LEFT} x2={width - right} y1={y(value)} y2={y(value)} />
                 <text x={LEFT - 8} y={y(value) + 4} textAnchor="end">{chart.tick(value)}</text>
               </g>
             ))}
@@ -298,10 +300,16 @@ function UsageCard({ chart, from, to, step, points, picked, onPick, off }: CardP
               const time = from + ((to - from) * n) / 4;
               return (
                 <text key={n} x={xAt(time)} y={HEIGHT - 6} textAnchor={n === 0 ? "start" : n === 4 ? "end" : "middle"}>
-                  {formatTime(new Date(time).toISOString(), language)}
+                  {(to - from > 24 * 3600000 ? formatDay : formatTime)(new Date(time).toISOString(), language)}
                 </text>
               );
             })}
+            {chart.marks?.map((mark) => (
+              <g key={mark.label}>
+                <line className={mark.error ? "vm-usage-mark is-error" : "vm-usage-mark"} x1={LEFT} x2={width - right} y1={y(mark.value)} y2={y(mark.value)} />
+                <text x={width - right + 8} y={y(mark.value) + 4}>{mark.label}</text>
+              </g>
+            ))}
             {gaps.map((gap) => {
               const start = xAt(gap.start);
               const size = xAt(gap.end) - start;
@@ -336,6 +344,7 @@ function UsageCard({ chart, from, to, step, points, picked, onPick, off }: CardP
                       {lines.length > 1 && <LineKey second={i > 0} />}
                       <strong>{value === null ? t.statusUnknown : line.format(value)}</strong>
                       {lines.length > 1 && line.name}
+                      {chart.rest && chart.max && value !== null && <div>{`${chart.rest} ${line.format(Math.max(0, chart.max - value))}`}</div>}
                     </div>
                   );
                 })

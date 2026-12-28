@@ -52,14 +52,14 @@ export function HostDown({ host }: { host: Host }) {
   ) : null;
 }
 
-type ShareProps = { used?: number | null; given?: number; all?: number | null; children?: ReactNode };
+type ShareProps = { used?: number | null; given?: number; all?: number | null; tone?: "low" | "veryLow" | "old"; children?: ReactNode };
 
 // Share draws how much of something is used, with a mark at how much is given out. Without a use that is known the bar
 // is empty, and the text beside it has to say so.
-export function Share({ used, given, all, children }: ShareProps) {
+export function Share({ used, given, all, tone, children }: ShareProps) {
   const at = (amount?: number | null) => (all && amount ? Math.min(100, (amount / all) * 100) : 0);
   return (
-    <div className="share">
+    <div className={tone ? `share share-${tone}` : "share"}>
       <div className="share-bar" aria-hidden>
         <div style={{ width: `${at(used)}%` }} />
         {given !== undefined && Boolean(all) && <i style={{ left: `${at(given)}%` }} />}

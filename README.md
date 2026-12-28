@@ -123,6 +123,12 @@ FJORD_VPC_DNS_ADDRESS=198.18.0.53
 # comes from there too, and is right for a storage class on a shared server, such as NFS. With one that keeps volumes on
 # the nodes' own disks (local-path), it can be the disk of the biggest node.
 FJORD_KUBELET_INSECURE_TLS=false
+# The volume claims of Fjord Cloud itself (database, backups), as namespace/name,... with those that a pod always mounts
+# first. Admins see the storages (storage classes) they are in next to FJORD_KUBEVIRT_STORAGE_CLASS, and how full those
+# are also while no VM is on. Empty: only that class, as VMs' disks tell. The API needs the right to get each claim by
+# name, as in the Role of deploy/kvirt/backup.yaml. Where the database is in another storage class than the backups,
+# name its claim here and in the Role too.
+FJORD_STORAGE_CLAIMS=
 # Access mode of VM root disks. ReadWriteMany (needs a storage class that supports it, such as NFS) lets
 # KubeVirt live-migrate VMs; the default is ReadWriteOnce. Draining a node migrates VMs only if KubeVirt's
 # eviction strategy is LiveMigrate.
@@ -240,7 +246,7 @@ Undo a deploy with `git revert` on `main`. If that takes a feature with database
 publish it: delete what users made with the feature first, then push a commit whose message has a line
 `Removes-Table: <table>` for each. The tables of monitoring hold
 only measurements and are not counted, but a revert that also brings back the older `scripts/db-tables.sh` counts
-them: it needs the lines for `vm_usage`, `vm_usage_rounds`, `host_usage` and `storage_usage`, and nothing has to be deleted. `deploy/rollback-checks`
+them: it needs the lines for `vm_usage`, `vm_usage_rounds`, `host_usage`, `storage_usage`, `storage_readings` and `storage_answers`, and nothing has to be deleted. `deploy/rollback-checks`
 covers features without tables of their own.
 
 A version from before the subnets' own rules (`spec.acls` of kube-ovn's Subnet) leaves them as they are. After going

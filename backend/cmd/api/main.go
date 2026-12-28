@@ -123,7 +123,11 @@ func main() {
 		if err != nil {
 			log.Fatalf("vm usage reader setup failed: %v", err)
 		}
-		hostUsageReader, err := kubevirt.NewDynamicHostUsageReader(statusReader, cfg.KubeconfigPath, cfg.KubeletInsecureTLS)
+		storages, err := kubevirt.NewStorages(statusReader, cfg.StorageClaims)
+		if err != nil {
+			log.Fatalf("config: FJORD_STORAGE_CLAIMS: %v", err)
+		}
+		hostUsageReader, err := kubevirt.NewDynamicHostUsageReader(statusReader, storages, cfg.KubeconfigPath, cfg.KubeletInsecureTLS)
 		if err != nil {
 			log.Fatalf("host usage reader setup failed: %v", err)
 		}
@@ -167,6 +171,8 @@ func main() {
 			VMUsage:             db,
 			Hosts:               statusReader,
 			HostUsage:           db,
+			Storage:             db,
+			Storages:            storages,
 		}
 		accountOptions.ProjectLeftovers = func(ctx context.Context, projectID string) ([]string, error) {
 			return statusReader.ProjectLeftovers(ctx, cfg.KubernetesNamespace, projectID)
@@ -312,6 +318,7 @@ func main() {
 			// It changes nothing in the cluster, and what it writes to a copy of the database is lost.
 			go httpapi.NewVMUsageSync(usageReader, db).Run(context.Background(), domain.VMUsageEvery)
 			go httpapi.NewHostUsageSync(hostUsageReader, db).Run(context.Background(), domain.VMUsageEvery)
+			go httpapi.NewStorageAnswerSync(storages, db).Run(context.Background(), domain.VMUsageEvery)
 			// Nor here: a copy of the database may have moves going on that ended since.
 			if deps.VMMoves != nil {
 				go httpapi.NewVMMoveSync(deps.VMMoves, db).Run(context.Background(), 5*time.Second)
