@@ -1,7 +1,7 @@
 import { ExternalLink, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "react-router";
-import { api, CONSOLE_NO_SHELL_CLOSE_CODE, containerConsoleURL } from "../api";
+import { api, CONSOLE_NO_SHELL_CLOSE_CODE, CONSOLE_STUCK_CLOSE_CODE, containerConsoleURL } from "../api";
 import type { Container } from "../api";
 import { useContainer } from "../app/queries";
 import { useI18n } from "../i18n";
@@ -9,7 +9,7 @@ import type { Messages } from "../i18n";
 import { Alert, Badge, Button, Card, Empty, Spinner } from "../ui";
 import { stripAnsi, useTerminal } from "./terminal";
 
-type ConsoleState = "connecting" | "connected" | "closed" | "noShell";
+type ConsoleState = "connecting" | "connected" | "closed" | "stuck" | "noShell";
 
 // ContainerConsole is a shell in the container, of its own for every page that opens one.
 export function ContainerConsole({ projectId, container, standalone }: { projectId: string; container: Container; standalone?: boolean }) {
@@ -53,7 +53,7 @@ export function ContainerConsole({ projectId, container, standalone }: { project
     socket.onclose = (event) => {
       if (socketRef.current === socket) {
         socketRef.current = undefined;
-        setState(event.code === CONSOLE_NO_SHELL_CLOSE_CODE ? "noShell" : "closed");
+        setState(event.code === CONSOLE_NO_SHELL_CLOSE_CODE ? "noShell" : event.code === CONSOLE_STUCK_CLOSE_CODE ? "stuck" : "closed");
       }
     };
   }, [projectId, id, resize, termRef]);
@@ -70,7 +70,7 @@ export function ContainerConsole({ projectId, container, standalone }: { project
     };
   }, [running, connect]);
 
-  const badge = { connecting: t.consoleConnecting, connected: t.consoleConnected, closed: t.consoleDisconnected, noShell: "" }[state];
+  const badge = { connecting: t.consoleConnecting, connected: t.consoleConnected, closed: t.consoleDisconnected, stuck: t.consoleDisconnected, noShell: "" }[state];
   return (
     <Card
       title={
@@ -86,7 +86,7 @@ export function ContainerConsole({ projectId, container, standalone }: { project
       description={t.ctrConsoleHint}
       actions={
         <>
-          {running && state === "closed" && (
+          {running && (state === "closed" || state === "stuck") && (
             <Button size="sm" icon={RefreshCw} onClick={connect}>
               {t.consoleReconnect}
             </Button>
@@ -106,6 +106,11 @@ export function ContainerConsole({ projectId, container, standalone }: { project
       flush
     >
       {!running ? <Empty title={notRunningText(t, container)} /> : state === "noShell" && <Empty title={t.ctrNoShell} />}
+      {running && state === "stuck" && (
+        <div style={{ padding: "12px 16px" }}>
+          <Alert tone="warning">{t.ctrConsoleStuck}</Alert>
+        </div>
+      )}
       <div className="console-pane" style={{ display: running && state !== "noShell" ? "flex" : "none" }}>
         <div className="terminal-host" ref={hostRef} data-testid="terminal" />
       </div>

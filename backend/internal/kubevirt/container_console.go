@@ -8,7 +8,9 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -25,6 +27,9 @@ import (
 // ConsoleNoShellCloseCode closes the console of a container whose image has no shell.
 const ConsoleNoShellCloseCode = 4404
 
+// ConsoleStuckCloseCode closes the console of a container whose shell has long not taken what was typed.
+const ConsoleStuckCloseCode = 4408
+
 const (
 	consolePingInterval = 20 * time.Second
 	// consoleSilence is how long a browser may leave pings unanswered.
@@ -32,10 +37,16 @@ const (
 	consoleWriteTimeout = 10 * time.Second
 	consoleReadLimit    = 1 << 20
 	maxConsoleSize      = 1000
+	// consolePiece is how much input is handed on at a time. client-go takes that much at once, so while even a slow
+	// shell reads, no piece waits for long.
+	consolePiece = 16 << 10
 )
 
 // consolePingEvery is consolePingInterval, but for tests.
 var consolePingEvery = consolePingInterval
+
+// consoleStuckAfter is how long the shell may leave input untaken. All the buffers on the way are full by then.
+var consoleStuckAfter = consoleSilence
 
 const shellPath = "/bin/sh"
 
@@ -45,14 +56,42 @@ func consoleShell(session string) []string {
 	return []string{shellPath, "-c", "export TERM=xterm-256color; if command -v bash >/dev/null 2>&1; then bash; else sh; fi; exit $?", session}
 }
 
-// hangUp kills the owner of a session's terminal, upon which the kernel hangs the terminal up: what runs in the
-// foreground gets SIGHUP and the shell can read no more. Without it both go on when the browser is gone, as the
-// container runtime only stops passing on what they print.
+// hangUp ends the shells of a session and what runs in its foreground. What was left to run in the background goes on.
+// Without it all would go on when the browser is gone, as the container runtime only stops passing on what they print.
+//
+// Once the session's owner is dead the kernel sends SIGHUP to the foreground, but not to the shell that waits for it,
+// nor does that shell see its terminal end: the runtime may keep the other side open. So it is killed, as are those between
+// it and the foreground when a shell was started in the shell. SIGHUP would have bash end its background jobs as well.
+//
+// It has nothing but the shell to work with. In /proc/N/stat there follow on the name, which is in brackets: the state, the
+// parent, the group, the session, the terminal and the group in its foreground.
 func hangUp(session string) []string {
-	return []string{shellPath, "-c", `for f in /proc/[0-9]*/cmdline; do
-  p=${f#/proc/}; p=${p%/cmdline}
-  if [ "$p" != $$ ] && grep -qs "$0" "$f"; then kill -9 "$p"; fi
-done`, session}
+	return []string{shellPath, "-c", `stat() {
+  read -r line 2>/dev/null <"/proc/$1/stat" || return
+  set -- ${line##*) }
+  parent=$2 group=$3 session=$4 front=$6
+}
+for f in /proc/[0-9]*/cmdline; do
+  owner=${f#/proc/}; owner=${owner%/cmdline}
+  if [ "$owner" = $$ ] || ! grep -qs "$0" "$f"; then continue; fi
+  stat "$owner" || continue
+  if [ "$session" != "$owner" ]; then continue; fi
+  shown=$front shells=
+  for f in /proc/[0-9]*/stat; do
+    p=${f#/proc/}; p=${p%/stat}
+    stat "$p" || continue
+    if [ "$session" != "$owner" ] || [ "$p" = "$owner" ]; then continue; fi
+    if [ "$parent" = "$owner" ]; then shells="$shells $p"; fi
+    if [ "$group" != "$shown" ]; then continue; fi
+    while [ "$parent" != "$owner" ] && [ "$parent" -gt 1 ]; do
+      p=$parent
+      stat "$p" || break
+      if [ "$group" != "$shown" ]; then shells="$shells $p"; fi
+    done
+  done
+  kill -9 $shells "$owner" 2>/dev/null
+done
+:`, session}
 }
 
 const hangUpTimeout = 15 * time.Second
@@ -146,13 +185,17 @@ func (c *ContainerCluster) StreamConsole(w http.ResponseWriter, r *http.Request,
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	sizes := terminalSizes{ctx: ctx, next: make(chan remotecommand.TerminalSize, 1)}
+	var stuck atomic.Bool
 	typed, input := io.Pipe()
 	defer typed.Close() // lets the reader below go when the shell is gone
 	go func() {
 		defer crash.Log("read the console of container " + id)
 		defer cancel()
 		defer input.Close()
-		readConsole(conn, input, sizes)
+		readConsole(conn, input, sizes, func() {
+			stuck.Store(true)
+			cancel()
+		})
 	}()
 	every := consolePingEvery
 	go func() {
@@ -174,12 +217,15 @@ func (c *ContainerCluster) StreamConsole(w http.ResponseWriter, r *http.Request,
 	select {
 	case err = <-ended:
 	case <-ctx.Done():
+		if stuck.Load() {
+			_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(ConsoleStuckCloseCode, "what was typed is not read"), time.Now().Add(time.Second))
+		}
 		select {
 		case <-ended:
 		case <-time.After(hangUpAfter):
 		}
 	}
-	if ctx.Err() != nil { // the browser went first
+	if ctx.Err() != nil { // the browser went first, or the shell is stuck
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hangUpTimeout)
 		defer cancel()
 		if err := c.exec(ctx, id, hangUp(session), remotecommand.StreamOptions{Stdout: io.Discard}); err != nil {
@@ -213,8 +259,10 @@ func noShell(err error) bool {
 	return strings.Contains(text, shellPath+" was not found") || strings.Contains(text, "no such file") || strings.Contains(text, "not found in $path") || strings.Contains(text, "enoent")
 }
 
-// readConsole passes on what the browser sends until it is gone.
-func readConsole(conn *websocket.Conn, input io.Writer, sizes terminalSizes) {
+// readConsole passes on what the browser sends until it is gone. While the shell takes no input it cannot see that, and
+// nor may pingConsole when a proxy goes on taking the pings, so it does not wait for the shell without end.
+func readConsole(conn *websocket.Conn, input io.Writer, sizes terminalSizes, giveUp func()) {
+	stuckAfter := consoleStuckAfter
 	conn.SetReadLimit(consoleReadLimit)
 	alive := func(string) error { return conn.SetReadDeadline(time.Now().Add(consoleSilence)) }
 	conn.SetPongHandler(alive)
@@ -231,8 +279,13 @@ func readConsole(conn *websocket.Conn, input io.Writer, sizes terminalSizes) {
 			}
 			continue
 		}
-		if _, err := input.Write(message); err != nil {
-			return
+		for piece := range slices.Chunk(message, consolePiece) {
+			stuck := time.AfterFunc(stuckAfter, giveUp)
+			_, err := input.Write(piece)
+			stuck.Stop()
+			if err != nil {
+				return
+			}
 		}
 	}
 }

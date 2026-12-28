@@ -835,3 +835,5 @@ export const containerConsoleURL = (projectId: string, id: string) => streamURL(
 export const CONSOLE_REPLACED_CLOSE_CODE = 4001;
 // The API closes a container's console with this code when its image has no shell.
 export const CONSOLE_NO_SHELL_CLOSE_CODE = 4404;
+// The API closes a container's console with this code when nothing in it has long read what was typed.
+export const CONSOLE_STUCK_CLOSE_CODE = 4408;
