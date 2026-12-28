@@ -224,3 +224,22 @@ func TestFailedVMDeleteLeavesNoMark(t *testing.T) {
 		t.Fatalf("marks after a failed delete: %v", f.store.goingWithVM)
 	}
 }
+
+// A volume on a VM being deleted takes no new snapshot: its VM's delete may take it, and waits for snapshots of it.
+func TestSnapshotRefusesVolumeOfAVMBeingDeleted(t *testing.T) {
+	e := newSnapEnv()
+	vol := e.volume(t, "data-01")
+	if code, body := e.do(t, http.MethodPost, "/volumes/"+vol+"/attach", `{"vmId":"platform-web-01"}`); code != http.StatusNoContent {
+		t.Fatalf("attach: %d %v", code, body)
+	}
+	e.states[vol] = kubevirt.VolumeState{Status: kubevirt.VolumeInUse}
+	e.snaps.halted["platform-web-01"] = true
+	e.store.vms[e.store.findVM("platform", "platform-web-01")].Status = domain.VirtualMachineDeleting
+	code, body := e.do(t, http.MethodPost, "/snapshots", `{"name":"snap-01","volumeId":"`+vol+`"}`)
+	if code != http.StatusConflict || errCode(body) != "VM_DELETING" {
+		t.Fatalf("VM being deleted: %d %v", code, body)
+	}
+	if len(e.store.snapshots) != 0 {
+		t.Fatalf("snapshots %v", e.store.snapshots)
+	}
+}

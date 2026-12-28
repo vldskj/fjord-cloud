@@ -254,6 +254,12 @@ func (s *lockedStore) GetVirtualMachine(ctx context.Context, projectID, vmID str
 	return s.fakeCatalogStore.GetVirtualMachine(ctx, projectID, vmID)
 }
 
+func (s *lockedStore) ListVolumesGoingWithVM(ctx context.Context, projectID, vmID string) ([]domain.Volume, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fakeCatalogStore.ListVolumesGoingWithVM(ctx, projectID, vmID)
+}
+
 func (s *lockedStore) DeleteVirtualMachine(ctx context.Context, projectID, vmID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
