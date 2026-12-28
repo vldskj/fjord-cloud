@@ -23,10 +23,12 @@ func TestANewVMHasAnEmptyDrive(t *testing.T) {
 	const project = "platform"
 	name := "e2e-media-drive-" + strconv.FormatInt(time.Now().Unix()%100000, 10)
 	id := project + "-" + name
+	// The subnet is asked for first: its cleanup then runs after the VM's, which must be gone before it.
+	subnet := e.someSubnet(t, project, "public")
 	t.Cleanup(func() { e.deleteVM(t, project, id) })
 	// CirrOS takes no account settings; its own login works.
 	e.mustCall(t, http.MethodPost, "/projects/"+project+"/vms", map[string]any{
-		"name": name, "imageId": "platform-cirros", "machineTypeId": "small", "subnetId": e.someSubnet(t, project, "public"),
+		"name": name, "imageId": "platform-cirros", "machineTypeId": "small", "subnetId": subnet,
 		"cloudInit": map[string]string{},
 	}, http.StatusCreated, nil)
 	e.waitRunning(t, project, id)
@@ -65,10 +67,12 @@ func TestISOInARunningVMsDrive(t *testing.T) {
 	isoID := e.importAlpineISO(t, project, "media-"+suffix)
 	name := "e2e-media-" + suffix
 	id := project + "-" + name
+	// The subnet is asked for first: its cleanup then runs after the VM's, which must be gone before it.
+	subnet := e.someSubnet(t, project, "public")
 	t.Cleanup(func() { e.deleteVM(t, project, id) })
 	// CirrOS takes no account settings; its own login works.
 	e.mustCall(t, http.MethodPost, base+"/vms", map[string]any{
-		"name": name, "imageId": "platform-cirros", "machineTypeId": "small", "subnetId": e.someSubnet(t, project, "public"),
+		"name": name, "imageId": "platform-cirros", "machineTypeId": "small", "subnetId": subnet,
 		"cloudInit": map[string]string{},
 	}, http.StatusCreated, nil)
 	e.waitRunning(t, project, id)
