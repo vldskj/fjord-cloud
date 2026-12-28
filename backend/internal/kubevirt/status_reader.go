@@ -620,7 +620,7 @@ func (r *StatusReader) VirtualMachineLeft(ctx context.Context, vm domain.Virtual
 				return nil, err
 			}
 		}
-		dvOurs, claimOurs := mediaCopyOurs(found[0], found[1], vm, generation)
+		dvOurs, claimOurs, _ := mediaCopyToDelete(found[0], found[1], vm, generation)
 		if dvOurs {
 			left = append(left, "DataVolume "+name)
 		}
