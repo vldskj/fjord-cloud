@@ -24,6 +24,9 @@ import (
 // An idle connection may stay for an hour, with keepalives to find peers that are gone. On the target's side
 // tcp-ut below ends a connection a minute after its last answer, so several probes have to fit in that. A
 // connection one side has closed gets a minute: the other side may be a hung server.
+//
+// A target is in the same VPC and takes a connection within milliseconds, or after a second when a packet was lost. One that
+// was turned off answers nothing, and each new connection to it waits for "timeout connect" before it goes to another.
 const loadBalancerConfigHeader = `global
   maxconn 2000
   nbthread 4
@@ -38,7 +41,7 @@ const loadBalancerConfigHeader = `global
 
 defaults
   mode tcp
-  timeout connect 5s
+  timeout connect 2s
   timeout client 1m
   timeout server 1m
   timeout tunnel 1h
@@ -128,6 +131,7 @@ func BuildLoadBalancerConfig(lb domain.LoadBalancer) string {
 			placed = " hash-key addr weight 20"
 		}
 		b.WriteString("  option redispatch 1\n")
+		var servers []string
 		for _, t := range l.Targets {
 			// An address must not lead back into the pod.
 			addr, err := netip.ParseAddr(t.PrivateIP)
@@ -136,8 +140,14 @@ func BuildLoadBalancerConfig(lb domain.LoadBalancer) string {
 			}
 			// It starts down until a first check succeeds. tcp-ut ends a connection whose target has taken no data
 			// for a minute: HAProxy does not notice when the client of such a connection leaves.
-			fmt.Fprintf(&b, "  server %s %s:%d check inter 5s fall 3 rise 2 init-state down tcp-ut 1m%s\n", t.ID(), addr, l.TargetPort, placed)
+			servers = append(servers, fmt.Sprintf("  server %s %s:%d check inter 5s fall 3 rise 2 init-state down tcp-ut 1m%s\n", t.ID(), addr, l.TargetPort, placed))
 		}
+		if len(servers) == 1 {
+			// There is no other target to go to: ten tries of "timeout connect" give this one 20 seconds to come back. One that
+			// refuses is tried once a second, for 9 seconds.
+			b.WriteString("  retries 9\n")
+		}
+		b.WriteString(strings.Join(servers, ""))
 	}
 	return b.String()
 }
