@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -449,7 +450,29 @@ func TestDeleteMediaDeletesOnlyTheVMsOwnCopy(t *testing.T) {
 			t.Errorf("%s: deleted %v, want %v", c.name, deleted, c.deleted)
 		}
 	}
-	applier := &recordingApplier{existing: []map[string]any{dv(ours)}, listErr: errors.New("cluster down")}
+	// What is deleted is what was read: the UID it had, and none was read for an object that has none.
+	read := dv(ours)
+	read["metadata"].(map[string]any)["uid"] = "dv-uid"
+	readClaim := claim(map[string]any{"uid": "claim-uid", "ownerReferences": owned["ownerReferences"]})
+	applier := &recordingApplier{existing: []map[string]any{read, readClaim}}
+	if err := NewProvisioner("fjord-vms", "kvirt", applier).DeleteMedia(context.Background(), vm, 3); err != nil {
+		t.Fatal(err)
+	}
+	var uids []any
+	for _, r := range applier.deletedResources {
+		uids = append(uids, r["metadata"].(map[string]any)["uid"])
+	}
+	if !reflect.DeepEqual(uids, []any{"dv-uid", "claim-uid"}) {
+		t.Fatalf("deleted with %v", uids)
+	}
+	// Put in its place meanwhile: the API server refuses, and the copy is kept, not an error.
+	conflict := apierrors.NewConflict(schema.GroupResource{Resource: "persistentvolumeclaims"}, name, errors.New("uid differs"))
+	applier = &recordingApplier{existing: []map[string]any{read, readClaim},
+		deleteErrs: map[string]error{"DataVolume": conflict, "PersistentVolumeClaim": conflict}}
+	if err := NewProvisioner("fjord-vms", "kvirt", applier).DeleteMedia(context.Background(), vm, 3); err != nil {
+		t.Fatalf("replaced meanwhile: %v", err)
+	}
+	applier = &recordingApplier{existing: []map[string]any{dv(ours)}, listErr: errors.New("cluster down")}
 	if err := NewProvisioner("fjord-vms", "kvirt", applier).DeleteMedia(context.Background(), vm, 3); err == nil || len(applier.deletedResources) != 0 {
 		t.Fatalf("unread: %v, deleted %v", err, applier.deletedResources)
 	}

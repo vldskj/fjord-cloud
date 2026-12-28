@@ -184,13 +184,24 @@ func (p *Provisioner) deleteMediaCopies(ctx context.Context, vm domain.VirtualMa
 			keptDisks.note(name, "is not marked as "+vm.ID+"'s ISO copy "+strconv.Itoa(generation)+"; left as it is")
 			continue
 		}
+		// Each is deleted only while it is still the object that was read; one put in its place meanwhile stays.
+		deleteRead := func(apiVersion, kind string, read map[string]any) {
+			meta := map[string]any{"name": name, "namespace": p.namespace}
+			if uid, _, _ := unstructured.NestedString(read, "metadata", "uid"); uid != "" {
+				meta["uid"] = uid
+			}
+			err := p.applier.Delete(ctx, map[string]any{"apiVersion": apiVersion, "kind": kind, "metadata": meta})
+			if apierrors.IsConflict(err) {
+				keptDisks.note(name, "its "+kind+" was replaced after it was read as "+vm.ID+"'s ISO copy; left as it is")
+				return
+			}
+			errs = append(errs, err)
+		}
 		if dvOurs {
-			errs = append(errs, p.applier.Delete(ctx, map[string]any{"apiVersion": "cdi.kubevirt.io/v1beta1", "kind": "DataVolume",
-				"metadata": map[string]any{"name": name, "namespace": p.namespace}}))
+			deleteRead("cdi.kubevirt.io/v1beta1", "DataVolume", dv)
 		}
 		if claimOurs {
-			errs = append(errs, p.applier.Delete(ctx, map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim",
-				"metadata": map[string]any{"name": name, "namespace": p.namespace}}))
+			deleteRead("v1", "PersistentVolumeClaim", claim)
 		}
 	}
 	return errors.Join(errs...)
