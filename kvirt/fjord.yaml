@@ -60,7 +60,6 @@ rules:
   resources:
   - pods/exec
   verbs:
-  - get
   - create
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -556,7 +555,7 @@ spec:
           value: "true"
         - name: FJORD_OVN_EXTERNAL_NETWORK
           value: ovn-vpc-external-network
-        image: ghcr.io/vldskj/fjord-api:9888af9ddf647092b5513b2960a0cae24bd2153a
+        image: ghcr.io/vldskj/fjord-api:5d7d33d17f32e369a9490bdb49f3ef64522941bd
         imagePullPolicy: IfNotPresent
         name: api
         ports:
@@ -630,7 +629,7 @@ spec:
                 operator: DoesNotExist
             weight: 100
       containers:
-      - image: ghcr.io/vldskj/fjord-web:9888af9ddf647092b5513b2960a0cae24bd2153a
+      - image: ghcr.io/vldskj/fjord-web:5d7d33d17f32e369a9490bdb49f3ef64522941bd
         imagePullPolicy: IfNotPresent
         name: web
         ports:
