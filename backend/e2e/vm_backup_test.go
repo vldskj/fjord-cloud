@@ -14,7 +14,7 @@ import (
 )
 
 type restoredVMView struct {
-	ID, RestoreState, RestoreError string
+	ID, RestoreState, RestoreError, PrivateIP string
 }
 
 // TestVMBackups backs up a stopped Ubuntu VM (BIOS) with one volume, deletes the VM, and makes a VM from the backup:
@@ -22,6 +22,7 @@ type restoredVMView struct {
 //   - the store holds one file per disk;
 //   - the VM made has the same bytes on its root disk and its volume as the VM backed up, and boots and takes the
 //     password that was inside its disk;
+//   - with its new network card it gets its address and reaches out, and keeps its host key and its name;
 //   - a running backup, cancelled, lets the VM start again; how long that takes is logged.
 //
 // It also logs the size of the blank root disk made for the restore next to the source's: the mover needs them equal.
@@ -121,6 +122,18 @@ func TestVMBackups(t *testing.T) {
 	if rc, out := c.run("cloud-init status --wait", 10*time.Minute); rc != 0 && rc != 2 {
 		t.Fatalf("cloud-init: exit %d\n%s", rc, out)
 	}
+	// What a new instance of cloud-init would change, to see that the VM made from the backup keeps it.
+	kept := func(c *console) string {
+		t.Helper()
+		// The quotes split the marker in the echoed command line, so only the real output matches it.
+		_, out := c.run(`echo "KE""PT=$(ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | cut -d' ' -f2),$(hostname)="`, 30*time.Second)
+		i := strings.Index(out, "KEPT=")
+		if i < 0 {
+			t.Fatalf("no host key or name: %q", out)
+		}
+		return strings.SplitN(out[i+len("KEPT="):], "=", 2)[0]
+	}
+	sourceKept := kept(c)
 	stop(id)
 	volumeID := volumesOf(id)[volume]
 	if volumeID == "" {
@@ -185,11 +198,27 @@ func TestVMBackups(t *testing.T) {
 		t.Errorf("the restored disks are %v, the backed up ones %v", after, before)
 	}
 
-	// It boots, and takes the password that was in its disk: a VM made from a backup gets no cloud-init.
+	// It boots, and takes the password that was in its disk: cloud-init does not set accounts up again.
 	e.mustCall(t, http.MethodPost, base+"/vms/"+rid+"/start", nil, http.StatusAccepted, nil)
 	e.waitRunning(t, project, rid)
 	rc := e.openConsole(t, project, rid)
 	rc.loginAs("ops", password)
+	if code, out := rc.run("cloud-init status --wait", 10*time.Minute); code != 0 && code != 2 {
+		t.Fatalf("cloud-init in the VM made from the backup: exit %d\n%s", code, out)
+	}
+	// Its network card is new: it gets the address it was given, and reaches out.
+	var made2 struct{ Data restoredVMView }
+	e.mustCall(t, http.MethodGet, base+"/vms/"+rid, nil, http.StatusOK, &made2)
+	eventually(t, 3*time.Minute, "the VM made from the backup to have its address", func() (bool, string) {
+		_, out := rc.run("ip -4 -o addr show scope global | awk '{print $4}'", 20*time.Second)
+		return made2.Data.PrivateIP != "" && strings.Contains(out, made2.Data.PrivateIP+"/"), out
+	})
+	if code, out := rc.run("curl -sS -m 10 -o /dev/null https://www.cloudflare.com", 20*time.Second); code != 0 {
+		t.Fatalf("the VM made from the backup does not reach out: exit %d\n%s", code, out)
+	}
+	if now := kept(rc); now != sourceKept {
+		t.Errorf("host key and name: %q, backed up %q", now, sourceKept)
+	}
 
 	// A running backup of it, cancelled, lets it start again once its pod is gone.
 	stop(rid)

@@ -113,8 +113,15 @@ func BuildResources(namespace string, storageClassName string, plan domain.Virtu
 			vm["spec"].(map[string]any)["template"].(map[string]any)["metadata"].(map[string]any)["annotations"] = annotations
 		}
 	}
+	userData := ""
+	switch {
+	case plan.FromBackup && plan.VirtualMachine.OSType == "linux":
+		userData = newInstanceUserData
+	case plan.CloudInit != nil && plan.InstallISO == nil && !plan.FromBackup:
+		userData = buildCloudInitUserData(*plan.CloudInit, firstBootVolumeCommands(plan))
+	}
 	var firstBoot map[string]any
-	if plan.CloudInit != nil && plan.InstallISO == nil && !plan.FromBackup {
+	if userData != "" {
 		firstBoot = map[string]any{
 			"apiVersion": "v1",
 			"kind":       "Secret",
@@ -125,7 +132,7 @@ func BuildResources(namespace string, storageClassName string, plan domain.Virtu
 				"labels":    labels(plan),
 			},
 			"immutable":  true,
-			"stringData": map[string]any{"userdata": buildCloudInitUserData(*plan.CloudInit, firstBootVolumeCommands(plan))},
+			"stringData": map[string]any{"userdata": userData},
 		}
 		applyCloudInit(vm, firstBoot)
 	}
@@ -232,6 +239,16 @@ func imageCacheBytes(image domain.Image) int64 {
 	}
 	return int64(1) << 30
 }
+
+// newInstanceUserData is the user data of a Linux VM made from a backup. Its new disk makes cloud-init take it for a new
+// instance, which writes the network again for the VM's new network card; the modules it would run for a new instance
+// are all left out, so that accounts, passwords, SSH keys, the host's keys, its name and its volumes stay as backed up.
+// User data comes before /etc/cloud/cloud.cfg, and the module lists are read after it.
+const newInstanceUserData = `#cloud-config
+cloud_init_modules: []
+cloud_config_modules: []
+cloud_final_modules: []
+`
 
 // applyCloudInit gives the VM a disk with the user data of a Secret. In the VM itself everybody who may read VMs
 // would see the password.
