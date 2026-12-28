@@ -132,7 +132,7 @@ func (m *MoverJobs) job(name string, kind string, b domain.Backup, deadline int6
 	}
 	annotations := map[string]string{}
 	if b.ID != "" {
-		annotations["fjord-cloud.io/backup-id"] = b.ID
+		annotations[backupIDMark] = b.ID
 	}
 	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: m.namespace, Labels: labels, Annotations: annotations},
@@ -154,6 +154,9 @@ func (m *MoverJobs) deadline(size int64) int64 {
 	return size/rate*3 + 1800
 }
 
+// backupIDMark names the backup a mover Job was made for; a check of the store has none.
+const backupIDMark = "fjord-cloud.io/backup-id"
+
 // ErrJobOfOtherWork is returned when a Job of the name is there but was made for another backup.
 var ErrJobOfOtherWork = errors.New("a mover Job of this name was made for another backup")
 
@@ -168,9 +171,8 @@ func (m *MoverJobs) start(ctx context.Context, job *batchv1.Job) (string, error)
 	if err != nil {
 		return job.Name, err
 	}
-	const mark = "fjord-cloud.io/backup-id"
-	if there.Annotations[mark] != job.Annotations[mark] {
-		log.Printf("mover Job %s was made for backup %q, not %q; left as it is", job.Name, there.Annotations[mark], job.Annotations[mark])
+	if there.Annotations[backupIDMark] != job.Annotations[backupIDMark] {
+		log.Printf("mover Job %s was made for backup %q, not %q; left as it is", job.Name, there.Annotations[backupIDMark], job.Annotations[backupIDMark])
 		return job.Name, ErrJobOfOtherWork
 	}
 	return job.Name, nil
@@ -475,9 +477,17 @@ func (m *MoverJobs) readLog(ctx context.Context, pod string) (string, error) {
 
 // Remove asks for a Job to go with its pod, and says whether both are gone. It does not wait: a pod that does not stop,
 // as on an NFS server that does not answer, keeps it from being gone, and the caller asks again later.
-func (m *MoverJobs) Remove(ctx context.Context, name string) (bool, error) {
+func (m *MoverJobs) Remove(ctx context.Context, name, backupID string) (bool, error) {
+	there, err := m.client.BatchV1().Jobs(m.namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return false, err
+	}
+	if err == nil && there.Annotations[backupIDMark] != backupID {
+		// Made for another backup, as start found: nothing of this work's is there.
+		return true, nil
+	}
 	foreground := metav1.DeletePropagationForeground
-	err := m.client.BatchV1().Jobs(m.namespace).Delete(ctx, name, metav1.DeleteOptions{PropagationPolicy: &foreground})
+	err = m.client.BatchV1().Jobs(m.namespace).Delete(ctx, name, metav1.DeleteOptions{PropagationPolicy: &foreground})
 	if err != nil && !apierrors.IsNotFound(err) {
 		return false, err
 	}
