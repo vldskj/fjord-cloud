@@ -57,6 +57,9 @@ type Image struct {
 	Scope string `json:"scope"`
 	// VMCount is the number of VMs using the image across all projects; only the admin image list sets it.
 	VMCount *int `json:"vmCount,omitempty"`
+	// VMBackups is the number of VM backups that make VMs from the image, which could not once it is deleted: the
+	// project list sets it for the project's own images, the admin list for public images.
+	VMBackups *int `json:"vmBackups,omitempty"`
 	// CacheVolume is the DataVolume holding a copy of the image in the cluster, and CacheStatus its state:
 	// "" (no cache: VMs download the URL), Pending, Importing, Ready or Failed. VMs clone a Ready cache.
 	CacheVolume string `json:"cacheVolume,omitempty"`

@@ -139,9 +139,14 @@ func insertImage(ctx context.Context, p *Postgres, projectID *string, sql string
 }
 
 // ListPublicImages returns the public images with how many VMs use each, across all projects.
+// imageVMBackups counts the VM backups that make VMs from the image of the row: those being made or ready.
+const imageVMBackups = `(SELECT count(*) FROM backups b WHERE b.kind = 'vm' AND b.vm_settings->>'imageId' = images.id
+    AND b.status IN ('` + domain.BackupQueued + `', '` + domain.BackupRunning + `', '` + domain.BackupReady + `'))`
+
 func (p *Postgres) ListPublicImages(ctx context.Context) ([]domain.Image, error) {
 	rows, err := p.pool.Query(ctx, `
-SELECT `+imageSelectColumns+`, (SELECT count(*) FROM virtual_machines v WHERE v.image_id = images.id OR v.driver_iso_image_id = images.id)
+SELECT `+imageSelectColumns+`, (SELECT count(*) FROM virtual_machines v WHERE v.image_id = images.id OR v.driver_iso_image_id = images.id),
+  `+imageVMBackups+`
 FROM images
 WHERE scope = 'public'
 ORDER BY created_at DESC, name`)
@@ -152,10 +157,11 @@ ORDER BY created_at DESC, name`)
 	var images []domain.Image
 	for rows.Next() {
 		var image domain.Image
-		var vmCount int
-		if err := rows.Scan(append(imageColumns(&image), &vmCount)...); err != nil {
+		var vmCount, vmBackups int
+		if err := rows.Scan(append(imageColumns(&image), &vmCount, &vmBackups)...); err != nil {
 			return nil, err
 		}
+		image.VMBackups = &vmBackups
 		setMinRootDisk(&image)
 		image.VMCount = &vmCount
 		images = append(images, image)

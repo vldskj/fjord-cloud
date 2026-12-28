@@ -367,7 +367,7 @@ ORDER BY cpu, memory_bytes, root_disk_bytes`)
 
 func (p *Postgres) ListImages(ctx context.Context, projectID string) ([]domain.Image, error) {
 	rows, err := p.pool.Query(ctx, `
-SELECT `+imageSelectColumns+`
+SELECT `+imageSelectColumns+`, CASE WHEN scope = 'public' THEN NULL ELSE `+imageVMBackups+` END
 FROM images
 WHERE project_id = $1 OR scope = 'public'
 ORDER BY scope = 'public', created_at DESC, name`, projectID)
@@ -379,9 +379,10 @@ ORDER BY scope = 'public', created_at DESC, name`, projectID)
 	var images []domain.Image
 	for rows.Next() {
 		var image domain.Image
-		if err := scanImage(rows, &image); err != nil {
+		if err := rows.Scan(append(imageColumns(&image), &image.VMBackups)...); err != nil {
 			return nil, err
 		}
+		setMinRootDisk(&image)
 		images = append(images, image)
 	}
 	return images, rows.Err()

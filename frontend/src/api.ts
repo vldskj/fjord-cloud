@@ -165,6 +165,7 @@ export type Image = {
   virtualSizeBytes?: number; // missing when the size could not be read (non-qcow2 image)
   minRootDiskBytes?: number; // smallest machine type root disk that holds the image
   vmCount?: number; // admin listing only
+  vmBackups?: number; // VM backups made with it, which it is needed to restore: own images, and public ones in the admin listing
   cacheStatus?: string;
   statusMessage?: string; // why the import failed
   sourceKind: "url" | "upload" | "snapshot";
