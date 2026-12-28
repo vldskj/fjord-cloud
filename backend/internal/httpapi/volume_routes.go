@@ -438,6 +438,17 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 				return
 			}
 			auditDetail(w, "vm:"+detailName(vm.Name))
+			// Not made when the VM would not take it, by the attach's own rules; they are asked again below.
+			if !refuseWhileVMDeleting(w, vm) || !refuseWhileVMBackedUp(w, r, store, vm) {
+				return
+			}
+			if attached, err := store.ListVolumesOfVM(r.Context(), projectID, vm.ID); err != nil {
+				writeVolumeError(w, 0, err)
+				return
+			} else if len(attached) >= domain.MaxVolumesPerVM {
+				writeVolumeError(w, 0, storepkg.ErrVolumeLimitReached)
+				return
+			}
 		}
 		var v domain.Volume
 		if request.SnapshotID != "" {
@@ -476,8 +487,11 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 			if !moves.refuse(w, r, vm.ID) {
 				return
 			}
+			// Refused now, as when the VM was backed up while the volume was made, the volume stays, detached: it is
+			// not deleted, as it may be in use by now. The answer says so, with what refused it.
 			if err := store.AttachVolume(r.Context(), projectID, v.ID, request.VMID); err != nil {
-				writeVolumeError(w, 0, err)
+				log.Printf("attach new volume %s to %s: %v", v.ID, request.VMID, err)
+				writeError(w, http.StatusConflict, "VOLUME_CREATED_NOT_ATTACHED", "volume "+v.Name+" was created but not attached: "+attachRefusal(err))
 				return
 			}
 			if err := provisioner.AttachVolume(r.Context(), request.VMID, v); err != nil {
@@ -662,4 +676,16 @@ func isStoreVolumeError(err error) bool {
 		}
 	}
 	return false
+}
+
+// attachRefusal says why the store refused an attach, in words fit for the person: its own words for what it knows,
+// a plain one for the rest.
+func attachRefusal(err error) string {
+	switch {
+	case errors.Is(err, storepkg.ErrBackupInProgress), errors.Is(err, storepkg.ErrVMRestoring), errors.Is(err, storepkg.ErrVolumeLimitReached):
+		return err.Error()
+	case errors.Is(err, storepkg.ErrNotFound):
+		return "the virtual machine is being deleted or is gone"
+	}
+	return "it could not be recorded; attach it from the volume"
 }
