@@ -11,8 +11,12 @@ function vm(id: string, name: string) {
     memoryBytes: GiB, rootDiskBytes: 20 * GiB, osType: "linux", firmware: "bios" };
 }
 
-async function serve(page: Page, options: { free?: boolean } = {}) {
-  const state = { calls: [] as string[], volumeReads: 0, volumesFail: false, volumes: [] as Array<Record<string, unknown>> };
+// With web2Waits, the first delete of web-2 waits until state.release is called and is then refused, as one that must
+// wait for another, so the dialog tries it again after web-1 has gone.
+async function serve(page: Page, options: { free?: boolean; web2Waits?: boolean } = {}) {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const state = { calls: [] as string[], volumeReads: 0, volumesFail: false, volumes: [] as Array<Record<string, unknown>>, release, web2Held: false };
   state.volumes = [
     { id: "p-data", projectId: "p", name: "web-1-data", sizeBytes: 50 * GiB, vmId: "p-web-1", status: "InUse", devicePath: "/dev/sdb", createdAt },
     { id: "p-logs", projectId: "p", name: "web-1-logs", sizeBytes: 10 * GiB, vmId: "p-web-1", status: "InUse", devicePath: "/dev/sdc", createdAt },
@@ -28,6 +32,11 @@ async function serve(page: Page, options: { free?: boolean } = {}) {
     const reply = (data: unknown, code = 200) => route.fulfill({ status: code, json: { data } });
     if (method !== "GET") {
       state.calls.push(`${method} ${path}${url.searchParams.has("volumes") ? ` volumes=${url.searchParams.get("volumes")}` : ""}`);
+      if (options.web2Waits && path === "vms/p-web-2" && state.calls.filter((call) => call.startsWith("DELETE vms/p-web-2")).length === 1) {
+        state.web2Held = true;
+        await held;
+        return route.fulfill({ status: 409, json: { error: { code: "VM_BUSY", message: "busy" } } });
+      }
       return route.fulfill({ status: 202 });
     }
     if (path === "/health") {
@@ -215,4 +224,30 @@ test("on the detail screen, reading again that fails keeps what is shown and sen
   await expect(dialog.getByRole("checkbox", { name: "붙은 볼륨 2개도 삭제" })).toBeChecked();
   await dialog.getByRole("button", { name: /삭제/ }).last().click();
   await expect.poll(() => state.calls).toEqual(["DELETE vms/p-web-1 volumes=p-data,p-logs"]);
+});
+
+test("a delete tried again takes the volumes as they were when delete was pressed, and the box is locked meanwhile", async ({ page }) => {
+  const state = await serve(page, { web2Waits: true });
+  const dialog = await openListDelete(page, ["web-1", "web-2"]);
+  const check = dialog.getByRole("checkbox", { name: "붙은 볼륨 3개도 삭제" });
+  await dialog.getByRole("button", { name: /삭제/ }).last().click();
+  await expect.poll(() => state.web2Held).toBe(true);
+  await expect(check).toBeDisabled();
+  await check.check({ force: true }).catch(() => {});
+  state.release();
+  await expect.poll(() => state.calls.length).toBe(3);
+  expect(state.calls.sort()).toEqual(["DELETE vms/p-web-1", "DELETE vms/p-web-2", "DELETE vms/p-web-2"]);
+});
+
+test("a volume attached while the delete runs changes nothing of what was pressed", async ({ page }) => {
+  const state = await serve(page, { web2Waits: true });
+  const dialog = await openListDelete(page, ["web-1", "web-2"]);
+  await dialog.getByRole("checkbox", { name: "붙은 볼륨 3개도 삭제" }).check();
+  await dialog.getByRole("button", { name: /삭제/ }).last().click();
+  await expect.poll(() => state.web2Held).toBe(true);
+  state.volumes.push({ id: "p-new", projectId: "p", name: "web-2-new", sizeBytes: GiB, vmId: "p-web-2", status: "InUse", devicePath: "/dev/sdc", createdAt });
+  await readVolumesAgain(page, state);
+  state.release();
+  await expect.poll(() => state.calls.length).toBe(3);
+  expect(state.calls.sort()).toEqual(["DELETE vms/p-web-1 volumes=p-data,p-logs", "DELETE vms/p-web-2 volumes=p-shared", "DELETE vms/p-web-2 volumes=p-shared"]);
 });

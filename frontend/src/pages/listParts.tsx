@@ -100,6 +100,7 @@ export function BulkDeleteDialog({
   skipBody,
   notice,
   extra,
+  onStart,
   remove,
   removeAll,
   onDone,
@@ -113,7 +114,8 @@ export function BulkDeleteDialog({
   skipTitle?: string;
   skipBody?: string;
   notice?: string; // something the user should know before deleting, shown as a note
-  extra?: ReactNode; // more to see or choose, under the list
+  extra?: ReactNode | ((running: boolean) => ReactNode); // more to see or choose, under the list; locked while running
+  onStart?: () => void; // when delete is pressed, before the first remove: to fix what the removes are to take
   onDone: (failures: DeleteFailure[]) => void;
   onClose: () => void;
 } & (
@@ -144,6 +146,7 @@ export function BulkDeleteDialog({
   }
 
   async function run() {
+    onStart?.();
     setRunning(true);
     const failures = removeAll
       ? await removeAll(deletable).then(
@@ -194,7 +197,7 @@ export function BulkDeleteDialog({
             </li>
           ))}
         </ul>
-        {extra}
+        {typeof extra === "function" ? extra(running) : extra}
         {notice && <Alert tone="info">{notice}</Alert>}
         {skipTitle && deletable.length < picks.length && (
           <Alert tone="warning" title={skipTitle}>
