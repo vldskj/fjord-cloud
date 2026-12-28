@@ -243,6 +243,8 @@ func TestVirtualMachineIPs(t *testing.T) {
 		pod("moved-to", "data-moved", "data", "node-2", "Running", "10.0.1.11"),
 		vmi("data-unsure", "data", "Running"), pod("unsure-from", "data-unsure", "data", "node-1", "Succeeded", "10.0.1.12"),
 		pod("unsure-to", "data-unsure", "data", "node-2", "Running", "10.0.1.13"),
+		// The address of a pod that is done may be another VM's by now.
+		vmi("data-ended", "data", "Running"), pod("ended", "data-ended", "data", "node-1", "Succeeded", "10.0.1.14"),
 		vmi("data-starting", "data", "Scheduled"), pod("starting", "data-starting", "data", "node-1", "Running", "10.0.1.9"),
 		stopping, pod("stopping", "data-stopping", "data", "node-1", "Running", "10.0.1.10"),
 		onPodNetwork, pod("podnet", "data-podnet", "data", "node-1", "Running", ""),
@@ -250,11 +252,11 @@ func TestVirtualMachineIPs(t *testing.T) {
 	)
 	got, err := NewStatusReader("fjord-vms", "", client).VirtualMachineIPs(context.Background(), "data")
 	if err != nil || !reflect.DeepEqual(got, map[string]string{"data-a": "10.0.1.5", "data-bare": "", "data-podless": "", "data-podnet": "",
-		"data-moved": "10.0.1.11", "data-unsure": ""}) {
+		"data-moved": "10.0.1.11", "data-unsure": "", "data-ended": ""}) {
 		t.Errorf("%v %v", got, err)
 	}
 	got, err = NewStatusReader("fjord-vms", "", client).VirtualMachineIPs(context.Background(), "")
-	if err != nil || len(got) != 7 || got["data-a"] != "10.0.1.5" || got["other-a"] != "10.0.1.5" {
+	if err != nil || len(got) != 8 || got["data-a"] != "10.0.1.5" || got["other-a"] != "10.0.1.5" {
 		t.Errorf("of all projects: %v %v", got, err)
 	}
 }

@@ -67,7 +67,8 @@ func (r *StatusReader) VirtualMachineIPs(ctx context.Context, projectID string) 
 
 // assignedIP is the address kube-ovn wrote on the pod a VM instance runs in, for the instance's first network.
 // During a live migration there is a second pod, on another node. At its end the first pod is done before the instance says
-// that it is on the other node. The VM keeps its address then, so what all its pods agree on is still right.
+// that it is on the other node. The VM keeps its address then, so what all its pods agree on is still right, as long as one of
+// them runs: the address of a VM whose pods are all done may be given to another.
 func assignedIP(vmi *unstructured.Unstructured, pods []unstructured.Unstructured) string {
 	networks, _, _ := unstructured.NestedSlice(vmi.Object, "spec", "networks")
 	if len(networks) == 0 {
@@ -88,13 +89,18 @@ func assignedIP(vmi *unstructured.Unstructured, pods []unstructured.Unstructured
 			}
 		}
 	}
-	agreed := ""
+	agreed, running := "", false
 	for i := range pods {
 		ip := pods[i].GetAnnotations()[key]
 		if ip == "" || agreed != "" && ip != agreed {
 			return ""
 		}
 		agreed = ip
+		phase, _, _ := unstructured.NestedString(pods[i].Object, "status", "phase")
+		running = running || phase == "Running"
+	}
+	if !running {
+		return ""
 	}
 	return agreed
 }

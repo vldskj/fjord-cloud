@@ -104,25 +104,28 @@ func TestVMMoverLooks(t *testing.T) {
 func TestVMMoverSeesDisksThatComeAndGo(t *testing.T) {
 	object := func(kind, path, volumes, status string) *unstructured.Unstructured {
 		return parsed(t, `{"apiVersion":"kubevirt.io/v1","kind":"`+kind+`","metadata":{"name":"platform-web","namespace":"fjord-vms"},"spec":`+
-			fmt.Sprintf(path, `{"volumes":[{"name":"root","dataVolume":{"name":"root"}}`+volumes+`]}`)+`,"status":{"volumeStatus":[{"name":"root"}`+status+`]}}`)
+			fmt.Sprintf(path, `{"domain":{"devices":{"disks":[{"name":"root"},{"name":"cd","cdrom":{}}]}},"volumes":[{"name":"root","dataVolume":{"name":"root"}}`+volumes+`]}`)+`,"status":{"volumeStatus":[{"name":"root"}`+status+`]}}`)
 	}
 	const (
 		data    = `,{"name":"data","dataVolume":{"name":"data-1","hotpluggable":true}}`
 		disc    = `,{"name":"cd","persistentVolumeClaim":{"claimName":"iso-1","hotpluggable":true}}`
 		another = `,{"name":"cd","persistentVolumeClaim":{"claimName":"iso-2","hotpluggable":true}}`
 		ready   = `,{"name":"data","hotplugVolume":{},"phase":"Ready"}`
+		inDrive = `,{"name":"cd","hotplugVolume":{},"phase":"Ready"}`
 	)
 	for name, c := range map[string]struct {
 		vm, vmi, status string
 		want            bool
 	}{
-		"none":                     {"", "", "", false},
-		"there":                    {data + disc, disc + data, ready, false},
+		"only an empty drive":      {"", "", "", false},
+		"there":                    {data + disc, disc + data, ready + inDrive, false},
+		"no word of one yet":       {data + disc, disc + data, ready, true},
+		"no phase yet":             {data, data, `,{"name":"data"}`, true},
 		"asked for, not begun":     {data, "", "", true},
 		"on its way":               {data, data, `,{"name":"data","hotplugVolume":{},"phase":"AttachedToNode"}`, true},
 		"to go, not begun":         {"", data, ready, true},
 		"on its way out":           {"", "", `,{"name":"data","hotplugVolume":{},"phase":"Detaching"}`, true},
-		"another disc in the same": {another, disc, "", true},
+		"another disc in the same": {another, disc, inDrive, true},
 	} {
 		look, err := moverOf(object("VirtualMachine", `{"template":{"spec":%s}}`, c.vm, ""), object("VirtualMachineInstance", "%s", c.vmi, c.status)).
 			Look(context.Background(), domain.VMMove{ID: "move-1", VMID: "platform-web"})
