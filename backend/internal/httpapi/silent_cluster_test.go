@@ -64,6 +64,10 @@ func clusterRouter(t *testing.T, answer func(http.ResponseWriter, *http.Request)
 	must(err)
 	consoles, err := kubevirt.NewConsoleStreamer("fjord-vms", kubeconfig)
 	must(err)
+	inOne, err := kubevirt.NewDynamicStatusReader("fjord-vms", "one", kubeconfig)
+	must(err)
+	storages, err := kubevirt.NewStorages(inOne, "fjord-system/db")
+	must(err)
 
 	const project = "platform"
 	seen := time.Now()
@@ -92,7 +96,7 @@ func clusterRouter(t *testing.T, answer func(http.ResponseWriter, *http.Request)
 		VMUsage:   &fakeUsage{},
 		Hosts:     reader,
 		HostUsage: &fakeHostUsage{},
-		Storage:   &fakeStorage{}, StorageClass: reader,
+		Storage:   &fakeStorage{}, Storages: storages,
 		Kubernetes: &Kubernetes{Store: clusters, ControlPlanes: controlPlanes, Tenants: clusters, Workers: fakeWorkers{clusters}, Links: clusters, Versions: []string{"v1.37.4"}},
 	})
 }
@@ -112,7 +116,7 @@ func TestLooksAreAnsweredWithoutTheCluster(t *testing.T) {
 	if err != nil || len(paths) < 25 {
 		t.Fatalf("walked %d routes: %v", len(paths), err)
 	}
-	paths = append(paths, "/api/v1/projects/platform/containers/one/logs?follow=1", "/api/v1/projects/platform/vms/one/usage?range=24h", "/api/v1/admin/hosts/one/usage?range=24h", "/api/v1/admin/storage/usage?range=7d")
+	paths = append(paths, "/api/v1/projects/platform/containers/one/logs?follow=1", "/api/v1/projects/platform/vms/one/usage?range=24h", "/api/v1/admin/hosts/one/usage?range=24h", "/api/v1/admin/storages/one/usage?range=7d")
 
 	type answer struct {
 		code int

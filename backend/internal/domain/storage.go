@@ -19,17 +19,23 @@ const (
 type StorageKind string
 
 const (
-	StorageNFS   StorageKind = "nfs"
-	StorageOther StorageKind = "other" // whether it answers cannot be told
+	StorageNFS    StorageKind = "nfs"
+	StorageOther  StorageKind = "other"  // whether it answers cannot be told
+	StorageUnread StorageKind = "unread" // the cluster did not say
 )
 
-// StorageClass is where VMs' disks are made. Server and Path are only for admins, and empty when it has none.
-type StorageClass struct {
-	Name   string      `json:"name"`
-	Kind   StorageKind `json:"kind"`
-	Driver string      `json:"driver"`
-	Server string      `json:"server"`
-	Path   string      `json:"path"`
+// Storage is somewhere volumes are made, which is a storage class of the cluster. Only what Fjord Cloud uses counts:
+// where VMs' disks are made and where its own volumes are.
+type Storage struct {
+	Name    string      `json:"name"`
+	Kind    StorageKind `json:"kind"`
+	VMDisks bool        `json:"vmDisks"`
+	System  bool        `json:"system"`
+
+	// Only for admins, and empty when it has none.
+	Driver string `json:"driver"`
+	Server string `json:"server"`
+	Path   string `json:"path"`
 }
 
 // StorageAnswer says whether the storage's server could be reached at a moment.
@@ -114,6 +120,11 @@ type StorageAmounts struct {
 	VolumeBytes   int64 `json:"volumeBytes"`
 	ImageBytes    int64 `json:"imageBytes"`
 	SnapshotBytes int64 `json:"snapshotBytes"`
+}
+
+// Total is all of them together.
+func (a StorageAmounts) Total() int64 {
+	return a.RootDiskBytes + a.VolumeBytes + a.ImageBytes + a.SnapshotBytes
 }
 
 // ProjectStorage is what a project was given.

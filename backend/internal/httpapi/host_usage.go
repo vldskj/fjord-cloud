@@ -13,16 +13,15 @@ import (
 
 // HostUsageStore keeps what the hosts used.
 type HostUsageStore interface {
-	SaveHostUsage(ctx context.Context, at time.Time, samples []domain.HostUsageSample, storage *domain.StorageUsage) error
+	SaveHostUsage(ctx context.Context, at time.Time, samples []domain.HostUsageSample, storages []domain.StorageUsage) error
 	// ListHostUsage has the readings of a host, or of all when host is empty, by host and time.
 	ListHostUsage(ctx context.Context, host string, since time.Time) ([]domain.HostUsageReading, error)
-	LastStorageUsage(ctx context.Context) (*domain.StorageUsage, error)
 	DeleteOldHostUsage(ctx context.Context, before time.Time) error
 }
 
 // HostUsageReader reads what the hosts use, all of them at once. See kubevirt.HostUsageReader.
 type HostUsageReader interface {
-	HostUsage(ctx context.Context) (samples []domain.HostUsageSample, storage *domain.StorageUsage, unread map[string]error, err error)
+	HostUsage(ctx context.Context) (samples []domain.HostUsageSample, storages []domain.StorageUsage, unread map[string]error, err error)
 }
 
 // hostUsageFirst is when the hosts are read first. By then the API has looked at them twice (kubevirt.WatchHosts), 12
@@ -33,8 +32,8 @@ const hostUsageFirst = 20 * time.Second
 // neither waits for the other.
 func NewHostUsageSync(reader HostUsageReader, store HostUsageStore) *UsageSync {
 	sync := newUsageSync("host usage", func(ctx context.Context) (func(context.Context, time.Time) error, map[string]error, error) {
-		samples, storage, unread, err := reader.HostUsage(ctx)
-		return func(ctx context.Context, at time.Time) error { return store.SaveHostUsage(ctx, at, samples, storage) }, unread, err
+		samples, storages, unread, err := reader.HostUsage(ctx)
+		return func(ctx context.Context, at time.Time) error { return store.SaveHostUsage(ctx, at, samples, storages) }, unread, err
 	}, store.DeleteOldHostUsage)
 	sync.first = hostUsageFirst
 	return sync
@@ -72,7 +71,7 @@ type hostUsageAnswer struct {
 	DiskTotalBytes   int64 `json:"diskTotalBytes"`
 }
 
-// registerHostUsageRoutes has what the hosts and the storage used, which only admins get to (WithAccounts).
+// registerHostUsageRoutes has what the hosts used, which only admins get to (WithAccounts).
 func registerHostUsageRoutes(router chi.Router, usage HostUsageStore) {
 	router.Get("/api/v1/admin/hosts/{hostName}/usage", func(w http.ResponseWriter, r *http.Request) {
 		if usage == nil {
@@ -109,26 +108,6 @@ func registerHostUsageRoutes(router chi.Router, usage HostUsageStore) {
 			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"data": answer})
-	})
-
-	// data is null when no host told of the storage in the last day.
-	router.Get("/api/v1/admin/storage", func(w http.ResponseWriter, r *http.Request) {
-		if usage == nil {
-			writeError(w, http.StatusNotImplemented, "MONITORING_NOT_CONFIGURED", "monitoring is not available without KubeVirt")
-			return
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), vmUsageStoreWait)
-		defer cancel()
-		storage, err := usage.LastStorageUsage(ctx)
-		if err != nil {
-			log.Printf("usage of the storage: %v", err)
-			writeError(w, http.StatusInternalServerError, "STORAGE_USAGE_UNAVAILABLE", "failed to read how full the storage is")
-			return
-		}
-		if storage != nil && time.Since(storage.At) > domain.VMUsageKept {
-			storage = nil
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"data": storage})
 	})
 }
 

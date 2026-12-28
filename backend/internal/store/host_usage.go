@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -25,19 +24,29 @@ CREATE TABLE IF NOT EXISTS host_usage ( -- measurements
   PRIMARY KEY (host, at)
 );
 ALTER TABLE host_usage ADD COLUMN IF NOT EXISTS counted_at timestamptz;
+-- What versions before storage_readings wrote, and still write when one comes back. Nothing reads it any more.
 CREATE TABLE IF NOT EXISTS storage_usage ( -- measurements
   at timestamptz PRIMARY KEY,
   used bigint NOT NULL,
   total bigint NOT NULL
 );
+CREATE TABLE IF NOT EXISTS storage_readings ( -- measurements
+  storage text NOT NULL,
+  at timestamptz NOT NULL,
+  used bigint NOT NULL,
+  total bigint NOT NULL,
+  PRIMARY KEY (storage, at)
+);
 CREATE TABLE IF NOT EXISTS storage_answers ( -- measurements
-  at timestamptz PRIMARY KEY,
-  answered boolean NOT NULL
+  storage text NOT NULL,
+  at timestamptz NOT NULL,
+  answered boolean NOT NULL,
+  PRIMARY KEY (storage, at)
 );
 `
 
-// SaveHostUsage writes what a round at at found of the hosts, and of the storage when that is known.
-func (p *Postgres) SaveHostUsage(ctx context.Context, at time.Time, samples []domain.HostUsageSample, storage *domain.StorageUsage) error {
+// SaveHostUsage writes what a round at at found of the hosts, and of the storages that are known.
+func (p *Postgres) SaveHostUsage(ctx context.Context, at time.Time, samples []domain.HostUsageSample, storages []domain.StorageUsage) error {
 	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		batch := &pgx.Batch{}
 		batch.Queue(vmUsageWait)
@@ -47,8 +56,8 @@ func (p *Postgres) SaveHostUsage(ctx context.Context, at time.Time, samples []do
 INSERT INTO host_usage (host, at, answered, cores, counted_at, cpu_ns, memory_used, memory_total, disk_used, disk_total)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`, s.Host, at, s.Answered, s.Cores, s.CountedAt, s.CPUNanos, s.MemoryUsed, s.MemoryTotal, s.DiskUsed, s.DiskTotal)
 		}
-		if storage != nil {
-			batch.Queue(`INSERT INTO storage_usage (at, used, total) VALUES ($1, $2, $3)`, at, storage.UsedBytes, storage.TotalBytes)
+		for _, storage := range storages {
+			batch.Queue(`INSERT INTO storage_readings (storage, at, used, total) VALUES ($1, $2, $3, $4)`, storage.Storage, at, storage.UsedBytes, storage.TotalBytes)
 		}
 		return tx.SendBatch(ctx, batch).Close()
 	})
@@ -65,19 +74,6 @@ SELECT host, at, answered, cores, counted_at, cpu_ns, memory_used, memory_total,
 FROM host_usage
 WHERE ($1 = '' OR host = $1) AND at >= $2
 ORDER BY host, at`, host, since)
-}
-
-// LastStorageUsage returns the last that is known of the storage, or nil.
-func (p *Postgres) LastStorageUsage(ctx context.Context) (*domain.StorageUsage, error) {
-	var s domain.StorageUsage
-	err := p.pool.QueryRow(ctx, `SELECT at, used, total FROM storage_usage ORDER BY at DESC LIMIT 1`).Scan(&s.At, &s.UsedBytes, &s.TotalBytes)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &s, nil
 }
 
 // DeleteOldHostUsage deletes what hosts used before before.

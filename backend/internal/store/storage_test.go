@@ -12,39 +12,50 @@ func TestStorageAnswers(t *testing.T) {
 	db, ctx := accountDB(t), context.Background()
 	at := time.Now().Truncate(time.Microsecond).Add(-time.Hour)
 	minute := func(n int) time.Time { return at.Add(time.Duration(n) * time.Minute) }
-	silence := func(name string, times, first, last int) {
+	silences := func(when string, want map[string][3]int) {
 		t.Helper()
-		s, err := db.StorageSilence(ctx)
-		if err != nil || s.Times != times || (times > 0 && (!s.First.Equal(minute(first)) || !s.Last.Equal(minute(last)))) {
-			t.Errorf("%s: %+v %v", name, s, err)
+		got, err := db.StorageSilences(ctx)
+		if err != nil || len(got) != len(want) {
+			t.Errorf("%s: %+v %v", when, got, err)
+		}
+		for name, w := range want {
+			if s := got[name]; s.Times != w[0] || !s.First.Equal(minute(w[1])) || !s.Last.Equal(minute(w[2])) {
+				t.Errorf("%s: %s %+v", when, name, s)
+			}
 		}
 	}
-	silence("never asked", 0, 0, 0)
+	silences("never asked", nil)
+	// ssd answers once and never again; far never does.
 	for n, answered := range []bool{false, false, true, false, false, false, true} {
-		if err := db.SaveStorageAnswer(ctx, minute(n), answered); err != nil {
+		if err := db.SaveStorageAnswers(ctx, minute(n), map[string]bool{"nfs": answered, "ssd": n == 0, "far": false}); err != nil {
 			t.Fatal(err)
 		}
 		switch n {
 		case 1:
-			silence("never answered", 0, 0, 0)
+			silences("nfs never answered", map[string][3]int{"ssd": {1, 1, 1}})
 		case 5:
-			silence("gone", 3, 3, 5)
+			silences("both gone", map[string][3]int{"nfs": {3, 3, 5}, "ssd": {5, 1, 5}})
 		case 6:
-			silence("back", 0, 0, 0)
+			silences("nfs back", map[string][3]int{"ssd": {6, 1, 6}})
 		}
 	}
-	if a, err := db.ListStorageAnswers(ctx, minute(5)); err != nil || len(a) != 2 || a[0].Answered || !a[1].Answered || !a[1].At.Equal(minute(6)) {
+	if a, err := db.ListStorageAnswers(ctx, "nfs", minute(5)); err != nil || len(a) != 2 || a[0].Answered || !a[1].Answered || !a[1].At.Equal(minute(6)) {
 		t.Errorf("%+v %v", a, err)
 	}
 	for n := range 3 {
-		if err := db.SaveHostUsage(ctx, minute(n), nil, &domain.StorageUsage{UsedBytes: int64(n), TotalBytes: 10}); err != nil {
+		if err := db.SaveHostUsage(ctx, minute(n), nil, []domain.StorageUsage{{Storage: "nfs", UsedBytes: int64(n), TotalBytes: 10}, {Storage: "ssd", UsedBytes: 9, TotalBytes: 9}}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if u, err := db.ListStorageUsage(ctx, minute(1)); err != nil || len(u) != 2 || u[0].UsedBytes != 1 || u[1].TotalBytes != 10 || !u[0].At.Equal(minute(1)) {
+	if u, err := db.ListStorageUsage(ctx, "nfs", minute(1)); err != nil || len(u) != 2 || u[0].UsedBytes != 1 || u[1].TotalBytes != 10 || !u[0].At.Equal(minute(1)) {
 		t.Errorf("%+v %v", u, err)
 	}
-	if err := db.DeleteOldStorageUsage(ctx, minute(2)); err != nil || rowsIn(t, db, "storage_usage") != 1 || rowsIn(t, db, "storage_answers") != 5 {
+	// The version before wrote without a name. It can again when it comes back, and what it left goes with the rest.
+	old := `INSERT INTO storage_usage (at, used, total) VALUES ($1, 1, 2)`
+	exec(t, db, old, minute(0))
+	exec(t, db, hostUsageSchema)
+	exec(t, db, old, minute(2))
+	if err := db.DeleteOldStorageUsage(ctx, minute(2)); err != nil || rowsIn(t, db, "storage_usage") != 1 || rowsIn(t, db, "storage_readings") != 2 || rowsIn(t, db, "storage_answers") != 15 {
 		t.Errorf("after deleting: %v", err)
 	}
 }

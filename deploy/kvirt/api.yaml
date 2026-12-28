@@ -64,9 +64,9 @@ spec:
             # The kvirt volumes are on one NFS server, so one big upload could fill the disk every VM writes to.
             - name: FJORD_IMAGE_UPLOAD_MAX_BYTES
               value: "21474836480" # 20 GiB
-            # Mounted by the API's own pod, in the storage class above: it tells how full the storage is with no VM on.
-            - name: FJORD_STORAGE_PROBE_CLAIM
-              value: fjord-system/fjord-postgres-backup
+            # The API's own pod mounts the first, which tells how full the storage is with no VM on.
+            - name: FJORD_STORAGE_CLAIMS
+              value: fjord-system/fjord-postgres-backup,fjord-system/fjord-postgres
             # The kubelets here sign their own certificates. What is sent to them is a ten-minute token that can only
             # read what nodes use.
             - name: FJORD_KUBELET_INSECURE_TLS

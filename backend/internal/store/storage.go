@@ -9,17 +9,20 @@ import (
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
 
-// SaveStorageAnswer writes down whether the storage answered at at.
-func (p *Postgres) SaveStorageAnswer(ctx context.Context, at time.Time, answered bool) error {
+// SaveStorageAnswers writes down which storages answered at at, by name.
+func (p *Postgres) SaveStorageAnswers(ctx context.Context, at time.Time, answered map[string]bool) error {
 	return p.storageBatch(ctx, func(batch *pgx.Batch) {
-		batch.Queue(`INSERT INTO storage_answers (at, answered) VALUES ($1, $2)`, at, answered)
+		for storage, answered := range answered {
+			batch.Queue(`INSERT INTO storage_answers (storage, at, answered) VALUES ($1, $2, $3)`, storage, at, answered)
+		}
 	})
 }
 
-// DeleteOldStorageUsage deletes how full the storage was, and whether it answered, before before.
+// DeleteOldStorageUsage deletes how full the storages were, and whether they answered, before before.
 func (p *Postgres) DeleteOldStorageUsage(ctx context.Context, before time.Time) error {
 	return p.storageBatch(ctx, func(batch *pgx.Batch) {
 		batch.Queue(`DELETE FROM storage_usage WHERE at < $1`, before)
+		batch.Queue(`DELETE FROM storage_readings WHERE at < $1`, before)
 		batch.Queue(`DELETE FROM storage_answers WHERE at < $1`, before)
 	})
 }
@@ -34,39 +37,57 @@ func (p *Postgres) storageBatch(ctx context.Context, fill func(*pgx.Batch)) erro
 	})
 }
 
-// ListStorageUsage returns how full the storage was since since, in order.
-func (p *Postgres) ListStorageUsage(ctx context.Context, since time.Time) ([]domain.StorageUsage, error) {
+// ListStorageUsage returns how full a storage was since since, in order.
+func (p *Postgres) ListStorageUsage(ctx context.Context, storage string, since time.Time) ([]domain.StorageUsage, error) {
 	return queryAll(ctx, p.pool, func(row pgx.CollectableRow) (domain.StorageUsage, error) {
 		var u domain.StorageUsage
-		err := row.Scan(&u.At, &u.UsedBytes, &u.TotalBytes)
+		err := row.Scan(&u.Storage, &u.At, &u.UsedBytes, &u.TotalBytes)
 		return u, err
-	}, `SELECT at, used, total FROM storage_usage WHERE at >= $1 ORDER BY at`, since)
+	}, `SELECT storage, at, used, total FROM storage_readings WHERE storage = $1 AND at >= $2 ORDER BY at`, storage, since)
 }
 
-// ListStorageAnswers returns whether the storage answered since since, in order.
-func (p *Postgres) ListStorageAnswers(ctx context.Context, since time.Time) ([]domain.StorageAnswer, error) {
+// LastStorageUsage returns the last that is known of each storage, by name.
+func (p *Postgres) LastStorageUsage(ctx context.Context) (map[string]domain.StorageUsage, error) {
+	last, err := queryAll(ctx, p.pool, func(row pgx.CollectableRow) (domain.StorageUsage, error) {
+		var u domain.StorageUsage
+		err := row.Scan(&u.Storage, &u.At, &u.UsedBytes, &u.TotalBytes)
+		return u, err
+	}, `SELECT DISTINCT ON (storage) storage, at, used, total FROM storage_readings ORDER BY storage, at DESC`)
+	usage := map[string]domain.StorageUsage{}
+	for _, u := range last {
+		usage[u.Storage] = u
+	}
+	return usage, err
+}
+
+// ListStorageAnswers returns whether a storage answered since since, in order.
+func (p *Postgres) ListStorageAnswers(ctx context.Context, storage string, since time.Time) ([]domain.StorageAnswer, error) {
 	return queryAll(ctx, p.pool, func(row pgx.CollectableRow) (domain.StorageAnswer, error) {
 		var a domain.StorageAnswer
 		err := row.Scan(&a.At, &a.Answered)
 		return a, err
-	}, `SELECT at, answered FROM storage_answers WHERE at >= $1 ORDER BY at`, since)
+	}, `SELECT at, answered FROM storage_answers WHERE storage = $1 AND at >= $2 ORDER BY at`, storage, since)
 }
 
-// StorageSilence returns how long the storage has not answered. One that never did is not silent: it may be out of the
-// API's reach and well.
-func (p *Postgres) StorageSilence(ctx context.Context) (domain.StorageSilence, error) {
-	var s domain.StorageSilence
-	var first, last *time.Time
-	err := p.pool.QueryRow(ctx, `
-SELECT count(*), min(at), max(at) FROM storage_answers
-WHERE at > (SELECT max(at) FROM storage_answers WHERE answered)`).Scan(&s.Times, &first, &last)
-	if err == nil && s.Times > 0 {
-		s.First, s.Last = *first, *last
-	}
-	return s, err
+// StorageSilences returns how long the storages have not answered that do not, by name. One that never did is not
+// silent: it may be out of the API's reach and well.
+func (p *Postgres) StorageSilences(ctx context.Context) (map[string]domain.StorageSilence, error) {
+	silences := map[string]domain.StorageSilence{}
+	_, err := queryAll(ctx, p.pool, func(row pgx.CollectableRow) (struct{}, error) {
+		var storage string
+		var s domain.StorageSilence
+		err := row.Scan(&storage, &s.Times, &s.First, &s.Last)
+		silences[storage] = s
+		return struct{}{}, err
+	}, `
+SELECT a.storage, count(*), min(a.at), max(a.at)
+FROM storage_answers a
+JOIN (SELECT storage, max(at) AS at FROM storage_answers WHERE answered GROUP BY storage) heard ON heard.storage = a.storage AND a.at > heard.at
+GROUP BY a.storage`)
+	return silences, err
 }
 
-// StorageAllocation returns what each project was given of the storage, as its quota counts it, most first, and what
+// StorageAllocation returns what each project was given of the storage of VMs' disks, as its quota counts it, most first, and what
 // the public images have, which are of no project.
 func (p *Postgres) StorageAllocation(ctx context.Context) (projects []domain.ProjectStorage, publicImageBytes int64, err error) {
 	err = pgx.BeginTxFunc(ctx, p.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
