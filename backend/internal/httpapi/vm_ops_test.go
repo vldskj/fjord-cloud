@@ -193,10 +193,10 @@ func TestStopsWaitForTheChangeUnderWay(t *testing.T) {
 	}
 }
 
-// A force stop is the way out of what is stuck: it says that something is under way instead of waiting on.
-func TestForceStopDoesNotWaitLong(t *testing.T) {
-	defer func(wait time.Duration) { forceStopWait = wait }(forceStopWait)
-	forceStopWait = 20 * time.Millisecond
+// What stops a VM says that something else is under way instead of waiting on, and does nothing afterwards.
+func TestStopsDoNotWaitLong(t *testing.T) {
+	defer func(wait time.Duration) { briefWait = wait }(briefWait)
+	briefWait = 20 * time.Millisecond
 	router, provisioner, store := stuckStartRouter()
 	started := make(chan struct{})
 	go func() {
@@ -204,18 +204,23 @@ func TestForceStopDoesNotWaitLong(t *testing.T) {
 		close(started)
 	}()
 	<-provisioner.started
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/projects/platform/vms/platform-web-01/force-stop", nil))
-	if rec.Code != http.StatusConflict || errorCode(t, rec) != "VM_BUSY" || len(provisioner.forceStoppedVMs) != 0 {
-		t.Errorf("%d %s, %d force stops", rec.Code, rec.Body, len(provisioner.forceStoppedVMs))
+	for _, action := range []string{"stop", "restart", "force-stop"} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/projects/platform/vms/platform-web-01/"+action, nil))
+		if rec.Code != http.StatusConflict || errorCode(t, rec) != "VM_BUSY" {
+			t.Errorf("%s: %d %s", action, rec.Code, rec.Body)
+		}
 	}
 	// Of one being deleted it is what ends the delete, which holds the lock.
 	store.vms[0].Status = domain.VirtualMachineDeleting
-	rec = httptest.NewRecorder()
+	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/projects/platform/vms/platform-web-01/force-stop", nil))
 	if rec.Code != http.StatusAccepted || len(provisioner.forceStoppedVMs) != 1 {
 		t.Errorf("while it is deleted: %d %s, %d force stops", rec.Code, rec.Body, len(provisioner.forceStoppedVMs))
 	}
 	close(provisioner.letGo)
 	<-started
+	if len(provisioner.stoppedVMs) != 0 || len(provisioner.restartedVMs) != 0 || len(provisioner.forceStoppedVMs) != 1 {
+		t.Errorf("what was refused happened later: %+v", provisioner.recordingProvisioner)
+	}
 }
