@@ -98,6 +98,8 @@ type BackupLine struct {
 	disks   volumeDeleter
 	// reservePercent of the store is kept free; 0 follows its storage.
 	reservePercent int64
+	// vms tells whether a VM is stopped, for the backups of VMs; without it they do not start.
+	vms vmHaltedReader
 
 	mu     sync.Mutex
 	status BackupLineStatus
@@ -106,6 +108,37 @@ type BackupLine struct {
 func NewBackupLine(store BackupLineStore, jobs MoverJobs, volumes VolumeStateReader, disks volumeDeleter, reservePercent int64) *BackupLine {
 	return &BackupLine{store: store, jobs: jobs, volumes: volumes, disks: disks, reservePercent: reservePercent,
 		status: BackupLineStatus{Storage: kubevirt.StoreStorageUnknown}}
+}
+
+// vmHaltedReader tells whether a VM is stopped: halted, with no instance.
+type vmHaltedReader interface {
+	VirtualMachineHalted(ctx context.Context, vmID string) (bool, error)
+}
+
+// WatchVMs has the line read whether VMs are stopped, which a VM's backup needs to start and to go on.
+func (l *BackupLine) WatchVMs(vms vmHaltedReader) { l.vms = vms }
+
+// vmStillStopped says how a VM's backup goes on. Its copy starts only once the VM is seen stopped (wait is true
+// until then), and is given up when that is not seen for a while. Once started, a VM found running fails it, as the
+// copy may hold disks read while they changed; a VM that cannot be read then is read again next round.
+func (l *BackupLine) vmStillStopped(ctx context.Context, cur storepkg.LineWork, stalled bool) (failure string, ended, wait bool, err error) {
+	halted, err := false, errors.New("the line cannot tell whether VMs are stopped")
+	if l.vms != nil {
+		halted, err = l.vms.VirtualMachineHalted(ctx, cur.Backup.SourceID)
+	}
+	switch {
+	case err == nil && halted:
+		return "", false, false, nil
+	case err == nil && cur.Started:
+		return "the virtual machine was found running while it was backed up", true, false, nil
+	case cur.Started:
+		return "", false, false, err
+	case stalled && err != nil:
+		return fmt.Sprintf("whether the virtual machine is stopped could not be read for %s: %v", backupStallAfter, err), true, false, nil
+	case stalled:
+		return "the virtual machine was not stopped for " + backupStallAfter.String(), true, false, nil
+	}
+	return "", false, true, nil
 }
 
 // Status is what the console tells of the line.
@@ -195,6 +228,11 @@ func (l *BackupLine) startNext(ctx context.Context) (bool, error) {
 // diskReady says why the disk a restore fills or a backup reads is not ready, empty when it is.
 func (l *BackupLine) diskReady(ctx context.Context, w domain.BackupWork) (string, kubevirt.VolumeState, error) {
 	if w.Kind != storepkg.BackupWorkRestore && w.Kind != storepkg.BackupWorkBackup {
+		return "", kubevirt.VolumeState{}, nil
+	}
+	// A VM's disks are read once the VM is seen stopped; a disk not there keeps its copy from starting, which is then
+	// given up for making no progress.
+	if w.Kind == storepkg.BackupWorkBackup && w.Backup.Kind == domain.BackupKindVM {
 		return "", kubevirt.VolumeState{}, nil
 	}
 	v := w.Volume
@@ -339,6 +377,12 @@ func (l *BackupLine) watch(ctx context.Context, cur storepkg.LineWork) (failure,
 		return cancelled, "", true, nil
 	}
 	stalled := cur.ProgressAge >= backupStallAfter
+	if cur.Kind == storepkg.BackupWorkBackup && cur.Backup.Kind == domain.BackupKindVM {
+		failure, ended, wait, err := l.vmStillStopped(ctx, cur, stalled)
+		if err != nil || ended || wait {
+			return failure, "", ended, err
+		}
+	}
 	if !cur.Started {
 		if stalled {
 			return "the mover's Job could not be made for " + backupStallAfter.String(), "", true, nil
@@ -449,7 +493,11 @@ func (l *BackupLine) start(ctx context.Context, cur storepkg.LineWork) error {
 	var err error
 	switch cur.Kind {
 	case storepkg.BackupWorkBackup:
-		storage := l.jobs.StoreStorage(ctx, kubevirt.VolumeClaimName(cur.Backup.SourceID, cur.Backup.SourceDiskGeneration))
+		claims, err := kubevirt.BackupSourceClaims(cur.Backup)
+		if err != nil {
+			return err
+		}
+		storage := l.jobs.StoreStorage(ctx, claims[0])
 		l.mu.Lock()
 		l.status.Storage = storage
 		l.mu.Unlock()
@@ -491,6 +539,8 @@ func (l *BackupLine) end(ctx context.Context, cur storepkg.LineWork) error {
 			}
 			if err := json.Unmarshal([]byte(cur.Result), &m); err != nil || len(m.Disks) == 0 {
 				failure = "the mover's result could not be read"
+			} else if want := max(len(cur.Backup.Parts), 1); len(m.Disks) != want {
+				failure = fmt.Sprintf("the mover copied %d disks of %d", len(m.Disks), want)
 			}
 			disks = m.Disks
 		}

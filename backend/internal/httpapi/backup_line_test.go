@@ -779,3 +779,80 @@ func TestLineInReadOnlyModeTellsDeletes(t *testing.T) {
 		t.Fatalf("%q", out.String())
 	}
 }
+
+// vmBackup makes a VM with a volume, stopped, and a backup of it.
+func (lt *lineTest) vmBackup(name string) (domain.VirtualMachine, domain.Backup) {
+	lt.t.Helper()
+	plan, err := lt.db.CreateVirtualMachine(lt.ctx, "platform", domain.CreateVirtualMachineInput{Name: name, ImageID: "platform-cirros", MachineTypeID: "small"})
+	if err != nil {
+		lt.t.Fatal(err)
+	}
+	v := lt.volume(name + "-data")
+	if err := lt.db.AttachVolume(lt.ctx, "platform", v.ID, plan.VirtualMachine.ID); err != nil {
+		lt.t.Fatal(err)
+	}
+	b, err := lt.db.CreateVMBackup(lt.ctx, "platform", name+"-1", plan.VirtualMachine.ID, "admin")
+	if err != nil {
+		lt.t.Fatal(err)
+	}
+	return plan.VirtualMachine, b
+}
+
+const twoDisks = `{"version":1,"disks":[{"file":"disk-0.img.gz","sizeBytes":2147483648,"diskSha256":"aa","fileBytes":4096,"fileSha256":"bb"},` +
+	`{"file":"disk-1.img.gz","sizeBytes":1073741824,"diskSha256":"cc","fileBytes":2048,"fileSha256":"dd"}]}`
+
+// A VM's backup is copied while the VM stays stopped: it starts only when the VM is seen stopped, holds a file for
+// each of its disks, and fails when the VM is found running meanwhile.
+func TestLineBacksUpAVM(t *testing.T) {
+	lt := newLineTest(t)
+	halted := fakeHalted{}
+	lt.line.WatchVMs(halted)
+	lt.marked()
+	vm, b := lt.vmBackup("vbl")
+	lt.round()
+	if got := lt.status(b); got.Status != domain.BackupRunning || len(lt.mover.jobs) != 0 {
+		t.Fatalf("started with the VM not seen stopped: %s %q %v", got.Status, got.StatusMessage, lt.mover.jobs)
+	}
+	halted[vm.ID] = true
+	lt.round()
+	if len(lt.mover.jobs) != 1 {
+		t.Fatalf("not started once stopped: %v", lt.mover.started)
+	}
+	lt.mover.set("backup", b.ID, func(s *kubevirt.MoverState) { s.Done, s.Result = true, manifest })
+	lt.round()
+	if got := lt.status(b); got.Status != domain.BackupFailed || !strings.Contains(got.StatusMessage, "disk") {
+		t.Fatalf("one file for two disks: %+v", got)
+	}
+
+	vm2, b2 := lt.vmBackup("vbm")
+	halted[vm2.ID] = true
+	lt.round()
+	lt.round()
+	lt.mover.set("backup", b2.ID, func(s *kubevirt.MoverState) { s.Done, s.Result = true, twoDisks })
+	lt.round()
+	if got := lt.status(b2); got.Status != domain.BackupReady || len(got.Disks) != 2 || got.StoredBytes != 6144 {
+		t.Fatalf("ready %+v", got)
+	}
+
+	vm3, b3 := lt.vmBackup("vbr")
+	halted[vm3.ID] = true
+	lt.round()
+	lt.round()
+	if len(lt.mover.jobs) != 1 {
+		t.Fatalf("not started: %v", lt.mover.jobs)
+	}
+	halted[vm3.ID] = false
+	lt.round()
+	if got := lt.status(b3); got.Status != domain.BackupFailed || !strings.Contains(got.StatusMessage, "running") {
+		t.Fatalf("the VM ran meanwhile: %+v", got)
+	}
+	if len(lt.mover.jobs) != 0 {
+		t.Fatalf("its job is left: %v", lt.mover.jobs)
+	}
+}
+
+type fakeHalted map[string]bool
+
+func (f fakeHalted) VirtualMachineHalted(_ context.Context, vmID string) (bool, error) {
+	return f[vmID], nil
+}
