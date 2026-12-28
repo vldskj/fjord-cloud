@@ -293,26 +293,39 @@ export function Tabs<T extends string>({
   );
 }
 
-// The stops of the Tab key in a dialog. Of radio buttons that belong together only the chosen one is a stop.
-function tabStops(dialog: HTMLElement) {
-  const isRadio = (element: Element): element is HTMLInputElement => element instanceof HTMLInputElement && element.type === "radio";
+// tabInside moves the focus to the next stop of the Tab key in a dialog, round from its end to its start. Every step is
+// made here and not only the last one: Safari passes over buttons, so there the browser's own step leaves from the last field.
+function tabInside(dialog: HTMLElement, back: boolean) {
   const all = [...dialog.querySelectorAll<HTMLElement>("a[href], button, input, select, textarea, summary, [contenteditable], [tabindex]")]
     .filter((element) => element.tabIndex >= 0 && !element.matches(":disabled") && element.getClientRects().length > 0);
-  return all.filter((element) => !isRadio(element) || element.checked || !all.some((other) => isRadio(other) && other.checked && other.name === element.name));
-}
-
-// tabInside moves the focus to the next stop of a dialog, round from its end to its start. Every step is made here and
-// not only the last one: Safari passes over buttons, so there the browser's own step leaves from the last field.
-function tabInside(dialog: HTMLElement, back: boolean) {
-  const stops = back ? tabStops(dialog).reverse() : tabStops(dialog);
+  if (back) {
+    all.reverse();
+  }
+  // Radio buttons that belong together are one stop: the chosen one, else the first on the way.
+  const group = (element: Element | null) => (element instanceof HTMLInputElement && element.type === "radio" && element.name) || undefined;
+  const stops = all.filter((element) => {
+    const name = group(element);
+    const together = name ? (all as HTMLInputElement[]).filter((other) => group(other) === name) : [];
+    return !name || element === (together.find((other) => other.checked) ?? together[0]);
+  });
   const at = document.activeElement;
+  const inside = at !== null && at !== dialog && dialog.contains(at);
   const ahead = back ? Node.DOCUMENT_POSITION_PRECEDING : Node.DOCUMENT_POSITION_FOLLOWING;
   // From the dialog itself, or from outside of it, on to the first one.
-  const next = at && at !== dialog && dialog.contains(at) ? stops.find((stop) => stop !== at && at.compareDocumentPosition(stop) & ahead) : undefined;
-  const to = next ?? stops[0] ?? dialog;
-  to.focus();
-  if (to instanceof HTMLInputElement) {
-    to.select(); // as Tab does; nothing for one without text
+  const others = stops.filter((stop) => stop !== at && !(group(at) && group(stop) === group(at)));
+  const next = inside ? others.filter((stop) => at.compareDocumentPosition(stop) & ahead) : [];
+  for (const stop of [...next, ...others.filter((other) => !next.includes(other))]) {
+    stop.focus();
+    // One that is hidden in a way not seen above, as in a closed <details>, takes no focus: on to the one after it.
+    if (document.activeElement === stop) {
+      if (stop instanceof HTMLInputElement) {
+        stop.select(); // as Tab does; nothing for one without text
+      }
+      return;
+    }
+  }
+  if (!inside) {
+    dialog.focus();
   }
 }
 
@@ -346,7 +359,8 @@ export function Modal({
       }
       // What uses Tab itself, as a console does, has taken the event by now. Of dialogs over each other the last is on top.
       const dialog = ref.current;
-      const tab = event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.defaultPrevented;
+      // While Hangul and the like is being put together, Tab is the input method's.
+      const tab = event.key === "Tab" && !event.isComposing && !event.ctrlKey && !event.metaKey && !event.defaultPrevented;
       if (tab && dialog && [...document.querySelectorAll('[aria-modal="true"]')].pop() === dialog) {
         event.preventDefault();
         tabInside(dialog, event.shiftKey);
