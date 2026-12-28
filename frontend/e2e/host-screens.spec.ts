@@ -45,7 +45,6 @@ async function serve(page: Page, answers: Answers, role = "admin") {
       "/auth/me": { id: "me", displayName: "나", role, mustChangePassword: false },
       "/projects": [{ id: "platform", name: "Platform", description: "", createdAt: ago(9999) }],
       "/preflight": { status: "OK", checks: [{ name: "hosts", status: "OK", message: "Hosts that can run VMs: 2 of 4" }] },
-      "/admin/storage": { at: ago(40), usedBytes: 24 * GiB, totalBytes: 1024 * GiB },
       ...answers,
     };
     return path === "/health" ? route.fulfill({ json: { status: "ok" } }) : route.fulfill({ json: { data: path in all ? all[path] : [] } });
@@ -73,7 +72,6 @@ test("the cluster shows its hosts and what is left on those that run VMs", async
   await expect(row(page, "host-1")).toContainText("사용 12 GiB / 31 GiB");
   await expect(row(page, "host-1")).toContainText("사용 35%할당 22 vCPU · 코어 16개");
   await expect(row(page, "host-1")).toContainText("사용 45 GiB / 100 GiB");
-  await expect(stat(page, "저장소 남은 양")).toContainText("1000 GiB");
   await expect(row(page, "host-1")).toContainText("가능");
   await expect(row(page, "host-3")).toContainText("KVM 장치 없음");
   await expect(row(page, "control-1")).toContainText("클러스터 관리용");
@@ -129,11 +127,9 @@ test("what could not be read is not shown as nothing", async ({ page }) => {
   await expect(page.getByText("Hosts that can run VMs: 2 of 4")).toBeVisible(); // the checks are there without them
   await expect(page.locator(".stat")).toHaveCount(0);
   answers["/admin/hosts"] = normal.map((h) => ({ ...h, load: undefined, usage: undefined, freeMemoryBytes: 0 }));
-  answers["/admin/storage"] = null;
   await page.getByRole("button", { name: "다시 점검" }).click();
   await expect(stat(page, "할당 가능한 메모리")).toContainText("확인 안 됨");
   await expect(stat(page, "할당 가능한 메모리")).not.toContainText("GiB");
-  await expect(stat(page, "저장소 남은 양")).toContainText("확인 안 됨");
   await expect(row(page, "host-1")).toContainText("사용 확인 안 됨할당 확인 안 됨");
   await expect(row(page, "host-1")).not.toContainText("%");
   await shot(page, "hosts-unread");

@@ -117,9 +117,8 @@ func TestStorageRoutes(t *testing.T) {
 	has("storages/fast/usage?range=7d", `"stepSeconds":1800`)
 	has("storages/other/usage?range=1h", `"points":[]`, `"totalBytes":0`)
 	a.want(a.send("root", "GET", "/api/v1/admin/storages/fast/usage?range=30d", ""), http.StatusBadRequest, "INVALID_RANGE")
-	has("storage", `{"data":{"at":"`, `"usedBytes":95,"totalBytes":100}}`)
 
-	paths := []string{"storages", "storages/fast", "storages/fast/usage?range=1h", "storage"}
+	paths := []string{"storages", "storages/fast", "storages/fast/usage?range=1h"}
 	for _, path := range paths {
 		w := a.send("member", "GET", "/api/v1/admin/"+path, "")
 		if strings.Contains(w.Body.String(), "example.com") {
@@ -127,10 +126,14 @@ func TestStorageRoutes(t *testing.T) {
 		}
 		a.want(w, http.StatusForbidden, "ADMIN_REQUIRED")
 	}
-	// The card shows what is a day old at the most; the storage itself is kept for longer.
+	// The last there is stays, however old, but nothing is told by it.
 	storage.last["fast"] = domain.StorageUsage{At: now.Add(-26 * time.Hour), UsedBytes: 1, TotalBytes: 2}
-	has("storage", `{"data":null}`)
 	has("storages", `"state":"unknown","since":null,"usage":{"at":"`)
+
+	none := api(&fakeStorage{}, &fakeStorage{})
+	if w := none.send("root", "GET", "/api/v1/admin/storages", ""); !strings.Contains(w.Body.String(), `{"data":[]}`) {
+		t.Errorf("no storages: %s", w.Body)
+	}
 
 	storage.err = errors.New("nfs.example.com")
 	b := api(nil, nil)

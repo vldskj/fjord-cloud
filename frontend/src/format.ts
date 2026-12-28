@@ -44,6 +44,11 @@ export function formatTime(iso: string, language: Language): string {
   return new Date(iso).toLocaleTimeString(language === "ko" ? "ko-KR" : "en-US", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 }
 
+// formatDay shows only the month and day, as in "Dec 21".
+export function formatDay(iso: string, language: Language): string {
+  return new Date(iso).toLocaleDateString(language === "ko" ? "ko-KR" : "en-US", { month: "short", day: "numeric" });
+}
+
 export function formatDateTime(iso: string, language: Language, seconds = false): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) {

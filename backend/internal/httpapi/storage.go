@@ -120,6 +120,7 @@ func registerStorageRoutes(router chi.Router, store StorageStore, reader Storage
 			allocated += p.Total()
 		}
 		now := time.Now()
+		answers = []storageAnswer{}
 		for _, storage := range storages {
 			answer := storageAnswer{Storage: storage}
 			if u, ok := usage[storage.Name]; ok {
@@ -161,23 +162,6 @@ func registerStorageRoutes(router chi.Router, store StorageStore, reader Storage
 			return
 		}
 		writeError(w, http.StatusNotFound, "STORAGE_NOT_FOUND", "storage not found")
-	}))
-
-	// The card of the cluster page, until that shows all storages: how full the one of VMs' disks is, or null when
-	// nothing told of it in the last day.
-	router.Get("/api/v1/admin/storage", configured(func(w http.ResponseWriter, r *http.Request) {
-		storages, _, _, err := all(r)
-		if err != nil {
-			unavailable(w, err)
-			return
-		}
-		var usage *domain.StorageUsage
-		for _, storage := range storages {
-			if storage.VMDisks && storage.Usage != nil && time.Since(storage.Usage.At) <= domain.VMUsageKept {
-				usage = storage.Usage
-			}
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"data": usage})
 	}))
 
 	// A name that is not known has no points.
