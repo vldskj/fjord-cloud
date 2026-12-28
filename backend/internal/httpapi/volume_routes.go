@@ -455,7 +455,7 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 		if v.VMID == "" && !deletable(state.Status) {
 			why := state.Status
 			if state.StatusMessage != "" {
-				why += " (" + state.StatusMessage + ")"
+				why += " (" + hideServers(state.StatusMessage) + ")"
 			}
 			writeError(w, http.StatusConflict, "VOLUME_BUSY", "the volume is "+why+"; delete it once it is available")
 			return

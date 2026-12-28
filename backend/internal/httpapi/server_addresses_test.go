@@ -1,13 +1,18 @@
 package httpapi
 
 import (
+	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
 )
 
 func TestHideServers(t *testing.T) {
@@ -37,6 +42,25 @@ func TestHideServers(t *testing.T) {
 	}
 }
 
+// What is known of the storage is hidden however it is written.
+func TestHideStorageServers(t *testing.T) {
+	servers := []domain.StorageShare{{Server: "nas", Share: "/export/disks"}, {Server: "192.168.7.9", Share: "/"}, {Server: "fd00::9", Share: "/v6"}}
+	for text, want := range map[string]string{
+		"mount nas:/export/disks/pvc-1: denied":              "mount the storage: denied",
+		"volume nas#export/disks#pvc-1## is not there":       "volume the storage is not there",
+		"dial tcp: lookup nas: no such host":                 "dial tcp: lookup the storage: no such host",
+		"cannot open (/export/disks/pvc-1), nas,NAS.":        "cannot open (the storage), the storage,the storage.",
+		"mount [fd00::9]:/v6/a and fd00::9#v6#a":             "mount the storage and the storage",
+		"192.168.7.9: refused, 192.168.7.90 is another":      "the storage: refused, 192.168.7.90 is another",
+		"nas-1, my-nas, my/export/disks and /export/disks-2": "nas-1, my-nas, my/export/disks and /export/disks-2",
+		"/ and /v60": "/ and /v60",
+	} {
+		if got := hideShares(text, servers); got != want {
+			t.Errorf("%q:\n got %q\nwant %q", text, got, want)
+		}
+	}
+}
+
 // Members read what went wrong without where the servers behind it are. Admins read all of it, and what this API says
 // of an address that the user gave stays.
 func TestMembersDoNotLearnOfServers(t *testing.T) {
@@ -51,7 +75,21 @@ func TestMembersDoNotLearnOfServers(t *testing.T) {
 	router.Get("/api/v1/projects/{projectID}/taken", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusConflict, "TAKEN", "10.0.0.5 is taken")
 	})
-	a := newAccountTest(t, router, AccountOptions{HostNames: func() ([]string, bool) { return []string{"kvm1", storage}, true }})
+	router.Get("/api/v1/projects/{projectID}/busy", func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, http.StatusConflict, "BUSY", "it is not there: mount nas:/export: denied")
+	})
+	router.Get("/api/v1/projects/{projectID}/ended", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, domain.Container{Message: "no answer from 10.0.0.5:5432 on kvm1", MessageFromProgram: true})
+	})
+	a := newAccountTest(t, router, AccountOptions{HostNames: func() ([]string, bool) { return []string{"kvm1", storage}, true },
+		StorageShares: func() []domain.StorageShare { return []domain.StorageShare{{Server: "nas", Share: "/export"}} }})
+	if body := a.send("member", "GET", "/api/v1/projects/mine/busy", "").Body.String(); !strings.Contains(body, "it is not there: mount the storage: denied") {
+		t.Errorf("an error of this API with the storage in it: %s", body)
+	}
+	// What a user's own program wrote is theirs to read.
+	if body := a.send("member", "GET", "/api/v1/projects/mine/ended", "").Body.String(); !strings.Contains(body, "no answer from 10.0.0.5:5432 on kvm1") {
+		t.Errorf("a program's own words: %s", body)
+	}
 
 	body := a.send("member", "GET", "/api/v1/projects/mine/things", "").Body.String()
 	if strings.Contains(body, storage) || strings.Contains(body, "/export") || strings.Contains(body, dns) ||
@@ -63,5 +101,39 @@ func TestMembersDoNotLearnOfServers(t *testing.T) {
 	}
 	if body := a.send("member", "GET", "/api/v1/projects/mine/taken", "").Body.String(); !strings.Contains(body, "10.0.0.5 is taken") {
 		t.Errorf("an error of this API: %s", body)
+	}
+}
+
+// An error of this API may repeat what the cluster says only without where its servers are.
+func TestABusyVolumeHidesServers(t *testing.T) {
+	e := newVolumeEnv()
+	e.store.volumes = []domain.Volume{{ID: "platform-data", ProjectID: "platform", Name: "data"}}
+	e.states["platform-data"] = kubevirt.VolumeState{Status: kubevirt.VolumeDetaching, Message: "mount 192.168.7.9:/export/a at 10.96.0.1: denied"}
+	code, body := e.do(t, http.MethodDelete, "/volumes/platform-data", "")
+	if text := fmt.Sprint(body); code != http.StatusConflict || errCode(body) != "VOLUME_BUSY" || !strings.Contains(text, "mount the storage at an internal address: denied") {
+		t.Errorf("%d %v", code, body)
+	}
+}
+
+// The cluster's words go into an error through hideServers.
+func TestErrorsRepeatTheClusterOnlyWithoutServers(t *testing.T) {
+	words := regexp.MustCompile(`\+\s*\(?\w+(\.\w+)*\.(Message|StatusMessage|FailureMessage|RevertError|RestoreError|GrowMessage|RootDiskGrowMessage)\b`)
+	files, err := filepath.Glob("*.go")
+	if err != nil || len(files) == 0 {
+		t.Fatal(files, err)
+	}
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		text, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, line := range strings.Split(string(text), "\n") {
+			if words.MatchString(line) {
+				t.Errorf("%s:%d puts the cluster's words into a text without hideServers: %s", file, i+1, strings.TrimSpace(line))
+			}
+		}
 	}
 }

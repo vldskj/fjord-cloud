@@ -119,6 +119,7 @@ func main() {
 		statusReader.UsePodsIn(cfg.ContainerNamespace, cfg.KubernetesNamespace)
 		go statusReader.WatchHosts(context.Background())
 		accountOptions.HostNames = statusReader.HostNames
+		accountOptions.StorageShares = statusReader.StorageShares
 		usageReader, err := kubevirt.NewDynamicUsageReader(cfg.KubeVirtNamespace, cfg.KubeconfigPath)
 		if err != nil {
 			log.Fatalf("vm usage reader setup failed: %v", err)

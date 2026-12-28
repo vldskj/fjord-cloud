@@ -107,6 +107,8 @@ type Container struct {
 	// Reason is set in status Error. Message is the cluster's own wording, for looking a problem up.
 	Reason  string `json:"reason"`
 	Message string `json:"message"`
+	// MessageFromProgram says that Message is what the user's own program wrote when it ended.
+	MessageFromProgram bool `json:"messageFromProgram,omitempty"`
 	// ExitCode is that of the last run that ended, nil when none did since the container was last started.
 	ExitCode     *int       `json:"exitCode"`
 	RestartCount int        `json:"restartCount"`
@@ -153,9 +155,11 @@ type ContainerPod struct {
 }
 
 type ContainerExit struct {
-	Code       int
-	Message    string
-	FinishedAt time.Time
+	Code    int
+	Message string
+	// FromProgram says that Message can be what the program wrote, not why the cluster did not run it.
+	FromProgram bool
+	FinishedAt  time.Time
 }
 
 // envName is what Kubernetes takes as an environment variable name.
@@ -259,7 +263,7 @@ func (c Container) Current(pod *ContainerPod) bool {
 // SetState fills in the status and what belongs to it from the container's pod, nil when it has none.
 func (c *Container) SetState(pod *ContainerPod) {
 	c.StateUnread = false
-	c.Reason, c.Message, c.ExitCode, c.RestartCount, c.StartedAt, c.FinishedAt = "", "", nil, 0, nil, nil
+	c.Reason, c.Message, c.MessageFromProgram, c.ExitCode, c.RestartCount, c.StartedAt, c.FinishedAt = "", "", false, nil, 0, nil, nil
 	fail := func(reason, message string) { c.Status, c.Reason, c.Message = ContainerError, reason, message }
 	switch {
 	case c.Deleting:
@@ -302,7 +306,7 @@ func (c *Container) SetState(pod *ContainerPod) {
 		c.Status = ContainerRunning
 	case pod.Finished:
 		c.Status = ContainerExited
-		c.Message = pod.Exit.Message
+		c.Message, c.MessageFromProgram = pod.Exit.Message, pod.Exit.FromProgram
 	case pod.Unschedulable != "":
 		fail(ReasonNoCapacity, pod.Unschedulable)
 	case imagePullReasons[pod.Waiting]:
@@ -312,7 +316,7 @@ func (c *Container) SetState(pod *ContainerPod) {
 		fail(ReasonStartFailed, pod.Message)
 	case pod.Exit != nil:
 		c.Status = ContainerRestarting
-		c.Message = pod.Exit.Message
+		c.Message, c.MessageFromProgram = pod.Exit.Message, pod.Exit.FromProgram
 	default:
 		c.Status = ContainerCreating
 	}
@@ -326,7 +330,7 @@ func (c *Container) SetUnread() {
 	case ContainerStopped:
 		c.Status = ContainerStopping
 	default:
-		c.Status, c.Reason, c.Message = StatusUnknown, "", ""
+		c.Status, c.Reason, c.Message, c.MessageFromProgram = StatusUnknown, "", "", false
 	}
 	c.StateUnread = true
 }
