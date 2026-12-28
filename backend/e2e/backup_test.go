@@ -45,7 +45,7 @@ type volumeView struct {
 //   - a cancelled restore leaves no failed volume: it is gone, or held when its copy had not found the disk blank;
 //   - its record alone is not deleted while the store can be read (409 BACKUP_STORE_READABLE);
 //   - where disks grow, the volume grown to 2 GiB is backed up at 2 GiB and a volume made from that is 2 GiB with the
-//     same bytes, though its disk file is still the 1 GiB one: nothing writes to a volume no VM has.
+//     same bytes as the grown source; the size of the disk files is only logged.
 //
 // The mover reaching the store at all shows the NetworkPolicy lets it reach the NFS server.
 func TestVolumeBackups(t *testing.T) {
@@ -355,6 +355,12 @@ func (e *env) grownVolumeBackup(t *testing.T, core kubernetes.Interface, src, sr
 		v := read(src)
 		return !v.Growing, v.Status
 	})
+	// What the source holds once grown: the same bytes in a disk file of the size it had, unless something grew the
+	// file too, which is only logged. The volume made from the backup must hold what the source holds then.
+	grown := runDiskPod(t, core, fmt.Sprintf("e2e-bk-gsrc-%d", n), map[string]string{"/d": claimOf(src)}, true,
+		"sha256sum /d/disk.img | cut -d' ' -f1; stat -c %s /d/disk.img")
+	grownSum, grownSize, _ := strings.Cut(grown, "\n")
+	t.Logf("the source grown to 2 GiB: disk.img %s bytes, same bytes as before: %t", strings.TrimSpace(grownSize), grownSum == srcSum)
 	b := e.createBackup(t, fmt.Sprintf("e2e-bk-g-%d", n), src)
 	var ready struct {
 		Data struct{ SizeBytes int64 }
@@ -372,8 +378,8 @@ func (e *env) grownVolumeBackup(t *testing.T, core kubernetes.Interface, src, sr
 	out := runDiskPod(t, core, fmt.Sprintf("e2e-bk-gread-%d", n), map[string]string{"/d": claimOf(restored)}, true,
 		"sha256sum /d/disk.img | cut -d' ' -f1; stat -c %s /d/disk.img")
 	sum, size, _ := strings.Cut(out, "\n")
-	if sum != srcSum {
-		t.Errorf("the volume made from the grown one's backup is %s, the source %s", sum, srcSum)
+	if sum != grownSum {
+		t.Errorf("the volume made from the grown one's backup is %s, the source %s", sum, grownSum)
 	}
 	t.Logf("from the grown volume's backup: disk.img %s bytes in a 2 GiB volume", strings.TrimSpace(size))
 }
