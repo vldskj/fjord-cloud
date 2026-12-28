@@ -515,9 +515,20 @@ func (m *MoverJobs) readLog(ctx context.Context, pod string) (string, error) {
 // does not wait: a pod that does not stop, as on an NFS server that does not answer, keeps it from being gone, and the
 // caller asks again later.
 func (m *MoverJobs) Remove(ctx context.Context, name string) (bool, error) {
-	foreground := metav1.DeletePropagationForeground
-	err := m.client.BatchV1().Jobs(m.namespace).Delete(ctx, name, metav1.DeleteOptions{PropagationPolicy: &foreground})
-	if err != nil && !apierrors.IsNotFound(err) {
+	jobs := m.client.BatchV1().Jobs(m.namespace)
+	there, err := jobs.Get(ctx, name, metav1.GetOptions{})
+	switch {
+	case err == nil:
+		// Only the Job read: one made again under the name in between is not taken with it.
+		foreground := metav1.DeletePropagationForeground
+		err = jobs.Delete(ctx, name, metav1.DeleteOptions{PropagationPolicy: &foreground, Preconditions: &metav1.Preconditions{UID: &there.UID}})
+		if apierrors.IsConflict(err) {
+			return false, nil
+		}
+		if err != nil && !apierrors.IsNotFound(err) {
+			return false, err
+		}
+	case !apierrors.IsNotFound(err):
 		return false, err
 	}
 	if _, err := m.client.BatchV1().Jobs(m.namespace).Get(ctx, name, metav1.GetOptions{}); err == nil {

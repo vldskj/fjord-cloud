@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
@@ -571,8 +572,22 @@ func TestRemoveTakesAJobOfAnyBackup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	job, _ := client.BatchV1().Jobs("fjord-vms").Get(ctx, name, metav1.GetOptions{})
+	job.UID = "job-uid-1"
+	client.BatchV1().Jobs("fjord-vms").Update(ctx, job, metav1.UpdateOptions{})
+	// It deletes only the Job it read: one made again in between under the name is not taken with it.
+	var asked *types.UID
+	client.PrependReactor("delete", "jobs", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if p := a.(k8stesting.DeleteActionImpl).GetDeleteOptions().Preconditions; p != nil {
+			asked = p.UID
+		}
+		return false, nil, nil
+	})
 	if gone, err := m.Remove(ctx, name); err != nil || !gone {
 		t.Fatalf("remove: %v %v", gone, err)
+	}
+	if asked == nil || *asked != "job-uid-1" {
+		t.Fatalf("deleted without the UID it read: %v", asked)
 	}
 	if _, err := client.BatchV1().Jobs("fjord-vms").Get(ctx, name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("the Job is still there: %v", err)
