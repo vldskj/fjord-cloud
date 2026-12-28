@@ -13,6 +13,44 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
+// TestANewVMHasAnEmptyDrive is the first check of a cluster: a new VM is made with its empty CD-ROM drive, runs, and
+// asks for no restart. Were hotplugged volumes off in KubeVirt, the VM would not be taken.
+func TestANewVMHasAnEmptyDrive(t *testing.T) {
+	e := newEnv(t)
+	const project = "platform"
+	name := "e2e-media-drive-" + strconv.FormatInt(time.Now().Unix()%100000, 10)
+	id := project + "-" + name
+	t.Cleanup(func() { e.deleteVM(t, project, id) })
+	// CirrOS takes no account settings; its own login works.
+	e.mustCall(t, http.MethodPost, "/projects/"+project+"/vms", map[string]any{
+		"name": name, "imageId": "platform-cirros", "machineTypeId": "small", "subnetId": e.someSubnet(t, project, "public"),
+		"cloudInit": map[string]string{},
+	}, http.StatusCreated, nil)
+	e.waitRunning(t, project, id)
+	var resp struct {
+		Data struct {
+			Media *struct {
+				Drive  bool
+				Status string
+			} `json:"media"`
+		} `json:"data"`
+	}
+	e.call(t, http.MethodGet, "/projects/"+project+"/vms/"+id, nil, &resp)
+	if m := resp.Data.Media; m == nil || !m.Drive || m.Status != "Empty" {
+		t.Fatalf("drive %+v", m)
+	}
+	vm, err := e.get(t, gvrVM, vmNamespace, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conditions, _, _ := unstructured.NestedSlice(vm.Object, "status", "conditions")
+	for _, c := range conditions {
+		if m, _ := c.(map[string]any); m["type"] == "RestartRequired" && m["status"] == "True" {
+			t.Fatalf("a new VM asks for a restart: %v", m)
+		}
+	}
+}
+
 // TestISOInARunningVMsDrive puts the small Alpine ISO in a running VM's own drive, swaps it for a new copy and takes it
 // out, all while the VM runs and without the VM asking for a restart. The guest sees the disc come and go, and each
 // copy the drive no longer holds is removed. One ISO copy at a time.
