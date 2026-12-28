@@ -141,7 +141,7 @@ func insertImage(ctx context.Context, p *Postgres, projectID *string, sql string
 // ListPublicImages returns the public images with how many VMs use each, across all projects.
 func (p *Postgres) ListPublicImages(ctx context.Context) ([]domain.Image, error) {
 	rows, err := p.pool.Query(ctx, `
-SELECT `+imageSelectColumns+`, (SELECT count(*) FROM virtual_machines v WHERE v.image_id = images.id OR v.driver_iso_image_id = images.id)
+SELECT `+imageSelectColumns+`, (SELECT count(*) FROM virtual_machines v WHERE v.image_id = images.id OR v.driver_iso_image_id = images.id OR v.media_image_id = images.id)
 FROM images
 WHERE scope = 'public'
 ORDER BY created_at DESC, name`)
@@ -194,7 +194,7 @@ func (p *Postgres) deleteImage(ctx context.Context, owned, owner, imageID string
 			return ErrRecreated
 		}
 		var inUse bool
-		if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM virtual_machines WHERE image_id = $1 OR driver_iso_image_id = $1)`, imageID).Scan(&inUse); err != nil {
+		if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM virtual_machines WHERE image_id = $1 OR driver_iso_image_id = $1 OR media_image_id = $1)`, imageID).Scan(&inUse); err != nil {
 			return err
 		}
 		if inUse {

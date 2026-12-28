@@ -1,0 +1,212 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
+	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
+)
+
+// registerMediaRoutes serves a VM's own CD-ROM drive: an ISO is put in, swapped and taken out, also while the VM runs.
+// Each insert copies the ISO anew; the copy it replaces goes once the VM has let it go (settleMedia).
+func registerMediaRoutes(router chi.Router, store Store, provisioner Provisioner, snapshots SnapshotStateReader, vmLocks *vpcLocks) {
+	router.Put("/api/v1/projects/{projectID}/vms/{vmID}/cdrom", func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			ImageID string `json:"imageId"`
+		}
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&request); err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_JSON", "request body must be valid JSON with known fields")
+			return
+		}
+		if request.ImageID == "" {
+			writeError(w, http.StatusBadRequest, "INVALID_IMAGE", "imageId is required")
+			return
+		}
+		vm, unlock, ok := mediaVM(w, r, store, vmLocks)
+		if !ok {
+			return
+		}
+		defer unlock()
+		drive, err := provisioner.MediaDrive(r.Context(), vm)
+		if err != nil {
+			log.Printf("read the drive of %s: %v", vm.ID, err)
+			writeError(w, http.StatusBadGateway, "CDROM_INSERT_FAILED", "could not read the virtual machine in the cluster; try again")
+			return
+		}
+		// A drive added to a running VM waits for a restart, and one added with its ISO is refused.
+		if !drive {
+			if snapshots == nil {
+				writeError(w, http.StatusServiceUnavailable, "VM_STATUS_UNAVAILABLE", "could not tell whether the virtual machine is stopped; try again")
+				return
+			}
+			halted, err := snapshots.VirtualMachineHalted(r.Context(), vm.ID)
+			if err != nil {
+				log.Printf("read VM %s: %v", vm.ID, err)
+				writeError(w, http.StatusServiceUnavailable, "VM_STATUS_UNAVAILABLE", "could not tell whether the virtual machine is stopped; try again")
+				return
+			}
+			if !halted {
+				writeError(w, http.StatusConflict, "CDROM_DRIVE_MISSING", "this virtual machine has no drive an ISO can go in while it runs; stop it and put the ISO in")
+				return
+			}
+		}
+		in, err := store.InsertMedia(r.Context(), vm.ProjectID, vm.ID, request.ImageID)
+		if err != nil {
+			if writeQuotaError(w, err) {
+				return
+			}
+			switch {
+			case errors.Is(err, storepkg.ErrImageNotFound):
+				writeError(w, http.StatusNotFound, "IMAGE_NOT_FOUND", "the image was not found")
+			case errors.Is(err, storepkg.ErrImageNotISO):
+				writeError(w, http.StatusBadRequest, "IMAGE_NOT_ISO", "only an ISO goes in a CD-ROM")
+			case errors.Is(err, storepkg.ErrImageNotReady):
+				writeError(w, http.StatusConflict, "IMAGE_NOT_READY", "image has not finished importing")
+			case errors.Is(err, storepkg.ErrImageDeleting):
+				writeError(w, http.StatusConflict, "IMAGE_DELETING", "the image is being deleted")
+			case errors.Is(err, storepkg.ErrNotFound):
+				writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
+			default:
+				log.Printf("record ISO %s in %s: %v", request.ImageID, vm.ID, err)
+				writeError(w, http.StatusInternalServerError, "CDROM_INSERT_FAILED", "failed to record the ISO")
+			}
+			return
+		}
+		if err := provisioner.InsertMedia(r.Context(), in.Before, in.Image, in.Generation); err != nil {
+			log.Printf("insert ISO %s in %s as copy %d: %v", in.Image.ID, vm.ID, in.Generation, err)
+			// The copy, if made, is not in the drive and goes as an old one.
+			if undoErr := store.UndoMediaInsert(context.WithoutCancel(r.Context()), vm.ProjectID, vm.ID, in); undoErr != nil {
+				log.Printf("put back the drive of %s: %v", vm.ID, undoErr)
+			}
+			if errors.Is(err, kubevirt.ErrMadeElsewhere) {
+				writeError(w, http.StatusConflict, "CDROM_DISK_IN_THE_WAY", diskInTheWay)
+				return
+			}
+			writeError(w, http.StatusBadGateway, "CDROM_INSERT_FAILED", "the cluster could not put the ISO in; try again")
+			return
+		}
+		cur, err := store.GetVirtualMachine(r.Context(), vm.ProjectID, vm.ID)
+		if err != nil {
+			cur = vm
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"data": cur})
+	})
+
+	router.Delete("/api/v1/projects/{projectID}/vms/{vmID}/cdrom", func(w http.ResponseWriter, r *http.Request) {
+		vm, unlock, ok := mediaVM(w, r, store, vmLocks)
+		if !ok {
+			return
+		}
+		defer unlock()
+		// The cluster first: a failure leaves the ISO recorded, and doing it again finishes it.
+		if err := provisioner.EjectMedia(r.Context(), vm); err != nil {
+			log.Printf("eject the ISO of %s: %v", vm.ID, err)
+			writeError(w, http.StatusBadGateway, "CDROM_EJECT_FAILED", "the cluster could not take the ISO out; try again")
+			return
+		}
+		if err := store.EjectMedia(r.Context(), vm.ProjectID, vm.ID); err != nil && !errors.Is(err, storepkg.ErrNotFound) {
+			log.Printf("record the eject of %s: %v", vm.ID, err)
+			writeError(w, http.StatusInternalServerError, "CDROM_EJECT_FAILED", "failed to record that the ISO was taken out")
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+	})
+}
+
+// mediaVM reads the VM of a drive request under its lock, refusing one being deleted or made anew since it was seen.
+func mediaVM(w http.ResponseWriter, r *http.Request, store Store, vmLocks *vpcLocks) (domain.VirtualMachine, func(), bool) {
+	projectID, vmID := chi.URLParam(r, "projectID"), chi.URLParam(r, "vmID")
+	unlock, ok := lockVM(w, r, vmLocks, projectID, vmID)
+	if !ok {
+		return domain.VirtualMachine{}, nil, false
+	}
+	vm, err := store.GetVirtualMachine(r.Context(), projectID, vmID)
+	if err != nil {
+		unlock()
+		writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
+		return vm, nil, false
+	}
+	if refuseOtherVM(w, r, "createdAt", vm) || !refuseWhileVMDeleting(w, vm) {
+		unlock()
+		return vm, nil, false
+	}
+	return vm, unlock, true
+}
+
+// settleMedia reads the drives of these VMs and deletes the old copies nothing has any more, reading each VM again under
+// its lock, as every copy is made under it. It returns the states read; nil when they could not be read.
+func settleMedia(ctx context.Context, store Store, provisioner Provisioner, reader SnapshotStateReader, locks *vpcLocks, vms []domain.VirtualMachine) map[string]kubevirt.MediaState {
+	if reader == nil || len(vms) == 0 {
+		return nil
+	}
+	states, err := reader.MediaStates(ctx, vms)
+	if err != nil {
+		log.Printf("read CD-ROM drives: %v", err)
+		return nil
+	}
+	for _, read := range vms {
+		if len(states[read.ID].Stale) == 0 {
+			continue
+		}
+		if err := removeStaleMedia(ctx, store, provisioner, locks, read, states[read.ID].Stale); err != nil {
+			log.Printf("remove old ISO copies: %v", err)
+		}
+	}
+	return states
+}
+
+func removeStaleMedia(ctx context.Context, store Store, provisioner Provisioner, locks *vpcLocks, read domain.VirtualMachine, stale []int) error {
+	unlock, err := locks.lock(ctx, vmLock(read.ProjectID, read.ID))
+	if err != nil {
+		return fmt.Errorf("wait for VM %s: %w", read.ID, err)
+	}
+	defer unlock()
+	vm, err := store.GetVirtualMachine(ctx, read.ProjectID, read.ID)
+	if errors.Is(err, storepkg.ErrNotFound) || err == nil && !vm.CreatedAt.Equal(read.CreatedAt) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read VM %s: %w", read.ID, err)
+	}
+	var errs []error
+	for _, generation := range stale {
+		// The copy in the drive, and one numbered past what the database knows, as after a restored backup, stay.
+		if (vm.MediaImageID != "" && generation == vm.MediaGeneration) || generation > vm.MediaNewest {
+			continue
+		}
+		if err := provisioner.DeleteMedia(ctx, vm, generation); err != nil {
+			errs = append(errs, fmt.Errorf("remove VM %s's old ISO copy %d: %w", vm.ID, generation, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// mediaOf is the drive the VM detail shows; nil when it was not read.
+func mediaOf(vm domain.VirtualMachine, states map[string]kubevirt.MediaState) *domain.MediaDrive {
+	st, ok := states[vm.ID]
+	if !ok {
+		return nil
+	}
+	return &domain.MediaDrive{Drive: st.Drive, ImageID: vm.MediaImageID, Status: st.Status, Message: st.Message}
+}
+
+// withMediaCopies are the VMs whose drive has ever held an ISO: only they can have old copies.
+func withMediaCopies(vms []domain.VirtualMachine) []domain.VirtualMachine {
+	var out []domain.VirtualMachine
+	for _, vm := range vms {
+		if vm.MediaNewest > 0 {
+			out = append(out, vm)
+		}
+	}
+	return out
+}

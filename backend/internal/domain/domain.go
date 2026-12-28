@@ -211,6 +211,12 @@ type VirtualMachine struct {
 	// CD-ROM, and the driver ISO in the second CD-ROM, if any.
 	InstallISOAttached bool   `json:"installIsoAttached"`
 	DriverISOImageID   string `json:"driverIsoImageId,omitempty"`
+	// MediaImageID is the ISO in the VM's own CD-ROM drive, which any VM can have an ISO put in and taken out of;
+	// empty when the drive is empty. MediaGeneration numbers the copy of it the drive holds, and MediaNewest the newest
+	// copy ever made: every insert makes the next one, so a copy being deleted never shares a name with a new one.
+	MediaImageID    string `json:"mediaImageId,omitempty"`
+	MediaGeneration int    `json:"-"`
+	MediaNewest     int    `json:"-"`
 	// The key pair the VM was created with, as it was then; empty without one.
 	KeyPairName        string `json:"keyPairName,omitempty"`
 	KeyPairFingerprint string `json:"keyPairFingerprint,omitempty"`
@@ -286,6 +292,15 @@ type VirtualMachineProvisioningPlan struct {
 	DriverISO  *Image
 }
 
+// MediaDrive is a VM's own CD-ROM drive: whether the VM has it, the ISO in it, and how putting it in or taking it out
+// is going (Empty, Inserting, Inserted, Ejecting or Failed, with why).
+type MediaDrive struct {
+	Drive   bool   `json:"drive"`
+	ImageID string `json:"imageId,omitempty"`
+	Status  string `json:"status"`
+	Message string `json:"message,omitempty"`
+}
+
 type VirtualMachineDetail struct {
 	VirtualMachine   VirtualMachine `json:"virtualMachine"`
 	RuntimeStatus    string         `json:"runtimeStatus"`
@@ -308,6 +323,8 @@ type VirtualMachineDetail struct {
 	// SecurityGroups is empty for a VM on the pod network and for one created before security groups existed.
 	SecurityGroups []SecurityGroupRef `json:"securityGroups"`
 	FloatingIP     *FloatingIPRef     `json:"floatingIp,omitempty"`
+	// Media is the VM's own CD-ROM drive; nil when its state could not be read.
+	Media *MediaDrive `json:"media,omitempty"`
 	// PauseReason says why a Paused VM is paused: IOError when KubeVirt paused it on a disk error, User when someone
 	// paused it in the cluster, Other otherwise. Empty unless the VM is Paused.
 	PauseReason string `json:"pauseReason,omitempty"`

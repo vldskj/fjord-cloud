@@ -22,6 +22,7 @@ type fakeCatalogStore struct {
 	projects        []domain.Project
 	machineTypes    []domain.MachineType
 	images          []domain.Image
+	mediaErr        error // fails InsertMedia
 	vmImageOS       string
 	vmImageFirmware string
 	vms             []domain.VirtualMachine

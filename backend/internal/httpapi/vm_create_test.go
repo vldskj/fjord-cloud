@@ -13,6 +13,7 @@ import (
 )
 
 type recordingProvisioner struct {
+	media           fakeMediaDrives
 	plans           []domain.VirtualMachineProvisioningPlan
 	deletedVMs      []domain.VirtualMachine
 	startedVMs      []domain.VirtualMachine

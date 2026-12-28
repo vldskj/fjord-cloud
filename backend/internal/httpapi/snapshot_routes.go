@@ -26,6 +26,8 @@ type SnapshotStateReader interface {
 	VirtualMachineExists(ctx context.Context, vmID string) (bool, error)
 	// RootDiskStates says, per VM, whether its root disk is ready and how a revert of it is going.
 	RootDiskStates(ctx context.Context, vms []domain.VirtualMachine) (map[string]kubevirt.RootDiskState, error)
+	// MediaStates says, per VM, how its own CD-ROM drive is, and which old copies of ISOs nothing has any more.
+	MediaStates(ctx context.Context, vms []domain.VirtualMachine) (map[string]kubevirt.MediaState, error)
 }
 
 func snapshotsAvailable(ctx context.Context, reader SnapshotStateReader) bool {

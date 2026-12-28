@@ -15,7 +15,7 @@ import { SecurityGroupsDialog } from "./securityGroupParts";
 import { ScreenConsole } from "./screenConsoleLazy";
 import { BootLog, SerialConsole } from "./VMConsole";
 import { SnapshotsTab } from "./vmSnapshotsTab";
-import { VolumesTab } from "./vmVolumesTab";
+import { isMediaBusy, VolumesTab } from "./vmVolumesTab";
 import { MakeImageDialog } from "./makeImageDialog";
 import { StaleAlert } from "./listParts";
 
@@ -46,7 +46,9 @@ export function VMDetail() {
     queryKey: keys.vm(projectId, vmId),
     queryFn: ({ signal }) => readVM(queryClient, projectId, vmId, signal),
     refetchInterval: untilLost<VirtualMachineDetail>((query) =>
-      vmActionSettling(projectId) || isVMBusy(query.state.data?.runtimeStatus ?? "") ? BUSY_REFRESH_MS : LIST_REFRESH_MS,
+      vmActionSettling(projectId) || isVMBusy(query.state.data?.runtimeStatus ?? "") || isMediaBusy(query.state.data?.media)
+        ? BUSY_REFRESH_MS
+        : LIST_REFRESH_MS,
     ),
   });
 
@@ -313,6 +315,7 @@ export function VMDetail() {
           imageName={nameOf(vm.imageId)}
           fromIso={fromIso}
           cdroms={cdroms}
+          media={data.media}
           stopped={stopped}
           rootImport={data.dataVolumePhase && data.dataVolumePhase !== "Succeeded" ? [data.dataVolumePhase, data.dataVolumeStatus].filter(Boolean).join(" · ") : ""}
         />

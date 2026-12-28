@@ -1,0 +1,269 @@
+package httpapi
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"testing"
+
+	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
+	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
+)
+
+// fakeMediaDrives is what recordingProvisioner does with VMs' CD-ROM drives.
+type fakeMediaDrives struct {
+	noDrive   map[string]bool // VMs made before the drive
+	driveErr  error
+	inserted  []string // "vm gen image"
+	insertErr error
+	ejected   []string
+	ejectErr  error
+	deleted   []string // "vm gen"
+}
+
+func (p *recordingProvisioner) MediaDrive(_ context.Context, vm domain.VirtualMachine) (bool, error) {
+	return !p.media.noDrive[vm.ID], p.media.driveErr
+}
+
+func (p *recordingProvisioner) InsertMedia(_ context.Context, vm domain.VirtualMachine, iso domain.Image, generation int) error {
+	if p.media.insertErr != nil {
+		return p.media.insertErr
+	}
+	p.media.inserted = append(p.media.inserted, fmt.Sprintf("%s %d %s", vm.ID, generation, iso.ID))
+	delete(p.media.noDrive, vm.ID)
+	return nil
+}
+
+func (p *recordingProvisioner) EjectMedia(_ context.Context, vm domain.VirtualMachine) error {
+	if p.media.ejectErr != nil {
+		return p.media.ejectErr
+	}
+	p.media.ejected = append(p.media.ejected, vm.ID)
+	return nil
+}
+
+func (p *recordingProvisioner) DeleteMedia(_ context.Context, vm domain.VirtualMachine, generation int) error {
+	p.media.deleted = append(p.media.deleted, fmt.Sprintf("%s %d", vm.ID, generation))
+	return nil
+}
+
+func (s *fakeCatalogStore) InsertMedia(_ context.Context, projectID, vmID, imageID string) (storepkg.MediaInsert, error) {
+	if s.mediaErr != nil {
+		return storepkg.MediaInsert{}, s.mediaErr
+	}
+	i := s.findVM(projectID, vmID)
+	if i < 0 {
+		return storepkg.MediaInsert{}, storepkg.ErrNotFound
+	}
+	j := slices.IndexFunc(s.images, func(image domain.Image) bool {
+		return image.ID == imageID && (image.ProjectID == projectID || image.Scope == "public")
+	})
+	if j < 0 {
+		return storepkg.MediaInsert{}, storepkg.ErrImageNotFound
+	}
+	image := s.images[j]
+	if image.Format != domain.ImageFormatISO {
+		return storepkg.MediaInsert{}, storepkg.ErrImageNotISO
+	}
+	if image.Status != "Ready" {
+		return storepkg.MediaInsert{}, storepkg.ErrImageNotReady
+	}
+	in := storepkg.MediaInsert{Before: s.vms[i], Image: image, Generation: s.vms[i].MediaNewest + 1}
+	s.vms[i].MediaImageID, s.vms[i].MediaGeneration, s.vms[i].MediaNewest = imageID, in.Generation, in.Generation
+	return in, nil
+}
+
+func (s *fakeCatalogStore) UndoMediaInsert(_ context.Context, projectID, vmID string, in storepkg.MediaInsert) error {
+	if i := s.findVM(projectID, vmID); i >= 0 && s.vms[i].MediaGeneration == in.Generation && s.vms[i].MediaImageID != "" {
+		s.vms[i].MediaImageID, s.vms[i].MediaGeneration = in.Before.MediaImageID, in.Before.MediaGeneration
+	}
+	return nil
+}
+
+func (s *fakeCatalogStore) EjectMedia(_ context.Context, projectID, vmID string) error {
+	i := s.findVM(projectID, vmID)
+	if i < 0 {
+		return storepkg.ErrNotFound
+	}
+	s.vms[i].MediaImageID = ""
+	return nil
+}
+
+func (f *fakeSnapshotReader) MediaStates(_ context.Context, vms []domain.VirtualMachine) (map[string]kubevirt.MediaState, error) {
+	if f.mediaErr != nil {
+		return nil, f.mediaErr
+	}
+	out := map[string]kubevirt.MediaState{}
+	for _, vm := range vms {
+		st, ok := f.media[vm.ID]
+		if !ok {
+			st = kubevirt.MediaState{Drive: true, Status: kubevirt.MediaEmpty}
+		}
+		out[vm.ID] = st
+	}
+	return out, nil
+}
+
+// mediaEnv has the snapshot env's running VM and three images: a ready ISO of the project, a public one, and a disk.
+func mediaEnv() *snapEnv {
+	e := newSnapEnv()
+	e.store.images = append(e.store.images,
+		domain.Image{ID: "platform-tools", ProjectID: "platform", Name: "tools", Format: domain.ImageFormatISO, Status: "Ready"},
+		domain.Image{ID: "public-virtio", Name: "virtio", Scope: "public", Format: domain.ImageFormatISO, Status: "Ready"},
+		domain.Image{ID: "platform-disk", ProjectID: "platform", Name: "disk", Format: domain.ImageFormatDisk, Status: "Ready"},
+		domain.Image{ID: "platform-pending", ProjectID: "platform", Name: "pending", Format: domain.ImageFormatISO, Status: "Importing"},
+	)
+	return e
+}
+
+func (e *snapEnv) media() domain.VirtualMachine {
+	return e.store.vms[e.store.findVM("platform", testVM)]
+}
+
+// An ISO goes into a running VM's drive: recorded with a new copy number first, then copied and put in.
+func TestInsertISOIntoARunningVM(t *testing.T) {
+	e := mediaEnv()
+	if code, body := e.do(t, http.MethodPut, "/vms/"+testVM+"/cdrom", `{"imageId":"platform-tools"}`); code != http.StatusAccepted {
+		t.Fatalf("insert: %d %v", code, body)
+	}
+	if vm := e.media(); vm.MediaImageID != "platform-tools" || vm.MediaGeneration != 1 {
+		t.Fatalf("recorded %+v", vm)
+	}
+	if code, body := e.do(t, http.MethodPut, "/vms/"+testVM+"/cdrom", `{"imageId":"public-virtio"}`); code != http.StatusAccepted {
+		t.Fatalf("swap: %d %v", code, body)
+	}
+	if want := []string{testVM + " 1 platform-tools", testVM + " 2 public-virtio"}; !slices.Equal(e.prov.media.inserted, want) {
+		t.Fatalf("inserted %v", e.prov.media.inserted)
+	}
+}
+
+// A running VM made before the drive cannot take an ISO until it is stopped: adding the drive takes a restart.
+func TestInsertISOWantsAStoppedVMWithoutTheDrive(t *testing.T) {
+	e := mediaEnv()
+	e.prov.media.noDrive = map[string]bool{testVM: true}
+	code, body := e.do(t, http.MethodPut, "/vms/"+testVM+"/cdrom", `{"imageId":"platform-tools"}`)
+	if code != http.StatusConflict || errCode(body) != "CDROM_DRIVE_MISSING" {
+		t.Fatalf("running without a drive: %d %v", code, body)
+	}
+	if len(e.prov.media.inserted) != 0 || e.media().MediaNewest != 0 {
+		t.Fatalf("something was made: %v %+v", e.prov.media.inserted, e.media())
+	}
+	e.snaps.halted[testVM] = true
+	if code, body := e.do(t, http.MethodPut, "/vms/"+testVM+"/cdrom", `{"imageId":"platform-tools"}`); code != http.StatusAccepted {
+		t.Fatalf("stopped without a drive: %d %v", code, body)
+	}
+}
+
+// What cannot go in is refused, and nothing is made.
+func TestInsertISORefusals(t *testing.T) {
+	for _, c := range []struct {
+		image, code string
+		status      int
+		storeErr    error
+	}{
+		{"platform-disk", "IMAGE_NOT_ISO", http.StatusBadRequest, nil},
+		{"platform-pending", "IMAGE_NOT_READY", http.StatusConflict, nil},
+		{"nope", "IMAGE_NOT_FOUND", http.StatusNotFound, nil},
+		{"", "INVALID_IMAGE", http.StatusBadRequest, nil},
+		{"platform-tools", "IMAGE_DELETING", http.StatusConflict, storepkg.ErrImageDeleting},
+		{"platform-tools", "QUOTA_EXCEEDED", http.StatusConflict, &storepkg.QuotaError{Exceeded: []domain.QuotaExcess{{Resource: domain.QuotaDiskBytes}}}},
+	} {
+		e := mediaEnv()
+		e.store.mediaErr = c.storeErr
+		code, body := e.do(t, http.MethodPut, "/vms/"+testVM+"/cdrom", `{"imageId":"`+c.image+`"}`)
+		if code != c.status || errCode(body) != c.code {
+			t.Errorf("%s: %d %v, want %d %s", c.image, code, body, c.status, c.code)
+		}
+		if len(e.prov.media.inserted) != 0 {
+			t.Errorf("%s: inserted %v", c.image, e.prov.media.inserted)
+		}
+	}
+	e := mediaEnv()
+	e.store.vms[0].Status = domain.VirtualMachineDeleting
+	if code, body := e.do(t, http.MethodPut, "/vms/"+testVM+"/cdrom", `{"imageId":"platform-tools"}`); code != http.StatusConflict || errCode(body) != "VM_DELETING" {
+		t.Fatalf("deleting VM: %d %v", code, body)
+	}
+}
+
+// A copy the cluster could not make leaves the drive as it was; one of its name already there is told apart.
+func TestInsertISOThatFailsPutsTheDriveBack(t *testing.T) {
+	for _, c := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{errors.New("cluster down"), http.StatusBadGateway, "CDROM_INSERT_FAILED"},
+		{kubevirt.ErrMadeElsewhere, http.StatusConflict, "CDROM_DISK_IN_THE_WAY"},
+	} {
+		e := mediaEnv()
+		if code, _ := e.do(t, http.MethodPut, "/vms/"+testVM+"/cdrom", `{"imageId":"platform-tools"}`); code != http.StatusAccepted {
+			t.Fatal(code)
+		}
+		e.prov.media.insertErr = c.err
+		code, body := e.do(t, http.MethodPut, "/vms/"+testVM+"/cdrom", `{"imageId":"public-virtio"}`)
+		if code != c.status || errCode(body) != c.code {
+			t.Fatalf("%v: %d %v", c.err, code, body)
+		}
+		if vm := e.media(); vm.MediaImageID != "platform-tools" || vm.MediaGeneration != 1 || vm.MediaNewest != 2 {
+			t.Fatalf("%v: drive %+v", c.err, vm)
+		}
+	}
+}
+
+// Taking the ISO out works while the VM runs; the cluster goes first, so a failure leaves it recorded.
+func TestEjectISO(t *testing.T) {
+	e := mediaEnv()
+	if code, _ := e.do(t, http.MethodPut, "/vms/"+testVM+"/cdrom", `{"imageId":"platform-tools"}`); code != http.StatusAccepted {
+		t.Fatal(code)
+	}
+	e.prov.media.ejectErr = errors.New("cluster down")
+	if code, body := e.do(t, http.MethodDelete, "/vms/"+testVM+"/cdrom", ""); code != http.StatusBadGateway || errCode(body) != "CDROM_EJECT_FAILED" {
+		t.Fatalf("eject failure: %d %v", code, body)
+	}
+	if e.media().MediaImageID != "platform-tools" {
+		t.Fatal("a failed eject was recorded")
+	}
+	e.prov.media.ejectErr = nil
+	if code, body := e.do(t, http.MethodDelete, "/vms/"+testVM+"/cdrom", ""); code != http.StatusAccepted {
+		t.Fatalf("eject: %d %v", code, body)
+	}
+	if e.media().MediaImageID != "" || !slices.Equal(e.prov.media.ejected, []string{testVM}) {
+		t.Fatalf("after eject %+v %v", e.media(), e.prov.media.ejected)
+	}
+}
+
+// Reading the VM shows its drive and deletes the old copies nothing has any more: never the one in the drive, nor one
+// numbered past what the database knows.
+func TestVMDetailShowsTheDriveAndDropsOldCopies(t *testing.T) {
+	e := mediaEnv()
+	i := e.store.findVM("platform", testVM)
+	e.store.vms[i].MediaImageID, e.store.vms[i].MediaGeneration, e.store.vms[i].MediaNewest = "platform-tools", 2, 3
+	e.snaps.media = map[string]kubevirt.MediaState{testVM: {Drive: true, Status: kubevirt.MediaInserting, Message: "cloning", Stale: []int{1, 2, 3, 4}}}
+	code, body := e.do(t, http.MethodGet, "/vms/"+testVM, "")
+	if code != http.StatusOK {
+		t.Fatalf("detail: %d %v", code, body)
+	}
+	media, _ := body["data"].(map[string]any)["media"].(map[string]any)
+	if media["imageId"] != "platform-tools" || media["status"] != kubevirt.MediaInserting || media["message"] != "cloning" || media["drive"] != true {
+		t.Fatalf("media %v", media)
+	}
+	if want := []string{testVM + " 1", testVM + " 3"}; !slices.Equal(e.prov.media.deleted, want) {
+		t.Fatalf("deleted %v, want %v", e.prov.media.deleted, want)
+	}
+}
+
+// A drive whose state cannot be read deletes nothing, and the detail still answers.
+func TestVMDetailWithTheDriveUnread(t *testing.T) {
+	e := mediaEnv()
+	e.store.vms[e.store.findVM("platform", testVM)].MediaNewest = 2
+	e.snaps.mediaErr = errors.New("cluster down")
+	if code, body := e.do(t, http.MethodGet, "/vms/"+testVM, ""); code != http.StatusOK {
+		t.Fatalf("detail: %d %v", code, body)
+	}
+	if len(e.prov.media.deleted) != 0 {
+		t.Fatalf("deleted %v", e.prov.media.deleted)
+	}
+}
