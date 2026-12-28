@@ -241,13 +241,15 @@ func imageCacheBytes(image domain.Image) int64 {
 }
 
 // newInstanceUserData is the user data of a Linux VM made from a backup. Its new disk makes cloud-init take it for a new
-// instance, which writes the network again for the VM's new network card; the modules it would run for a new instance
-// are all left out, so that accounts, passwords, SSH keys, the host's keys, its name and its volumes stay as backed up.
-// User data comes before /etc/cloud/cloud.cfg, and the module lists are read after it.
+// instance, which writes the network again for the VM's new network card. Of the modules, only those that run at every
+// boot of the VM backed up and change nothing of it are kept, at this boot and the next ones: the root partition and its
+// file system grow with the disk, and the user's own scripts for each boot run. Those set up for a new instance are left
+// out, so that accounts, passwords, SSH keys, the host's keys, its name and its volumes stay as backed up. User data
+// comes before /etc/cloud/cloud.cfg, and the module lists are read after it.
 const newInstanceUserData = `#cloud-config
-cloud_init_modules: []
+cloud_init_modules: [growpart, resizefs]
 cloud_config_modules: []
-cloud_final_modules: []
+cloud_final_modules: [scripts_per_boot]
 `
 
 // applyCloudInit gives the VM a disk with the user data of a Secret. In the VM itself everybody who may read VMs

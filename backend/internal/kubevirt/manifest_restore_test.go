@@ -76,7 +76,9 @@ func TestALinuxVMFromBackupFindsItsNetworkAgain(t *testing.T) {
 			t.Fatalf("%s in its cloud-init disk: %s", never, secret)
 		}
 	}
-	for _, list := range []string{"cloud_init_modules: []", "cloud_config_modules: []", "cloud_final_modules: []"} {
+	// Only what runs at every boot of the VM backed up, and changes none of the above: the root partition and its file
+	// system grow with the disk, and the user's own scripts for each boot run.
+	for _, list := range []string{"cloud_init_modules: [growpart, resizefs]", "cloud_config_modules: []", "cloud_final_modules: [scripts_per_boot]"} {
 		if !strings.Contains(newInstanceUserData, list) {
 			t.Fatalf("%s missing: %s", list, newInstanceUserData)
 		}
