@@ -506,7 +506,7 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 			if err := provisioner.AttachVolume(r.Context(), request.VMID, v); err != nil {
 				log.Printf("attach new volume %s to %s: %v", v.ID, request.VMID, err)
 				undoAttach(r.Context(), store, provisioner, v, request.VMID)
-				writeError(w, http.StatusBadGateway, "VOLUME_ATTACH_FAILED", "the volume was created but could not be attached")
+				notAttachedAs(w, http.StatusBadGateway, v, "VOLUME_ATTACH_FAILED", "the cluster could not attach it")
 				return
 			}
 			v.VMID = request.VMID
@@ -706,11 +706,16 @@ func attachRefusal(err error) (reason, why string) {
 // notAttached answers that volume v was created but not attached, saying why, with reason the code the refusal has on
 // its own when it is known: the console shows what that code says.
 func notAttached(w http.ResponseWriter, v domain.Volume, reason, why string) {
+	notAttachedAs(w, http.StatusConflict, v, reason, why)
+}
+
+// notAttachedAs is notAttached with its own status: a failure of the cluster is not a conflict.
+func notAttachedAs(w http.ResponseWriter, status int, v domain.Volume, reason, why string) {
 	failure := map[string]string{"code": "VOLUME_CREATED_NOT_ATTACHED", "message": "volume " + v.Name + " was created but not attached: " + why}
 	if reason != "" {
 		failure["reason"] = reason
 	}
-	writeJSON(w, http.StatusConflict, map[string]any{"error": failure})
+	writeJSON(w, status, map[string]any{"error": failure})
 }
 
 // refusedWith runs a check that answers the request itself when it refuses, keeps that answer instead, and returns its

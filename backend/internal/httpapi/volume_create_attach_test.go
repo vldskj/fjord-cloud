@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -133,5 +134,32 @@ func TestEveryVolumeMadeButNotAttachedSaysWhy(t *testing.T) {
 		if !kept {
 			t.Errorf("%s: the volume made is not kept detached", c.reason)
 		}
+	}
+}
+
+// A new volume the cluster could not attach is kept, detached, and the answer says it was made: still a failure of
+// the cluster (502), with VOLUME_ATTACH_FAILED as its reason.
+func TestANewVolumeTheClusterCouldNotAttachSaysItWasMade(t *testing.T) {
+	e := newBackupEnv(t, true)
+	e.known(t)
+	ctx := t.Context()
+	vm, _ := e.vm(t, "ncf")
+	e.prov.volumes.attachErr = errors.New("the cluster said no")
+	code, out := e.do(t, http.MethodPost, projectBase+"/volumes", `{"name":"ncf-v","sizeGiB":1,"vmId":"`+vm.ID+`"}`)
+	failure, _ := out["error"].(map[string]any)
+	if code != http.StatusBadGateway || errCode(out) != "VOLUME_CREATED_NOT_ATTACHED" || failure["reason"] != "VOLUME_ATTACH_FAILED" ||
+		!strings.Contains(failure["message"].(string), "ncf-v") || strings.Contains(failure["message"].(string), "said no") {
+		t.Fatalf("%d %v", code, out)
+	}
+	list, err := e.db.ListVolumes(ctx, "platform")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := false
+	for _, v := range list {
+		kept = kept || v.Name == "ncf-v" && v.VMID == ""
+	}
+	if !kept {
+		t.Fatalf("the volume made is not kept detached: %+v", list)
 	}
 }
