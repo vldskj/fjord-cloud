@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -27,8 +28,8 @@ var (
 	ErrNoRoom = errors.New("the backup store has no room for this disk")
 	// ErrChecksum is returned when what is read back is not what was written.
 	ErrChecksum = errors.New("the backup's files are not the ones written")
-	// ErrTargetSize is returned when the volume to fill is not the size of the backup's disk.
-	ErrTargetSize = errors.New("the volume is not the size of the backup's disk")
+	// ErrTargetSize is returned when the volume to fill cannot hold the backup's disk.
+	ErrTargetSize = errors.New("the volume cannot hold the backup's disk")
 	// ErrTargetHasData is returned, before anything is written, when the volume to fill is not blank.
 	ErrTargetHasData = errors.New("the volume already holds data")
 	// ErrOtherStore is returned when the store's mark is not the one the database knows, or there is none.
@@ -92,6 +93,9 @@ type Options struct {
 	ReadBytesPerSecond int64
 	// Progress gets a line "progress <bytes of the disk done>" now and then.
 	Progress io.Writer
+	// TargetBytes are the sizes of the volumes the restore targets are on, in their order: a target is grown to its
+	// backup disk's size only within its volume. Unset, none is grown.
+	TargetBytes []int64
 }
 
 func (o Options) checkEvery() int64 {
@@ -381,15 +385,15 @@ func expand(ctx context.Context, dir string, d Disk, o Options, base int64, each
 	return nil
 }
 
-// Restore fills target, a blank disk the size of the backup's (as CDI makes one: sparse, all zeros), from the backup
-// in dir. It is RestoreDisks with one target.
+// Restore fills target, a blank disk (as CDI makes one: sparse, all zeros), from the backup in dir. It is RestoreDisks with one target.
 func Restore(ctx context.Context, dir string, target string, o Options) error {
 	return RestoreDisks(ctx, dir, []string{target}, o)
 }
 
-// RestoreDisks fills targets, blank disks each the size of the backup's disk in its place (as CDI makes them: sparse,
-// all zeros), from the backup in dir. It first reads every target whole, and writes nothing when any byte of any is not
-// zero: that is a volume that may hold someone's data. Only then does it tell "blank", once. Chunks of zeros are not
+// RestoreDisks fills targets, blank disks (as CDI makes them: sparse, all zeros), from the backup in dir. It first sees
+// that each volume holds its backup disk (o.TargetBytes), and reads every target whole, and writes nothing when any byte
+// of any is not zero: that is a volume that may hold someone's data. Only then does it tell "blank", once, and make each
+// target its backup disk's size. Chunks of zeros are not
 // written, so the disks stay sparse. Then each target is synced, read back, and its SHA-256 checked. Whether they are
 // fit to use is told by the error alone: on any, none is. Progress runs on through the three passes over all the disks.
 func RestoreDisks(ctx context.Context, dir string, targets []string, o Options) error {
@@ -399,6 +403,9 @@ func RestoreDisks(ctx context.Context, dir string, targets []string, o Options) 
 	}
 	if len(targets) != len(m.Disks) {
 		return fmt.Errorf("%d disks to fill for a backup of %d", len(targets), len(m.Disks))
+	}
+	if o.TargetBytes != nil && len(o.TargetBytes) != len(targets) {
+		return fmt.Errorf("%d volume sizes for %d disks to fill", len(o.TargetBytes), len(targets))
 	}
 	outs := make([]*os.File, 0, len(targets))
 	defer func() {
@@ -417,8 +424,15 @@ func RestoreDisks(ctx context.Context, dir string, targets []string, o Options) 
 		if err != nil {
 			return err
 		}
-		if d := m.Disks[i]; fi.Size() != d.SizeBytes {
-			return fmt.Errorf("%w: disk %d is %d bytes, the backup's %d", ErrTargetSize, i, fi.Size(), d.SizeBytes)
+		// CDI makes a blank disk smaller than its volume, and KubeVirt grows a disk toward its volume when the VM starts,
+		// so the backup's disk is seldom the target's size. It is made that size below, within its volume.
+		if d := m.Disks[i]; d.SizeBytes > fi.Size() {
+			if o.TargetBytes == nil {
+				return fmt.Errorf("%w: disk %d is %d bytes, the backup's %d, and its volume's size is not known", ErrTargetSize, i, fi.Size(), d.SizeBytes)
+			}
+			if d.SizeBytes > o.TargetBytes[i] {
+				return fmt.Errorf("%w: disk %d of the backup is %d bytes, its volume %d", ErrTargetSize, i, d.SizeBytes, o.TargetBytes[i])
+			}
 		}
 		total += m.Disks[i].SizeBytes
 	}
@@ -438,6 +452,11 @@ func RestoreDisks(ctx context.Context, dir string, targets []string, o Options) 
 	// From here on what is on the targets is ours: the line may delete them when the restore is cancelled.
 	fmt.Fprintln(o.Progress, "blank")
 	beforeWrite()
+	for i, out := range outs {
+		if err := out.Truncate(m.Disks[i].SizeBytes); err != nil {
+			return fmt.Errorf("make disk %d the backup's size: %w", i, err)
+		}
+	}
 	base = total
 	for i, out := range outs {
 		if err := expand(ctx, dir, m.Disks[i], o, base, func(off int64, b []byte) error {
@@ -593,4 +612,20 @@ func Check(root string, mark bool, space func(string) (Space, error)) (CheckResu
 	}
 	r.FreeBytes, r.TotalBytes = s.Free, s.Total
 	return r, nil
+}
+
+// ParseSizes reads sizes in bytes split by commas, as the line gives the volumes to fill; empty is none known.
+func ParseSizes(s string) ([]int64, error) {
+	if s == "" {
+		return nil, nil
+	}
+	var sizes []int64
+	for _, part := range strings.Split(s, ",") {
+		n, err := strconv.ParseInt(part, 10, 64)
+		if err != nil || n <= 0 {
+			return nil, fmt.Errorf("size %q is not a number of bytes", part)
+		}
+		sizes = append(sizes, n)
+	}
+	return sizes, nil
 }

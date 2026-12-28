@@ -144,6 +144,8 @@ func writeBackupError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusNotFound, "BACKUP_NOT_FOUND", "backup was not found")
 	case errors.Is(err, storepkg.ErrBackupNotReady):
 		writeError(w, http.StatusConflict, "BACKUP_NOT_READY", "the backup is not ready yet")
+	case errors.Is(err, storepkg.ErrBackupNotVolume):
+		writeError(w, http.StatusBadRequest, "BACKUP_NOT_VOLUME", err.Error())
 	case errors.Is(err, storepkg.ErrBackupInUse):
 		writeError(w, http.StatusConflict, "BACKUP_IN_USE", strings.TrimPrefix(err.Error(), storepkg.ErrBackupInUse.Error()+": "))
 	case errors.Is(err, storepkg.ErrVolumeAttached):

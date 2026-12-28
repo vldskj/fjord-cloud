@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -129,7 +131,8 @@ func (l *BackupLine) WatchVMs(vms vmHaltedReader) { l.vms = vms }
 
 // vmStillStopped says how a VM's backup goes on. Its copy starts only once the VM is seen stopped (wait is true
 // until then), and is given up when that is not seen for a while. Once started, a VM found running fails it, as the
-// copy may hold disks read while they changed; a VM that cannot be read then is read again next round.
+// copy may hold disks read while they changed; a VM that cannot be read then is read again next round, and fails it
+// once that has gone on for the stall time.
 func (l *BackupLine) vmStillStopped(ctx context.Context, cur storepkg.LineWork, stalled bool) (failure string, ended, wait bool, err error) {
 	halted, err := false, errors.New("the line cannot tell whether VMs are stopped")
 	if l.vms != nil {
@@ -140,10 +143,11 @@ func (l *BackupLine) vmStillStopped(ctx context.Context, cur storepkg.LineWork, 
 		return "", false, false, nil
 	case err == nil && cur.Started:
 		return "the virtual machine was found running while it was backed up", true, false, nil
+	case stalled && err != nil:
+		log.Printf("backup %s: read whether VM %s is stopped: %v", cur.Backup.ID, cur.Backup.SourceID, err)
+		return "whether the virtual machine is stopped could not be read for " + backupStallAfter.String(), true, false, nil
 	case cur.Started:
 		return "", false, false, err
-	case stalled && err != nil:
-		return fmt.Sprintf("whether the virtual machine is stopped could not be read for %s: %v", backupStallAfter, err), true, false, nil
 	case stalled:
 		return "the virtual machine was not stopped for " + backupStallAfter.String(), true, false, nil
 	}
@@ -273,11 +277,11 @@ func (l *BackupLine) diskReady(ctx context.Context, w domain.BackupWork) (string
 	if state.Status == kubevirt.VolumeAvailable {
 		return "", state, nil
 	}
-	notReady := fmt.Sprintf("the volume's disk is %s", state.Status)
+	// The cluster's words for why stay in the server's log: they may name its nodes and servers.
 	if state.Message != "" {
-		notReady += ": " + state.Message
+		log.Printf("backup line: disk of volume %s is %s: %s", v.ID, state.Status, state.Message)
 	}
-	return notReady, state, nil
+	return fmt.Sprintf("the volume's disk is %s", state.Status), state, nil
 }
 
 // vmDisksReady says whether a VM made from a backup can be filled now: its blank disks are made, and it is stopped.
@@ -293,8 +297,8 @@ func (l *BackupLine) vmDisksReady(ctx context.Context, w domain.BackupWork) (boo
 	}
 	for i, st := range states {
 		why := fmt.Sprintf("its %s is %s", vmDiskName(w.VM, w.Volumes, i), st.Status)
-		if st.Message != "" {
-			why += ": " + st.Message
+		if st.Message != "" && st.Status != kubevirt.VolumeAvailable {
+			log.Printf("backup line: disk %d of VM %s is %s: %s", i, w.VM.ID, st.Status, st.Message)
 		}
 		switch {
 		case st.Status == kubevirt.VolumeAvailable:
@@ -326,14 +330,21 @@ func vmDiskName(vm domain.VirtualMachine, volumes []domain.Volume, i int) string
 	return fmt.Sprintf("disk %d", i)
 }
 
+// diskNumber finds the disks the mover names, "disk 1" apart from "disk 10".
+var diskNumber = regexp.MustCompile(`\bdisk (\d+)\b`)
+
 // namedDisks adds to what the mover says of a VM's disks, by number, which disk each is.
 func namedDisks(message string, cur storepkg.LineWork) string {
 	if cur.Kind != storepkg.BackupWorkRestoreVM {
 		return message
 	}
+	said := map[string]bool{}
+	for _, n := range diskNumber.FindAllStringSubmatch(message, -1) {
+		said[n[1]] = true
+	}
 	var names []string
 	for i := range len(cur.Volumes) + 1 {
-		if strings.Contains(message, fmt.Sprintf("disk %d", i)) {
+		if said[strconv.Itoa(i)] {
 			names = append(names, vmDiskName(cur.VM, cur.Volumes, i))
 		}
 	}
@@ -504,7 +515,8 @@ func (l *BackupLine) watch(ctx context.Context, cur storepkg.LineWork) (failure,
 	if err != nil {
 		// A Job that cannot be read is given up like one that makes no progress.
 		if stalled {
-			return fmt.Sprintf("the mover's Job could not be read for %s: %v", backupStallAfter, err), "", true, nil
+			log.Printf("backup line: read the mover's Job of %s: %v", cur.ID, err)
+			return "the mover's Job could not be read for " + backupStallAfter.String(), "", true, nil
 		}
 		return "", "", false, err
 	}
@@ -543,10 +555,16 @@ func (l *BackupLine) watchRestore(ctx context.Context, cur storepkg.LineWork) (f
 			return "", "", false, errors.New("the line cannot tell whether VMs are stopped")
 		}
 		halted, err := l.vms.VirtualMachineHalted(ctx, cur.VM.ID)
-		if err != nil {
+		switch {
+		case err != nil && cancelling:
+			log.Printf("restore of VM %s, cancelled: read whether it is stopped: %v", cur.VM.ID, err)
+			return hold("it was cancelled while whether the virtual machine is stopped could not be read")
+		case err != nil && stalled:
+			log.Printf("restore of VM %s: read whether it is stopped: %v", cur.VM.ID, err)
+			return hold("whether the virtual machine is stopped could not be read for " + backupStallAfter.String())
+		case err != nil:
 			return "", "", false, err
-		}
-		if !halted {
+		case !halted:
 			return hold("the virtual machine was found running while its disks were filled")
 		}
 	}
@@ -562,9 +580,11 @@ func (l *BackupLine) watchRestore(ctx context.Context, cur storepkg.LineWork) (f
 	s, err := l.jobs.State(ctx, kubevirt.MoverJobName(cur.Kind, cur.ID))
 	switch {
 	case err != nil && cancelling:
-		return hold("it was cancelled while its copy could not be read: " + err.Error())
+		log.Printf("backup line: read the mover's Job of %s, cancelled: %v", cur.ID, err)
+		return hold("it was cancelled while its copy could not be read")
 	case err != nil && stalled:
-		return hold(fmt.Sprintf("its copy could not be read for %s: %v", backupStallAfter, err))
+		log.Printf("backup line: read the mover's Job of %s: %v", cur.ID, err)
+		return hold("its copy could not be read for " + backupStallAfter.String())
 	case err != nil:
 		return "", "", false, err
 	case s.Refused == kubevirt.RefusedHasData:

@@ -124,7 +124,7 @@ func TestOtherJobsMountWhatTheyNeed(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd, mounts, claims := mountsOf(name)
-	if cmd != "/fjord-mover restore --store /store --target /target/disk.img --read-mibps 40 --mark-dir /mark --store-id store-a" || !mounts["store"].ReadOnly || !mounts["mark"].ReadOnly ||
+	if cmd != "/fjord-mover restore --store /store --target /target/disk.img --target-bytes 10737418240 --read-mibps 40 --mark-dir /mark --store-id store-a" || !mounts["store"].ReadOnly || !mounts["mark"].ReadOnly ||
 		mounts["store"].SubPath != "platform/platform-bk-1a2b3c" || mounts["target"].ReadOnly || claims["target"] != "platform-new-112233-volume" {
 		t.Fatalf("restore %s %+v %+v", cmd, mounts, claims)
 	}
@@ -314,15 +314,24 @@ func TestJobStateWithoutLogs(t *testing.T) {
 	ctx := context.Background()
 	name, _ := m.StartBackup(ctx, testBackup, 20, "store-a")
 	client.CoreV1().Pods("fjord-vms").Create(ctx, moverPod(name, corev1.PodRunning), metav1.CreateOptions{})
-	m.logs = func(context.Context, string) (string, error) { return "", errors.New("the kubelet does not answer") }
+	m.logs = func(context.Context, string) (string, error) {
+		return "", errors.New(`Get "https://10.9.8.7:10250/containerLogs/x": dial tcp 10.9.8.7:10250`)
+	}
 	if s, err := m.State(ctx, name); err != nil || s.Failed || s.Done || s.Progress != 0 {
 		t.Fatalf("running %+v %v", s, err)
 	}
 	job, _ := client.BatchV1().Jobs("fjord-vms").Get(ctx, name, metav1.GetOptions{})
 	job.Status.Failed = 1
 	client.BatchV1().Jobs("fjord-vms").UpdateStatus(ctx, job, metav1.UpdateOptions{})
-	if s, err := m.State(ctx, name); err != nil || !s.Failed || !strings.Contains(s.Message, "log could not be read") {
+	// The kubelet's error stays in the server's log: it names a node.
+	if s, err := m.State(ctx, name); err != nil || !s.Failed || !strings.Contains(s.Message, "log could not be read") || strings.Contains(s.Message, "10.9.8.7") {
 		t.Fatalf("failed %+v %v", s, err)
+	}
+	job, _ = client.BatchV1().Jobs("fjord-vms").Get(ctx, name, metav1.GetOptions{})
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: "PodFailurePolicy", Message: "Container mover on node 10.9.8.7 failed"}}
+	client.BatchV1().Jobs("fjord-vms").UpdateStatus(ctx, job, metav1.UpdateOptions{})
+	if s, _ := m.State(ctx, name); !s.Failed || !strings.Contains(s.Message, "PodFailurePolicy") || strings.Contains(s.Message, "10.9.8.7") {
+		t.Fatalf("the Job's own words %+v", s)
 	}
 }
 
@@ -414,8 +423,8 @@ func TestVMBackupJobReadsEveryDisk(t *testing.T) {
 func TestVMRestoreJobWritesEveryDisk(t *testing.T) {
 	m, client := testMover()
 	b := domain.Backup{ID: "platform-vbk-1a2b3c", ProjectID: "platform", Kind: domain.BackupKindVM, SourceID: "platform-web", SizeBytes: 12 << 30}
-	vm := domain.VirtualMachine{ID: "platform-web2"}
-	volumes := []domain.Volume{{ID: "platform-data-web2-1a2b3c"}}
+	vm := domain.VirtualMachine{ID: "platform-web2", RootDiskBytes: 10 << 30}
+	volumes := []domain.Volume{{ID: "platform-data-web2-1a2b3c", SizeBytes: 2 << 30}}
 	name, err := m.StartVMRestore(context.Background(), b, vm, volumes, "store-a")
 	if err != nil {
 		t.Fatal(err)
@@ -429,7 +438,7 @@ func TestVMRestoreJobWritesEveryDisk(t *testing.T) {
 	}
 	pod := job.Spec.Template.Spec
 	c := pod.Containers[0]
-	if got := strings.Join(c.Command, " "); !strings.HasPrefix(got, "/fjord-mover restore --store /store --target /target-0/disk.img,/target-1/disk.img ") {
+	if got := strings.Join(c.Command, " "); !strings.HasPrefix(got, "/fjord-mover restore --store /store --target /target-0/disk.img,/target-1/disk.img --target-bytes 10737418240,2147483648 ") {
 		t.Fatalf("command %s", got)
 	}
 	claims := map[string]*corev1.PersistentVolumeClaimVolumeSource{}
@@ -451,5 +460,29 @@ func TestVMRestoreJobWritesEveryDisk(t *testing.T) {
 	}
 	if _, err := m.StartVMRestore(context.Background(), b, domain.VirtualMachine{ID: "../x"}, volumes, "store-a"); err == nil {
 		t.Fatal("a VM ID shaped like a path")
+	}
+}
+
+// A Job of the same name left from other work, as after the database was put back, is not taken for this one: the
+// backup it was made for is compared, and one for another backup stops the start.
+func TestAJobLeftForAnotherBackupIsNotTaken(t *testing.T) {
+	m, client := testMover()
+	ctx := context.Background()
+	v := domain.Volume{ID: "platform-new-112233", ProjectID: "platform"}
+	other := testBackup
+	other.ID = "platform-bk-ffffff"
+	if _, err := m.StartRestore(ctx, other, v, "store-a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.StartRestore(ctx, testBackup, v, "store-a"); !errors.Is(err, ErrJobOfOtherWork) {
+		t.Fatalf("a Job for another backup taken: %v", err)
+	}
+	job, _ := client.BatchV1().Jobs("fjord-vms").Get(ctx, MoverJobName("restore", v.ID), metav1.GetOptions{})
+	if job.Annotations["fjord-cloud.io/backup-id"] != other.ID {
+		t.Fatalf("the Job left was changed: %v", job.Annotations)
+	}
+	// The same work asked for again takes its own Job.
+	if _, err := m.StartRestore(ctx, other, v, "store-a"); err != nil {
+		t.Fatalf("its own Job: %v", err)
 	}
 }

@@ -16,6 +16,19 @@
 
 저장소 PVC는 설치할 때 만듭니다(kvirt는 `deploy/kvirt/backup-store.yaml`). API는 PVC를 만들 수 없습니다.
 
+**저장소 PV는 Retain으로 둡니다:** 저장소 PVC가 동적으로 만들어지면 PV는 StorageClass의 회수 정책을 따릅니다.
+그것이 `Delete`이면 PVC를 지우는 순간(잘못된 `kubectl delete`, 매니페스트에서 빠진 PVC를 지우는 배포 도구) 모든
+백업이 함께 지워집니다. PVC가 묶인 뒤 그 PV를 `Retain`으로 바꾸고, 확인합니다.
+
+```sh
+pv=$(kubectl -n fjord-vms get pvc fjord-backups -o jsonpath='{.spec.volumeName}')
+kubectl patch pv "$pv" -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'
+kubectl get pv "$pv" -o jsonpath='{.spec.persistentVolumeReclaimPolicy}'   # Retain
+```
+
+PVC를 다시 만들어야 할 때는 남은 PV의 `claimRef`를 비워 새 PVC가 그 PV에 묶이게 합니다. 새 PV를 받으면 백업
+파일은 옛 PV에 남아, 새 저장소에서 되살릴 수 없습니다.
+
 **저장소 루트의 권한:** 복사 파드는 사용자 107(CDI가 디스크를 쓰는 사용자)로 돕니다. kubelet은 백업마다의 폴더를
 저장소 루트의 권한(mode)을 따라 만들고 소유자는 바꾸지 않습니다. 그래서 루트가 107이 쓸 수 있게 되어 있어야
 합니다(107:107 0770, 또는 0777). 처음 켤 때의 저장소 점검이 `permission denied`로 실패하면 이것입니다.

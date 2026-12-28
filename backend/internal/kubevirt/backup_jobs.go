@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"regexp"
 	"strconv"
 	"strings"
@@ -153,12 +154,26 @@ func (m *MoverJobs) deadline(size int64) int64 {
 	return size/rate*3 + 1800
 }
 
+// ErrJobOfOtherWork is returned when a Job of the name is there but was made for another backup.
+var ErrJobOfOtherWork = errors.New("a mover Job of this name was made for another backup")
+
+// start makes the Job, or takes the one of its name already there, made for the same backup: one made for another, as
+// after the database was put back, is not taken, as what it tells would be written down for this work.
 func (m *MoverJobs) start(ctx context.Context, job *batchv1.Job) (string, error) {
 	_, err := m.client.BatchV1().Jobs(m.namespace).Create(ctx, job, metav1.CreateOptions{})
-	if apierrors.IsAlreadyExists(err) {
-		return job.Name, nil
+	if !apierrors.IsAlreadyExists(err) {
+		return job.Name, err
 	}
-	return job.Name, err
+	there, err := m.client.BatchV1().Jobs(m.namespace).Get(ctx, job.Name, metav1.GetOptions{})
+	if err != nil {
+		return job.Name, err
+	}
+	const mark = "fjord-cloud.io/backup-id"
+	if there.Annotations[mark] != job.Annotations[mark] {
+		log.Printf("mover Job %s was made for backup %q, not %q; left as it is", job.Name, there.Annotations[mark], job.Annotations[mark])
+		return job.Name, ErrJobOfOtherWork
+	}
+	return job.Name, nil
 }
 
 func (m *MoverJobs) rate() string { return strconv.FormatInt(m.settings.ReadMiBps, 10) }
@@ -242,7 +257,7 @@ func (m *MoverJobs) StartRestore(ctx context.Context, b domain.Backup, v domain.
 	}
 	name := MoverJobName("restore", v.ID)
 	return m.start(ctx, m.job(name, "restore", b, 3*m.deadline(b.SizeBytes),
-		append([]string{"--store", "/store", "--target", "/target/disk.img", "--read-mibps", m.rate()}, args...),
+		append([]string{"--store", "/store", "--target", "/target/disk.img", "--target-bytes", strconv.FormatInt(v.SizeBytes, 10), "--read-mibps", m.rate()}, args...),
 		moverMount{name: "store", claim: m.settings.StoreClaim, path: "/store", subPath: folder, readOnly: true},
 		moverMount{name: "target", claim: VolumeClaimName(v.ID, v.DiskGeneration), path: "/target"}, mark))
 }
@@ -256,9 +271,12 @@ func (m *MoverJobs) StartVMRestore(ctx context.Context, b domain.Backup, vm doma
 	}
 	claims := []string{RootDiskName(vm.ID, vm.RootDiskGeneration)}
 	ids := []string{vm.ID}
+	// The size each disk's volume was asked for, which the mover makes no target larger than.
+	sizes := []string{strconv.FormatInt(vm.RootDiskBytes, 10)}
 	for _, v := range volumes {
 		claims = append(claims, VolumeClaimName(v.ID, v.DiskGeneration))
 		ids = append(ids, v.ID)
+		sizes = append(sizes, strconv.FormatInt(v.SizeBytes, 10))
 	}
 	for _, id := range ids {
 		if !safeID.MatchString(id) {
@@ -278,7 +296,7 @@ func (m *MoverJobs) StartVMRestore(ctx context.Context, b domain.Backup, vm doma
 	}
 	name := MoverJobName("restorevm", vm.ID)
 	return m.start(ctx, m.job(name, "restore", b, 3*m.deadline(b.SizeBytes),
-		append([]string{"--store", "/store", "--target", strings.Join(files, ","), "--read-mibps", m.rate()}, args...),
+		append([]string{"--store", "/store", "--target", strings.Join(files, ","), "--target-bytes", strings.Join(sizes, ","), "--read-mibps", m.rate()}, args...),
 		append(mounts, mark)...))
 }
 
@@ -349,6 +367,9 @@ func (m *MoverJobs) pods(ctx context.Context, job string) ([]corev1.Pod, error) 
 	return list.Items, nil
 }
 
+// jobReason is what a Job's failure reason looks like, a word such as DeadlineExceeded.
+var jobReason = regexp.MustCompile(`^[A-Za-z]{1,64}$`)
+
 // State reads a Job and the end of its pod's log.
 func (m *MoverJobs) State(ctx context.Context, name string) (MoverState, error) {
 	var s MoverState
@@ -364,7 +385,12 @@ func (m *MoverJobs) State(ctx context.Context, name string) (MoverState, error) 
 	s.Done = job.Status.Succeeded > 0
 	for _, c := range job.Status.Conditions {
 		if c.Type == batchv1.JobFailed && c.Status == corev1.ConditionTrue {
-			s.Failed, s.Message = true, strings.TrimSpace(c.Reason+": "+c.Message)
+			// Its reason is a word Kubernetes picks; its message may name a node, and stays in the server's log.
+			s.Failed, s.Message = true, "the mover's Job failed"
+			if jobReason.MatchString(c.Reason) {
+				s.Message += " (" + c.Reason + ")"
+			}
+			log.Printf("mover Job %s failed: %s: %s", name, c.Reason, c.Message)
 		}
 	}
 	if job.Status.Failed > 0 && !s.Failed {
@@ -379,16 +405,17 @@ func (m *MoverJobs) State(ctx context.Context, name string) (MoverState, error) 
 		if p.Status.Phase == corev1.PodPending {
 			continue
 		}
-		log, err := m.logs(ctx, p.Name)
+		text, err := m.logs(ctx, p.Name)
 		if err != nil {
 			// A log that cannot be read does not hold the line: a Job that ended is told without it, and one that runs
 			// shows no progress, which the line gives up on in time.
 			if s.Failed {
-				s.Message = strings.TrimSpace(s.Message + "; its log could not be read: " + err.Error())
+				s.Message += "; its log could not be read"
 			}
+			log.Printf("read the log of mover pod %s: %v", p.Name, err)
 			continue
 		}
-		for _, line := range strings.Split(log, "\n") {
+		for _, line := range strings.Split(text, "\n") {
 			switch {
 			case strings.HasPrefix(line, "progress "):
 				if n, err := strconv.ParseInt(strings.TrimPrefix(line, "progress "), 10, 64); err == nil {

@@ -121,17 +121,53 @@ func TestRestoreRefusesAChangedFile(t *testing.T) {
 	}
 }
 
-// A target that is not the backup's size is not written to.
-func TestRestoreRefusesAnotherSize(t *testing.T) {
+// A blank target is made the backup's size, smaller or larger than CDI or KubeVirt left it, as long as its volume holds
+// that much. One its volume cannot hold, one whose volume's size is not known and would grow, and one that is not blank
+// are not written to, and are told so before "blank".
+func TestRestoreFitsTheTargetToTheBackup(t *testing.T) {
 	src, _ := disk(t, t.TempDir(), 4*mib)
 	store := t.TempDir()
 	if _, err := Backup(context.Background(), src, store, backupOpts(&bytes.Buffer{})); err != nil {
 		t.Fatal(err)
 	}
+	for name, c := range map[string]struct {
+		size, capacity int64
+		want           error
+	}{
+		"smaller":            {3 * mib, 8 * mib, nil},
+		"larger":             {6 * mib, 8 * mib, nil},
+		"just its volume":    {3 * mib, 4 * mib, nil},
+		"past its volume":    {2 * mib, 4*mib - 1, ErrTargetSize},
+		"volume not known":   {2 * mib, 0, ErrTargetSize},
+		"not known, smaller": {6 * mib, 0, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			target := blank(t, c.size)
+			var progress bytes.Buffer
+			o := Options{Progress: &progress}
+			if c.capacity > 0 {
+				o.TargetBytes = []int64{c.capacity}
+			}
+			err := Restore(context.Background(), store, target, o)
+			if !errors.Is(err, c.want) || c.want == nil && err != nil {
+				t.Fatalf("restore: %v", err)
+			}
+			fi, _ := os.Stat(target)
+			if c.want != nil {
+				if fi.Size() != c.size || strings.Contains(progress.String(), "blank\n") {
+					t.Fatalf("written to: %d bytes, %q", fi.Size(), progress.String())
+				}
+				return
+			}
+			if fi.Size() != 4*mib {
+				t.Fatalf("%d bytes", fi.Size())
+			}
+		})
+	}
 	target := filepath.Join(t.TempDir(), "disk.img")
 	os.WriteFile(target, []byte("keep"), 0o660)
-	if err := Restore(context.Background(), store, target, Options{Progress: &bytes.Buffer{}}); !errors.Is(err, ErrTargetSize) {
-		t.Fatalf("restore: %v", err)
+	if err := Restore(context.Background(), store, target, Options{Progress: &bytes.Buffer{}, TargetBytes: []int64{8 * mib}}); !errors.Is(err, ErrTargetHasData) {
+		t.Fatalf("restore over data: %v", err)
 	}
 	if got, _ := os.ReadFile(target); string(got) != "keep" {
 		t.Fatalf("target changed: %q", got)

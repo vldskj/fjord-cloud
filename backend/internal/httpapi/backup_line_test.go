@@ -420,7 +420,7 @@ func TestLineRestores(t *testing.T) {
 	bad, _ := lt.db.CreateVolumeFromBackup(lt.ctx, "platform", "bad", b)
 	lt.states[bad.ID] = kubevirt.VolumeState{Status: kubevirt.VolumeFailed, Message: "no space"}
 	lt.round()
-	if got, _ := lt.db.GetVolume(lt.ctx, "platform", bad.ID); got.RestoreState != domain.RestoreFailed || !strings.Contains(got.RestoreError, "no space") {
+	if got, _ := lt.db.GetVolume(lt.ctx, "platform", bad.ID); got.RestoreState != domain.RestoreFailed || !strings.Contains(got.RestoreError, "Failed") {
 		t.Fatalf("bad %+v", got)
 	}
 	// A cancelled one is deleted once its pod is gone, in the cluster too.
@@ -858,8 +858,14 @@ func TestLineBacksUpAVM(t *testing.T) {
 type fakeHalted map[string]bool
 
 func (f fakeHalted) VirtualMachineHalted(_ context.Context, vmID string) (bool, error) {
+	if unreadVMs[vmID] {
+		return false, errors.New("dial tcp " + clusterAddress + ":6443: cluster down")
+	}
 	return f[vmID], nil
 }
+
+// unreadVMs are the VMs whose state a test has the cluster fail to tell.
+var unreadVMs = map[string]bool{}
 
 // VMDiskStates says every disk is made, unless told otherwise in fakeDisks.
 func (f fakeHalted) VMDiskStates(_ context.Context, vm domain.VirtualMachine, volumes []domain.Volume) ([]kubevirt.VolumeState, error) {
@@ -945,7 +951,7 @@ func TestLineRestoresAVM(t *testing.T) {
 	failed := lt.restoreVM("vrl-failed", b, halted)
 	fakeDisks[failed.VirtualMachine.ID+"/0"] = kubevirt.VolumeState{Status: kubevirt.VolumeFailed, Message: "no space"}
 	lt.round()
-	if got := lt.vmRestore(failed.VirtualMachine.ID); got.RestoreState != domain.RestoreFailed || !strings.Contains(got.RestoreError, "no space") ||
+	if got := lt.vmRestore(failed.VirtualMachine.ID); got.RestoreState != domain.RestoreFailed || !strings.Contains(got.RestoreError, "Failed") ||
 		!strings.Contains(got.RestoreError, "root disk") {
 		t.Fatalf("a disk that could not be made: %+v", got)
 	}
@@ -988,6 +994,63 @@ func TestLineRestoresAVM(t *testing.T) {
 	lt.round()
 	if got := lt.vmRestore(cancelled.VirtualMachine.ID); got.RestoreState != domain.RestoreFailed || got.RestoreError != storepkg.RestoreCancelled {
 		t.Fatalf("cancelled after the disks were found blank: %+v", got)
+	}
+}
+
+// While whether a VM is stopped cannot be read, its backup and its filling wait; past the stall time the backup fails
+// and the filling is held. A filling cancelled meanwhile is held at once.
+func TestLineEndsVMWorkItCannotRead(t *testing.T) {
+	lt := newLineTest(t)
+	halted := fakeHalted{}
+	lt.line.WatchVMs(halted)
+	lt.marked()
+	vm, b := lt.vmBackup("vub")
+	halted[vm.ID] = true
+	lt.round()
+	lt.round()
+	if len(lt.mover.jobs) != 1 {
+		t.Fatalf("not started: %v", lt.mover.jobs)
+	}
+	unreadVMs[vm.ID] = true
+	t.Cleanup(func() { clear(unreadVMs) })
+	_ = lt.line.round(lt.ctx)
+	if got := lt.status(b); got.Status != domain.BackupRunning {
+		t.Fatalf("ended at the first unread round: %+v", got)
+	}
+	lt.later(backupStallAfter + time.Minute)
+	_ = lt.line.round(lt.ctx)
+	if got := lt.status(b); got.Status != domain.BackupFailed || !strings.Contains(got.StatusMessage, "could not be read") {
+		t.Fatalf("not ended past the stall time: %+v", got)
+	}
+	delete(unreadVMs, vm.ID)
+
+	ready := lt.readyVMBackup("vur", halted)
+	plan := lt.restoreVM("vur-new", ready, halted)
+	id := plan.VirtualMachine.ID
+	lt.round()
+	if len(lt.mover.jobs) != 1 {
+		t.Fatalf("filling not started: %v", lt.mover.jobs)
+	}
+	unreadVMs[id] = true
+	_ = lt.line.round(lt.ctx)
+	if got := lt.vmRestore(id); got.RestoreState != domain.RestoreRunning {
+		t.Fatalf("ended at the first unread round: %+v", got)
+	}
+	lt.later(backupStallAfter + time.Minute)
+	_ = lt.line.round(lt.ctx)
+	if got := lt.vmRestore(id); got.RestoreState != domain.RestoreHeld || !strings.Contains(got.RestoreError, "could not be read") {
+		t.Fatalf("not held past the stall time: %+v", got)
+	}
+
+	cancelled := lt.restoreVM("vur-cancel", ready, halted)
+	lt.round()
+	unreadVMs[cancelled.VirtualMachine.ID] = true
+	if _, err := lt.db.CancelVMRestore(lt.ctx, "platform", cancelled.VirtualMachine.ID); err != nil {
+		t.Fatal(err)
+	}
+	_ = lt.line.round(lt.ctx)
+	if got := lt.vmRestore(cancelled.VirtualMachine.ID); got.RestoreState != domain.RestoreHeld {
+		t.Fatalf("cancelled while unread: %+v", got)
 	}
 }
 

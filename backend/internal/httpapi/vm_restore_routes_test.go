@@ -57,6 +57,9 @@ func TestVMRestoreRoutes(t *testing.T) {
 	if code, out := restore(volumeBackup.ID, `{"name":"vrr-v"}`); code != http.StatusBadRequest || errCode(out) != "BACKUP_NOT_VM" {
 		t.Fatalf("from a volume's backup: %d %v", code, out)
 	}
+	if code, out := e.do(t, http.MethodPost, projectBase+"/backups/"+b.ID+"/volumes", `{"name":"vrr-vol-new"}`); code != http.StatusBadRequest || errCode(out) != "BACKUP_NOT_VOLUME" {
+		t.Fatalf("a volume from a VM's backup: %d %v", code, out)
+	}
 	if code, out := restore("platform-nope", `{"name":"vrr-n"}`); code != http.StatusNotFound || errCode(out) != "BACKUP_NOT_FOUND" {
 		t.Fatalf("no such backup: %d %v", code, out)
 	}

@@ -193,6 +193,7 @@ export type Image = {
   noCloudInit?: boolean; // makes no users, and takes no passwords or keys
   minRootDiskBytes?: number; // smallest machine type root disk that holds the image
   vmCount?: number; // admin listing only
+  vmBackups?: number; // VM backups made with it, which it is needed to restore: own images, and public ones in the admin listing
   cacheStatus?: string;
   statusMessage?: string; // why the import failed
   sourceKind: "url" | "upload" | "snapshot";

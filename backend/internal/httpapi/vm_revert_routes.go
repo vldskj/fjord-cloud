@@ -57,8 +57,6 @@ func refuseWhileRootSnapshotting(w http.ResponseWriter, r *http.Request, store S
 	return true
 }
 
-// refuseUnlessHalted answers the request and returns false unless the VM is stopped by its user, so its root
-// disk is not being written.
 // refuseWhileVMBackedUp answers the request and returns false while a backup of the VM waits or is copied: the VM stays
 // as the backup will read it. The caller holds the VM's lock.
 func refuseWhileVMBackedUp(w http.ResponseWriter, r *http.Request, store Store, vm domain.VirtualMachine) bool {
@@ -79,6 +77,8 @@ func refuseWhileVMBackedUp(w http.ResponseWriter, r *http.Request, store Store, 
 	return true
 }
 
+// refuseUnlessHalted answers the request and returns false unless the VM is stopped by its user, so its root
+// disk is not being written.
 func refuseUnlessHalted(w http.ResponseWriter, r *http.Request, reader SnapshotStateReader, vm domain.VirtualMachine) bool {
 	halted, err := reader.VirtualMachineHalted(r.Context(), vm.ID)
 	if err != nil {

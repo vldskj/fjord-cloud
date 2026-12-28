@@ -95,6 +95,11 @@ async function serve(page: Page, options: { vms?: VMRow[]; waiting?: boolean } =
     if (path === "vms") {
       return reply(state.vms);
     }
+    if (path === "images") {
+      const image = (id: string, name: string, extra: Record<string, unknown>) => ({ id, projectId: "p", name, osType: "linux", sourceUrl: "", status: "Ready",
+        createdAt: at, scope: "project", sourceKind: "url", ...extra });
+      return reply([image("p-ubuntu", "ubuntu", { vmBackups: 0 }), image("p-old", "old-db-image", { vmBackups: 2 }), image("p-spare", "spare", { vmBackups: 0 })]);
+    }
     if (path.startsWith("vms/") && path.split("/").length === 2) {
       const found = state.vms.find((v) => v.id === path.split("/")[1]);
       return reply({ virtualMachine: found, runtimeStatus: found?.restoreState ? "Stopped" : found?.status, failureReason: "", failureMessage: "", vmiPhase: "",
@@ -163,6 +168,8 @@ test("a VM is made from a VM's backup with new disks, in a subnet picked", async
   // The subnet the VM had is offered first.
   await expect(dialog.getByLabel("서브넷")).toHaveValue("s-db");
   await expect(dialog.getByText("새로 만듦")).toHaveCount(2);
+  // What logs in to it is what was on its disks when it was backed up.
+  await expect(dialog.getByText("비밀번호와 SSH 키가 백업할 때의 것으로 돌아갑니다")).toBeVisible();
   await dialog.getByLabel("이름").fill("db-back");
   await dialog.getByRole("button", { name: "만들기" }).click();
   await expect.poll(() => state.calls).toEqual(["POST backups/b-vm/vms"]);
@@ -201,4 +208,16 @@ test("a held VM is kept as it is, or deleted", async ({ page }) => {
   await page.getByRole("button", { name: "그대로 쓰기" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "그대로 쓰기" }).click();
   await expect.poll(() => state.calls).toEqual(["POST vms/p-held/restore/accept"]);
+});
+
+test("deleting an image that VM backups were made with says they can no longer be restored", async ({ page }) => {
+  await serve(page);
+  await page.goto("/projects/p/images");
+  await page.getByRole("checkbox", { name: /spare/ }).check();
+  await page.getByRole("button", { name: "삭제" }).click();
+  await expect(page.getByRole("dialog").getByText(/더 이상 가상 머신으로 되살릴 수 없습니다/)).toHaveCount(0);
+  await page.getByRole("dialog").getByRole("button", { name: "취소" }).click();
+  await page.getByRole("checkbox", { name: /old-db-image/ }).check();
+  await page.getByRole("button", { name: "삭제" }).click();
+  await expect(page.getByRole("dialog").getByText("이 이미지로 만든 가상 머신 백업 2개는 더 이상 가상 머신으로 되살릴 수 없습니다.")).toBeVisible();
 });
