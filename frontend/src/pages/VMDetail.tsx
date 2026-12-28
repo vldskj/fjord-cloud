@@ -5,6 +5,7 @@ import { Link, useParams } from "react-router";
 import { api } from "../api";
 import type { VirtualMachineDetail } from "../api";
 import { projectPath, useProject } from "../app/Layout";
+import { useSession } from "../app/session";
 import { useNavigateHere, useTellElsewhere } from "../app/leaving";
 import { BUSY_REFRESH_MS, isVMBusy, keys, LIST_REFRESH_MS, machineTypeName, nameOr, noteVMAction, readVM, untilLost, useAllMachineTypes, useFloatingIPs, useFloatingIPsOn, useImages, useMonitoringOn, useSecurityGroups, useSnapshotsOn, useVPCNetworking, vmActionSettling } from "../app/queries";
 import { fill, formatBytes, formatQuantity, formatDateTime, formatRelative } from "../format";
@@ -19,6 +20,7 @@ import { MonitoringTab } from "./vmMonitoringTab";
 import { VolumesTab } from "./vmVolumesTab";
 import { MakeImageDialog } from "./makeImageDialog";
 import { StaleAlert } from "./listParts";
+import { hostPath } from "./admin/hostParts";
 
 const tabValues = ["overview", "network", "volumes", "snapshots", "console", "monitoring", "events"] as const;
 type ConsoleView = "screen" | "serial";
@@ -28,6 +30,7 @@ type VMAction = "start" | "stop" | "forceStop" | "restart" | "delete";
 export function VMDetail() {
   const { t, language, statusText, errorText } = useI18n();
   const { projectId, projectName } = useProject();
+  const { role } = useSession();
   const params = useParams();
   const vmId = params.vmId ?? "";
   // The volumes tab was called disk before volumes existed.
@@ -299,7 +302,10 @@ export function VMDetail() {
                       { label: t.navSecurityGroups, value: (data.securityGroups ?? []).map((group) => group.name).join(", ") || t.sgNone },
                     ]
                   : []),
-                { label: t.detailNode, value: told(data.nodeName) },
+                // Members are not told of hosts.
+                ...(role === "admin"
+                  ? [{ label: t.host, value: data.nodeName ? <Link to={hostPath(data.nodeName)}>{data.nodeName}</Link> : told("") }]
+                  : []),
               ]}
             />
           </Card>

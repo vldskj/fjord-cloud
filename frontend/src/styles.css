@@ -293,6 +293,31 @@
   line-height: 1.2;
 }
 
+.stat-value small {
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--c-text-2);
+}
+
+/* How much of a host is given out. */
+.share {
+  min-width: 140px;
+  font-variant-numeric: tabular-nums;
+}
+
+.share-bar {
+  height: 8px;
+  margin-bottom: 6px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--c-surface-3);
+}
+
+.share-bar > div {
+  height: 100%;
+  background: var(--c-primary);
+}
+
 .stat-note {
   color: var(--c-text-2);
   font-size: 12.5px;

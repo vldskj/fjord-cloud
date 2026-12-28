@@ -37,6 +37,8 @@ export const keys = {
   adminMachineTypes: ["admin", "machine-types"] as const,
   adminImages: ["admin", "images"] as const,
   me: ["me"] as const,
+  adminHosts: ["admin", "hosts"] as const,
+  adminHost: (name: string) => ["admin", "hosts", name] as const,
   adminUsers: ["admin", "users"] as const,
   adminAudit: (filter: object) => ["admin", "audit", filter] as const,
   adminProjects: ["admin", "projects"] as const,

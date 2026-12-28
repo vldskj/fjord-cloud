@@ -457,6 +457,41 @@ export type PreflightResult = {
   checks: PreflightCheck[];
 };
 
+// A server that VMs run on. Only admins see hosts.
+export type Host = {
+  name: string;
+  status: "Ready" | "NotReady" | "NoAnswer";
+  // When it last said that it is there.
+  heardAt?: string;
+  cordoned: boolean;
+  memoryPressure: boolean;
+  diskPressure: boolean;
+  // Why no VM can start there now; absent when they can.
+  whyNoVms?: string;
+  cores: number;
+  memoryBytes: number;
+  os: string;
+  kubernetesVersion: string;
+  // What VMs and containers were given there, used or not; absent when it could not be read.
+  load?: { vms: number; vcpus: number; memoryBytes: number };
+  // What can still be given out.
+  freeMemoryBytes: number;
+};
+
+export type HostVirtualMachine = {
+  id: string;
+  name: string;
+  projectId: string;
+  projectName: string;
+  // The Kubernetes cluster a worker is of, whose name it then has.
+  clusterId?: string;
+  status: string;
+  vcpus: number;
+  memoryBytes: number;
+};
+
+export type HostDetail = Host & { virtualMachines: HostVirtualMachine[]; virtualMachinesUnread?: boolean };
+
 export type CreateVirtualMachineRequest = {
   name: string;
   // Exactly one of the two: a disk image, or an ISO install onto a blank root disk (no cloud-init then).
@@ -802,6 +837,8 @@ export const api = {
     request<void>("DELETE", `${vmPath(projectId, vmId)}/revert${only(createdAt)}`),
 
   admin: {
+    hosts: (signal?: AbortSignal) => readData<Host[]>("/admin/hosts", signal),
+    host: (name: string, signal?: AbortSignal) => readData<HostDetail>(`/admin/hosts/${encodeURIComponent(name)}`, signal),
     machineTypes: (signal?: AbortSignal) => readData<MachineType[]>("/admin/machine-types", signal),
     createMachineType: (machineType: MachineTypeInput) => data<MachineType>("POST", "/admin/machine-types", machineType),
     updateMachineType: (id: string, update: Partial<MachineTypeInput> & { enabled?: boolean }) =>
