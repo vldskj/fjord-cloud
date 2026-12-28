@@ -150,12 +150,16 @@ func (p stuckStart) StartVirtualMachine(context.Context, domain.VirtualMachine) 
 	return nil
 }
 
-// What starts and stops a VM waits for the change of it that is under way, so none acts on what is no longer so.
-func TestStopsWaitForTheChangeUnderWay(t *testing.T) {
+func stuckStartRouter() (http.Handler, stuckStart) {
 	vm := domain.VirtualMachine{ID: "platform-web-01", ProjectID: "platform", Name: "web-01", Status: "Running"}
 	provisioner := stuckStart{&recordingProvisioner{}, make(chan struct{}), make(chan struct{})}
-	router := NewRouterWithDependencies(Dependencies{Store: &fakeCatalogStore{vms: []domain.VirtualMachine{vm}},
-		Provisioner: provisioner, StatusReader: fakeStatusReader{statuses: map[string]string{vm.ID: "Running"}}})
+	return NewRouterWithDependencies(Dependencies{Store: &fakeCatalogStore{vms: []domain.VirtualMachine{vm}},
+		Provisioner: provisioner, StatusReader: fakeStatusReader{statuses: map[string]string{vm.ID: "Running"}}}), provisioner
+}
+
+// What starts and stops a VM waits for the change of it that is under way, so none acts on what is no longer so.
+func TestStopsWaitForTheChangeUnderWay(t *testing.T) {
+	router, provisioner := stuckStartRouter()
 	type answer struct {
 		action string
 		code   int
@@ -186,4 +190,24 @@ func TestStopsWaitForTheChangeUnderWay(t *testing.T) {
 	if len(provisioner.stoppedVMs) != 1 || len(provisioner.forceStoppedVMs) != 1 || len(provisioner.restartedVMs) != 1 {
 		t.Errorf("reached the cluster: %+v", provisioner.recordingProvisioner)
 	}
+}
+
+// A force stop is the way out of what is stuck: it says that something is under way instead of waiting on.
+func TestForceStopDoesNotWaitLong(t *testing.T) {
+	defer func(wait time.Duration) { forceStopWait = wait }(forceStopWait)
+	forceStopWait = 20 * time.Millisecond
+	router, provisioner := stuckStartRouter()
+	started := make(chan struct{})
+	go func() {
+		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/v1/projects/platform/vms/platform-web-01/start", nil))
+		close(started)
+	}()
+	<-provisioner.started
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/projects/platform/vms/platform-web-01/force-stop", nil))
+	if rec.Code != http.StatusConflict || errorCode(t, rec) != "VM_BUSY" || len(provisioner.forceStoppedVMs) != 0 {
+		t.Errorf("%d %s, %d force stops", rec.Code, rec.Body, len(provisioner.forceStoppedVMs))
+	}
+	close(provisioner.letGo)
+	<-started
 }
