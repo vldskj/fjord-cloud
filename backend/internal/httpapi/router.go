@@ -1513,8 +1513,8 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 	router.With(ownPages).Get("/api/v1/projects/{projectID}/vms/{vmID}/vnc", streamWhileRunning(consoleStreamer.StreamVirtualMachineScreen))
 
 	registerVolumeRoutes(router, store, provisioner, deps.VolumeStateReader, deps.SnapshotStateReader, deps.VMMoves, vmLocks)
-	registerVolumeGrowthRoute(router, store, provisioner, deps.VolumeStateReader, deps.VolumeGrowth, vmLocks)
-	registerRootDiskGrowthRoute(router, store, provisioner, statusReader, deps.VolumeGrowth, vmLocks)
+	registerVolumeGrowthRoute(router, store, provisioner, deps.VolumeStateReader, deps.VolumeGrowth, deps.VMMoves, vmLocks)
+	registerRootDiskGrowthRoute(router, store, provisioner, statusReader, deps.VolumeGrowth, deps.VMMoves, vmLocks)
 	registerSnapshotRoutes(router, store, provisioner, deps.SnapshotStateReader, deps.VolumeStateReader, vmLocks)
 	registerRevertRoutes(router, store, provisioner, deps.VolumeStateReader, deps.SnapshotStateReader, vmLocks)
 	registerVMRevertRoutes(router, store, provisioner, deps.SnapshotStateReader, vmLocks)

@@ -894,8 +894,8 @@ export const api = {
   // A disk only grows, never shrinks. The answer is 202, read as nothing: the page loads the disk again.
   growVolume: (projectId: string, volumeId: string, sizeGiB: number) =>
     request<void>("POST", `/projects/${projectId}/volumes/${volumeId}/grow`, { sizeGiB }),
-  growRootDisk: (projectId: string, vmId: string, sizeGiB: number) =>
-    request<void>("POST", `/projects/${projectId}/vms/${vmId}/grow-root-disk`, { sizeGiB }),
+  growRootDisk: (projectId: string, vmId: string, createdAt: string, sizeGiB: number) =>
+    request<void>("POST", `/projects/${projectId}/vms/${vmId}/grow-root-disk${only(createdAt)}`, { sizeGiB }),
   // A volume made from a snapshot has the snapshot's size.
   createVolumeFromSnapshot: (projectId: string, input: { name: string; snapshotId: string; vmId?: string }, vmCreatedAt?: string) =>
     data<Volume>("POST", `/projects/${projectId}/volumes${onlyVM(vmCreatedAt)}`, input),

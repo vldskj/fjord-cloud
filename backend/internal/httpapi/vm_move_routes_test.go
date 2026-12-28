@@ -70,7 +70,7 @@ func newMoveFixtureWith(t *testing.T, reader fakeStatusReader, hosts ...domain.H
 	store := &fakeCatalogStore{vms: []domain.VirtualMachine{vm}, volumes: []domain.Volume{{ID: "mine-v", ProjectID: "mine", Name: "data", VMID: vm.ID}, {ID: "mine-free", ProjectID: "mine"}}}
 	return moveFixture{newAccountTest(t, NewRouterWithDependencies(Dependencies{Store: store, Provisioner: provisioner,
 		StatusReader: reader,
-		Hosts:        fakeHosts{hosts: append([]domain.Host{moveHost("kvm1", "", 0)}, hosts...)}, VMMoves: &VMMoves{Store: f, Mover: f}}), AccountOptions{Audit: audit}), f, provisioner, audit}
+		Hosts:        fakeHosts{hosts: append([]domain.Host{moveHost("kvm1", "", 0)}, hosts...)}, VMMoves: &VMMoves{Store: f, Mover: f}, VolumeGrowth: fakeGrowth(true)}), AccountOptions{Audit: audit}), f, provisioner, audit}
 }
 
 const movePath = "/api/v1/admin/moves/mine/mine-web"

@@ -44,6 +44,7 @@ func TestMembersDoNotLearnOfServers(t *testing.T) {
 	mount := "mount failed: " + storage + ":/export/pvc-1: denied"
 	answer := map[string]any{"data": map[string]any{
 		"privateIp": "10.0.0.5", "statusMessage": mount, "failureMessage": mount, "revertError": mount, "restoreError": mount,
+		"growMessage": mount, "rootDiskGrowMessage": mount,
 		"events": []domain.RuntimeEvent{{Reason: "Failed", Message: "lookup x on " + dns + ":53: no such host"}},
 	}}
 	router := chi.NewRouter()
@@ -55,10 +56,10 @@ func TestMembersDoNotLearnOfServers(t *testing.T) {
 
 	body := a.send("member", "GET", "/api/v1/projects/mine/things", "").Body.String()
 	if strings.Contains(body, storage) || strings.Contains(body, "/export") || strings.Contains(body, dns) ||
-		strings.Count(body, "mount failed: the storage: denied") != 4 || !strings.Contains(body, `"privateIp":"10.0.0.5"`) {
+		strings.Count(body, "mount failed: the storage: denied") != 6 || !strings.Contains(body, `"privateIp":"10.0.0.5"`) {
 		t.Errorf("as a member: %s", body)
 	}
-	if body := a.send("root", "GET", "/api/v1/projects/mine/things", "").Body.String(); strings.Count(body, storage) != 4 || !strings.Contains(body, dns) {
+	if body := a.send("root", "GET", "/api/v1/projects/mine/things", "").Body.String(); strings.Count(body, storage) != 6 || !strings.Contains(body, dns) {
 		t.Errorf("as an admin: %s", body)
 	}
 	if body := a.send("member", "GET", "/api/v1/projects/mine/taken", "").Body.String(); !strings.Contains(body, "10.0.0.5 is taken") {

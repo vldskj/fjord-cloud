@@ -95,7 +95,7 @@ func refuseUnlessDisksGrow(w http.ResponseWriter, r *http.Request, reader Volume
 // or in use, never to a smaller size. The database takes the size within the project's limits first; then the
 // cluster is asked for it. When the cluster does not answer, the volume stays grown in the database, growing, and
 // DiskGrowSync asks again.
-func registerVolumeGrowthRoute(router chi.Router, store Store, provisioner Provisioner, reader VolumeStateReader, growth VolumeGrowthReader, locks *vpcLocks) {
+func registerVolumeGrowthRoute(router chi.Router, store Store, provisioner Provisioner, reader VolumeStateReader, growth VolumeGrowthReader, moves *VMMoves, locks *vpcLocks) {
 	router.Post("/api/v1/projects/{projectID}/volumes/{volumeID}/grow", func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
 			SizeGiB int `json:"sizeGiB"`
@@ -112,14 +112,34 @@ func registerVolumeGrowthRoute(router chi.Router, store Store, provisioner Provi
 			return
 		}
 		projectID, volumeID := chi.URLParam(r, "projectID"), chi.URLParam(r, "volumeID")
+		v, err := store.GetVolume(r.Context(), projectID, volumeID)
+		if err != nil {
+			writeVolumeError(w, 0, err)
+			return
+		}
+		// The VM's lock comes before the volume's, as for attaching.
+		vmID := v.VMID
+		if vmID != "" {
+			unlockVM, ok := lockVM(w, r, locks, projectID, vmID)
+			if !ok {
+				return
+			}
+			defer unlockVM()
+		}
 		unlock, ok := takeLock(w, r, locks, volumeLock(projectID, volumeID))
 		if !ok {
 			return
 		}
 		defer unlock()
-		v, err := store.GetVolume(r.Context(), projectID, volumeID)
-		if err != nil {
+		if v, err = store.GetVolume(r.Context(), projectID, volumeID); err != nil {
 			writeVolumeError(w, 0, err)
+			return
+		}
+		if v.VMID != vmID {
+			writeError(w, http.StatusConflict, "VOLUME_BUSY", "the volume changed while the request waited; try again")
+			return
+		}
+		if vmID != "" && !moves.refuse(w, r, vmID) {
 			return
 		}
 		if v, ok = volumeStateToChange(r.Context(), w, reader, v); !ok {
@@ -154,8 +174,8 @@ func registerVolumeGrowthRoute(router chi.Router, store Store, provisioner Provi
 }
 
 // registerRootDiskGrowthRoute serves POST .../vms/{id}/grow-root-disk {"sizeGiB": n}, as for volumes: a VM's root
-// disk grows, running or stopped, once it is made, never while it is reverted or the VM deleted.
-func registerRootDiskGrowthRoute(router chi.Router, store Store, provisioner Provisioner, status StatusReader, growth VolumeGrowthReader, locks *vpcLocks) {
+// disk grows, running or stopped, once it is made, never while it is reverted or the VM deleted or moved.
+func registerRootDiskGrowthRoute(router chi.Router, store Store, provisioner Provisioner, status StatusReader, growth VolumeGrowthReader, moves *VMMoves, locks *vpcLocks) {
 	router.Post("/api/v1/projects/{projectID}/vms/{vmID}/grow-root-disk", func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
 			SizeGiB int `json:"sizeGiB"`
@@ -182,11 +202,16 @@ func registerRootDiskGrowthRoute(router chi.Router, store Store, provisioner Pro
 			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
 			return
 		}
-		if !refuseWhileVMDeleting(w, vm) || !refuseWhileVMReverting(w, vm) {
+		if refuseOtherVM(w, r, "createdAt", vm) {
 			return
 		}
-		detail, err := status.GetVirtualMachineDetail(r.Context(), vm)
-		if err != nil {
+		if !refuseWhileVMDeleting(w, vm) || !refuseWhileVMReverting(w, vm) || !moves.refuse(w, r, vm.ID) {
+			return
+		}
+		read, cancel := context.WithTimeout(r.Context(), stateToChangeTimeout)
+		defer cancel()
+		detail, err := status.GetVirtualMachineDetail(read, vm)
+		if err != nil || detail.StateUnread {
 			log.Printf("read root disk of %s: %v", vm.ID, err)
 			writeError(w, http.StatusServiceUnavailable, "VM_STATUS_UNAVAILABLE", "could not read the virtual machine's root disk; try again")
 			return

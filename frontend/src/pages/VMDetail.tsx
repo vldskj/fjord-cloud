@@ -355,7 +355,7 @@ export function VMDetail() {
           rootSize={formatQuantity(data.pvcCapacity) || formatBytes(vm.rootDiskBytes)}
           rootGrowing={Boolean(data.rootDiskGrowing)}
           rootGrowMessage={data.rootDiskGrowMessage}
-          rootBusy={reverting ? t.errorVM_REVERTING : deleting ? t.errorVM_DELETING : undefined}
+          rootBusy={reverting ? t.errorVM_REVERTING : deleting ? t.errorVM_DELETING : data.moving ? t.errorVM_MOVING : undefined}
           onRootGrown={refresh}
           imageName={nameOf(vm.imageId)}
           fromIso={fromIso}

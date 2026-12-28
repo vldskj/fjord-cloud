@@ -218,7 +218,7 @@ export function VolumesTab({
           name={`${vm.name} ${t.volRootDisk}`}
           sizeBytes={vm.rootDiskBytes}
           guest={t.growRootGuest}
-          grow={(sizeGiB) => api.growRootDisk(projectId, vm.id, sizeGiB)}
+          grow={(sizeGiB) => api.growRootDisk(projectId, vm.id, vm.createdAt, sizeGiB)}
           onDone={onRootGrown}
           onClose={() => setGrowing(false)}
         />
