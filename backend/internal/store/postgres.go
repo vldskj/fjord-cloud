@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"regexp"
@@ -304,6 +305,13 @@ ALTER TABLE volumes
   ADD COLUMN IF NOT EXISTS revert_error text,
   ADD COLUMN IF NOT EXISTS revert_disk integer NOT NULL DEFAULT 0;
 
+-- A VM's delete may take some of its volumes: going_with_vm holds the delete_token of the delete that asked for it, so a
+-- mark left by another delete does not count. Attaching or detaching the volume forgets it.
+ALTER TABLE volumes
+  ADD COLUMN IF NOT EXISTS going_with_vm text;
+ALTER TABLE virtual_machines
+  ADD COLUMN IF NOT EXISTS delete_token text;
+
 -- What a VM runs and boots with, kept on the VM: an ISO install chooses them, and an image made from the VM reads
 -- them. A VM installed from an ISO has image_id set to the install ISO; install_iso_attached says whether it is
 -- still in the first CD-ROM, driver_iso_image_id is the driver ISO in the second.
@@ -493,16 +501,27 @@ WHERE project_id = $1 AND id = $2`, projectID, vmID))
 }
 
 // MarkVirtualMachineDeleting records that a VM's deletion was asked for. Its row goes when the cluster has let it go.
-func (p *Postgres) MarkVirtualMachineDeleting(ctx context.Context, projectID string, vmID string) error {
-	tag, err := p.pool.Exec(ctx, `UPDATE virtual_machines SET status = $3 WHERE project_id = $1 AND id = $2`,
-		projectID, vmID, domain.VirtualMachineDeleting)
+func (p *Postgres) MarkVirtualMachineDeleting(ctx context.Context, projectID string, vmID string, volumeIDs []string) error {
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	// The token ties the marks to this delete: a mark another delete left does not match it.
+	token := rand.Text()
+	tag, err := tx.Exec(ctx, `UPDATE virtual_machines SET status = $3, delete_token = $4 WHERE project_id = $1 AND id = $2`,
+		projectID, vmID, domain.VirtualMachineDeleting, token)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
-	return nil
+	if _, err := tx.Exec(ctx, `UPDATE volumes SET going_with_vm = CASE WHEN id = ANY($3) THEN $4 END WHERE project_id = $1 AND vm_id = $2`,
+		projectID, vmID, volumeIDs, token); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // ListDeletingVirtualMachines lists the VMs of every project whose deletion was asked for.

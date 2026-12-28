@@ -225,3 +225,153 @@ func TestAPanicInTheClusterLetsTheVolumeGo(t *testing.T) {
 		t.Errorf("deleting it after that: %v", err)
 	}
 }
+
+// A VM's delete may take some of its volumes with it: only those it still holds, only those it was asked for, and
+// only for the delete that asked.
+func TestVolumesMarkedToGoWithVM(t *testing.T) {
+	db, ctx, sfx := openVolumeTestDB(t)
+	vm := createTestVM(t, db, ctx, "platform", "with-"+sfx)
+	other := createTestVM(t, db, ctx, "platform", "other-"+sfx)
+	a := createTestVolume(t, db, ctx, "platform", "wa-"+sfx)
+	b := createTestVolume(t, db, ctx, "platform", "wb-"+sfx)
+	c := createTestVolume(t, db, ctx, "platform", "wc-"+sfx)
+	for _, v := range []domain.Volume{a, b} {
+		if err := db.AttachVolume(ctx, "platform", v.ID, vm.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.AttachVolume(ctx, "platform", c.ID, other.ID); err != nil {
+		t.Fatal(err)
+	}
+	ids := func() []string {
+		t.Helper()
+		got, err := db.ListVolumesGoingWithVM(ctx, "platform", vm.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := []string{}
+		for _, v := range got {
+			out = append(out, v.ID)
+		}
+		return out
+	}
+	if got := ids(); len(got) != 0 {
+		t.Fatalf("volumes going before any delete: %v", got)
+	}
+	// Another VM's volume is left out.
+	if err := db.MarkVirtualMachineDeleting(ctx, "platform", vm.ID, []string{a.ID, c.ID}); err != nil {
+		t.Fatalf("mark: %v", err)
+	}
+	if got := ids(); len(got) != 1 || got[0] != a.ID {
+		t.Fatalf("expected only %s to go, got %v", a.ID, got)
+	}
+	if got, err := db.GetVirtualMachine(ctx, "platform", vm.ID); err != nil || got.Status != domain.VirtualMachineDeleting {
+		t.Fatalf("vm not deleting: %+v %v", got, err)
+	}
+	// Asking again replaces the marks, as the newest delete is the one that counts.
+	if err := db.MarkVirtualMachineDeleting(ctx, "platform", vm.ID, []string{b.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(); len(got) != 1 || got[0] != b.ID {
+		t.Fatalf("expected only %s to go, got %v", b.ID, got)
+	}
+	if err := db.MarkVirtualMachineDeleting(ctx, "platform", vm.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(); len(got) != 0 {
+		t.Fatalf("expected no volumes to go, got %v", got)
+	}
+}
+
+// A mark left by a delete that did not count, such as one an earlier API wrote before the VM was deleted by an API that
+// does not know marks, is not taken for the delete under way.
+func TestOldMarkDoesNotGoWithANewDelete(t *testing.T) {
+	db, ctx, sfx := openVolumeTestDB(t)
+	vm := createTestVM(t, db, ctx, "platform", "old-"+sfx)
+	v := createTestVolume(t, db, ctx, "platform", "old-"+sfx)
+	if err := db.AttachVolume(ctx, "platform", v.ID, vm.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.pool.Exec(ctx, `UPDATE volumes SET going_with_vm = 'left-over' WHERE id = $1`, v.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.pool.Exec(ctx, `UPDATE virtual_machines SET status = 'Deleting' WHERE id = $1`, vm.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := db.ListVolumesGoingWithVM(ctx, "platform", vm.ID); err != nil || len(got) != 0 {
+		t.Fatalf("an old mark goes: %v %v", got, err)
+	}
+	if err := db.DeleteVolumeWithVM(ctx, "platform", v.ID, vm.ID, noCluster); !errors.Is(err, ErrVolumeAttached) {
+		t.Fatalf("expected an old mark refused, got %v", err)
+	}
+}
+
+// A volume detached or attached again after it was marked is not deleted with the VM.
+func TestAttachAndDetachForgetVolumeGoingWithVM(t *testing.T) {
+	db, ctx, sfx := openVolumeTestDB(t)
+	for _, change := range []string{"detach", "attach"} {
+		vm := createTestVM(t, db, ctx, "platform", "fg-"+change+"-"+sfx)
+		v := createTestVolume(t, db, ctx, "platform", "fg-"+change+"-"+sfx)
+		if err := db.AttachVolume(ctx, "platform", v.ID, vm.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.MarkVirtualMachineDeleting(ctx, "platform", vm.ID, []string{v.ID}); err != nil {
+			t.Fatal(err)
+		}
+		if change == "detach" {
+			if err := db.DetachVolume(ctx, "platform", v.ID); err != nil {
+				t.Fatal(err)
+			}
+		} else if _, err := db.pool.Exec(ctx, `UPDATE volumes SET vm_id = NULL WHERE id = $1`, v.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.pool.Exec(ctx, `UPDATE virtual_machines SET status = 'Running' WHERE id = $1`, vm.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.AttachVolume(ctx, "platform", v.ID, vm.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.pool.Exec(ctx, `UPDATE virtual_machines SET status = 'Deleting' WHERE id = $1`, vm.ID); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := db.ListVolumesGoingWithVM(ctx, "platform", vm.ID); err != nil || len(got) != 0 {
+			t.Fatalf("%s: expected no volumes to go, got %v, %v", change, got, err)
+		}
+	}
+}
+
+// Only a volume marked to go with its VM is deleted while attached to it, and one it keeps can be unmarked.
+func TestDeleteVolumeWithVM(t *testing.T) {
+	db, ctx, sfx := openVolumeTestDB(t)
+	vm := createTestVM(t, db, ctx, "platform", "dw-"+sfx)
+	marked := createTestVolume(t, db, ctx, "platform", "dwm-"+sfx)
+	kept := createTestVolume(t, db, ctx, "platform", "dwk-"+sfx)
+	held := createTestVolume(t, db, ctx, "platform", "dwh-"+sfx)
+	for _, v := range []domain.Volume{marked, kept, held} {
+		if err := db.AttachVolume(ctx, "platform", v.ID, vm.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.MarkVirtualMachineDeleting(ctx, "platform", vm.ID, []string{marked.ID, held.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DeleteVolumeWithVM(ctx, "platform", kept.ID, vm.ID, noCluster); !errors.Is(err, ErrVolumeAttached) {
+		t.Fatalf("expected an unmarked volume refused, got %v", err)
+	}
+	var seen string
+	if err := db.DeleteVolumeWithVM(ctx, "platform", marked.ID, vm.ID, func(v domain.Volume) error { seen = v.ID; return nil }); err != nil {
+		t.Fatalf("delete marked: %v", err)
+	}
+	if seen != marked.ID {
+		t.Fatalf("cluster delete saw %q", seen)
+	}
+	if _, err := db.GetVolume(ctx, "platform", marked.ID); !errors.Is(err, ErrVolumeNotFound) {
+		t.Fatalf("expected the marked volume gone, got %v", err)
+	}
+	if err := db.KeepVolumeFromVMDelete(ctx, "platform", held.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := db.ListVolumesGoingWithVM(ctx, "platform", vm.ID); err != nil || len(got) != 0 {
+		t.Fatalf("a kept volume still goes: %v %v", got, err)
+	}
+}

@@ -99,6 +99,7 @@ export function BulkDeleteDialog({
   skipTitle,
   skipBody,
   notice,
+  extra,
   remove,
   removeAll,
   onDone,
@@ -112,6 +113,7 @@ export function BulkDeleteDialog({
   skipTitle?: string;
   skipBody?: string;
   notice?: string; // something the user should know before deleting, shown as a note
+  extra?: ReactNode; // more to see or choose, under the list
   onDone: (failures: DeleteFailure[]) => void;
   onClose: () => void;
 } & (
@@ -192,6 +194,7 @@ export function BulkDeleteDialog({
             </li>
           ))}
         </ul>
+        {extra}
         {notice && <Alert tone="info">{notice}</Alert>}
         {skipTitle && deletable.length < picks.length && (
           <Alert tone="warning" title={skipTitle}>

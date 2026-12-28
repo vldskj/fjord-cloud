@@ -18,6 +18,7 @@ import { SnapshotsTab } from "./vmSnapshotsTab";
 import { isMediaBusy, VolumesTab } from "./vmVolumesTab";
 import { MakeImageDialog } from "./makeImageDialog";
 import { StaleAlert } from "./listParts";
+import { GoingVolumes } from "./vmDeleteParts";
 
 const tabValues = ["overview", "network", "volumes", "snapshots", "console", "events"] as const;
 type ConsoleView = "screen" | "serial";
@@ -57,14 +58,21 @@ export function VMDetail() {
     void queryClient.invalidateQueries({ queryKey: keys.vms(projectId) });
   };
   const action = useMutation({
-    mutationFn: ({ kind, createdAt }: { kind: VMAction; createdAt: string }) => {
-      const call = { start: api.startVM, stop: api.stopVM, forceStop: api.forceStopVM, restart: api.restartVM, delete: api.deleteVM }[kind];
+    mutationFn: ({ kind, createdAt, volumeIds }: { kind: VMAction; createdAt: string; volumeIds?: string[] }) => {
+      const call = {
+        start: api.startVM,
+        stop: api.stopVM,
+        forceStop: api.forceStopVM,
+        restart: api.restartVM,
+        delete: (projectId: string, vmId: string, createdAt: string) => api.deleteVM(projectId, vmId, createdAt, volumeIds),
+      }[kind];
       const verb = { start: t.vmStart, stop: t.vmStop, forceStop: t.vmForceStop, restart: t.vmRestart, delete: t.delete }[kind];
       return orTell({ noun: t.nounVm, verb, name: detail.data?.virtualMachine.name ?? vmId }, call(projectId, vmId, createdAt));
     },
     onSuccess: (_, { kind }) => {
       if (kind === "delete") {
         void queryClient.invalidateQueries({ queryKey: keys.vms(projectId) });
+        void queryClient.invalidateQueries({ queryKey: keys.volumes(projectId) });
         void queryClient.invalidateQueries({ queryKey: keys.securityGroups(projectId) });
         void queryClient.invalidateQueries({ queryKey: keys.floatingIps(projectId) });
         navigate(projectPath(projectId, "vms"));
@@ -136,13 +144,24 @@ export function VMDetail() {
       }
       return;
     }
+    // The volumes to delete with the VM, as they were when the box was checked.
+    let going: Map<string, string[]> | undefined;
     if (kind !== "start") {
+      const text = fill(kind === "delete" ? t.vmDeleteConfirm : kind === "stop" ? t.vmStopConfirm : t.vmRestartConfirm, {
+        names: vm.name,
+        name: vm.name,
+      });
       const ok = await confirm({
         title: kind === "delete" ? t.vmDeleteConfirmTitle : kind === "stop" ? t.vmStopConfirmTitle : t.vmRestartConfirmTitle,
-        message: fill(kind === "delete" ? t.vmDeleteConfirm : kind === "stop" ? t.vmStopConfirm : t.vmRestartConfirm, {
-          names: vm.name,
-          name: vm.name,
-        }),
+        message:
+          kind === "delete" ? (
+            <div className="stack">
+              <p style={{ margin: 0 }}>{text}</p>
+              <GoingVolumes projectId={projectId} vms={[vm]} onChange={(next) => (going = next)} />
+            </div>
+          ) : (
+            text
+          ),
         confirmLabel: kind === "delete" ? t.vmDelete : kind === "stop" ? t.vmStop : t.vmRestart,
         cancelLabel: t.cancel,
         danger: kind !== "restart",
@@ -151,7 +170,7 @@ export function VMDetail() {
         return;
       }
     }
-    action.mutate({ kind, createdAt: vm.createdAt });
+    action.mutate({ kind, createdAt: vm.createdAt, volumeIds: going?.get(vm.id) });
   }
 
   const subnetLabel = data.subnet
