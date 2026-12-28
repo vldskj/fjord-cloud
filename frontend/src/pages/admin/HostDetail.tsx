@@ -1,13 +1,29 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "react-router";
 import { api } from "../../api";
+import type { Host, HostUsage } from "../../api";
 import { projectPath } from "../../app/Layout";
 import { keys, LIST_REFRESH_MS } from "../../app/queries";
 import { fill, formatBytes, formatDateTime } from "../../format";
 import { statusTone, useI18n } from "../../i18n";
+import type { Messages } from "../../i18n";
 import { Alert, Badge, Card, DescriptionList, Empty, PageHeader, Spinner } from "../../ui";
 import { StaleAlert } from "../listParts";
+import { UsageCharts } from "../vmMonitoringTab";
+import type { Chart } from "../vmMonitoringTab";
 import { HostBadges, HostDown, whyNoVms } from "./hostParts";
+
+function chartsOf(host: Host, usage: HostUsage | undefined, t: Messages): Chart[] {
+  const percent = (value: number) => `${Math.round(value)}%`;
+  const amount = (title: string, measure: string, total?: number): Chart => ({
+    title, max: total || undefined, tick: formatBytes, of: total ? fill(t.usageOf, { total: formatBytes(total) }) : undefined, lines: [{ measure, name: title, format: formatBytes }],
+  });
+  return [
+    { title: "CPU", max: 100, tick: percent, of: fill(t.hostCores, { n: host.cores }), lines: [{ measure: "cpuPercent", name: "CPU", format: percent }] },
+    amount(t.memory, "memoryBytes", usage?.memoryTotalBytes),
+    amount(t.hostDisk, "diskBytes", usage?.diskTotalBytes),
+  ];
+}
 
 export function HostDetail() {
   const { t, language, statusText, errorText } = useI18n();
@@ -32,6 +48,12 @@ export function HostDetail() {
       <PageHeader title={host.name} crumbs={crumbs} badge={<HostBadges host={host} />} />
       <StaleAlert query={query} />
       <HostDown host={host} />
+      <UsageCharts
+        queryKey={[...keys.adminHost(hostName), "usage"]}
+        load={(range, signal) => api.admin.hostUsage(hostName, range, signal)}
+        charts={(usage) => chartsOf(host, usage, t)}
+        off={t.hostNoAnswer}
+      />
       <Card
         title={
           <>

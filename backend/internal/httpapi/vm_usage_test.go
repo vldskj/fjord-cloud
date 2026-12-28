@@ -68,7 +68,7 @@ func (r fakeUsageReader) VirtualMachineUsage(context.Context) ([]domain.VMUsageS
 
 func TestVMUsageRounds(t *testing.T) {
 	now := time.Date(2026, 12, 28, 1, 0, 0, 123456789, time.UTC)
-	round := func(s *VMUsageSync) {
+	round := func(s *UsageSync) {
 		s.failures.round(func() { s.round(context.Background()) })
 		now = now.Add(time.Minute)
 	}

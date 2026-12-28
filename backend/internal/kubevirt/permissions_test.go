@@ -49,6 +49,7 @@ var apiNeeds = map[string][]string{
 	"cdi":             {"/configmaps: get"},
 	"kubevirt":        {"/pods: list", "/configmaps: get"},
 	"kube-node-lease": {"coordination.k8s.io/leases: list"},
+	"fjord-system":    {"/serviceaccounts/token: create"},
 	"": {
 		"kubeovn.io/vpcs: get list create update patch delete",
 		"kubeovn.io/subnets: get list create update patch delete",

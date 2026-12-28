@@ -141,7 +141,12 @@ func (r *StatusReader) host(node *corev1.Node, lease *unstructured.Unstructured,
 	host := domain.Host{
 		Name: node.Name, Status: domain.HostNoAnswer, Cordoned: node.Spec.Unschedulable,
 		Cores: node.Status.Capacity.Cpu().Value(), MemoryBytes: node.Status.Allocatable.Memory().Value(),
-		OS: node.Status.NodeInfo.OSImage, Version: node.Status.NodeInfo.KubeletVersion,
+		OS: node.Status.NodeInfo.OSImage, Version: node.Status.NodeInfo.KubeletVersion, MemoryCapacity: node.Status.Capacity.Memory().Value(),
+	}
+	for _, address := range node.Status.Addresses {
+		if address.Type == corev1.NodeInternalIP && host.Address == "" {
+			host.Address = address.Address
+		}
 	}
 	is := map[corev1.NodeConditionType]corev1.ConditionStatus{}
 	for _, condition := range node.Status.Conditions {

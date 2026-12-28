@@ -52,12 +52,16 @@ type VMUsagePoint struct {
 	NetSent     *float64     `json:"netSent"`
 }
 
-const vmUsageMeasures = 6
+// usageMeasures is the most that is measured of anything.
+const usageMeasures = 6
 
-// vmUsageStep collects what is known of one step.
-type vmUsageStep struct {
-	sum   [vmUsageMeasures]float64
-	known [vmUsageMeasures]time.Duration
+// usageAverages are the averages of each measure over some time; nil when not known.
+type usageAverages [usageMeasures]*float64
+
+// usageStep collects what is known of one step.
+type usageStep struct {
+	sum   [usageMeasures]float64
+	known [usageMeasures]time.Duration
 	off   time.Duration
 }
 
@@ -65,20 +69,38 @@ type vmUsageStep struct {
 // Each tells of the time since the one before it. A step has an average when at least half of it is known, made from the
 // part that is; else it says why most of the rest is not.
 func VMUsagePoints(readings []VMUsageReading, from, to time.Time, step time.Duration) []VMUsagePoint {
-	steps := make([]vmUsageStep, max(0, int(to.Sub(from)/step)))
-	for i := 1; i < len(readings); i++ {
-		before, now := readings[i-1], readings[i]
-		elapsed := now.At.Sub(before.At)
+	at := make([]time.Time, len(readings))
+	for i, r := range readings {
+		at[i] = r.At
+	}
+	steps := usageSteps(at, from, to, step, func(i int, elapsed time.Duration) (usageAverages, bool) {
+		return vmUsageBetween(readings[i-1].Sample, readings[i].Sample, elapsed)
+	})
+	points := make([]VMUsagePoint, len(steps))
+	for n, s := range steps {
+		p := VMUsagePoint{At: from.Add(time.Duration(n) * step)}
+		p.State = s.into(step, &p.CPUPercent, &p.MemoryBytes, &p.DiskRead, &p.DiskWritten, &p.NetReceived, &p.NetSent)
+		points[n] = p
+	}
+	return points
+}
+
+// usageSteps spreads what is known between readings made at at over the steps from from up to to. between tells of the
+// time between reading i-1 and i, and whether what is measured was off then.
+func usageSteps(at []time.Time, from, to time.Time, step time.Duration, between func(i int, elapsed time.Duration) (usageAverages, bool)) []usageStep {
+	steps := make([]usageStep, max(0, int(to.Sub(from)/step)))
+	for i := 1; i < len(at); i++ {
+		elapsed := at[i].Sub(at[i-1])
 		if elapsed <= 0 || elapsed > vmUsageGap {
 			continue
 		}
-		averages, off := vmUsageBetween(before.Sample, now.Sample, elapsed)
-		for n := max(0, int(before.At.Sub(from)/step)); n < len(steps); n++ {
+		averages, off := between(i, elapsed)
+		for n := max(0, int(at[i-1].Sub(from)/step)); n < len(steps); n++ {
 			begin := from.Add(time.Duration(n) * step)
-			if !begin.Before(now.At) {
+			if !begin.Before(at[i]) {
 				break
 			}
-			part := earlier(now.At, begin.Add(step)).Sub(later(before.At, begin))
+			part := earlier(at[i], begin.Add(step)).Sub(later(at[i-1], begin))
 			if part <= 0 {
 				continue
 			}
@@ -93,52 +115,67 @@ func VMUsagePoints(readings []VMUsageReading, from, to time.Time, step time.Dura
 			}
 		}
 	}
-	points := make([]VMUsagePoint, len(steps))
-	for n, s := range steps {
-		p := VMUsagePoint{At: from.Add(time.Duration(n) * step), State: VMUsageUnread}
-		if 2*s.off > step {
-			p.State = VMUsageOff
-		}
-		for m, into := range [vmUsageMeasures]**float64{&p.CPUPercent, &p.MemoryBytes, &p.DiskRead, &p.DiskWritten, &p.NetReceived, &p.NetSent} {
-			if 2*s.known[m] >= step {
-				average := s.sum[m] / s.known[m].Seconds()
-				*into, p.State = &average, VMUsageKnown
-			}
-		}
-		points[n] = p
+	return steps
+}
+
+// into writes the averages of a step of that length where they belong, in the order of the measures, and returns how
+// the step is known.
+func (s usageStep) into(step time.Duration, averages ...**float64) VMUsageState {
+	state := VMUsageUnread
+	if 2*s.off > step {
+		state = VMUsageOff
 	}
-	return points
+	for m, into := range averages {
+		if 2*s.known[m] >= step {
+			average := s.sum[m] / s.known[m].Seconds()
+			*into, state = &average, VMUsageKnown
+		}
+	}
+	return state
+}
+
+// usageRate is how much a count went up a second. One that went down was started anew without our knowing, as when a
+// VM moves to another node.
+func usageRate(before, now *int64, elapsed time.Duration) *float64 {
+	if before == nil || now == nil || *now < *before {
+		return nil
+	}
+	value := float64(*now-*before) / elapsed.Seconds()
+	return &value
+}
+
+// cpuPercent is the share of all cpus that was used. What the hypervisor spends on a VM counts too, so it can be a
+// little more than all its vCPUs.
+func cpuPercent(before, now *int64, cpus int64, elapsed time.Duration) *float64 {
+	rate := usageRate(before, now, elapsed)
+	if rate == nil || cpus <= 0 {
+		return nil
+	}
+	value := min(*rate/float64(time.Second)/float64(cpus)*100, 100)
+	return &value
+}
+
+func asFloat(n *int64) *float64 {
+	if n == nil {
+		return nil
+	}
+	value := float64(*n)
+	return &value
 }
 
 // vmUsageBetween is the average use between two readings. off says that the VM was not running for all of that time.
-func vmUsageBetween(before, now *VMUsageSample, elapsed time.Duration) (averages [vmUsageMeasures]*float64, off bool) {
+func vmUsageBetween(before, now *VMUsageSample, elapsed time.Duration) (averages usageAverages, off bool) {
 	if now == nil || before == nil || !before.StartedAt.Equal(now.StartedAt) {
 		return averages, true
 	}
-	rate := func(a, b *int64, scale float64) *float64 {
-		// One that went down was started anew without our knowing, as when a VM moves to another node.
-		if a == nil || b == nil || *b < *a {
-			return nil
-		}
-		value := float64(*b-*a) / elapsed.Seconds() * scale
-		return &value
-	}
-	if now.VCPUs > 0 {
-		averages[0] = rate(before.CPUNanos, now.CPUNanos, 100/float64(time.Second)/float64(now.VCPUs))
-		// What the hypervisor spends on the VM counts too, so it can be a little more than all its vCPUs.
-		if averages[0] != nil {
-			*averages[0] = min(*averages[0], 100)
-		}
-	}
-	if now.MemoryUsed != nil {
-		used := float64(*now.MemoryUsed)
-		averages[1] = &used
-	}
-	averages[2] = rate(before.DiskRead, now.DiskRead, 1)
-	averages[3] = rate(before.DiskWritten, now.DiskWritten, 1)
-	averages[4] = rate(before.NetReceived, now.NetReceived, 1)
-	averages[5] = rate(before.NetSent, now.NetSent, 1)
-	return averages, false
+	return usageAverages{
+		cpuPercent(before.CPUNanos, now.CPUNanos, int64(now.VCPUs), elapsed),
+		asFloat(now.MemoryUsed),
+		usageRate(before.DiskRead, now.DiskRead, elapsed),
+		usageRate(before.DiskWritten, now.DiskWritten, elapsed),
+		usageRate(before.NetReceived, now.NetReceived, elapsed),
+		usageRate(before.NetSent, now.NetSent, elapsed),
+	}, false
 }
 
 func earlier(a, b time.Time) time.Time {

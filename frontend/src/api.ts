@@ -477,7 +477,24 @@ export type Host = {
   load?: { vms: number; vcpus: number; memoryBytes: number };
   // What can still be given out.
   freeMemoryBytes: number;
+  // What it uses now; absent when that is not known.
+  usage?: {
+    at: string;
+    cpuPercent: number | null;
+    memoryBytes: number | null;
+    memoryTotalBytes: number | null;
+    diskBytes: number | null;
+    diskTotalBytes: number | null;
+  };
 };
+
+// HostUsage has no points from before the host was first read. The totals are 0 while they are not known.
+export type HostUsage = Omit<VMUsage, "points"> & { points: HostUsagePoint[]; memoryTotalBytes: number; diskTotalBytes: number };
+// In a point of a host, off is that it did not answer.
+export type HostUsagePoint = Pick<UsagePoint, "at" | "state" | "cpuPercent" | "memoryBytes"> & { diskBytes: number | null };
+
+// How full the storage under the VMs' disks is.
+export type StorageUsage = { at: string; usedBytes: number; totalBytes: number };
 
 export type HostVirtualMachine = {
   id: string;
@@ -841,6 +858,10 @@ export const api = {
   admin: {
     hosts: (signal?: AbortSignal) => readData<Host[]>("/admin/hosts", signal),
     host: (name: string, signal?: AbortSignal) => readData<HostDetail>(`/admin/hosts/${encodeURIComponent(name)}`, signal),
+    hostUsage: (name: string, range: UsageRange, signal?: AbortSignal) =>
+      readData<HostUsage>(`/admin/hosts/${encodeURIComponent(name)}/usage?range=${range}`, signal),
+    // null while nothing told of it.
+    storage: (signal?: AbortSignal) => readData<StorageUsage | null>("/admin/storage", signal),
     machineTypes: (signal?: AbortSignal) => readData<MachineType[]>("/admin/machine-types", signal),
     createMachineType: (machineType: MachineTypeInput) => data<MachineType>("POST", "/admin/machine-types", machineType),
     updateMachineType: (id: string, update: Partial<MachineTypeInput> & { enabled?: boolean }) =>

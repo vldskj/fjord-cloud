@@ -91,6 +91,7 @@ func clusterRouter(t *testing.T, answer func(http.ResponseWriter, *http.Request)
 		BootLogReader: bootLogs, Containers: containers, ConsoleStreamer: consoles, OVNExternalNetwork: "external", FloatingIPNetwork: "external", FloatingIPRanges: ips,
 		VMUsage:    &fakeUsage{},
 		Hosts:      reader,
+		HostUsage:  &fakeHostUsage{},
 		Kubernetes: &Kubernetes{Store: clusters, ControlPlanes: controlPlanes, Tenants: clusters, Workers: fakeWorkers{clusters}, Links: clusters, Versions: []string{"v1.37.4"}},
 	})
 }
@@ -110,7 +111,7 @@ func TestLooksAreAnsweredWithoutTheCluster(t *testing.T) {
 	if err != nil || len(paths) < 25 {
 		t.Fatalf("walked %d routes: %v", len(paths), err)
 	}
-	paths = append(paths, "/api/v1/projects/platform/containers/one/logs?follow=1", "/api/v1/projects/platform/vms/one/usage?range=24h")
+	paths = append(paths, "/api/v1/projects/platform/containers/one/logs?follow=1", "/api/v1/projects/platform/vms/one/usage?range=24h", "/api/v1/admin/hosts/one/usage?range=24h")
 
 	type answer struct {
 		code int

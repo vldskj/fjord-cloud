@@ -576,6 +576,8 @@ type Dependencies struct {
 	VMUsage VMUsageStore
 	// Hosts tells admins of the servers that VMs run on; nil without a cluster.
 	Hosts HostReader
+	// HostUsage has what the hosts used, which the sync of NewHostUsageSync writes; nil turns it off.
+	HostUsage HostUsageStore
 }
 
 func NewRouter(version string, store Store) http.Handler {
@@ -775,7 +777,8 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 
 	// Public images. Only admins get to /api/v1/admin (WithAccounts).
 	registerMachineTypeRoutes(router, store)
-	registerHostRoutes(router, store, deps.Hosts)
+	registerHostRoutes(router, store, deps.Hosts, deps.HostUsage)
+	registerHostUsageRoutes(router, deps.HostUsage)
 
 	router.Get("/api/v1/admin/images", func(w http.ResponseWriter, r *http.Request) {
 		images, err := store.ListPublicImages(r.Context())
