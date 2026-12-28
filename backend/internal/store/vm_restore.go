@@ -30,6 +30,8 @@ var (
 	ErrVMRestoring = errors.New("the virtual machine is being made from a backup")
 	// ErrBackupNotVM is returned when a VM is to be made from a backup of a volume.
 	ErrBackupNotVM = errors.New("the backup is of a volume, not of a virtual machine")
+	// ErrBackupNotVolume is returned when a volume is to be made from a backup of a VM.
+	ErrBackupNotVolume = errors.New("the backup is of a virtual machine, not of a volume")
 	// ErrBackupImageGone is returned when the image a backed-up VM was made from is no longer there to name.
 	ErrBackupImageGone = errors.New("the image the virtual machine was made from was deleted")
 )

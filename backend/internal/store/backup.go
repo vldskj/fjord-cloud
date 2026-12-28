@@ -580,12 +580,15 @@ func (p *Postgres) CreateVolumeFromBackup(ctx context.Context, projectID string,
 		return domain.Volume{}, ErrVolumeNameInvalid
 	}
 	v, err := inQuota(ctx, p, projectID, func(tx pgx.Tx) (domain.Volume, error) {
-		var status string
-		if err := tx.QueryRow(ctx, `SELECT status FROM backups WHERE project_id = $1 AND id = $2 FOR SHARE`, projectID, b.ID).Scan(&status); err != nil {
+		var status, kind string
+		if err := tx.QueryRow(ctx, `SELECT status, kind FROM backups WHERE project_id = $1 AND id = $2 FOR SHARE`, projectID, b.ID).Scan(&status, &kind); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return domain.Volume{}, ErrBackupNotFound
 			}
 			return domain.Volume{}, err
+		}
+		if kind != domain.BackupKindVolume {
+			return domain.Volume{}, ErrBackupNotVolume
 		}
 		if status != domain.BackupReady {
 			return domain.Volume{}, ErrBackupNotReady

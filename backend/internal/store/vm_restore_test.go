@@ -255,3 +255,12 @@ func TestVMRestoreNeedsAReadyVMBackup(t *testing.T) {
 		t.Fatal("a bad name")
 	}
 }
+
+// A VM's backup is made into a VM, not into a volume.
+func TestAVMBackupIsNotMadeIntoAVolume(t *testing.T) {
+	db, ctx, sfx := backupTestDB(t)
+	_, _, b := readyVMBackup(t, db, "vnv-"+sfx)
+	if _, err := db.CreateVolumeFromBackup(ctx, "platform", "vnv-new-"+sfx, b); !errors.Is(err, ErrBackupNotVolume) {
+		t.Fatalf("made a volume of it: %v", err)
+	}
+}
