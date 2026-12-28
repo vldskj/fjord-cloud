@@ -55,6 +55,23 @@ jobs:
           go test -v ./internal/store > /tmp/store.log || { cat /tmp/store.log; exit 1; }
           if grep -e '--- SKIP' /tmp/store.log; then exit 1; fi
 
+  # Runs beside the backend job, so that CI takes no longer. Without the store's tests, which need a database.
+  races:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - run: go test -race -count=1 $(go list ./... | grep -v /internal/store)
+
   restore:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -127,7 +144,7 @@ jobs:
           docker logs fjord-web 2>&1 | grep -q '^csp-report.*csp-test'
 
   images:
-    needs: [backend, network-rules, frontend, restore]
+    needs: [backend, races, network-rules, frontend, restore]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
