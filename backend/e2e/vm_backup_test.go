@@ -219,6 +219,17 @@ func TestVMBackups(t *testing.T) {
 	if now := kept(rc); now != sourceKept {
 		t.Errorf("host key and name: %q, backed up %q", now, sourceKept)
 	}
+	// Its root file system still fills its disk, and growpart, one of the few modules it keeps, ran at this boot.
+	_, out := rc.run(`echo "GR""OW=$(lsblk -bdno SIZE /dev/vda),$(findmnt -bno SIZE /),`+
+		`$(sudo tac /var/log/cloud-init.log | sed '/running .init. at/q' | grep -c growpart)="`, 30*time.Second)
+	var disk, root float64
+	var growpart int
+	if i := strings.Index(out, "GROW="); i < 0 {
+		t.Errorf("no sizes: %q", out)
+	} else if _, err := fmt.Sscanf(strings.ReplaceAll(out[i+len("GROW="):], ",", " "), "%g %g %d", &disk, &root, &growpart); err != nil ||
+		root < 0.9*disk || growpart == 0 {
+		t.Errorf("disk %g bytes, root file system %g, growpart lines at this boot %d (%v)", disk, root, growpart, err)
+	}
 
 	// A running backup of it, cancelled, lets it start again once its pod is gone.
 	stop(rid)
