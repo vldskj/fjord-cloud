@@ -13,6 +13,7 @@ import (
 )
 
 type recordingProvisioner struct {
+	media           fakeMediaDrives
 	plans           []domain.VirtualMachineProvisioningPlan
 	deletedVMs      []domain.VirtualMachine
 	startedVMs      []domain.VirtualMachine
@@ -23,6 +24,7 @@ type recordingProvisioner struct {
 	createErr       error
 	onCreate        func() // runs before a VM, volume or snapshot is made
 	deleteErr       error  // of volumes and snapshots
+	deleteVMErr     error  // of VMs
 	volumes         volumeCalls
 	unknownAsked    []string // "volume <id>" and "vm <id>", each time a delete asked for disks the database does not know
 	snaps           snapshotCalls
@@ -48,7 +50,7 @@ func (p *recordingProvisioner) CreateVirtualMachine(ctx context.Context, plan do
 
 func (p *recordingProvisioner) DeleteVirtualMachine(_ context.Context, vm domain.VirtualMachine) error {
 	p.deletedVMs = append(p.deletedVMs, vm)
-	return nil
+	return p.deleteVMErr
 }
 
 func (p *recordingProvisioner) StartVirtualMachine(_ context.Context, vm domain.VirtualMachine) error {

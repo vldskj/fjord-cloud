@@ -3,7 +3,7 @@ import { Plus } from "lucide-react";
 import { useState } from "react";
 import { api } from "../api";
 import { Link } from "react-router";
-import type { VirtualMachine, Volume } from "../api";
+import type { MediaDrive, VirtualMachine, Volume } from "../api";
 import { projectPath } from "../app/Layout";
 import { keys, useVolumes } from "../app/queries";
 import { useTellElsewhere } from "../app/leaving";
@@ -11,6 +11,9 @@ import { fill, formatBytes } from "../format";
 import { useI18n } from "../i18n";
 import { AttachVolumeDialog, DetachDialog, MAX_VOLUMES_PER_VM, MountGuide, VolumeStatus } from "./volumeParts";
 import { Alert, Badge, Button, Card, Spinner, useConfirm } from "../ui";
+import { MediaRow } from "./mediaParts";
+
+export { isMediaBusy } from "./mediaParts";
 
 // A CD-ROM of a VM installed from an ISO: 0 holds the install ISO, 1 the driver ISO.
 export type Cdrom = { index: 0 | 1; name: string; sizeBytes?: number };
@@ -25,6 +28,7 @@ export function VolumesTab({
   rootImport,
   fromIso,
   cdroms,
+  media,
   stopped,
 }: {
   projectId: string;
@@ -34,6 +38,7 @@ export function VolumesTab({
   rootImport: string;
   fromIso: boolean;
   cdroms: Cdrom[];
+  media?: MediaDrive;
   stopped: boolean;
 }) {
   const { t, errorText } = useI18n();
@@ -70,7 +75,7 @@ export function VolumesTab({
       <Card
         title={
           <span className="row">
-            {t.volDisks} <span className="muted">({volumes.data ? attached.length + 1 + cdroms.length : "—"})</span>
+            {t.volDisks} <span className="muted">({volumes.data ? attached.length + 2 + cdroms.length : "—"})</span>
           </span>
         }
         description={t.volDisksHint}
@@ -146,6 +151,7 @@ export function VolumesTab({
                   </td>
                 </tr>
               ))}
+              <MediaRow projectId={projectId} vm={vm} media={media} stopped={stopped} />
               {attached.map((v) => (
                 <tr key={v.id}>
                   <td>

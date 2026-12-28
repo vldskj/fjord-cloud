@@ -268,6 +268,16 @@ export type VirtualMachineDetail = {
   events: RuntimeEvent[] | null; // null when the cluster reported none
   moving?: boolean; // an admin moves it to another host by turning it off and on
   stateUnread?: boolean; // the cluster did not answer in time: what only it knows is left out
+  media?: MediaDrive; // the VM's own CD-ROM drive; missing when it could not be read
+};
+
+// MediaDrive is a VM's own CD-ROM drive, which an ISO goes in and out of also while the VM runs. A VM made before it
+// has no drive until an ISO is put in while it is stopped.
+export type MediaDrive = {
+  drive: boolean;
+  imageId?: string;
+  status: "Empty" | "Inserting" | "Inserted" | "Ejecting" | "Failed";
+  message?: string;
 };
 
 export type SecurityGroupRef = { id: string; name: string };
@@ -785,7 +795,9 @@ export const api = {
     readData<VMUsage>(`${vmPath(projectId, vmId)}/usage?range=${range}`, signal),
   createVM: (projectId: string, vm: CreateVirtualMachineRequest) =>
     data<VirtualMachine>("POST", `/projects/${projectId}/vms`, vm),
-  deleteVM: (projectId: string, vmId: string, createdAt: string) => request<void>("DELETE", `${vmPath(projectId, vmId)}${only(createdAt)}`),
+  // volumeIds are the attached volumes the delete takes with the VM.
+  deleteVM: (projectId: string, vmId: string, createdAt: string, volumeIds?: string[]) =>
+    request<void>("DELETE", `${vmPath(projectId, vmId)}${only(createdAt)}${volumeIds?.length ? `&volumes=${volumeIds.map(encodeURIComponent).join(",")}` : ""}`),
   startVM: (projectId: string, vmId: string, createdAt: string) =>
     request<void>("POST", `${vmPath(projectId, vmId)}/start${only(createdAt)}`),
   stopVM: (projectId: string, vmId: string, createdAt: string) =>
@@ -798,6 +810,10 @@ export const api = {
   // Takes an ISO out of a stopped VM: CD-ROM 0 holds the install ISO, 1 the driver ISO.
   ejectCdrom: (projectId: string, vmId: string, index: 0 | 1, createdAt: string) =>
     request<void>("DELETE", `${vmPath(projectId, vmId)}/cdroms/${index}${only(createdAt)}`),
+  // Puts an ISO in the VM's own drive, in place of any there, or takes it out.
+  insertMedia: (projectId: string, vmId: string, imageId: string, createdAt: string) =>
+    request<void>("PUT", `${vmPath(projectId, vmId)}/cdrom${only(createdAt)}`, { imageId }),
+  ejectMedia: (projectId: string, vmId: string, createdAt: string) => request<void>("DELETE", `${vmPath(projectId, vmId)}/cdrom${only(createdAt)}`),
   console: (projectId: string, vmId: string, signal?: AbortSignal) => readData<ConsoleCapability>(`${vmPath(projectId, vmId)}/console`, signal),
   bootLog: (projectId: string, vmId: string, signal?: AbortSignal) => readData<{ log: string }>(`${vmPath(projectId, vmId)}/console/log`, signal),
 

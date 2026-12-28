@@ -211,6 +211,28 @@ func TestVolumesStayPutWhileAVMMoves(t *testing.T) {
 	}
 }
 
+func TestTheISOStaysPutWhileAVMMoves(t *testing.T) {
+	const cdrom = "/api/v1/projects/mine/vms/mine-web/cdrom"
+	f := newMoveFixture(t, "Running", moveHost("kvm2", "", 4<<30))
+	f.moves.move.State = domain.VMMoveMoving
+	for _, restarts := range []bool{false, true} {
+		f.moves.move.Restarts = restarts
+		// The image does not exist: the move is in the way before anything is looked up or written down.
+		f.want(f.send("root", "PUT", cdrom, `{"imageId":"none"}`), http.StatusConflict, "VM_MOVING")
+		f.want(f.send("root", "DELETE", cdrom, ""), http.StatusConflict, "VM_MOVING")
+	}
+	f.moves.fails = "moving"
+	f.want(f.send("root", "DELETE", cdrom, ""), http.StatusServiceUnavailable, "VM_STATUS_UNAVAILABLE")
+	if f.provisioner.media.tried || len(f.provisioner.media.ejected) != 0 {
+		t.Errorf("changed the drive: %+v", f.provisioner.media)
+	}
+	f.moves.fails, f.moves.move.EndedAt = "", &time.Time{}
+	f.want(f.send("root", "PUT", cdrom, `{"imageId":"none"}`), http.StatusNotFound, "IMAGE_NOT_FOUND")
+	if w := f.send("root", "DELETE", cdrom, ""); w.Code != http.StatusAccepted || len(f.provisioner.media.ejected) != 1 {
+		t.Errorf("once it is there: %d %s", w.Code, w.Body)
+	}
+}
+
 func TestMovesTurnedOff(t *testing.T) {
 	a := hostsAPI(t, fakeHosts{})
 	for _, method := range []string{"POST", "DELETE"} {

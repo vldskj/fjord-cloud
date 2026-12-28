@@ -60,7 +60,7 @@ test("the audit log says who did what, and how it went", async ({ page }) => {
 
   await expect(row(page, "가상 머신 삭제")).toContainText(/:10.*minji.*Shop frontplatform-web-1.*Platform.*성공/);
   await expect(row(page, "조회")).toContainText(/jun.*거절.*관리자만 할 수 있습니다 · 3번/);
-  await expect(row(page, "ISO 빼기")).toContainText(/platform-web-1\/0.*실패NOT_IN_THE_TEXTS/);
+  await expect(row(page, "설치 CD 빼기")).toContainText(/platform-web-1\/0.*실패NOT_IN_THE_TEXTS/);
   await expect(row(page, "사용자 수정")).toContainText("이름, 역할: 관리자");
   await expect(page.locator("tr", { hasText: "vCPU 한도 1.5, 디스크 한도 10 GiB" })).toHaveCount(1);
   await expect(row(page, "로그인")).toContainText(/없는 아이디.*거절.*27번/);

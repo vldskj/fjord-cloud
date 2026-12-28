@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"regexp"
@@ -304,6 +305,13 @@ ALTER TABLE volumes
   ADD COLUMN IF NOT EXISTS revert_error text,
   ADD COLUMN IF NOT EXISTS revert_disk integer NOT NULL DEFAULT 0;
 
+-- A VM's delete may take some of its volumes: going_with_vm holds the delete_token of the delete that asked for it, so a
+-- mark left by another delete does not count. Attaching or detaching the volume forgets it.
+ALTER TABLE volumes
+  ADD COLUMN IF NOT EXISTS going_with_vm text;
+ALTER TABLE virtual_machines
+  ADD COLUMN IF NOT EXISTS delete_token text;
+
 -- What a VM runs and boots with, kept on the VM: an ISO install chooses them, and an image made from the VM reads
 -- them. A VM installed from an ISO has image_id set to the install ISO; install_iso_attached says whether it is
 -- still in the first CD-ROM, driver_iso_image_id is the driver ISO in the second.
@@ -316,6 +324,21 @@ ALTER TABLE virtual_machines
 DO $$ BEGIN
   ALTER TABLE virtual_machines ADD CONSTRAINT virtual_machines_driver_iso_image_id_fkey
     FOREIGN KEY (driver_iso_image_id) REFERENCES images(id);
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+-- media_image_id is the ISO in a VM's own CD-ROM drive, which any VM can have an ISO put in and taken out of;
+-- media_generation numbers the copy of it in the drive, media_newest the newest copy made, so names are never reused.
+-- media_cleared is the newest number up to which no copy is left in the cluster but the one in the drive, and
+-- media_left the numbers of disks found in the way of a copy, which are not ours to delete.
+ALTER TABLE virtual_machines
+  ADD COLUMN IF NOT EXISTS media_image_id text,
+  ADD COLUMN IF NOT EXISTS media_generation integer NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS media_newest integer NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS media_cleared integer NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS media_left integer[] NOT NULL DEFAULT '{}';
+DO $$ BEGIN
+  ALTER TABLE virtual_machines ADD CONSTRAINT virtual_machines_media_image_id_fkey
+    FOREIGN KEY (media_image_id) REFERENCES images(id);
 EXCEPTION WHEN duplicate_object THEN NULL;
 END $$;
 -- VMs made before the columns take their image's values; running it again changes nothing.
@@ -451,7 +474,7 @@ ORDER BY created_at DESC, name`, projectID)
 
 const vmSelectColumns = "id, project_id, name, image_id, machine_type_id, subnet_id, status, created_at, cpu, memory_bytes, root_disk_bytes, " +
 	"root_disk_generation, revert_disk, COALESCE(reverting_to, ''), COALESCE(revert_error, ''), os_type, firmware, install_iso_attached, " +
-	"COALESCE(driver_iso_image_id, ''), key_pair_name, key_pair_fingerprint"
+	"COALESCE(driver_iso_image_id, ''), key_pair_name, key_pair_fingerprint, COALESCE(media_image_id, ''), media_generation, media_newest, media_cleared, media_left"
 
 // scanVirtualMachine reads a row selected with vmSelectColumns.
 func scanVirtualMachine(row pgx.Row) (domain.VirtualMachine, error) {
@@ -459,7 +482,8 @@ func scanVirtualMachine(row pgx.Row) (domain.VirtualMachine, error) {
 	var machineTypeID, subnetID *string
 	if err := row.Scan(&vm.ID, &vm.ProjectID, &vm.Name, &vm.ImageID, &machineTypeID, &subnetID, &vm.Status, &vm.CreatedAt,
 		&vm.CPU, &vm.MemoryBytes, &vm.RootDiskBytes, &vm.RootDiskGeneration, &vm.RevertDisk, &vm.RevertingTo, &vm.RevertError,
-		&vm.OSType, &vm.Firmware, &vm.InstallISOAttached, &vm.DriverISOImageID, &vm.KeyPairName, &vm.KeyPairFingerprint); err != nil {
+		&vm.OSType, &vm.Firmware, &vm.InstallISOAttached, &vm.DriverISOImageID, &vm.KeyPairName, &vm.KeyPairFingerprint,
+		&vm.MediaImageID, &vm.MediaGeneration, &vm.MediaNewest, &vm.MediaCleared, &vm.MediaLeft); err != nil {
 		return domain.VirtualMachine{}, err
 	}
 	if machineTypeID != nil {
@@ -481,16 +505,27 @@ WHERE project_id = $1 AND id = $2`, projectID, vmID))
 }
 
 // MarkVirtualMachineDeleting records that a VM's deletion was asked for. Its row goes when the cluster has let it go.
-func (p *Postgres) MarkVirtualMachineDeleting(ctx context.Context, projectID string, vmID string) error {
-	tag, err := p.pool.Exec(ctx, `UPDATE virtual_machines SET status = $3 WHERE project_id = $1 AND id = $2`,
-		projectID, vmID, domain.VirtualMachineDeleting)
+func (p *Postgres) MarkVirtualMachineDeleting(ctx context.Context, projectID string, vmID string, volumeIDs []string) error {
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	// The token ties the marks to this delete: a mark another delete left does not match it.
+	token := rand.Text()
+	tag, err := tx.Exec(ctx, `UPDATE virtual_machines SET status = $3, delete_token = $4 WHERE project_id = $1 AND id = $2`,
+		projectID, vmID, domain.VirtualMachineDeleting, token)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
-	return nil
+	if _, err := tx.Exec(ctx, `UPDATE volumes SET going_with_vm = CASE WHEN id = ANY($3) THEN $4 END WHERE project_id = $1 AND vm_id = $2`,
+		projectID, vmID, volumeIDs, token); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // ListDeletingVirtualMachines lists the VMs of every project whose deletion was asked for.

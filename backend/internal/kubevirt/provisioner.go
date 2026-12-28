@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -117,7 +118,9 @@ func (p *Provisioner) CreateVirtualMachine(ctx context.Context, plan domain.Virt
 		return errors.New("kubevirt applier is not configured")
 	}
 	plan.NetworkGuard = p.networkGuard
-	return p.create(ctx, BuildResources(p.namespace, p.storageClassName, plan), plan.Subnet != nil, plan.VPCDNS)
+	resources := BuildResources(p.namespace, p.storageClassName, plan)
+	addMediaDrive(resources.VirtualMachine)
+	return p.create(ctx, resources, plan.Subnet != nil, plan.VPCDNS)
 }
 
 // create makes the objects of a VM; inSubnet and vpcDNS say where it is and what it asks for names.
@@ -179,6 +182,13 @@ func vmDiskNames(vm domain.VirtualMachine) []string {
 	}
 	if vm.DriverISOImageID != "" {
 		names = append(names, CDROMName(vm.ID, 1))
+	}
+	// Every copy its own drive has had: an old one goes only once the VM has let it go, which may not have come.
+	// A disk that was in the way of a copy is not the VM's.
+	for generation := 1; generation <= vm.MediaNewest; generation++ {
+		if !slices.Contains(vm.MediaLeft, generation) {
+			names = append(names, MediaName(vm.ID, generation))
+		}
 	}
 	return names
 }

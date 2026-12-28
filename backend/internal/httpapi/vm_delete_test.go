@@ -15,10 +15,21 @@ import (
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 )
 
-func (s *fakeCatalogStore) MarkVirtualMachineDeleting(_ context.Context, projectID string, vmID string) error {
+func (s *fakeCatalogStore) MarkVirtualMachineDeleting(_ context.Context, projectID string, vmID string, volumeIDs []string) error {
 	for i := range s.vms {
 		if s.vms[i].ProjectID == projectID && s.vms[i].ID == vmID {
 			s.vms[i].Status = domain.VirtualMachineDeleting
+			if s.goingWithVM == nil {
+				s.goingWithVM = map[string]string{}
+			}
+			for _, v := range s.volumes {
+				if v.VMID == vmID {
+					delete(s.goingWithVM, v.ID)
+					if slices.Contains(volumeIDs, v.ID) {
+						s.goingWithVM[v.ID] = vmID
+					}
+				}
+			}
 			return nil
 		}
 	}
@@ -146,9 +157,9 @@ type deadlineStore struct {
 	marked time.Time
 }
 
-func (s *deadlineStore) MarkVirtualMachineDeleting(ctx context.Context, projectID, vmID string) error {
+func (s *deadlineStore) MarkVirtualMachineDeleting(ctx context.Context, projectID, vmID string, volumeIDs []string) error {
 	s.marked, _ = ctx.Deadline()
-	return s.fakeCatalogStore.MarkVirtualMachineDeleting(ctx, projectID, vmID)
+	return s.fakeCatalogStore.MarkVirtualMachineDeleting(ctx, projectID, vmID, volumeIDs)
 }
 
 type deadlineProvisioner struct {
@@ -241,6 +252,12 @@ func (s *lockedStore) GetVirtualMachine(ctx context.Context, projectID, vmID str
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.fakeCatalogStore.GetVirtualMachine(ctx, projectID, vmID)
+}
+
+func (s *lockedStore) ListVolumesGoingWithVM(ctx context.Context, projectID, vmID string) ([]domain.Volume, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fakeCatalogStore.ListVolumesGoingWithVM(ctx, projectID, vmID)
 }
 
 func (s *lockedStore) DeleteVirtualMachine(ctx context.Context, projectID, vmID string) error {

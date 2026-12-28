@@ -1,0 +1,331 @@
+package kubevirt
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"slices"
+	"testing"
+
+	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
+)
+
+func diskNamed(t *testing.T, vm map[string]any, name string) map[string]any {
+	t.Helper()
+	for _, d := range at(t, vm, "spec", "template", "spec", "domain", "devices", "disks").([]any) {
+		if m := d.(map[string]any); m["name"] == name {
+			return m
+		}
+	}
+	return nil
+}
+
+func volumeNamed(t *testing.T, vm map[string]any, name string) map[string]any {
+	t.Helper()
+	for _, v := range at(t, vm, "spec", "template", "spec", "volumes").([]any) {
+		if m := v.(map[string]any); m["name"] == name {
+			return m
+		}
+	}
+	return nil
+}
+
+func plainPlan() domain.VirtualMachineProvisioningPlan {
+	return domain.VirtualMachineProvisioningPlan{
+		VirtualMachine: domain.VirtualMachine{ID: "platform-web", ProjectID: "platform", Name: "web", ImageID: "platform-cirros",
+			CPU: 1, MemoryBytes: 1 << 30, RootDiskBytes: 10 << 30},
+		Image: domain.Image{SourceURL: "https://example.invalid/cirros.img"},
+	}
+}
+
+// Every new VM has an empty CD-ROM drive an ISO can be put in while it runs. It boots from its root disk, never from
+// the drive, and an ISO install keeps its own CD-ROMs.
+func TestNewVMHasAnEmptyMediaDrive(t *testing.T) {
+	for _, plan := range []domain.VirtualMachineProvisioningPlan{plainPlan(), isoPlan("windows", domain.FirmwareEFI, true)} {
+		applier := &recordingApplier{}
+		if err := NewProvisioner("fjord-vms", "kvirt", applier).CreateVirtualMachine(context.Background(), plan); err != nil {
+			t.Fatal(err)
+		}
+		var vm map[string]any
+		for _, r := range applier.resources {
+			if r["kind"] == "VirtualMachine" {
+				vm = decoded(t, r)
+			}
+		}
+		drive := diskNamed(t, vm, "cdrom-media")
+		if !reflect.DeepEqual(drive, map[string]any{"name": "cdrom-media", "cdrom": map[string]any{"bus": "sata"}}) {
+			t.Fatalf("%s: drive %v", plan.VirtualMachine.ID, drive)
+		}
+		if volumeNamed(t, vm, "cdrom-media") != nil {
+			t.Fatalf("%s: the drive is not empty", plan.VirtualMachine.ID)
+		}
+		if order := diskNamed(t, vm, "rootdisk")["bootOrder"]; order != float64(1) {
+			t.Fatalf("%s: root boot order %v", plan.VirtualMachine.ID, order)
+		}
+		if plan.InstallISO != nil && diskNamed(t, vm, "cdrom-0")["bootOrder"] != float64(2) {
+			t.Fatalf("the install CD-ROM lost its boot order")
+		}
+	}
+}
+
+// Kubernetes workers are made without the drive.
+func TestKubernetesWorkersHaveNoMediaDrive(t *testing.T) {
+	vm := decoded(t, BuildResources("fjord-vms", "kvirt", plainPlan()).VirtualMachine)
+	if diskNamed(t, vm, "cdrom-media") != nil {
+		t.Fatal("BuildResources added the drive")
+	}
+}
+
+func readyISO() domain.Image {
+	size := int64(700 << 20)
+	min := domain.MinRootDiskBytes(size)
+	return domain.Image{ID: "platform-tools", Format: domain.ImageFormatISO, Status: "Ready", CacheStatus: domain.ImageCacheReady,
+		CacheVolume: domain.ImageCacheVolumeName("platform-tools"), VirtualSizeBytes: &size, MinRootDiskBytes: &min}
+}
+
+// An ISO goes in as a new copy of its cache, made as the root disk is, that the drive then holds and can give up
+// while the VM runs.
+func TestInsertMediaCopiesTheISOIntoTheDrive(t *testing.T) {
+	applier := &recordingApplier{vm: decoded(t, BuildResources("fjord-vms", "kvirt", plainPlan()).VirtualMachine)}
+	addMediaDrive(applier.vm)
+	p := NewProvisioner("fjord-vms", "kvirt", applier)
+	p.SetDiskAccessMode("ReadWriteMany")
+	vm := plainPlan().VirtualMachine
+	if err := p.InsertMedia(context.Background(), vm, readyISO(), 2); err != nil {
+		t.Fatal(err)
+	}
+	if len(applier.resources) != 1 || applier.calls[0] != "create DataVolume/platform-web-cdrom-media-2" {
+		t.Fatalf("made %v", applier.calls)
+	}
+	dv := decoded(t, applier.resources[0])
+	if got := at(t, dv, "spec", "pvc", "accessModes"); !reflect.DeepEqual(got, []any{"ReadWriteMany"}) {
+		t.Fatalf("access modes %v", got)
+	}
+	if got := at(t, dv, "spec", "source", "pvc", "name"); got != readyISO().CacheVolume {
+		t.Fatalf("source %v", got)
+	}
+	if got := at(t, dv, "spec", "pvc", "resources", "requests", "storage"); got != "1Gi" {
+		t.Fatalf("size %v", got)
+	}
+	want := map[string]any{"name": "cdrom-media", "dataVolume": map[string]any{"name": "platform-web-cdrom-media-2", "hotpluggable": true}}
+	if got := volumeNamed(t, applier.vm, "cdrom-media"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("drive volume %v", got)
+	}
+}
+
+// A copy of that name already in the cluster was not made for this insert: it is left as it is, and the drive keeps
+// what it had.
+func TestInsertMediaLeavesACopyInTheWay(t *testing.T) {
+	applier := &recordingApplier{vm: decoded(t, BuildResources("fjord-vms", "kvirt", plainPlan()).VirtualMachine)}
+	addMediaDrive(applier.vm)
+	applier.existing = []map[string]any{{"apiVersion": "cdi.kubevirt.io/v1beta1", "kind": "DataVolume",
+		"metadata": map[string]any{"name": "platform-web-cdrom-media-1"}}}
+	err := NewProvisioner("fjord-vms", "kvirt", applier).InsertMedia(context.Background(), plainPlan().VirtualMachine, readyISO(), 1)
+	if !errors.Is(err, ErrMadeElsewhere) {
+		t.Fatalf("expected the copy in the way refused, got %v", err)
+	}
+	if volumeNamed(t, applier.vm, "cdrom-media") != nil || len(applier.deletedResources) != 0 {
+		t.Fatalf("the drive changed or something was deleted: %v", applier.deletedResources)
+	}
+}
+
+// A VM made before the drive gets it with its first ISO, which is put in only while it is stopped.
+func TestInsertMediaAddsTheDriveToAnOldVM(t *testing.T) {
+	applier := &recordingApplier{vm: decoded(t, BuildResources("fjord-vms", "kvirt", plainPlan()).VirtualMachine)}
+	p := NewProvisioner("fjord-vms", "kvirt", applier)
+	if drive, holds, err := p.MediaDrive(context.Background(), plainPlan().VirtualMachine); err != nil || drive || holds != 0 {
+		t.Fatalf("old VM drive %v %d %v", drive, holds, err)
+	}
+	if err := p.InsertMedia(context.Background(), plainPlan().VirtualMachine, readyISO(), 1); err != nil {
+		t.Fatal(err)
+	}
+	if diskNamed(t, applier.vm, "cdrom-media") == nil || diskNamed(t, applier.vm, "rootdisk")["bootOrder"] != int64(1) {
+		t.Fatalf("drive %v root %v", diskNamed(t, applier.vm, "cdrom-media"), diskNamed(t, applier.vm, "rootdisk"))
+	}
+	if drive, holds, err := p.MediaDrive(context.Background(), plainPlan().VirtualMachine); err != nil || !drive || holds != 1 {
+		t.Fatalf("drive after insert %v %d %v", drive, holds, err)
+	}
+}
+
+// Taking the ISO out empties the drive and keeps it; the copy goes later, once the VM has let it go.
+func TestEjectMediaEmptiesTheDrive(t *testing.T) {
+	applier := &recordingApplier{vm: decoded(t, BuildResources("fjord-vms", "kvirt", plainPlan()).VirtualMachine)}
+	p := NewProvisioner("fjord-vms", "kvirt", applier)
+	if err := p.InsertMedia(context.Background(), plainPlan().VirtualMachine, readyISO(), 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.EjectMedia(context.Background(), plainPlan().VirtualMachine); err != nil {
+		t.Fatal(err)
+	}
+	if drive, holds, err := p.MediaDrive(context.Background(), plainPlan().VirtualMachine); err != nil || !drive || holds != 0 {
+		t.Fatalf("drive after eject %v %d %v", drive, holds, err)
+	}
+	if volumeNamed(t, applier.vm, "cdrom-media") != nil || diskNamed(t, applier.vm, "cdrom-media") == nil || len(applier.deletedResources) != 0 {
+		t.Fatalf("drive %v volume %v deleted %v", diskNamed(t, applier.vm, "cdrom-media"), volumeNamed(t, applier.vm, "cdrom-media"), applier.deletedResources)
+	}
+	applier.vm = nil
+	if err := p.EjectMedia(context.Background(), plainPlan().VirtualMachine); err != nil {
+		t.Fatalf("eject from a VM gone: %v", err)
+	}
+}
+
+// Every copy a VM's drive has had goes with the VM, and the cluster has let the VM go only when they are gone.
+func TestVMDiskNamesHoldEveryMediaCopy(t *testing.T) {
+	vm := domain.VirtualMachine{ID: "p-x", MediaImageID: "p-iso", MediaGeneration: 2, MediaNewest: 3}
+	names := vmDiskNames(vm)
+	for _, want := range []string{"p-x-cdrom-media-1", "p-x-cdrom-media-2", "p-x-cdrom-media-3"} {
+		if !slices.Contains(names, want) {
+			t.Fatalf("%s not in %v", want, names)
+		}
+	}
+	vm.MediaImageID = ""
+	if !slices.Contains(vmDiskNames(vm), "p-x-cdrom-media-3") {
+		t.Fatal("an ejected copy is left out")
+	}
+	vm.MediaLeft = []int{2}
+	if slices.Contains(vmDiskNames(vm), "p-x-cdrom-media-2") {
+		t.Fatal("a disk that was in the way goes with the VM")
+	}
+}
+
+func mediaVM(name, drive string) *unstructured.Unstructured {
+	disks := []any{map[string]any{"name": "rootdisk"}, map[string]any{"name": "cdrom-media", "cdrom": map[string]any{"bus": "sata"}}}
+	volumes := []any{map[string]any{"name": "rootdisk", "dataVolume": map[string]any{"name": name + "-rootdisk"}}}
+	if drive != "" {
+		volumes = append(volumes, map[string]any{"name": "cdrom-media", "dataVolume": map[string]any{"name": drive, "hotpluggable": true}})
+	}
+	return &unstructured.Unstructured{Object: map[string]any{"apiVersion": "kubevirt.io/v1", "kind": "VirtualMachine",
+		"metadata": map[string]any{"name": name, "namespace": "fjord-vms"},
+		"spec":     map[string]any{"template": map[string]any{"spec": map[string]any{"domain": map[string]any{"devices": map[string]any{"disks": disks}}, "volumes": volumes}}}}}
+}
+
+// mediaVMI is a running instance whose spec has the drive holding spec and whose status has status, in phase.
+func mediaVMI(name, spec, status, phase string) *unstructured.Unstructured {
+	volumes := []any{}
+	if spec != "" {
+		volumes = append(volumes, map[string]any{"name": "cdrom-media", "dataVolume": map[string]any{"name": spec, "hotpluggable": true}})
+	}
+	statuses := []any{}
+	if status != "" {
+		statuses = append(statuses, map[string]any{"name": "cdrom-media", "phase": phase, "persistentVolumeClaimInfo": map[string]any{"claimName": status}})
+	}
+	return &unstructured.Unstructured{Object: map[string]any{"apiVersion": "kubevirt.io/v1", "kind": "VirtualMachineInstance",
+		"metadata": map[string]any{"name": name, "namespace": "fjord-vms"},
+		"spec":     map[string]any{"volumes": volumes},
+		"status":   map[string]any{"volumeStatus": statuses}}}
+}
+
+func mediaReader(objs ...runtime.Object) *StatusReader {
+	lists := map[schema.GroupVersionResource]string{
+		{Group: "cdi.kubevirt.io", Version: "v1beta1", Resource: "datavolumes"}:    "DataVolumeList",
+		{Version: "v1", Resource: "persistentvolumeclaims"}:                        "PersistentVolumeClaimList",
+		{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachines"}:         "VirtualMachineList",
+		{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachineinstances"}: "VirtualMachineInstanceList",
+	}
+	return &StatusReader{client: dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), lists, objs...), namespace: "fjord-vms"}
+}
+
+// What the drive shows: the copy being made, then going in, then in; and an old copy goes only once neither the VM
+// nor its instance has it.
+func TestMediaStates(t *testing.T) {
+	r := mediaReader(
+		// a: stopped, copy 1 made and in the drive.
+		mediaVM("p-a", "p-a-cdrom-media-1"), rootDV("p-a-cdrom-media-1", "Succeeded"),
+		// b: running, swapped from 1 to 2; the instance still has 1, so 1 stays.
+		mediaVM("p-b", "p-b-cdrom-media-2"), mediaVMI("p-b", "p-b-cdrom-media-1", "p-b-cdrom-media-1", "Ready"),
+		rootDV("p-b-cdrom-media-1", "Succeeded"), rootDV("p-b-cdrom-media-2", "Succeeded"),
+		// c: running, swapped and in: 1 is free to go.
+		mediaVM("p-c", "p-c-cdrom-media-2"), mediaVMI("p-c", "p-c-cdrom-media-2", "p-c-cdrom-media-2", "Ready"),
+		rootDV("p-c-cdrom-media-1", "Succeeded"), rootDV("p-c-cdrom-media-2", "Succeeded"),
+		// d: running, ejected, the instance still lists it in its status: ejecting, and it stays.
+		mediaVM("p-d", ""), mediaVMI("p-d", "", "p-d-cdrom-media-1", "Detaching"), rootDV("p-d-cdrom-media-1", "Succeeded"),
+		// e: the copy is still being made.
+		mediaVM("p-e", "p-e-cdrom-media-1"), rootDV("p-e-cdrom-media-1", "CloneInProgress"),
+		// f: a copy numbered past what the database knows is left.
+		mediaVM("p-f", ""), rootDV("p-f-cdrom-media-4", "Succeeded"),
+		// g: made before the drive.
+		&unstructured.Unstructured{Object: map[string]any{"apiVersion": "kubevirt.io/v1", "kind": "VirtualMachine",
+			"metadata": map[string]any{"name": "p-g", "namespace": "fjord-vms"},
+			"spec":     map[string]any{"template": map[string]any{"spec": map[string]any{"domain": map[string]any{"devices": map[string]any{"disks": []any{}}}}}}}},
+		// h: the copy failed.
+		mediaVM("p-h", "p-h-cdrom-media-1"), rootDV("p-h-cdrom-media-1", "Failed"),
+		// i: copy 1 was a disk in the way, not ours.
+		mediaVM("p-i", ""), rootDV("p-i-cdrom-media-1", "Succeeded"),
+	)
+	vms := []domain.VirtualMachine{
+		{ID: "p-a", MediaImageID: "iso", MediaGeneration: 1, MediaNewest: 1},
+		{ID: "p-b", MediaImageID: "iso", MediaGeneration: 2, MediaNewest: 2},
+		{ID: "p-c", MediaImageID: "iso", MediaGeneration: 2, MediaNewest: 2},
+		{ID: "p-d", MediaNewest: 1},
+		{ID: "p-e", MediaImageID: "iso", MediaGeneration: 1, MediaNewest: 1},
+		{ID: "p-f", MediaNewest: 3},
+		{ID: "p-g"},
+		{ID: "p-h", MediaImageID: "iso", MediaGeneration: 1, MediaNewest: 1},
+		{ID: "p-i", MediaNewest: 2, MediaLeft: []int{1}},
+	}
+	states, err := r.MediaStates(context.Background(), vms)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]MediaState{
+		"p-a": {Drive: true, Status: MediaInserted, Cleared: true},
+		"p-b": {Drive: true, Status: MediaInserting},
+		"p-c": {Drive: true, Status: MediaInserted, Stale: []int{1}},
+		"p-d": {Drive: true, Status: MediaEjecting},
+		"p-e": {Drive: true, Status: MediaInserting, Message: "waiting for snapshot", Cleared: true},
+		"p-f": {Drive: true, Status: MediaEmpty, Cleared: true},
+		"p-g": {Status: MediaEmpty, Cleared: true},
+		"p-h": {Drive: true, Status: MediaFailed, Message: "waiting for snapshot", Cleared: true},
+		"p-i": {Drive: true, Status: MediaEmpty, Cleared: true},
+	}
+	for id, w := range want {
+		if got := states[id]; !reflect.DeepEqual(got, w) {
+			t.Errorf("%s: got %+v, want %+v", id, got, w)
+		}
+	}
+}
+
+// The state of a drive cannot be told while the cluster cannot be read.
+func TestMediaStatesUnread(t *testing.T) {
+	r := mediaReader()
+	r.client.(*dynamicfake.FakeDynamicClient).PrependReactor("*", "*", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("cluster down")
+	})
+	for _, vms := range [][]domain.VirtualMachine{{{ID: "p-a"}}, {{ID: "p-a"}, {ID: "p-b"}}} {
+		if _, err := r.MediaStates(context.Background(), vms); err == nil {
+			t.Fatalf("%d VMs: expected an error", len(vms))
+		}
+	}
+}
+
+// The drive of one VM, as its detail reads it, is read by name: nothing in the namespace is listed.
+func TestOneDriveIsReadByName(t *testing.T) {
+	r := mediaReader(
+		mediaVM("p-c", "p-c-cdrom-media-2"), mediaVMI("p-c", "p-c-cdrom-media-2", "p-c-cdrom-media-2", "Ready"),
+		rootDV("p-c-cdrom-media-1", "Succeeded"), rootDV("p-c-cdrom-media-2", "Succeeded"),
+	)
+	r.client.(*dynamicfake.FakeDynamicClient).PrependReactor("list", "*", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("listed")
+	})
+	states, err := r.MediaStates(context.Background(), []domain.VirtualMachine{{ID: "p-c", MediaImageID: "iso", MediaGeneration: 2, MediaNewest: 2}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (MediaState{Drive: true, Status: MediaInserted, Stale: []int{1}}); !reflect.DeepEqual(states["p-c"], want) {
+		t.Fatalf("got %+v, want %+v", states["p-c"], want)
+	}
+	// Copies up to the one known cleared are not looked for.
+	r = mediaReader(mediaVM("p-a", ""), rootDV("p-a-cdrom-media-1", "Succeeded"))
+	r.client.(*dynamicfake.FakeDynamicClient).PrependReactor("list", "*", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("listed")
+	})
+	states, err = r.MediaStates(context.Background(), []domain.VirtualMachine{{ID: "p-a", MediaNewest: 1, MediaCleared: 1}})
+	if err != nil || !reflect.DeepEqual(states["p-a"], MediaState{Drive: true, Status: MediaEmpty, Cleared: true}) {
+		t.Fatalf("cleared: %+v %v", states["p-a"], err)
+	}
+}

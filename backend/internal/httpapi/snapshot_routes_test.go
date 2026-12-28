@@ -145,6 +145,8 @@ type fakeSnapshotReader struct {
 	states      map[string]kubevirt.SnapshotState
 	halted      map[string]bool
 	roots       map[string]kubevirt.RootDiskState // missing VMs read as a ready root disk
+	media       map[string]kubevirt.MediaState    // missing VMs read as an empty drive
+	mediaErr    error                             // MediaStates fails with it
 	missing     map[string]bool                   // VMs gone from the cluster
 	err         error                             // SnapshotStates fails with it
 	rootsErr    error                             // RootDiskStates fails with it
