@@ -143,3 +143,22 @@ func TestOneFailedCheckDoesNotLetARecordGo(t *testing.T) {
 		t.Fatalf("with no check reading the store for a day: %d %v", code, out)
 	}
 }
+
+// A store not read for a day is not lost when nothing says it is: the last check went well and the line does not
+// hang, as right after the API was off for a day, after an old database was put back, or while one long copy holds the
+// checks off. Its records stay until a check fails or the line hangs.
+func TestADayWithoutACheckIsNotAStoreLost(t *testing.T) {
+	lt := newLineTest(t)
+	lt.marked()
+	ready := lt.readyBackup("late")
+	lt.later(25 * time.Hour)
+	if code, out := forgetOn(t, lt, ready.ID); code != http.StatusConflict || errCode(out) != "BACKUP_STORE_READABLE" {
+		t.Fatalf("a day after a check that went well, the line not hanging: %d %v", code, out)
+	}
+	if err := lt.db.RecordStoreCheck(lt.ctx, storepkg.StoreCheck{}, "the store does not answer"); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := forgetOn(t, lt, ready.ID); code != http.StatusOK {
+		t.Fatalf("then a check failed: %d %v", code, out)
+	}
+}

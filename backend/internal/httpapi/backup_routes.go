@@ -92,18 +92,18 @@ func (b *Backups) estimate(ctx context.Context, bytes int64) (int64, error) {
 // backupRecord is the admin route that deletes a backup's record only.
 const backupRecord = "/api/v1/admin/backup-records/{projectID}/{backupID}"
 
-// storeLostAfter is how long after a check last read the store it counts as lost, for its records alone to go. A
-// failed check or a hung line says nothing on its own: a mover pod that did not start, or a server that is down for an
-// hour, is not a store lost.
+// storeLostAfter is how long after a check last read the store it can count as lost, for its records alone to go.
 const storeLostAfter = 24 * time.Hour
 
-// storeLostFrom says whether the store may still be there, read by a check less than storeLostAfter ago, and from when
-// it counts as lost. A store found to be another one is lost at once.
-func storeLostFrom(st domain.BackupStoreState) (time.Time, bool) {
-	if st.CheckError == storepkg.StoreNotThisOne || st.ReadAt == nil || st.ReadAge >= storeLostAfter {
-		return time.Time{}, false
+// storeLost says whether the store counts as lost: no check has read it for storeLostAfter, and something says it is
+// gone, the last check failing or the line hanging on it. Either alone says little: a mover pod that did not start, or
+// a server down for an hour, is not a store lost; nor is a store not read for a day only because the API was off, an
+// old database was put back, or one long copy held the checks off. A store found to be another one is lost at once.
+func storeLost(st domain.BackupStoreState, hung bool) bool {
+	if st.CheckError == storepkg.StoreNotThisOne || st.ReadAt == nil {
+		return true
 	}
-	return st.ReadAt.Add(storeLostAfter), true
+	return st.ReadAge >= storeLostAfter && (st.CheckError != "" || hung)
 }
 
 // backupStoreView is what the console is told of the store. Known is false until a check has found the mark this
@@ -549,10 +549,11 @@ func registerBackupRoutes(router chi.Router, backups *Backups, store Store, prov
 			writeBackupError(w, err)
 			return
 		}
-		if from, readable := storeLostFrom(st); readable {
-			writeError(w, http.StatusConflict, "BACKUP_STORE_READABLE", fmt.Sprintf("the backup store was read at %s; unless a check reads it again, "+
-				"a backup's record alone can be deleted 24 hours after that, from %s. Until then delete the backup from its project so its files go too",
-				st.ReadAt.UTC().Format(time.RFC3339), from.UTC().Format(time.RFC3339)))
+		if !storeLost(st, backups.Line.Status().Stuck) {
+			writeError(w, http.StatusConflict, "BACKUP_STORE_READABLE", fmt.Sprintf("the backup store was read at %s; a backup's record alone "+
+				"can be deleted once no check has read it for 24 hours, from %s, and the last check failed or the backup line is stuck. "+
+				"Until then delete the backup from its project so its files go too",
+				st.ReadAt.UTC().Format(time.RFC3339), st.ReadAt.Add(storeLostAfter).UTC().Format(time.RFC3339)))
 			return
 		}
 		gone, err := backups.Store.ForgetBackup(r.Context(), projectID, id)
