@@ -80,3 +80,23 @@ func (p *Postgres) EjectMedia(ctx context.Context, projectID, vmID string) error
 	}
 	return nil
 }
+
+// ListVMsWithMediaCopies lists the VMs of every project whose drive may have copies: one is in it, or not all old ones
+// are known gone. A VM being deleted is not: its delete takes its copies.
+func (p *Postgres) ListVMsWithMediaCopies(ctx context.Context) ([]domain.VirtualMachine, error) {
+	rows, err := p.pool.Query(ctx, `SELECT `+vmSelectColumns+` FROM virtual_machines
+WHERE (media_image_id IS NOT NULL OR media_newest > media_cleared) AND status <> $1 ORDER BY id`, domain.VirtualMachineDeleting)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var vms []domain.VirtualMachine
+	for rows.Next() {
+		vm, err := scanVirtualMachine(rows)
+		if err != nil {
+			return nil, err
+		}
+		vms = append(vms, vm)
+	}
+	return vms, rows.Err()
+}
