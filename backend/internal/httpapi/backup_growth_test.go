@@ -103,3 +103,18 @@ func TestABackupTakesADiskWhoseGrowStoppedOnAnError(t *testing.T) {
 		t.Fatalf("a VM whose grows stopped: %d %v", code, out)
 	}
 }
+
+// A VM's backup waits, as a volume's does, to know whether its volumes grow.
+func TestAVMsBackupWaitsToKnowWhetherItsVolumesGrow(t *testing.T) {
+	status := fakeStatusReader{statuses: map[string]string{}, details: map[string]domain.VirtualMachineDetail{}}
+	e := newBackupEnvOn(t, true, func(d *Dependencies) { d.StatusReader, d.VolumeGrowth = status, fakeGrowth(true) })
+	e.known(t)
+	vm, v := e.vm(t, "vgv")
+	e.snaps.halted[vm.ID] = true
+	status.details[vm.ID] = domain.VirtualMachineDetail{DataVolumePhase: "Succeeded"}
+	e.states[v.ID] = kubevirt.VolumeState{Status: kubevirt.VolumeInUse, GrowthUnread: true}
+	code, out := e.do(t, http.MethodPost, projectBase+"/backups", `{"name":"u","vmId":"`+vm.ID+`"}`)
+	if code != http.StatusServiceUnavailable || errCode(out) != "VM_STATUS_UNAVAILABLE" {
+		t.Fatalf("a VM whose volume's size was not read: %d %v", code, out)
+	}
+}

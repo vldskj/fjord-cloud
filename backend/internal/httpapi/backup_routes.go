@@ -29,6 +29,7 @@ type BackupStore interface {
 	CreateBackup(ctx context.Context, projectID string, name string, v domain.Volume, createdBy string) (domain.Backup, error)
 	CreateVMBackup(ctx context.Context, projectID string, name string, vmID string, createdBy string) (domain.Backup, error)
 	MarkBackupDeleting(ctx context.Context, projectID string, id string) error
+	ForgetBackup(ctx context.Context, projectID string, id string) (domain.Backup, error)
 	CreateVolumeFromBackup(ctx context.Context, projectID string, name string, b domain.Backup) (domain.Volume, error)
 	ListVolumesFromBackup(ctx context.Context, projectID string, backupID string) ([]domain.Volume, error)
 	CancelRestore(ctx context.Context, projectID string, volumeID string) (domain.Volume, error)
@@ -86,6 +87,9 @@ func (b *Backups) estimate(ctx context.Context, bytes int64) (int64, error) {
 	}
 	return seconds, nil
 }
+
+// backupRecord is the admin route that deletes a backup's record only.
+const backupRecord = "/api/v1/admin/backup-records/{projectID}/{backupID}"
 
 // backupStoreView is what the console is told of the store. Known is false until a check has found the mark this
 // database keeps, and whenever the last one did not.
@@ -231,6 +235,7 @@ func registerBackupRoutes(router chi.Router, backups *Backups, store Store, prov
 		router.Get("/api/v1/projects/{projectID}/volumes/{volumeID}/backup-estimate", off)
 		router.Get("/api/v1/projects/{projectID}/vms/{vmID}/backup-estimate", off)
 		router.Get("/api/v1/admin/backup-store", off)
+		router.Delete(backupRecord, off)
 		return
 	}
 
@@ -510,6 +515,42 @@ func registerBackupRoutes(router chi.Router, backups *Backups, store Store, prov
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"data": map[string]int64{"seconds": seconds}})
+	})
+
+	// For a store lost for good: the record of a backup goes, its files stay wherever the store is. Only while the
+	// store cannot be read; one that can be has its files deleted the usual way.
+	router.Delete(backupRecord, func(w http.ResponseWriter, r *http.Request) {
+		projectID, id := chi.URLParam(r, "projectID"), chi.URLParam(r, "backupID")
+		b, err := backups.Store.GetBackup(r.Context(), projectID, id)
+		if err != nil {
+			writeBackupError(w, err)
+			return
+		}
+		// Named now: once the record is gone nothing else tells which backup it was.
+		auditName(w, b.Name)
+		auditDetail(w, "record-only", "files-left-on-store")
+		view, err := backups.view(r.Context(), false)
+		if err != nil {
+			writeBackupError(w, err)
+			return
+		}
+		if view.Known {
+			writeError(w, http.StatusConflict, "BACKUP_STORE_READABLE", "the backup store can be read; delete the backup from its project so its files go too")
+			return
+		}
+		gone, err := backups.Store.ForgetBackup(r.Context(), projectID, id)
+		switch {
+		case errors.Is(err, storepkg.ErrBackupBeingCopied):
+			writeError(w, http.StatusConflict, "BACKUP_BEING_COPIED", err.Error())
+		case errors.Is(err, storepkg.ErrBackupLineBusy):
+			writeError(w, http.StatusConflict, "BACKUP_LINE_BUSY", strings.TrimPrefix(err.Error(), storepkg.ErrBackupLineBusy.Error()+": "))
+		case err != nil:
+			writeBackupError(w, err)
+		default:
+			log.Printf("backup %s/%s (%s): record deleted; its files were not deleted from the store", gone.ProjectID, gone.ID, gone.Name)
+			writeJSON(w, http.StatusOK, map[string]any{"data": map[string]any{"id": gone.ID, "projectId": gone.ProjectID, "name": gone.Name,
+				"filesDeleted": false, "message": "the record was deleted; the backup's files were not deleted from the store"}})
+		}
 	})
 
 	router.Get("/api/v1/admin/backup-store", func(w http.ResponseWriter, r *http.Request) {
