@@ -21,13 +21,14 @@ func TestAVMWithAFailedDiskIsNotTurnedOnOrOff(t *testing.T) {
 		disk       *domain.FailedDisk
 		err        error
 		code, name string
+		running    string // the code while it runs, when it is another one
 	}{
 		"none":            {},
 		"a volume":        {disk: &domain.FailedDisk{Kind: domain.DiskVolume, Disk: diskOf("mine-v")}, code: "VM_DISK_FAILED", name: "data"},
 		"one not known":   {disk: &domain.FailedDisk{Kind: domain.DiskVolume, Disk: "vol-x"}, code: "VM_DISK_FAILED", name: "vol-x"},
 		"the root disk":   {disk: &domain.FailedDisk{Kind: domain.DiskRoot, Disk: "rootdisk"}, code: "VM_ROOT_DISK_FAILED"},
 		"the drive":       {disk: &domain.FailedDisk{Kind: domain.DiskMedia, Disk: "cdrom-media"}, code: "VM_CDROM_FAILED"},
-		"the install ISO": {disk: &domain.FailedDisk{Kind: domain.DiskInstallISO, Disk: "cdrom-0"}, code: "VM_CDROM_FAILED"},
+		"the install ISO": {disk: &domain.FailedDisk{Kind: domain.DiskInstallISO, Disk: "cdrom-0"}, code: "VM_CDROM_FAILED", running: "VM_INSTALL_CDROM_FAILED_RUNNING"},
 		"not read":        {err: errors.New("no answer")},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -39,6 +40,9 @@ func TestAVMWithAFailedDiskIsNotTurnedOnOrOff(t *testing.T) {
 				status, code := http.StatusAccepted, ""
 				if c.code != "" {
 					status, code = http.StatusConflict, c.code+request.when
+					if request.off && c.running != "" {
+						code = c.running
+					}
 				} else if c.err != nil && request.off {
 					status, code = http.StatusServiceUnavailable, "VM_STATUS_UNAVAILABLE"
 				}

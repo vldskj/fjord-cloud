@@ -67,6 +67,10 @@ func writeFailedDisk(w http.ResponseWriter, disk *domain.FailedDisk, when, what 
 	switch disk.Kind {
 	case domain.DiskRoot:
 		refusal = map[string]string{"code": "VM_ROOT_DISK_FAILED" + when, "message": "the root disk could not be made, which " + what}
+	case domain.DiskInstallISO, domain.DiskDriverISO:
+		if when != "" { // these are only taken out of a VM that is off
+			refusal["code"] = "VM_INSTALL_CDROM_FAILED" + when
+		}
 	case domain.DiskVolume:
 		refusal = map[string]string{"code": "VM_DISK_FAILED" + when, "message": "a disk that could not be made " + what, "name": disk.Name}
 	}
