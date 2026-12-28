@@ -23,7 +23,20 @@ export function isMediaBusy(media?: MediaDrive) {
 
 // MediaRow is the VM's own CD-ROM drive in its disks table: what is in it, and putting an ISO in, swapping it and taking
 // it out, also while the VM runs. A VM made before the drive gets it with its first ISO, put in while it is stopped.
-export function MediaRow({ projectId, vm, media, stopped }: { projectId: string; vm: VirtualMachine; media?: MediaDrive; stopped: boolean }) {
+// blocked is why the drive cannot change now.
+export function MediaRow({
+  projectId,
+  vm,
+  media,
+  stopped,
+  blocked,
+}: {
+  projectId: string;
+  vm: VirtualMachine;
+  media?: MediaDrive;
+  stopped: boolean;
+  blocked?: string;
+}) {
   const { t, errorText } = useI18n();
   const queryClient = useQueryClient();
   const { orTell } = useTellElsewhere();
@@ -53,7 +66,7 @@ export function MediaRow({ projectId, vm, media, stopped }: { projectId: string;
     Failed: <Badge tone="error">{t.mediaFailed}</Badge>,
   }[status];
   const held = media?.imageId !== undefined && media.imageId !== "";
-  const lockedNoDrive = media !== undefined && !media.drive && !stopped;
+  const insertBlocked = blocked ?? (media !== undefined && !media.drive && !stopped ? t.mediaStopFirst : undefined);
   return (
     <>
       <tr>
@@ -71,17 +84,17 @@ export function MediaRow({ projectId, vm, media, stopped }: { projectId: string;
           {media && (
             <span className="row" style={{ justifyContent: "flex-end" }}>
               {(status === "Inserted" || status === "Inserting") && (
-                <Button size="sm" variant="ghost" onClick={() => setPicking(true)}>
+                <Button size="sm" variant="ghost" disabled={Boolean(blocked)} title={blocked} onClick={() => setPicking(true)}>
                   {t.mediaSwap}
                 </Button>
               )}
               {(status === "Empty" || status === "Ejecting" || status === "NoDrive") && (
-                <Button size="sm" variant="ghost" disabled={lockedNoDrive} title={lockedNoDrive ? t.mediaStopFirst : undefined} onClick={() => setPicking(true)}>
+                <Button size="sm" variant="ghost" disabled={Boolean(insertBlocked)} title={insertBlocked} onClick={() => setPicking(true)}>
                   {t.mediaInsert}
                 </Button>
               )}
               {held && (
-                <Button size="sm" variant="ghost" disabled={eject.isPending} onClick={() => eject.mutate(vm.createdAt)}>
+                <Button size="sm" variant="ghost" disabled={Boolean(blocked) || eject.isPending} title={blocked} onClick={() => eject.mutate(vm.createdAt)}>
                   {t.volEject}
                 </Button>
               )}

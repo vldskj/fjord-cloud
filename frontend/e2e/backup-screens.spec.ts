@@ -187,6 +187,7 @@ test("a volume being filled from a backup cannot be used, and its filling can be
 
 test("a volume's page takes a backup of it and lists its backups", async ({ page }) => {
   const state = await serve(page);
+  state.backups[1].status = "Ready"; // the API takes one backup of a volume at a time
   await page.goto("/projects/p/volumes/p-data");
   await expect(page.getByRole("link", { name: "data-0601" })).toBeVisible();
   await page.getByRole("button", { name: "백업 만들기" }).click();

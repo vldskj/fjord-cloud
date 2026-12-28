@@ -980,6 +980,8 @@ const ko = {
   imgUploadKeepTab: "업로드가 끝날 때까지 이 탭을 닫지 마세요",
   errorIMAGE_TOO_LARGE: "업로드할 수 있는 크기를 넘었습니다",
   errorIMAGE_DISK_TOO_LARGE: "이미지의 디스크가 가상 머신에 줄 수 있는 루트 디스크보다 큽니다",
+  volCreatedNotAttached: "볼륨은 만들었지만 가상 머신에 붙이지 못했습니다: {reason}. 볼륨은 볼륨 목록에 있습니다",
+  errorVOLUME_CREATED_NOT_ATTACHED: "볼륨은 만들었지만 가상 머신에 붙이지 못했습니다. 볼륨은 볼륨 목록에 있습니다",
   errorVOLUME_VM_RECREATED: "볼륨은 만들었지만 연결하지 않았습니다. 고른 가상 머신은 이미 삭제되었고 같은 이름으로 새로 만든 것이 있습니다. 볼륨은 볼륨 목록에 있습니다",
   errorRECREATED: "화면에서 본 것은 이미 삭제되었고 같은 이름으로 새로 만든 것이 있습니다. 새것은 그대로 두었습니다. 목록을 다시 확인하세요",
   errorIMAGE_UPLOADS_PENDING: "업로드를 마치지 않은 이미지가 이 프로젝트에 너무 많습니다. 업로드를 마치거나 이미지를 지운 뒤 다시 하세요",
@@ -1363,6 +1365,10 @@ const ko = {
   growing: "늘리는 중",
   growOff: "이 클러스터의 저장소는 크기를 늘릴 수 없습니다",
   growBusy: "늘리는 중입니다",
+  holdMoving: "관리자가 가상 머신을 옮기는 중입니다",
+  holdBackup: "백업 {name} 진행 중입니다",
+  holdSnapshot: "스냅샷을 뜨는 중입니다",
+  holdSnapshotFailed: "실패한 스냅샷을 먼저 지우세요",
   growNeedsState: "사용 가능하거나 사용 중일 때만 늘릴 수 있습니다",
   growRootNotMade: "루트 디스크를 만드는 중입니다",
   growVolumeGuest: "늘린 뒤 게스트에서 resize2fs로 파일 시스템을 늘리세요.",
@@ -2529,6 +2535,8 @@ const en: Messages = {
   imgUploadKeepTab: "Keep this tab open until the upload finishes",
   errorIMAGE_TOO_LARGE: "The file is larger than uploads may be",
   errorIMAGE_DISK_TOO_LARGE: "The image's disk is larger than any VM's root disk may be",
+  volCreatedNotAttached: "The volume was created but not attached to the virtual machine: {reason}. It is in the volume list",
+  errorVOLUME_CREATED_NOT_ATTACHED: "The volume was created but not attached to the virtual machine. It is in the volume list",
   errorVOLUME_VM_RECREATED: "The volume was created but not attached. The virtual machine you picked was deleted, and a new one was made with the same name. The volume is in the volume list",
   errorRECREATED: "What you saw was deleted, and a new one was made with the same name. The new one was left as it is. Check the list again",
   errorIMAGE_UPLOADS_PENDING: "Too many images of this project wait for their upload. Finish or delete some, then try again",
@@ -2912,6 +2920,10 @@ const en: Messages = {
   growing: "Growing",
   growOff: "This cluster's storage cannot grow disks",
   growBusy: "Still growing",
+  holdMoving: "An admin is moving the virtual machine",
+  holdBackup: "Backup {name} is waiting or running",
+  holdSnapshot: "A snapshot is being taken",
+  holdSnapshotFailed: "Delete the failed snapshot first",
   growNeedsState: "Only an available or in-use volume can grow",
   growRootNotMade: "The root disk is still being made",
   growVolumeGuest: "Then grow the file system in the guest with resize2fs.",
@@ -3207,6 +3219,11 @@ export function errorText(t: Messages, error: unknown): string {
   if (typeof error === "object" && error !== null && "code" in error) {
     const key = `error${String((error as { code: unknown }).code)}` as keyof Messages;
     if (key in t) {
+      // Only a reason there is a text for is told; the API's own sentence is not shown.
+      const why = "reason" in error && error.reason ? (`error${String(error.reason)}` as keyof Messages) : undefined;
+      if (error.code === "VOLUME_CREATED_NOT_ATTACHED" && why && why in t) {
+        return fill(t.volCreatedNotAttached, { reason: t[why] });
+      }
       const leftovers = "leftovers" in error && Array.isArray(error.leftovers) ? error.leftovers : [];
       if ("diskBytes" in error && typeof error.diskBytes === "number" && error.diskBytes > 0) {
         return fill(t[key], { size: formatBytes(error.diskBytes) });

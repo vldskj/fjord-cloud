@@ -35,6 +35,9 @@ type Snapshot struct {
 	StatusMessage string `json:"statusMessage,omitempty"`
 	// StateUnread says the cluster did not answer in time: Status is what the database alone implies.
 	StateUnread bool `json:"stateUnread,omitempty"`
+	// HoldsDisk says the disk the snapshot is of may still be copied, being taken or failed, and never seen ready: it
+	// cannot start to be used, change or go. Status alone does not tell, as one that was ready may read as failed later.
+	HoldsDisk bool `json:"holdsDisk,omitempty"`
 	// ReadyAt is when the snapshot was first seen ready. While it is empty the snapshot may still be copying
 	// the volume, and the cluster is asked.
 	ReadyAt   *time.Time `json:"-"`
