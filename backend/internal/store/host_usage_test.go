@@ -14,7 +14,7 @@ func TestHostUsage(t *testing.T) {
 	if s, err := db.LastStorageUsage(ctx); err != nil || s != nil {
 		t.Errorf("at first: %+v %v", s, err)
 	}
-	whole := domain.HostUsageSample{Host: "a", Answered: true, Cores: 4, CPUNanos: count(1), MemoryUsed: count(2), MemoryTotal: count(3), DiskUsed: count(4), DiskTotal: count(5)}
+	whole := domain.HostUsageSample{Host: "a", Answered: true, Cores: 4, CountedAt: &at, CPUNanos: count(1), MemoryUsed: count(2), MemoryTotal: count(3), DiskUsed: count(4), DiskTotal: count(5)}
 	for i, storage := range []*domain.StorageUsage{{UsedBytes: 1, TotalBytes: 10}, {UsedBytes: 2, TotalBytes: 10}, nil} {
 		if err := db.SaveHostUsage(ctx, at.Add(time.Duration(i)*time.Minute), []domain.HostUsageSample{whole, {Host: "b", Cores: 8}}, storage); err != nil {
 			t.Fatal(err)
@@ -24,10 +24,10 @@ func TestHostUsage(t *testing.T) {
 	if err != nil || len(all) != 6 || all[0].Host != "a" || all[5].Host != "b" || !all[1].At.After(all[0].At) {
 		t.Fatalf("%+v %v", all, err)
 	}
-	if a := all[0]; !a.At.Equal(at) || !a.Answered || a.Cores != 4 || *a.CPUNanos != 1 || *a.MemoryUsed != 2 || *a.MemoryTotal != 3 || *a.DiskUsed != 4 || *a.DiskTotal != 5 {
+	if a := all[0]; !a.At.Equal(at) || !a.Answered || a.Cores != 4 || !a.CountedAt.Equal(at) || *a.CPUNanos != 1 || *a.MemoryUsed != 2 || *a.MemoryTotal != 3 || *a.DiskUsed != 4 || *a.DiskTotal != 5 {
 		t.Errorf("%+v", a)
 	}
-	if b := all[5]; b.Answered || b.CPUNanos != nil || b.DiskTotal != nil {
+	if b := all[5]; b.Answered || b.CountedAt != nil || b.CPUNanos != nil || b.DiskTotal != nil {
 		t.Errorf("%+v", b)
 	}
 	if one, err := db.ListHostUsage(ctx, "b", at.Add(time.Minute)); err != nil || len(one) != 2 || one[0].Host != "b" {

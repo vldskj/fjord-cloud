@@ -185,6 +185,8 @@ func (r *HostUsageReader) sharedDisks(ctx context.Context) (map[string]int64, er
 type kubeletSummary struct {
 	Node struct {
 		CPU struct {
+			// Time is when the kubelet counted, up to 15 seconds ago, in whole seconds.
+			Time  string       `json:"time"`
 			Nanos *json.Number `json:"usageCoreNanoSeconds"`
 		} `json:"cpu"`
 		Memory struct {
@@ -232,6 +234,9 @@ func (f kubeletFS) usage() (used, total *int64) {
 
 func (s kubeletSummary) into(sample *domain.HostUsageSample, memory int64) {
 	sample.CPUNanos = count(s.Node.CPU.Nanos)
+	if at, err := time.Parse(time.RFC3339, s.Node.CPU.Time); err == nil {
+		sample.CountedAt = &at
+	}
 	if used := count(s.Node.Memory.WorkingSet); used != nil && *used <= memory {
 		sample.MemoryUsed, sample.MemoryTotal = used, &memory
 	}

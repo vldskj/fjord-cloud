@@ -12,12 +12,18 @@ const (
 // vmUsageGap is how far apart two readings may be for the time between them to count as known.
 const vmUsageGap = 150 * time.Second
 
+// usageClockSlack is how much longer or shorter the time between two counts may be than that between the rounds that read
+// them: a host counts every 15 seconds at the least, and a round may take 25. More means that a clock was set.
+const usageClockSlack = 45 * time.Second
+
 // VMUsageSample is what a running VM has used at one moment. All but MemoryUsed count up from when it was started. What
 // could not be read is nil, never 0.
 type VMUsageSample struct {
-	VMID        string
-	StartedAt   time.Time
-	VCPUs       int
+	VMID      string
+	StartedAt time.Time
+	VCPUs     int
+	// CountedAt is when it was read: the counts are from then or up to 3 seconds before (KubeVirt keeps them that long).
+	CountedAt   *time.Time
 	CPUNanos    *int64
 	MemoryUsed  *int64
 	DiskRead    *int64
@@ -134,10 +140,23 @@ func (s usageStep) into(step time.Duration, averages ...**float64) VMUsageState 
 	return state
 }
 
+// countedFor is the time between two counts, which is not that between the rounds that read them. It is 0 when it is
+// not known, and when both are the same count, read twice.
+func countedFor(before, now *time.Time, rounds time.Duration) time.Duration {
+	if before == nil || now == nil {
+		return 0
+	}
+	counted := now.Sub(*before)
+	if counted < 0 || (counted-rounds).Abs() > usageClockSlack {
+		return 0
+	}
+	return counted
+}
+
 // usageRate is how much a count went up a second. One that went down was started anew without our knowing, as when a
 // VM moves to another node.
 func usageRate(before, now *int64, elapsed time.Duration) *float64 {
-	if before == nil || now == nil || *now < *before {
+	if before == nil || now == nil || *now < *before || elapsed <= 0 {
 		return nil
 	}
 	value := float64(*now-*before) / elapsed.Seconds()
@@ -168,6 +187,7 @@ func vmUsageBetween(before, now *VMUsageSample, elapsed time.Duration) (averages
 	if now == nil || before == nil || !before.StartedAt.Equal(now.StartedAt) {
 		return averages, true
 	}
+	elapsed = countedFor(before.CountedAt, now.CountedAt, elapsed)
 	return usageAverages{
 		cpuPercent(before.CPUNanos, now.CPUNanos, int64(now.VCPUs), elapsed),
 		asFloat(now.MemoryUsed),

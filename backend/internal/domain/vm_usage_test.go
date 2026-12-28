@@ -18,7 +18,8 @@ func usage(shift time.Duration, minutes string) []VMUsageReading {
 	started := usageStart.Add(-time.Hour)
 	for i, c := range minutes {
 		r := VMUsageReading{At: usageStart.Add(time.Duration(i)*time.Minute + shift)}
-		s := &VMUsageSample{StartedAt: started, VCPUs: 2}
+		counted := r.At.Add(time.Second)
+		s := &VMUsageSample{StartedAt: started, VCPUs: 2, CountedAt: &counted}
 		switch c {
 		case ' ':
 			continue

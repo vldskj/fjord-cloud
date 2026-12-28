@@ -8,7 +8,9 @@ type HostUsageSample struct {
 	// Answered says whether the host was there at all, whatever it told.
 	Answered bool
 	Cores    int64
-	// CPUNanos counts up from when the host was started.
+	// CPUNanos counts up from when the host was started. The host counts now and then, and did so last at CountedAt, by
+	// its own clock.
+	CountedAt   *time.Time
 	CPUNanos    *int64
 	MemoryUsed  *int64
 	MemoryTotal *int64
@@ -64,7 +66,7 @@ func HostUsageNow(readings []HostUsageReading, now time.Time) *HostUsage {
 	if len(readings) > 1 {
 		before := readings[len(readings)-2]
 		if elapsed := last.At.Sub(before.At); elapsed > 0 && elapsed <= vmUsageGap {
-			usage.CPUPercent = cpuPercent(before.CPUNanos, last.CPUNanos, last.Cores, elapsed)
+			usage.CPUPercent = cpuPercent(before.CPUNanos, last.CPUNanos, last.Cores, countedFor(before.CountedAt, last.CountedAt, elapsed))
 		}
 	}
 	return usage
@@ -81,7 +83,7 @@ func HostUsagePoints(readings []HostUsageReading, from, to time.Time, step time.
 		if !before.Answered || !now.Answered {
 			return averages, true
 		}
-		averages[0] = cpuPercent(before.CPUNanos, now.CPUNanos, now.Cores, elapsed)
+		averages[0] = cpuPercent(before.CPUNanos, now.CPUNanos, now.Cores, countedFor(before.CountedAt, now.CountedAt, elapsed))
 		averages[1], averages[2] = asFloat(now.MemoryUsed), asFloat(now.DiskUsed)
 		return averages, false
 	})

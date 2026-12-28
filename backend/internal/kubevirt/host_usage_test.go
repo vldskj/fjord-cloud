@@ -102,7 +102,7 @@ func TestHostUsage(t *testing.T) {
 			t.Fatalf("%v %v", samples, err)
 		}
 		n1, n2, off := samples[0], samples[1], samples[2]
-		if n1.Host != "n1" || !n1.Answered || n1.Cores != 4 || *n1.CPUNanos != 7e9 || *n1.MemoryUsed != 3*gib || *n1.MemoryTotal != 8*gib || *n1.DiskUsed != 60 || *n1.DiskTotal != 100 {
+		if n1.Host != "n1" || !n1.Answered || n1.Cores != 4 || !n1.CountedAt.Equal(time.Date(2026, 12, 28, 1, 0, 0, 0, time.UTC)) || *n1.CPUNanos != 7e9 || *n1.MemoryUsed != 3*gib || *n1.MemoryTotal != 8*gib || *n1.DiskUsed != 60 || *n1.DiskTotal != 100 {
 			t.Errorf("n1: %+v", n1)
 		}
 		if !n2.Answered || n2.CPUNanos != nil || unread["n2"] == nil {

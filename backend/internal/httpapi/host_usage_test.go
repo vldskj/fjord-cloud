@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
@@ -56,12 +57,39 @@ func TestHostUsageRound(t *testing.T) {
 	}
 }
 
+// Until the API has looked at the hosts twice, one with a slow clock seems not to answer: that is not to be written down.
+func TestHostUsageWaitsAtFirst(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		usage := &fakeHostUsage{}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go NewHostUsageSync(fakeHostUsageReader{usage}, usage).Run(ctx, time.Minute)
+		time.Sleep(hostUsageFirst - time.Second)
+		synctest.Wait()
+		if usage.saved != nil {
+			t.Error("the hosts were read at once")
+		}
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		if usage.saved == nil {
+			t.Error("the hosts were not read")
+		}
+		usage.saved = nil
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if usage.saved == nil {
+			t.Error("the hosts were not read again")
+		}
+	})
+}
+
 func TestHostUsageRoutes(t *testing.T) {
 	now, n := time.Now(), func(v int64) *int64 { return &v }
 	usage := &fakeHostUsage{storage: &domain.StorageUsage{At: now, UsedBytes: 7, TotalBytes: 70}}
 	for i := range 10 {
-		usage.readings = append(usage.readings, domain.HostUsageReading{At: now.Add(time.Duration(i-9) * time.Minute), HostUsageSample: domain.HostUsageSample{
-			Host: "kvm1", Answered: true, Cores: 2, CPUNanos: n(int64(i) * 60e9), MemoryUsed: n(40), MemoryTotal: n(80), DiskUsed: n(5), DiskTotal: n(50)}})
+		at := now.Add(time.Duration(i-9) * time.Minute)
+		usage.readings = append(usage.readings, domain.HostUsageReading{At: at, HostUsageSample: domain.HostUsageSample{
+			Host: "kvm1", Answered: true, Cores: 2, CountedAt: &at, CPUNanos: n(int64(i) * 60e9), MemoryUsed: n(40), MemoryTotal: n(80), DiskUsed: n(5), DiskTotal: n(50)}})
 	}
 	hosts := fakeHosts{hosts: []domain.Host{{Name: "kvm1", Status: domain.HostReady}, {Name: "kvm2", Status: domain.HostReady}}}
 	api := func(usage HostUsageStore) accountTest {

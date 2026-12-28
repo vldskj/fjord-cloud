@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS host_usage ( -- measurements
   at timestamptz NOT NULL,
   answered boolean NOT NULL,
   cores bigint NOT NULL,
+  counted_at timestamptz,
   cpu_ns bigint,
   memory_used bigint,
   memory_total bigint,
@@ -39,8 +40,8 @@ func (p *Postgres) SaveHostUsage(ctx context.Context, at time.Time, samples []do
 		batch.Queue(`SET LOCAL synchronous_commit = off`)
 		for _, s := range samples {
 			batch.Queue(`
-INSERT INTO host_usage (host, at, answered, cores, cpu_ns, memory_used, memory_total, disk_used, disk_total)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`, s.Host, at, s.Answered, s.Cores, s.CPUNanos, s.MemoryUsed, s.MemoryTotal, s.DiskUsed, s.DiskTotal)
+INSERT INTO host_usage (host, at, answered, cores, counted_at, cpu_ns, memory_used, memory_total, disk_used, disk_total)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`, s.Host, at, s.Answered, s.Cores, s.CountedAt, s.CPUNanos, s.MemoryUsed, s.MemoryTotal, s.DiskUsed, s.DiskTotal)
 		}
 		if storage != nil {
 			batch.Queue(`INSERT INTO storage_usage (at, used, total) VALUES ($1, $2, $3)`, at, storage.UsedBytes, storage.TotalBytes)
@@ -53,10 +54,10 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`, s.Host, at, s.Answered, s.Cores, s
 func (p *Postgres) ListHostUsage(ctx context.Context, host string, since time.Time) ([]domain.HostUsageReading, error) {
 	return queryAll(ctx, p.pool, func(row pgx.CollectableRow) (domain.HostUsageReading, error) {
 		var r domain.HostUsageReading
-		err := row.Scan(&r.Host, &r.At, &r.Answered, &r.Cores, &r.CPUNanos, &r.MemoryUsed, &r.MemoryTotal, &r.DiskUsed, &r.DiskTotal)
+		err := row.Scan(&r.Host, &r.At, &r.Answered, &r.Cores, &r.CountedAt, &r.CPUNanos, &r.MemoryUsed, &r.MemoryTotal, &r.DiskUsed, &r.DiskTotal)
 		return r, err
 	}, `
-SELECT host, at, answered, cores, cpu_ns, memory_used, memory_total, disk_used, disk_total
+SELECT host, at, answered, cores, counted_at, cpu_ns, memory_used, memory_total, disk_used, disk_total
 FROM host_usage
 WHERE ($1 = '' OR host = $1) AND at >= $2
 ORDER BY host, at`, host, since)
