@@ -77,7 +77,7 @@ func (r *UsageReader) VirtualMachineUsage(ctx context.Context) (samples []domain
 		return nil, nil, fmt.Errorf("list running vms: %w", err)
 	}
 	nodes := map[string]map[string]*domain.VMUsageSample{}
-	staying := map[string]bool{} // the nodes with a VM that is not being stopped
+	staying := map[string]bool{}                               // the nodes with a VM that is not being stopped
 	samples = make([]domain.VMUsageSample, 0, len(list.Items)) // room for all, as nodes points into it
 	for i := range list.Items {
 		vmi := &list.Items[i]
