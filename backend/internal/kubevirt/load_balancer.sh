@@ -26,20 +26,31 @@ running() {
 # The config $1 without what can be changed in the running HAProxy.
 fixed() { awk '/^listen / { l = $2 } /^  server / { $3 = ""; sub(/ disabled$/, ""); print "server", l, $0; next } { print }' "$1"; }
 
-# Whether HAProxy, which was started with /tmp/fixed, can take the config $1 without a reload. It may have targets the config
-# has no more: those are off.
+# Whether HAProxy, when it was started with the config whose fixed part is $2, can take the config $1 without a reload. It may
+# have targets the config has no more: those are off.
 can_follow() {
   fixed "$1" | awk '
     FILENAME != "-" { if (/^server /) known[$0] = 1; else line[n++] = $0; next }
     /^server /      { if (!($0 in known)) other = 1; next }
                     { if (line[m++] != $0) other = 1 }
-    END             { exit other || m != n }' /tmp/fixed -
+    END             { exit other || m != n }' "$2" -
 }
 
-# Brings the running targets to those of the config $1. It fails when they are not the same afterwards.
+# The targets in the file $2 whose listeners are both in the config $1 and in the one that runs.
+shared() { awk 'FNR == 1 { file++ } file < 3 { if (/^listen /) seen[$2, file] = 1; next } { split($1, name, "/") } (name[1], 1) in seen && (name[1], 2) in seen' "$1" /tmp/fixed "$2"; }
+
+# Brings the running targets to those of the config $1. It fails when they are not the same afterwards. When that config does
+# not run, $2 is "shared": a listener whose target port changes has another name in it, and the targets under the name that
+# runs must not go off for that.
 follow() {
   wanted "$1" > /tmp/wanted
   running > /tmp/running || return 1
+  if [ "$2" = shared ]; then
+    for list in wanted running; do
+      shared "$1" /tmp/$list > /tmp/$list.shared
+      mv /tmp/$list.shared /tmp/$list
+    done
+  fi
   cmp -s /tmp/wanted /tmp/running && return 0
   awk 'FILENAME == ARGV[1] { on[$1] = $2; next } !($1 in on) { print $1, "off" }' /tmp/wanted /tmp/running > /tmp/changes
   awk 'FILENAME == ARGV[1] { on[$0] = 1; next } !($0 in on)' /tmp/running /tmp/wanted >> /tmp/changes
@@ -52,7 +63,9 @@ follow() {
       query "set server $target state maint; set server $target addr ${address%:*} port ${address##*:}; set server $target state ready" > /dev/null
     fi
   done < /tmp/changes
-  running > /tmp/running && cmp -s /tmp/wanted /tmp/running
+  running > /tmp/running || return 1
+  [ "$2" != shared ] || { shared "$1" /tmp/running > /tmp/running.shared; mv /tmp/running.shared /tmp/running; }
+  cmp -s /tmp/wanted /tmp/running
 }
 
 # Every config HAProxy is given has a number, which it tells once it runs it. /tmp/fixed is of the config it runs: one that it
@@ -111,12 +124,19 @@ while kill -0 $pid 2>/dev/null; do
     cp /cfg/haproxy.cfg /tmp/seen.cfg
     if haproxy -c -q -f /tmp/seen.cfg; then
       cp /tmp/seen.cfg /tmp/good.cfg
-      wrong=0 tries=0 wait=$first_wait
-      if can_follow /tmp/good.cfg && follow /tmp/good.cfg; then
-        echo "targets changed"
+      see_what_runs
+      if [ $taken != $reads ] && ! can_follow /tmp/good.cfg /tmp/fixed && can_follow /tmp/good.cfg /tmp/fixed.new; then
+        # Only targets differ from the config that failed last: that is no reason to try it sooner, or more often.
+        follow /tmp/good.cfg shared && echo "targets changed"
       else
-        reload /tmp/good.cfg
-        next=$((tick + wait))
+        # A reload that failed may still work late, so what runs is looked at again from the next round on.
+        wrong=0 tries=0 wait=$first_wait next=0
+        if can_follow /tmp/good.cfg /tmp/fixed && follow /tmp/good.cfg; then
+          echo "targets changed"
+        else
+          reload /tmp/good.cfg
+          next=$((tick + wait))
+        fi
       fi
     else
       echo "config refused, keeping the last one"
@@ -126,9 +146,9 @@ while kill -0 $pid 2>/dev/null; do
     query "show stat -1 4 -1" | awk -F, '/^l[0-9]/ { split(substr($1, 2), port, "-"); print "KLB " port[1] "/" $2 " " ($37 ~ /INI/ ? "INI" : $18) }'
     if [ $tick -gt 0 ]; then
       see_what_runs
-      if ! can_follow /tmp/good.cfg; then
-        # What runs is another config than the last one. Its targets can still go on and off.
-        follow /tmp/good.cfg
+      if ! can_follow /tmp/good.cfg /tmp/fixed; then
+        # What runs is another config than the last one. The targets of what both have can still go on and off.
+        follow /tmp/good.cfg shared
         if [ $tries -lt 3 ] && [ $tick -ge $next ]; then
           tries=$((tries + 1)) wait=$((wait * 5))
           next=$((tick + wait))

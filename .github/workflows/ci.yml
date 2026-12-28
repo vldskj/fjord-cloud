@@ -125,7 +125,7 @@ jobs:
         run: |
           go test -count=1 -v ./internal/kubevirt -run InHAProxy > /tmp/haproxy.log || { cat /tmp/haproxy.log; exit 1; }
           cat /tmp/haproxy.log
-          for name in TestTargetsChangeWithoutAReloadInHAProxy TestTargetsAreRepairedInHAProxy TestAFailedReloadIsTriedAgainInHAProxy TestAConfigThatNeverRunsIsGivenUpInHAProxy; do grep -q -e "--- PASS: $name " /tmp/haproxy.log; done
+          for name in TestTargetsChangeWithoutAReloadInHAProxy TestTargetsAreRepairedInHAProxy TestAFailedReloadIsTriedAgainInHAProxy TestAConfigThatNeverRunsIsGivenUpInHAProxy TestAFailedChangeOfTheTargetPortKeepsTheTargetsInHAProxy TestTargetsChangeWhileAConfigCannotBeReadInHAProxy TestALateReloadIsPutRightInHAProxy; do grep -q -e "--- PASS: $name " /tmp/haproxy.log; done
           if grep -e '--- SKIP' /tmp/haproxy.log; then exit 1; fi
 
   frontend:
