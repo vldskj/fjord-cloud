@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -325,14 +327,21 @@ func vmDiskName(vm domain.VirtualMachine, volumes []domain.Volume, i int) string
 	return fmt.Sprintf("disk %d", i)
 }
 
+// diskNumber finds the disks the mover names, "disk 1" apart from "disk 10".
+var diskNumber = regexp.MustCompile(`\bdisk (\d+)\b`)
+
 // namedDisks adds to what the mover says of a VM's disks, by number, which disk each is.
 func namedDisks(message string, cur storepkg.LineWork) string {
 	if cur.Kind != storepkg.BackupWorkRestoreVM {
 		return message
 	}
+	said := map[string]bool{}
+	for _, n := range diskNumber.FindAllStringSubmatch(message, -1) {
+		said[n[1]] = true
+	}
 	var names []string
 	for i := range len(cur.Volumes) + 1 {
-		if strings.Contains(message, fmt.Sprintf("disk %d", i)) {
+		if said[strconv.Itoa(i)] {
 			names = append(names, vmDiskName(cur.VM, cur.Volumes, i))
 		}
 	}

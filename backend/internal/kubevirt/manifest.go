@@ -390,7 +390,6 @@ func applyDNSServers(vm map[string]any, servers []string, search ...string) {
 	templateSpec["dnsConfig"] = config
 }
 
-// rootDiskSource clones the image's cache when it is ready and downloads the image URL otherwise.
 // runStrategy starts a new VM at once, but for one made from a backup: its disks are filled before it may start.
 func runStrategy(plan domain.VirtualMachineProvisioningPlan) string {
 	if plan.FromBackup {
@@ -399,6 +398,8 @@ func runStrategy(plan domain.VirtualMachineProvisioningPlan) string {
 	return "Always"
 }
 
+// rootDiskSource clones the image's cache when it is ready and downloads the image URL otherwise, and leaves blank
+// a disk an ISO installs onto or a backup fills.
 func rootDiskSource(namespace string, plan domain.VirtualMachineProvisioningPlan) map[string]any {
 	if plan.InstallISO != nil || plan.FromBackup {
 		return map[string]any{"blank": map[string]any{}}
