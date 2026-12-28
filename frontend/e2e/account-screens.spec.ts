@@ -227,8 +227,11 @@ test("a login in another tab after the session ended shows nothing of the last u
   state.me = minji;
   // Nothing new arrives, so what is shown could only come from before.
   state.overrides["GET /projects"] = () => ({ status: 500, code: "PROJECTS_UNAVAILABLE" });
-  await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
-  await expect(page.getByRole("button", { name: "김민지" })).toBeVisible();
+  // A look while the one before is still being answered asks nothing anew, so look until the login is seen.
+  await expect(async () => {
+    await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+    await expect(page.getByRole("button", { name: "김민지" })).toBeVisible({ timeout: 1000 });
+  }).toPass({ timeout: 30000 });
   await expect(page.getByLabel("프로젝트 선택").locator("option")).toHaveCount(0);
 });
 
