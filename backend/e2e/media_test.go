@@ -1,0 +1,136 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+)
+
+// TestISOInARunningVMsDrive puts the small Alpine ISO in a running VM's own drive, swaps it for a new copy and takes it
+// out, all while the VM runs and without the VM asking for a restart. The guest sees the disc come and go, and each
+// copy the drive no longer holds is removed. One ISO copy at a time.
+func TestISOInARunningVMsDrive(t *testing.T) {
+	e := newEnv(t)
+	const project = "platform"
+	suffix := strconv.FormatInt(time.Now().Unix()%100000, 10)
+	base := "/projects/" + project
+	isoID := e.importAlpineISO(t, project, "media-"+suffix)
+	name := "e2e-media-" + suffix
+	id := project + "-" + name
+	t.Cleanup(func() { e.deleteVM(t, project, id) })
+	// CirrOS takes no account settings; its own login works.
+	e.mustCall(t, http.MethodPost, base+"/vms", map[string]any{
+		"name": name, "imageId": "platform-cirros", "machineTypeId": "small", "subnetId": e.someSubnet(t, project, "public"),
+		"cloudInit": map[string]string{},
+	}, http.StatusCreated, nil)
+	e.waitRunning(t, project, id)
+
+	type media struct {
+		Drive           bool
+		ImageID         string
+		Status, Message string
+	}
+	read := func() media {
+		var resp struct {
+			Data struct {
+				Media *media `json:"media"`
+			} `json:"data"`
+		}
+		e.call(t, http.MethodGet, base+"/vms/"+id, nil, &resp)
+		if resp.Data.Media == nil {
+			return media{Status: "unread"}
+		}
+		return *resp.Data.Media
+	}
+	waitMedia := func(want string) {
+		t.Helper()
+		eventually(t, 10*time.Minute, "the drive to be "+want, func() (bool, string) {
+			m := read()
+			if m.Status == "Failed" {
+				t.Fatalf("drive failed: %s", m.Message)
+			}
+			return m.Status == want, fmt.Sprintf("%+v", m)
+		})
+	}
+	noRestart := func(when string) {
+		t.Helper()
+		vm, err := e.get(t, gvrVM, vmNamespace, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conditions, _, _ := unstructured.NestedSlice(vm.Object, "status", "conditions")
+		for _, c := range conditions {
+			if m, _ := c.(map[string]any); m["type"] == "RestartRequired" && m["status"] == "True" {
+				t.Fatalf("%s: the VM asks for a restart: %v", when, m)
+			}
+		}
+	}
+	copyGone := func(generation int) {
+		t.Helper()
+		name := fmt.Sprintf("%s-cdrom-media-%d", id, generation)
+		eventually(t, 5*time.Minute, name+" to be removed", func() (bool, string) {
+			read() // reading the VM removes old copies
+			_, dvErr := e.get(t, gvrDV, vmNamespace, name)
+			_, pvcErr := e.get(t, gvrPVC, vmNamespace, name)
+			return dvErr != nil && pvcErr != nil, fmt.Sprintf("dv %v, pvc %v", dvErr, pvcErr)
+		})
+	}
+
+	if m := read(); !m.Drive || m.Status != "Empty" {
+		t.Fatalf("a new VM's drive: %+v", m)
+	}
+	noRestart("made")
+	c := e.openConsole(t, project, id)
+	c.login()
+	discSize := func() string {
+		_, out := c.run("cat /sys/block/sr0/size", 30*time.Second)
+		return strings.TrimSpace(out)
+	}
+	if size := discSize(); size != "0" {
+		t.Fatalf("the empty drive in the guest: %q", size)
+	}
+
+	e.mustCall(t, http.MethodPut, base+"/vms/"+id+"/cdrom", map[string]string{"imageId": isoID}, http.StatusAccepted, nil)
+	waitMedia("Inserted")
+	eventually(t, 2*time.Minute, "the guest to see the disc", func() (bool, string) {
+		size := discSize()
+		return size != "0" && size != "", size
+	})
+	noRestart("inserted")
+
+	e.mustCall(t, http.MethodPut, base+"/vms/"+id+"/cdrom", map[string]string{"imageId": isoID}, http.StatusAccepted, nil)
+	waitMedia("Inserted")
+	copyGone(1)
+	noRestart("swapped")
+
+	e.mustCall(t, http.MethodDelete, base+"/vms/"+id+"/cdrom", nil, http.StatusAccepted, nil)
+	waitMedia("Empty")
+	copyGone(2)
+	eventually(t, 2*time.Minute, "the guest to see the drive empty", func() (bool, string) {
+		size := discSize()
+		return size == "0", size
+	})
+	noRestart("ejected")
+
+	// An ISO in a drive cannot be deleted; with it in, the VM's delete takes the copy too.
+	e.mustCall(t, http.MethodPut, base+"/vms/"+id+"/cdrom", map[string]string{"imageId": isoID}, http.StatusAccepted, nil)
+	waitMedia("Inserted")
+	e.mustCall(t, http.MethodDelete, base+"/images/"+isoID, nil, http.StatusConflict, nil)
+	e.deleteVM(t, project, id)
+	eventually(t, 5*time.Minute, "the VM to be gone", func() (bool, string) {
+		code, _ := e.request(http.MethodGet, base+"/vms/"+id, nil, nil)
+		return code == http.StatusNotFound, fmt.Sprint(code)
+	})
+	for generation := 1; generation <= 3; generation++ {
+		if _, err := e.get(t, gvrDV, vmNamespace, fmt.Sprintf("%s-cdrom-media-%d", id, generation)); err == nil {
+			t.Errorf("copy %d outlived the VM", generation)
+		}
+	}
+}
