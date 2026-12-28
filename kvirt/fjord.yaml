@@ -154,6 +154,14 @@ rules:
   - list
   - patch
 - apiGroups:
+  - kubevirt.io
+  resources:
+  - virtualmachineinstancemigrations
+  verbs:
+  - get
+  - create
+  - delete
+- apiGroups:
   - subresources.kubevirt.io
   resources:
   - virtualmachineinstances/console
@@ -688,7 +696,7 @@ spec:
           value: "true"
         - name: FJORD_OVN_EXTERNAL_NETWORK
           value: ovn-vpc-external-network
-        image: ghcr.io/vldskj/fjord-api:35205a329f61a9231f55b3f2291fafffab3341da
+        image: ghcr.io/vldskj/fjord-api:ff31a772c0cf11b7c604b6c7988fe40ecf43e77a
         imagePullPolicy: IfNotPresent
         name: api
         ports:
@@ -762,7 +770,7 @@ spec:
                 operator: DoesNotExist
             weight: 100
       containers:
-      - image: ghcr.io/vldskj/fjord-web:35205a329f61a9231f55b3f2291fafffab3341da
+      - image: ghcr.io/vldskj/fjord-web:ff31a772c0cf11b7c604b6c7988fe40ecf43e77a
         imagePullPolicy: IfNotPresent
         name: web
         ports:
