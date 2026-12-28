@@ -686,7 +686,9 @@ export const api = {
   vm: (projectId: string, vmId: string, signal?: AbortSignal) => readData<VirtualMachineDetail>(vmPath(projectId, vmId), signal),
   createVM: (projectId: string, vm: CreateVirtualMachineRequest) =>
     data<VirtualMachine>("POST", `/projects/${projectId}/vms`, vm),
-  deleteVM: (projectId: string, vmId: string, createdAt: string) => request<void>("DELETE", `${vmPath(projectId, vmId)}${only(createdAt)}`),
+  // volumeIds are the attached volumes the delete takes with the VM.
+  deleteVM: (projectId: string, vmId: string, createdAt: string, volumeIds?: string[]) =>
+    request<void>("DELETE", `${vmPath(projectId, vmId)}${only(createdAt)}${volumeIds?.length ? `&volumes=${volumeIds.map(encodeURIComponent).join(",")}` : ""}`),
   startVM: (projectId: string, vmId: string, createdAt: string) =>
     request<void>("POST", `${vmPath(projectId, vmId)}/start${only(createdAt)}`),
   stopVM: (projectId: string, vmId: string, createdAt: string) =>

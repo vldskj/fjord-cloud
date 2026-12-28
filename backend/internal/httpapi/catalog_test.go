@@ -40,6 +40,7 @@ type fakeCatalogStore struct {
 	lastImageInput      domain.CreateImageInput
 	customSettings      domain.CustomMachineTypeSettings
 	volumes             []domain.Volume
+	goingWithVM         map[string]string // volume ID to the VM whose delete takes it
 	groups              []domain.SecurityGroupDetail
 	vmGroups            map[string][]domain.SecurityGroupRef
 	onAddRule           func()
@@ -263,6 +264,11 @@ func (s *fakeCatalogStore) DeleteVirtualMachine(_ context.Context, projectID str
 	for i, vm := range s.vms {
 		if vm.ProjectID == projectID && vm.ID == vmID {
 			s.vms = append(s.vms[:i], s.vms[i+1:]...)
+			for j := range s.volumes { // as the foreign key does
+				if s.volumes[j].VMID == vmID {
+					s.volumes[j].VMID = ""
+				}
+			}
 			for j := range s.snapshots {
 				if s.snapshots[j].ProjectID == projectID && s.snapshots[j].VMID == vmID {
 					s.snapshots[j].VMID = ""

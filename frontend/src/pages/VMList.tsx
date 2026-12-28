@@ -9,7 +9,8 @@ import { useTellElsewhere } from "../app/leaving";
 import { fill, formatBytes, formatDateTime } from "../format";
 import { statusTone, useI18n } from "../i18n";
 import { ActionMenu, Alert, Badge, Breadcrumbs, Button, Empty, IconButton, Input, ListCard, Select, Spinner, useConfirm, useSelection } from "../ui";
-import { BulkDeleteDialog, useDeleteFailureText, StaleAlert } from "./listParts";
+import { useDeleteFailureText, StaleAlert } from "./listParts";
+import { VMDeleteDialog } from "./vmDeleteParts";
 
 type PowerAction = "start" | "stop" | "restart";
 
@@ -291,17 +292,17 @@ export function VMList() {
       </ListCard>
 
       {deleting && (
-        <BulkDeleteDialog
-          noun={t.nounVm}
-          message={t.vmDeleteMessage}
-          picks={selection.picked.map((vm) => ({ id: vm.id, name: vm.name, detail: statusText(vm.status), createdAt: vm.createdAt }))}
-          remove={(pick) => api.deleteVM(projectId, pick.id, pick.createdAt!)}
+        <VMDeleteDialog
+          projectId={projectId}
+          vms={selection.picked}
+          detail={(id) => statusText(selection.picked.find((vm) => vm.id === id)?.status ?? "")}
           onClose={() => setDeleting(false)}
           onDone={(failures) => {
             setDeleting(false);
             setBulkError(failureText(failures));
             selection.clear();
             void queryClient.invalidateQueries({ queryKey: keys.vms(projectId) });
+            void queryClient.invalidateQueries({ queryKey: keys.volumes(projectId) });
           }}
         />
       )}

@@ -3,7 +3,10 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -22,6 +25,8 @@ type VMDeleteSync struct {
 	store       Store
 	provisioner Provisioner
 	reader      StatusReader
+	snapshots   SnapshotStateReader
+	volumes     VolumeStateReader
 	network     NetworkProvisioner
 	vmLocks     *vpcLocks
 	locks       *vpcLocks // of VPCs
@@ -303,7 +308,7 @@ func (s *VMDeleteSync) finish(ctx context.Context, vm domain.VirtualMachine) (er
 	if err := s.provisioner.DeleteVirtualMachine(ctx, vm); err != nil {
 		return err
 	}
-	left, err := finishVMDelete(ctx, s.store, s.reader, s.network, vm)
+	left, err := vmDeleteParts{s.store, s.reader, s.network, s.provisioner, s.snapshots, s.volumes}.finish(ctx, vm)
 	if err == nil {
 		s.mu.Lock()
 		s.leftovers.note(vm.ID, left)
@@ -312,19 +317,126 @@ func (s *VMDeleteSync) finish(ctx context.Context, vm domain.VirtualMachine) (er
 	return err
 }
 
-// finishVMDelete deletes a VM's row and gives its chosen address back once the cluster has let the VM go, and tells
-// what of it the cluster still holds: nothing once it has gone.
-func finishVMDelete(ctx context.Context, store Store, reader StatusReader, network NetworkProvisioner, vm domain.VirtualMachine) ([]string, error) {
-	left, err := reader.VirtualMachineLeft(ctx, vm)
+// vmDeleteParts are what finishing a VM's delete reads and changes.
+type vmDeleteParts struct {
+	store       Store
+	reader      StatusReader
+	network     NetworkProvisioner
+	provisioner Provisioner
+	snapshots   SnapshotStateReader
+	volumes     VolumeStateReader
+}
+
+// finish deletes a VM's row and gives its chosen address back once the cluster has let the VM go, and tells what of
+// it the cluster still holds: nothing once it has gone. The volumes its delete takes go first: one whose delete fails
+// keeps the row, so the loop tries again.
+func (p vmDeleteParts) finish(ctx context.Context, vm domain.VirtualMachine) ([]string, error) {
+	left, err := p.reader.VirtualMachineLeft(ctx, vm)
 	if err != nil || len(left) > 0 {
 		return left, err
 	}
-	release := chosenAddressRelease(ctx, store, network, vm)
-	if err := store.DeleteVirtualMachine(ctx, vm.ProjectID, vm.ID); err != nil {
+	if err := p.deleteGoingVolumes(ctx, vm); err != nil {
+		return nil, err
+	}
+	release := chosenAddressRelease(ctx, p.store, p.network, vm)
+	if err := p.store.DeleteVirtualMachine(ctx, vm.ProjectID, vm.ID); err != nil {
 		return nil, err
 	}
 	release()
 	return nil, nil
+}
+
+// deleteGoingVolumes deletes the volumes a VM's delete was asked to take, as a volume delete would: not while a
+// snapshot of one is still being taken, and only once the cluster says nothing else holds it. The VM is gone by now,
+// so a VM or instance that still has the volume's disk is another one: that volume stays, without its mark, and its
+// status says which VM has it. One whose state cannot be read is not deleted; the loop tries again.
+func (p vmDeleteParts) deleteGoingVolumes(ctx context.Context, vm domain.VirtualMachine) error {
+	going, err := p.store.ListVolumesGoingWithVM(ctx, vm.ProjectID, vm.ID)
+	if err != nil || len(going) == 0 {
+		return err
+	}
+	ids := make([]string, len(going))
+	detached := make([]domain.Volume, len(going))
+	for i, v := range going {
+		ids[i] = v.ID
+		detached[i] = v
+		detached[i].VMID = "" // as it is once the VM's row goes: the state then says who else holds it
+	}
+	hold, err := snapshotHold(ctx, p.store, p.snapshots, vm.ProjectID, ids)
+	if err != nil {
+		return err
+	}
+	if hold != "" {
+		return fmt.Errorf("volumes going with vm %s: a snapshot of one is %s", vm.ID, hold)
+	}
+	if p.volumes == nil {
+		return fmt.Errorf("volumes going with vm %s: their state cannot be read", vm.ID)
+	}
+	states, err := p.volumes.VolumeStates(ctx, detached)
+	if err != nil {
+		return fmt.Errorf("volumes going with vm %s: read their state: %w", vm.ID, err)
+	}
+	for _, v := range going {
+		state, ok := states[v.ID]
+		if !ok {
+			return fmt.Errorf("volume %s going with vm %s: its state was not read", v.ID, vm.ID)
+		}
+		if !deletable(state.Status) {
+			log.Printf("vm %s: delete: kept volume %s (%s), which is %s: %s", vm.ID, v.ID, v.Name, state.Status, state.Message)
+			if err := p.store.KeepVolumeFromVMDelete(ctx, vm.ProjectID, v.ID); err != nil {
+				return err
+			}
+			continue
+		}
+		p.provisioner.VolumeDisksUnknown(ctx, v)
+		err := p.store.DeleteVolumeWithVM(ctx, vm.ProjectID, v.ID, vm.ID, func(v domain.Volume) error {
+			ctx, cancel := context.WithTimeout(ctx, changeTimeout)
+			defer cancel()
+			return p.provisioner.DeleteVolume(ctx, v)
+		})
+		if err != nil && !errors.Is(err, storepkg.ErrVolumeNotFound) {
+			return fmt.Errorf("volume %s going with vm %s: %w", v.ID, vm.ID, err)
+		}
+	}
+	return nil
+}
+
+// volumesGoingWithVM reads the volumes a VM's delete is to take with it from the volumes query: the IDs of those the
+// person saw attached and chose. Any other one, or one no longer on the VM, refuses the delete, as what they chose from
+// has changed; so does one being reverted, or one a snapshot is still being taken of. It answers when it refuses.
+func volumesGoingWithVM(w http.ResponseWriter, r *http.Request, store Store, snapshots SnapshotStateReader, vm domain.VirtualMachine) ([]string, bool) {
+	var ids []string
+	for _, id := range strings.Split(r.URL.Query().Get("volumes"), ",") {
+		if id = strings.TrimSpace(id); id != "" && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, true
+	}
+	attached, err := store.ListVolumesOfVM(r.Context(), vm.ProjectID, vm.ID)
+	if err != nil {
+		writeVolumeError(w, 0, err)
+		return nil, false
+	}
+	var names []string
+	for _, id := range ids {
+		i := slices.IndexFunc(attached, func(v domain.Volume) bool { return v.ID == id })
+		if i < 0 {
+			writeError(w, http.StatusConflict, "VM_VOLUMES_CHANGED", "the volumes attached to the virtual machine changed; check them again")
+			return nil, false
+		}
+		if attached[i].RevertingTo != "" {
+			writeError(w, http.StatusConflict, "VOLUME_REVERTING", "volume "+attached[i].Name+" is being reverted to a snapshot; delete it once that is done")
+			return nil, false
+		}
+		names = append(names, attached[i].Name)
+	}
+	if !refuseWhileSnapshotting(w, r, store, snapshots, vm.ProjectID, ids) {
+		return nil, false
+	}
+	auditDetail(w, "volumes:"+strings.Join(names, ","))
+	return ids, true
 }
 
 // refuseWhileVMDeleting answers 409 for a change to a VM being deleted, and tells whether it may go on.

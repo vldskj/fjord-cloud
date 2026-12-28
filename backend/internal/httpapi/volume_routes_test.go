@@ -469,7 +469,7 @@ func TestDetachFromADeletingVMIsRefused(t *testing.T) {
 	if code, body := e.do(t, http.MethodPost, "/volumes/"+id+"/attach", `{"vmId":"platform-web-01"}`); code != http.StatusNoContent {
 		t.Fatalf("attach: %d %v", code, body)
 	}
-	if err := e.store.MarkVirtualMachineDeleting(context.Background(), "platform", "platform-web-01"); err != nil {
+	if err := e.store.MarkVirtualMachineDeleting(context.Background(), "platform", "platform-web-01", nil); err != nil {
 		t.Fatal(err)
 	}
 	if code, body := e.do(t, http.MethodPost, "/volumes/"+id+"/detach", ""); code != http.StatusConflict || errCode(body) != "VM_DELETING" {
