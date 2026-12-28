@@ -15,6 +15,7 @@ import { AttachToVMDialog, DetachDialog, useVolumeRefresh, volumeMessage, Volume
 import { Alert, Badge, Button, Card, DescriptionList, Empty, PageHeader, Spinner, useConfirm } from "../ui";
 import { GrowDiskDialog } from "./growParts";
 import { StaleAlert } from "./listParts";
+import { snapshotHold, WhyNot } from "./holdParts";
 
 export function VolumeDetail() {
   const { t, language, statusText, errorText } = useI18n();
@@ -90,8 +91,14 @@ export function VolumeDetail() {
   // A held volume may be attached in the cluster: its status then says so, and restoreState that it is held.
   const held = volume.restoreState === "Held";
   const heldInUse = held && volume.status !== "Held";
-  const backupBlocked = !backups.data ? unknown(backups) : !backups.data.store.known ? t.backupStoreUnknown : backupBlockReason(t, volume);
-  const revertBlocked = reverting ? undefined : snapshots.data ? revertBlockReason(t, volume, own) : unknown(snapshots);
+  // What a snapshot of the volume, or its VM, keeps from happening to it.
+  const ownHold = snapshotHold(t, own);
+  const detachBlocked = vm?.status === "Deleting" ? t.errorVM_DELETING : undefined;
+  const notAvailable = volume.status === "Available" ? undefined : fill(t.revertBlockedBusy, { status: volumeStatusText(t, volume.status) });
+  const attachBlocked = notAvailable ?? ownHold;
+  const backupBlocked = !backups.data ? unknown(backups) : !backups.data.store.known ? t.backupStoreUnknown : (backupBlockReason(t, volume) ?? ownHold ?? (volume.growing ? t.growBusy : undefined));
+  const revertReason = volume.vmId || volume.status !== "Available" ? revertBlockReason(t, volume, own) : (ownHold ?? revertBlockReason(t, volume, own));
+  const revertBlocked = reverting ? undefined : snapshots.data ? revertReason : unknown(snapshots);
   const growBackup = volumeBackupWaiting(backups.data?.data, volume);
   const growBlocked = !growthOn
     ? t.growOff
@@ -190,19 +197,19 @@ export function VolumeDetail() {
               {t.growAction}
             </Button>
             {volume.vmId ? (
-              <Button icon={Link2Off} onClick={() => setDialog("detach")}>
+              <Button icon={Link2Off} disabled={Boolean(detachBlocked)} title={detachBlocked} onClick={() => setDialog("detach")}>
                 {t.volDetach}
               </Button>
             ) : (
-              <Button icon={Link2} disabled={volume.status !== "Available"} onClick={() => setDialog("attach")}>
+              <Button icon={Link2} disabled={Boolean(attachBlocked)} title={attachBlocked} onClick={() => setDialog("attach")}>
                 {t.volAttach}
               </Button>
             )}
             <Button
               variant="danger"
               icon={Trash2}
-              disabled={Boolean(volume.vmId) || heldInUse || isVolumeBusy(volume.status) || snapshots.isLoading}
-              title={volume.vmId ? t.volDeleteAttachedHint : heldInUse ? t.volDiskInUse : undefined}
+              disabled={Boolean(volume.vmId) || heldInUse || isVolumeBusy(volume.status) || snapshots.isLoading || Boolean(ownHold)}
+              title={volume.vmId ? t.volDeleteAttachedHint : heldInUse ? t.volDiskInUse : isVolumeBusy(volume.status) ? notAvailable : ownHold}
               loading={remove.isPending}
               onClick={onDelete}
             >
@@ -213,21 +220,15 @@ export function VolumeDetail() {
       />
       <StaleAlert query={detail} />
       {volume.vmId && <p className="muted small" style={{ margin: "-8px 0 0", textAlign: "right" }}>{t.volDeleteAttachedHint}</p>}
-      {snapshotsOn && blocked && (
-        <p className="muted small" style={{ margin: "-8px 0 0", textAlign: "right" }}>
-          {t.snapTake}: {blocked}
-        </p>
-      )}
-      {snapshotsOn && revertBlocked && (
-        <p className="muted small" style={{ margin: "-8px 0 0", textAlign: "right" }}>
-          {t.revertAction}: {revertBlocked}
-        </p>
-      )}
-      {growBlocked && (
-        <p className="muted small" style={{ margin: "-8px 0 0", textAlign: "right" }}>
-          {t.growAction}: {growBlocked}
-        </p>
-      )}
+      <WhyNot
+        actions={[
+          { label: t.snapTake, reason: snapshotsOn ? blocked : undefined },
+          { label: t.revertAction, reason: snapshotsOn ? revertBlocked : undefined },
+          { label: t.growAction, reason: growBlocked },
+          ...(volume.vmId ? [{ label: t.volDetach, reason: detachBlocked }] : [{ label: t.volAttach, reason: notAvailable ? undefined : attachBlocked }]),
+          { label: t.delete, reason: volume.vmId || notAvailable ? undefined : ownHold },
+        ]}
+      />
       {loadError && <Alert tone="error">{errorText(loadError)}</Alert>}
       {volume.growing && volume.growMessage && (
         <Alert tone="warning" title={t.growFailedTitle}>

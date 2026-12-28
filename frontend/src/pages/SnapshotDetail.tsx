@@ -6,7 +6,7 @@ import { api } from "../api";
 import type { Snapshot } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { useNavigateHere, useTellElsewhere } from "../app/leaving";
-import { BUSY_REFRESH_MS, keys, LIST_REFRESH_MS, untilLost, useVMs, useVolumes } from "../app/queries";
+import { BUSY_REFRESH_MS, keys, LIST_REFRESH_MS, untilLost, useSnapshots, useVMs, useVolumes } from "../app/queries";
 import { fill, formatBytes, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
 import {
@@ -25,6 +25,7 @@ import { VolumeStatus } from "./volumeParts";
 import { MakeImageDialog } from "./makeImageDialog";
 import { Alert, Button, Card, DescriptionList, Empty, PageHeader, Spinner, useConfirm } from "../ui";
 import { StaleAlert } from "./listParts";
+import { snapshotHold } from "./holdParts";
 
 export function SnapshotDetail() {
   const { t, language, statusText, errorText } = useI18n();
@@ -36,6 +37,7 @@ export function SnapshotDetail() {
   const refresh = useSnapshotRefresh(projectId);
   const vms = useVMs(projectId);
   const volumes = useVolumes(projectId);
+  const snapshots = useSnapshots(projectId, true);
   const [restoring, setRestoring] = useState(false);
   const [reverting, setReverting] = useState(false);
   const [makingImage, setMakingImage] = useState(false);
@@ -78,6 +80,11 @@ export function SnapshotDetail() {
   const known = sourceKnown(snapshot, volumes.data, vms.data);
   const sourceQuery = root ? vms : volumes;
   const loadError = [volumes, vms].find((query) => query.isError && !query.data)?.error;
+  // Another snapshot of the same disk keeps it from being reverted too.
+  const sourceHold = snapshotHold(
+    t,
+    (snapshots.data ?? []).filter((s) => s.source === snapshot.source && (root ? s.vmId === snapshot.vmId : s.volumeId === snapshot.volumeId)),
+  );
   const revertBlocked = !known
     ? sourceQuery.isLoading ? t.loading : t.loadFailed
     : !source && !sourceVM
@@ -85,8 +92,8 @@ export function SnapshotDetail() {
       : snapshot.status !== "Ready"
         ? snapshot.status === "Unknown" ? t.loadStale : t.revertSnapshotNotReady
         : sourceVM
-          ? rootSnapshotBlockReason(t, statusText, sourceVM.status)
-          : source && revertBlockReason(t, source, [snapshot]);
+          ? (rootSnapshotBlockReason(t, statusText, sourceVM.status) ?? sourceHold)
+          : source && (revertBlockReason(t, source, [snapshot]) ?? sourceHold);
   const revertLabel = root ? t.vmRevertFromSnapshot : t.revertFromSnapshot;
 
   async function onDelete() {

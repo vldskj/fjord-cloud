@@ -1,0 +1,116 @@
+import { expect, test, type Page } from "@playwright/test";
+
+// What the API refuses while something else goes on with the same VM or volume is off on its pages, with the reason.
+
+const createdAt = "2026-12-27T00:00:00Z";
+const GIB = 2 ** 30;
+
+type Row = Record<string, unknown>;
+type Mock = { vm?: Row; detail?: Row; volume?: Row; snapshots?: Row[]; backups?: Row[] };
+
+async function open(page: Page, path: string, m: Mock) {
+  const vm = {
+    id: "x", projectId: "p", name: "web", createdAt, status: "Stopped", cpu: 1, memoryBytes: GIB, rootDiskBytes: 20 * GIB, imageId: "i", subnetId: "",
+    osType: "linux", firmware: "bios", ...m.vm,
+  };
+  const volume = { id: "d", projectId: "p", name: "data-1", status: "Available", sizeBytes: 20 * GIB, createdAt, ...m.volume };
+  const media = { drive: true, imageId: "iso", status: "Inserted" };
+  const all: Record<string, unknown> = {
+    "/auth/me": { id: "me", displayName: "나", role: "user", mustChangePassword: false },
+    "/projects": [{ id: "p", name: "P", description: "", createdAt }],
+    "/projects/p/vms": [vm],
+    "/projects/p/vms/x": { virtualMachine: vm, runtimeStatus: vm.status, events: [], securityGroups: [], dataVolumePhase: "Succeeded", pvcCapacity: "20Gi", media, ...m.detail },
+    "/projects/p/volumes": [volume],
+    "/projects/p/volumes/d": volume,
+    "/projects/p/snapshots": m.snapshots ?? [],
+    "/projects/p/snapshots/ready": (m.snapshots ?? []).find((s) => s.id === "ready"),
+  };
+  await page.addInitScript(() => window.localStorage.setItem("fjord-language", "ko"));
+  await page.route("**/api/v1/**", (route) => {
+    const at = new URL(route.request().url()).pathname.replace("/api/v1", "");
+    if (at === "/health") {
+      return route.fulfill({ json: { status: "ok", vpcNetworking: true, snapshots: true, volumeGrowth: true, vmMoves: true, backups: Boolean(m.backups) } });
+    }
+    if (at === "/projects/p/backups") {
+      return route.fulfill({ json: { data: m.backups ?? [], store: { known: true } } });
+    }
+    return route.fulfill({ json: { data: all[at] ?? [] } });
+  });
+  await page.goto(`/projects/p/${path}`);
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+}
+
+const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+
+async function off(page: Page, names: string[], reason: string) {
+  for (const name of names) {
+    await expect(button(page, name), name).toBeDisabled();
+    await expect(button(page, name), name).toHaveAttribute("title", reason);
+  }
+}
+
+async function on(page: Page, names: string[]) {
+  for (const name of names) {
+    await expect(button(page, name), name).toBeEnabled();
+  }
+}
+
+const snapshot = (id: string, status: string, extra: Row = {}) => ({
+  id, projectId: "p", name: id, source: "rootdisk", volumeId: "", volumeName: "", vmId: "x", vmName: "web", sizeBytes: 20 * GIB, status, createdAt, ...extra,
+});
+const ofVolume = { source: "volume", volumeId: "d", volumeName: "data-1", vmId: undefined };
+const attached = { status: "InUse", vmId: "x" };
+
+test("with nothing else going on, a stopped VM and its disks can be changed", async ({ page }) => {
+  await open(page, "vms/x", { volume: attached, snapshots: [snapshot("ready", "Ready")], backups: [] });
+  await on(page, ["시작", "삭제", "이미지로 만들기", "백업 만들기"]);
+  await page.getByRole("tab", { name: "볼륨" }).click();
+  await on(page, ["볼륨 추가", "떼기", "바꾸기", "빼기", "크기 늘리기"]);
+  await page.getByRole("tab", { name: "스냅샷" }).click();
+  await on(page, ["스냅샷 뜨기", "스냅샷으로 되돌리기"]);
+});
+
+test("a VM that a move turns off and on keeps its disks and snapshots as they are", async ({ page }) => {
+  const reason = "관리자가 가상 머신을 옮기는 중입니다";
+  await open(page, "vms/x", { volume: attached, snapshots: [snapshot("ready", "Ready")], detail: { moving: true }, backups: [] });
+  await off(page, ["시작", "다시 시작", "이미지로 만들기", "백업 만들기"], reason);
+  await on(page, ["삭제"]);
+  await page.getByRole("tab", { name: "볼륨" }).click();
+  await off(page, ["볼륨 추가", "떼기", "바꾸기", "빼기"], reason);
+  await page.getByRole("tab", { name: "스냅샷" }).click();
+  await off(page, ["스냅샷 뜨기", "스냅샷으로 되돌리기"], reason);
+});
+
+test("a VM being deleted keeps its volumes and its ISO", async ({ page }) => {
+  await open(page, "vms/x/volumes", { volume: attached, vm: { status: "Deleting" } });
+  await off(page, ["볼륨 추가", "떼기", "바꾸기", "빼기"], "가상 머신을 삭제하는 중입니다");
+  await page.goto("/projects/p/volumes/d");
+  await off(page, ["떼기"], "가상 머신을 삭제하는 중입니다");
+});
+
+for (const [status, reason] of [["Creating", "스냅샷을 뜨는 중입니다"], ["Failed", "실패한 스냅샷을 먼저 지우세요"]]) {
+  test(`a VM whose root disk has a snapshot that is ${status} neither starts nor goes`, async ({ page }) => {
+    const snapshots = [snapshot("ready", "Ready"), snapshot("other", status)];
+    await open(page, "vms/x", { snapshots, backups: [] });
+    await off(page, ["시작", "삭제", "백업 만들기"], reason);
+    await expect(page.getByText(`시작 · 삭제: ${reason}`)).toBeVisible();
+    await page.getByRole("tab", { name: "스냅샷" }).click();
+    await off(page, ["스냅샷으로 되돌리기"], reason);
+    await on(page, ["스냅샷 뜨기"]);
+    await page.goto("/projects/p/snapshots/ready");
+    await expect(page.getByText(new RegExp(`되돌리기: ${reason}`))).toBeVisible();
+  });
+
+  test(`a volume that has a snapshot that is ${status} is not attached, reverted, backed up or deleted`, async ({ page }) => {
+    await open(page, "volumes/d", { snapshots: [snapshot("ready", "Ready", ofVolume), snapshot("other", status, ofVolume)], backups: [] });
+    await off(page, ["가상 머신에 붙이기", "스냅샷으로 되돌리기", "백업 만들기", "삭제"], reason);
+    await on(page, ["스냅샷 뜨기", "크기 늘리기"]);
+    await expect(page.getByText(`스냅샷으로 되돌리기 · 가상 머신에 붙이기 · 삭제: ${reason}`)).toBeVisible();
+  });
+}
+
+test("a VM does not start while a snapshot of its volume is taken, and can be deleted without the volume", async ({ page }) => {
+  await open(page, "vms/x", { volume: attached, snapshots: [snapshot("other", "Creating", ofVolume)] });
+  await off(page, ["시작"], "스냅샷을 뜨는 중입니다");
+  await on(page, ["삭제"]);
+});

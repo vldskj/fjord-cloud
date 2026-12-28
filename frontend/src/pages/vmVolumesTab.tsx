@@ -21,7 +21,8 @@ export type Cdrom = { index: 0 | 1; name: string; sizeBytes?: number };
 
 // VolumesTab lists a VM's root disk and attached volumes, with where each shows up in the guest.
 // rootImport is the root disk's image import progress while it is not done yet. rootGrowing says the cluster has not
-// given the root disk the VM's size yet; rootBusy is why the VM's disk cannot change now.
+// given the root disk the VM's size yet; rootBusy is why the VM's disk cannot change now, volumesBlocked why no volume can
+// be attached or detached, and driveBlocked why no ISO can be put in or taken out.
 export function VolumesTab({
   projectId,
   vm,
@@ -29,6 +30,8 @@ export function VolumesTab({
   rootGrowing,
   rootGrowMessage,
   rootBusy,
+  volumesBlocked,
+  driveBlocked,
   onRootGrown,
   imageName,
   rootImport,
@@ -43,6 +46,8 @@ export function VolumesTab({
   rootGrowing: boolean;
   rootGrowMessage?: string;
   rootBusy?: string;
+  volumesBlocked?: string;
+  driveBlocked?: string;
   onRootGrown: () => void;
   imageName: string;
   rootImport: string;
@@ -93,12 +98,17 @@ export function VolumesTab({
         }
         description={t.volDisksHint}
         actions={
-          <Button variant="primary" icon={Plus} disabled={full || !volumes.isSuccess} title={full ? t.volLimitReached : undefined} onClick={() => setAttaching(true)}>
+          <Button variant="primary" icon={Plus} disabled={Boolean(volumesBlocked) || full || !volumes.isSuccess} title={volumesBlocked ?? (full ? t.volLimitReached : undefined)} onClick={() => setAttaching(true)}>
             {t.volAttachVolume}
           </Button>
         }
         flush
       >
+        {volumesBlocked && (
+          <p className="muted small" style={{ margin: 0, padding: "8px 16px", textAlign: "right" }}>
+            {volumesBlocked}
+          </p>
+        )}
         {eject.isError && (
           <div style={{ padding: 16 }}>
             <Alert tone="error">{errorText(eject.error)}</Alert>
@@ -170,8 +180,8 @@ export function VolumesTab({
                     <Button
                       size="sm"
                       variant="ghost"
-                      disabled={!stopped || eject.isPending}
-                      title={stopped ? undefined : t.makeImageStopFirst}
+                      disabled={Boolean(driveBlocked) || !stopped || eject.isPending}
+                      title={driveBlocked ?? (stopped ? undefined : t.makeImageStopFirst)}
                       onClick={() => void askEject(cd)}
                     >
                       {t.volEject}
@@ -179,7 +189,7 @@ export function VolumesTab({
                   </td>
                 </tr>
               ))}
-              <MediaRow projectId={projectId} vm={vm} media={media} stopped={stopped} />
+              <MediaRow projectId={projectId} vm={vm} media={media} stopped={stopped} blocked={driveBlocked} />
               {attached.map((v) => (
                 <tr key={v.id}>
                   <td>
@@ -193,7 +203,7 @@ export function VolumesTab({
                     {v.devicePath}
                   </td>
                   <td className="num">
-                    <Button size="sm" variant="ghost" onClick={() => setDetaching(v)}>
+                    <Button size="sm" variant="ghost" disabled={Boolean(volumesBlocked)} title={volumesBlocked} onClick={() => setDetaching(v)}>
                       {t.volDetach}
                     </Button>
                   </td>
