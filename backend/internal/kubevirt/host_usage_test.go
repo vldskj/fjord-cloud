@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -193,8 +195,15 @@ func TestHostUsageOfOddAnswers(t *testing.T) {
 
 // The account whose token goes to kubelets reads what nodes use and nothing else, and the API gets tokens of no other.
 func TestHostStatsAccount(t *testing.T) {
-	raw, err := os.ReadFile("../../../deploy/dev/fjord.yaml")
-	if err != nil {
+	var raw []byte // every manifest there is, whichever gets deployed
+	if err := filepath.WalkDir("../../../deploy", func(path string, _ os.DirEntry, err error) error {
+		if err != nil || (filepath.Ext(path) != ".yaml" && filepath.Ext(path) != ".yml") {
+			return err
+		}
+		text, err := os.ReadFile(path)
+		raw = append(append(raw, "\n---\n"...), text...)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	roles, bound := map[string][]rbacv1.PolicyRule{}, []string{}
@@ -206,7 +215,7 @@ func TestHostStatsAccount(t *testing.T) {
 		}
 		switch role.Kind {
 		case "Role", "ClusterRole":
-			roles[role.Name] = role.Rules
+			roles[role.Namespace+"/"+role.Name] = role.Rules
 		case "RoleBinding", "ClusterRoleBinding":
 			var binding rbacv1.RoleBinding
 			if err := yaml.Unmarshal([]byte(document), &binding); err != nil {
@@ -232,12 +241,15 @@ func TestHostStatsAccount(t *testing.T) {
 	if fmt.Sprint(bound) != "[fjord-host-stats]" {
 		t.Errorf("it is bound to %v", bound)
 	}
-	if got := fmt.Sprintf("%+v", roles["fjord-host-stats"]); got != fmt.Sprintf("%+v", []rbacv1.PolicyRule{{Verbs: []string{"get"}, APIGroups: []string{""}, Resources: []string{"nodes/stats"}}}) {
+	if got := fmt.Sprintf("%+v", roles["/fjord-host-stats"]); got != fmt.Sprintf("%+v", []rbacv1.PolicyRule{{Verbs: []string{"get"}, APIGroups: []string{""}, Resources: []string{"nodes/stats"}}}) {
 		t.Errorf("it may %s", got)
 	}
 	found := false
 	for name, rules := range roles {
 		for _, rule := range rules {
+			if strings.Contains(strings.Join(slices.Concat(rule.APIGroups, rule.Resources, rule.Verbs), " "), "*") {
+				t.Errorf("%s has a wildcard, which gives tokens too: %+v", name, rule)
+			}
 			if strings.Contains(strings.Join(rule.Resources, " "), "serviceaccounts") {
 				found = true
 				if fmt.Sprint(rule.Resources, rule.ResourceNames, rule.Verbs) != "[serviceaccounts/token] [fjord-host-stats] [create]" {
