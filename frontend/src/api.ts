@@ -268,6 +268,8 @@ export type VirtualMachineDetail = {
   events: RuntimeEvent[] | null; // null when the cluster reported none
   moving?: boolean; // an admin moves it to another host by turning it off and on
   stateUnread?: boolean; // the cluster did not answer in time: what only it knows is left out
+  // The disk that keeps the VM from starting, as it could not be made. A volume has its name.
+  failedDisk?: { kind: "root" | "volume" | "installIso" | "driverIso" | "media"; name?: string };
   media?: MediaDrive; // the VM's own CD-ROM drive; missing when it could not be read
 };
 
