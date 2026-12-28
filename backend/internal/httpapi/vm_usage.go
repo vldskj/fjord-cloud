@@ -32,21 +32,30 @@ const (
 	vmUsageStoreWait = 12 * time.Second
 )
 
-// VMUsageSync writes down what the VMs use. Nothing waits for it: a round that fails is one that nobody read.
-type VMUsageSync struct {
-	reader   VMUsageReader
-	store    VMUsageStore
-	failures failureLog
-	cleaned  time.Time // when old usage was last deleted
-	now      func() time.Time
+// UsageSync writes down what is used, once a round. Nothing waits for it: a round that fails is one that nobody read.
+type UsageSync struct {
+	// read returns what writes down what it read; unread is what of it could not be, by name.
+	read      func(ctx context.Context) (save func(ctx context.Context, at time.Time) error, unread map[string]error, err error)
+	deleteOld func(ctx context.Context, before time.Time) error
+	failures  failureLog
+	cleaned   time.Time // when old usage was last deleted
+	now       func() time.Time
 }
 
-func NewVMUsageSync(reader VMUsageReader, store VMUsageStore) *VMUsageSync {
-	return &VMUsageSync{reader: reader, store: store, now: time.Now, failures: failureLog{loop: "vm usage", logged: map[string]time.Time{}}}
+func newUsageSync(name string, read func(context.Context) (func(context.Context, time.Time) error, map[string]error, error), deleteOld func(context.Context, time.Time) error) *UsageSync {
+	return &UsageSync{read: read, deleteOld: deleteOld, now: time.Now, failures: failureLog{loop: name, logged: map[string]time.Time{}}}
+}
+
+// NewVMUsageSync writes down what the VMs use.
+func NewVMUsageSync(reader VMUsageReader, store VMUsageStore) *UsageSync {
+	return newUsageSync("vm usage", func(ctx context.Context) (func(context.Context, time.Time) error, map[string]error, error) {
+		samples, unread, err := reader.VirtualMachineUsage(ctx)
+		return func(ctx context.Context, at time.Time) error { return store.SaveVMUsage(ctx, at, samples) }, unread, err
+	}, store.DeleteOldVMUsage)
 }
 
 // Run reads once and then at every interval until ctx ends.
-func (s *VMUsageSync) Run(ctx context.Context, every time.Duration) {
+func (s *UsageSync) Run(ctx context.Context, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
@@ -59,22 +68,22 @@ func (s *VMUsageSync) Run(ctx context.Context, every time.Duration) {
 	}
 }
 
-func (s *VMUsageSync) round(ctx context.Context) {
+func (s *UsageSync) round(ctx context.Context) {
 	failures := map[string]error{}
 	defer func() { s.failures.note(failures) }()
 	at := s.now().Truncate(time.Microsecond) // as exact as PostgreSQL
 	readCtx, cancel := context.WithTimeout(ctx, vmUsageReadWait)
 	defer cancel()
-	samples, unread, err := s.reader.VirtualMachineUsage(readCtx)
-	for node, err := range unread {
-		failures["read "+node] = err
+	save, unread, err := s.read(readCtx)
+	for what, err := range unread {
+		failures["read "+what] = err
 	}
 	if err != nil {
 		failures["read"] = err
 	} else {
 		saveCtx, cancel := context.WithTimeout(ctx, vmUsageStoreWait)
 		defer cancel()
-		if err := s.store.SaveVMUsage(saveCtx, at, samples); err != nil {
+		if err := save(saveCtx, at); err != nil {
 			failures["save"] = err
 		}
 	}
@@ -83,7 +92,7 @@ func (s *VMUsageSync) round(ctx context.Context) {
 	}
 	cleanCtx, cancel := context.WithTimeout(ctx, vmUsageStoreWait)
 	defer cancel()
-	if err := s.store.DeleteOldVMUsage(cleanCtx, at.Add(-domain.VMUsageKept)); err != nil {
+	if err := s.deleteOld(cleanCtx, at.Add(-domain.VMUsageKept)); err != nil {
 		failures["delete old usage"] = err
 		return
 	}
@@ -135,11 +144,16 @@ func registerVMUsageRoutes(router chi.Router, store Store, usage VMUsageStore) {
 	})
 }
 
-// readVMUsage reads the last length of a VM's usage in whole steps. It ends where a round has surely been written if
-// all is well, so that the last step is not empty for being too new.
+// usageRange is the last length in whole steps. It ends where a round has surely been written if all is well, so that
+// the last step is not empty for being too new.
+func usageRange(now time.Time, length, step time.Duration) (from, to time.Time) {
+	to = now.UTC().Add(-domain.VMUsageEvery - vmUsageReadWait).Truncate(step)
+	return to.Add(-length), to
+}
+
+// readVMUsage reads the last length of a VM's usage.
 func readVMUsage(ctx context.Context, usage VMUsageStore, vm domain.VirtualMachine, now time.Time, length, step time.Duration) (vmUsageAnswer, error) {
-	to := now.UTC().Add(-domain.VMUsageEvery - vmUsageReadWait).Truncate(step)
-	from := to.Add(-length)
+	from, to := usageRange(now, length, step)
 	answer := vmUsageAnswer{From: from, To: to, StepSeconds: int(step / time.Second)}
 	readings, err := usage.ListVMUsage(ctx, vm.ProjectID, vm.ID, from.Add(-3*domain.VMUsageEvery))
 	if err != nil {

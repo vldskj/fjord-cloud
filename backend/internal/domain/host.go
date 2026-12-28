@@ -36,9 +36,12 @@ type Host struct {
 	WhyNoVMs string `json:"whyNoVms,omitempty"`
 	Cores    int64  `json:"cores"`
 	// MemoryBytes is what may be given out of the host's memory.
-	MemoryBytes int64  `json:"memoryBytes"`
-	OS          string `json:"os"`
-	Version     string `json:"kubernetesVersion"`
+	MemoryBytes int64 `json:"memoryBytes"`
+	// MemoryCapacity is all of the host's memory, and Address where it is reached inside the cluster.
+	MemoryCapacity int64  `json:"-"`
+	Address        string `json:"-"`
+	OS             string `json:"os"`
+	Version        string `json:"kubernetesVersion"`
 
 	// Load is what is given out there; nil when it could not be read.
 	Load *HostLoad `json:"load,omitempty"`

@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent, PointerEvent } from "react";
 import { api } from "../api";
-import type { UsagePoint, UsageRange, VirtualMachine, VMUsage } from "../api";
+import type { UsagePoint, UsageRange, VirtualMachine } from "../api";
 import { keys, untilLost } from "../app/queries";
 import { fill, formatBytes, formatRate, formatTime } from "../format";
 import { useI18n } from "../i18n";
@@ -10,10 +10,12 @@ import type { Language, Messages } from "../i18n";
 import { Alert, Card, Empty, Segmented, Spinner } from "../ui";
 import { StaleAlert } from "./listParts";
 
-type Measure = Exclude<keyof UsagePoint, "at" | "state">;
-type Line = { measure: Measure; name: string; format: (value: number) => string };
+// A step of what is charted, with a value or null for each measure of its charts.
+type Point = Pick<UsagePoint, "at" | "state">;
+type Usage = { from: string; to: string; stepSeconds: number; points: Point[] };
+type Line = { measure: string; name: string; format: (value: number) => string };
 // max is the top of the scale; without one it follows the values. of says how much there is, beside the latest value.
-type Chart = { title: string; lines: Line[]; max?: number; tick: (value: number) => string; of?: string; silent?: string };
+export type Chart = { title: string; lines: Line[]; max?: number; tick: (value: number) => string; of?: string; silent?: string };
 
 function chartsOf(vm: VirtualMachine, t: Messages): Chart[] {
   const percent = (value: number) => `${Math.round(value)}%`;
@@ -34,22 +36,44 @@ function chartsOf(vm: VirtualMachine, t: Messages): Chart[] {
   ];
 }
 
-// MonitoringTab shows what a VM used. While it was off, and where nobody could read it, there is a gap that says so, never 0.
+const valueOf = (point: Point, measure: string) => (point as unknown as Record<string, number | null | undefined>)[measure] ?? null;
+
+// MonitoringTab shows what a VM used.
 export function MonitoringTab({ projectId, vm }: { projectId: string; vm: VirtualMachine }) {
-  const { t, language, errorText } = useI18n();
+  const { t } = useI18n();
+  return (
+    <UsageCharts
+      // One made anew under the same name is another VM.
+      queryKey={[...keys.vm(projectId, vm.id), "usage", vm.createdAt]}
+      load={(range, signal) => api.vmUsage(projectId, vm.id, range, signal)}
+      charts={() => chartsOf(vm, t)}
+      off={t.usageOff}
+    />
+  );
+}
+
+type UsageChartsProps<T> = {
+  queryKey: readonly unknown[];
+  load: (range: UsageRange, signal: AbortSignal) => Promise<T>;
+  charts: (data?: T) => Chart[];
+  off: string; // what the state "off" is called
+};
+
+// UsageCharts shows what something used. While it was off, and where nobody could read it, there is a gap that says so, never 0.
+export function UsageCharts<T extends Usage>({ queryKey, load, charts: chartsFor, off }: UsageChartsProps<T>) {
+  const { t, errorText } = useI18n();
   const [range, setRange] = useState<UsageRange>("1h");
   const [view, setView] = useState<"chart" | "table">("chart");
   // The step under the pointer, by its time: the four charts share it, and it stays in place when newer ones come.
   const [picked, setPicked] = useState<string>();
   const usage = useQuery({
-    // One made anew under the same name is another VM.
-    queryKey: [...keys.vm(projectId, vm.id), "usage", vm.createdAt, range],
-    queryFn: ({ signal }) => api.vmUsage(projectId, vm.id, range, signal),
-    refetchInterval: untilLost<VMUsage>(60000),
+    queryKey: [...queryKey, range],
+    queryFn: ({ signal }) => load(range, signal),
+    refetchInterval: untilLost<T>(60000),
   });
   const data = usage.data;
-  const points = data?.points ?? [];
-  const charts = chartsOf(vm, t);
+  const points: Point[] = data?.points ?? [];
+  const charts = chartsFor(data);
   const seen = (state: UsagePoint["state"]) => view === "chart" && points.some((point) => point.state === state);
 
   return (
@@ -69,7 +93,7 @@ export function MonitoringTab({ projectId, vm }: { projectId: string; vm: Virtua
               { value: "24h", label: t.usageDay },
             ]}
           />
-          {seen("off") && <span className="vm-usage-key"><i className="vm-usage-off" />{t.usageOff}</span>}
+          {seen("off") && <span className="vm-usage-key"><i className="vm-usage-off" />{off}</span>}
           {seen("unread") && <span className="vm-usage-key"><i className="vm-usage-unread" />{t.statusUnknown}</span>}
         </div>
         <Segmented<"chart" | "table">
@@ -89,12 +113,12 @@ export function MonitoringTab({ projectId, vm }: { projectId: string; vm: Virtua
       ) : points.length === 0 ? (
         <Card><Empty title={t.usageNone} /></Card>
       ) : view === "table" ? (
-        <UsageTable charts={charts} points={points} stepSeconds={data.stepSeconds} />
+        <UsageTable charts={charts} points={points} stepSeconds={data.stepSeconds} off={off} />
       ) : (
         <div className="vm-usage-grid" onPointerLeave={() => setPicked(undefined)}>
           {charts.map((chart) => (
             <UsageCard key={chart.title} chart={chart} from={Date.parse(data.from)} to={Date.parse(data.to)} step={data.stepSeconds * 1000}
-              points={points} picked={picked} onPick={setPicked} />
+              points={points} picked={picked} onPick={setPicked} off={off} />
           ))}
         </div>
       )}
@@ -102,8 +126,8 @@ export function MonitoringTab({ projectId, vm }: { projectId: string; vm: Virtua
   );
 }
 
-function stateText(state: UsagePoint["state"], t: Messages) {
-  return state === "off" ? t.usageOff : t.statusUnknown;
+function stateText(state: UsagePoint["state"], off: string, t: Messages) {
+  return state === "off" ? off : t.statusUnknown;
 }
 
 // when names a step: a minute by its time, a longer one from when to when.
@@ -112,7 +136,7 @@ function when(at: string, step: number, language: Language) {
   return step <= 60000 ? start : `${start} ~ ${formatTime(new Date(Date.parse(at) + step).toISOString(), language)}`;
 }
 
-function UsageTable({ charts, points, stepSeconds }: { charts: Chart[]; points: UsagePoint[]; stepSeconds: number }) {
+function UsageTable({ charts, points, stepSeconds, off }: { charts: Chart[]; points: Point[]; stepSeconds: number; off: string }) {
   const { t, language } = useI18n();
   const lines = charts.flatMap((chart) => chart.lines.map((line) => ({ ...line, label: chart.lines.length > 1 ? `${chart.title} ${line.name}` : chart.title })));
   return (
@@ -130,9 +154,12 @@ function UsageTable({ charts, points, stepSeconds }: { charts: Chart[]; points: 
               <tr key={point.at}>
                 <td>{when(point.at, stepSeconds * 1000, language)}</td>
                 {point.state === "ok" ? (
-                  lines.map(({ measure, format }) => <td key={measure} className="num">{point[measure] === null ? "—" : format(point[measure])}</td>)
+                  lines.map(({ measure, format }) => {
+                    const value = valueOf(point, measure);
+                    return <td key={measure} className="num">{value === null ? "—" : format(value)}</td>;
+                  })
                 ) : (
-                  <td colSpan={lines.length} className="muted">{stateText(point.state, t)}</td>
+                  <td colSpan={lines.length} className="muted">{stateText(point.state, off, t)}</td>
                 )}
               </tr>
             ))}
@@ -168,15 +195,15 @@ function scaleTop(highest: number) {
   }
 }
 
-type CardProps = { chart: Chart; from: number; to: number; step: number; points: UsagePoint[]; picked?: string; onPick: (at?: string) => void };
+type CardProps = { chart: Chart; from: number; to: number; step: number; points: Point[]; picked?: string; onPick: (at?: string) => void; off: string };
 
-function UsageCard({ chart, from, to, step, points, picked, onPick }: CardProps) {
+function UsageCard({ chart, from, to, step, points, picked, onPick, off }: CardProps) {
   const { t, language } = useI18n();
   const box = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(560);
   const last = points[points.length - 1];
   const { lines } = chart;
-  const untold = chart.silent && points.some((point) => point.state === "ok") && lines.every((line) => points.every((point) => point[line.measure] === null));
+  const untold = chart.silent && points.some((point) => point.state === "ok") && lines.every((line) => points.every((point) => valueOf(point, line.measure) === null));
   useLayoutEffect(() => {
     const element = box.current;
     if (!element) {
@@ -189,9 +216,9 @@ function UsageCard({ chart, from, to, step, points, picked, onPick }: CardProps)
     return () => observer.disconnect();
   }, [untold]);
 
-  const max = chart.max ?? scaleTop(Math.max(...points.flatMap((point) => lines.map((line) => point[line.measure] ?? 0))));
+  const max = chart.max ?? scaleTop(Math.max(...points.flatMap((point) => lines.map((line) => valueOf(point, line.measure) ?? 0))));
   const xAt = (time: number) => LEFT + ((width - LEFT - RIGHT) * (time - from)) / (to - from);
-  const x = (point: UsagePoint) => xAt(Date.parse(point.at) + step / 2);
+  const x = (point: Point) => xAt(Date.parse(point.at) + step / 2);
   const bottom = HEIGHT - BOTTOM;
   const y = (value: number) => TOP + (bottom - TOP) * (1 - Math.min(value, max) / max);
   const pickedIndex = points.findIndex((point) => point.at === picked);
@@ -210,15 +237,15 @@ function UsageCard({ chart, from, to, step, points, picked, onPick }: CardProps)
       }
     }
   }
-  const path = (measure: Measure) =>
+  const path = (measure: string) =>
     points.map((point, i) => {
-      const value = point[measure];
+      const value = valueOf(point, measure);
       if (value === null) {
         return "";
       }
-      const alone = (points[i - 1]?.[measure] ?? null) === null;
+      const alone = (i === 0 || valueOf(points[i - 1], measure) === null);
       // A single known step between gaps would be a line without length: it gets a short one.
-      if (alone && (points[i + 1]?.[measure] ?? null) === null) {
+      if (alone && (i === points.length - 1 || valueOf(points[i + 1], measure) === null)) {
         return `M${(x(point) - 2).toFixed(1)} ${y(value).toFixed(1)}h4`;
       }
       return `${alone ? "M" : "L"}${x(point).toFixed(1)} ${y(value).toFixed(1)}`;
@@ -244,8 +271,8 @@ function UsageCard({ chart, from, to, step, points, picked, onPick }: CardProps)
     <Card title={chart.title}>
       <div className="vm-usage-legend">
         {lines.map((line, i) => {
-          const value = last[line.measure];
-          const note = lines.length > 1 ? line.name : last.state !== "ok" ? stateText(last.state, t) : value === null ? "" : chart.of;
+          const value = valueOf(last, line.measure);
+          const note = lines.length > 1 ? line.name : last.state !== "ok" ? stateText(last.state, off, t) : value === null ? "" : chart.of;
           return (
             <span key={line.measure} className="vm-usage-now">
               {lines.length > 1 && <LineKey second={i > 0} />}
@@ -285,14 +312,14 @@ function UsageCard({ chart, from, to, step, points, picked, onPick }: CardProps)
                   ) : (
                     <Hatch x={start} width={size} />
                   )}
-                  {size > 70 && <text x={start + size / 2} y={(TOP + bottom) / 2 + 4} textAnchor="middle">{stateText(gap.state, t)}</text>}
+                  {size > 70 && <text x={start + size / 2} y={(TOP + bottom) / 2 + 4} textAnchor="middle">{stateText(gap.state, off, t)}</text>}
                 </g>
               );
             })}
             {lines.map((line, i) => <path key={line.measure} className={i ? "vm-usage-line is-second" : "vm-usage-line"} d={path(line.measure)} />)}
             {shown && <line className="vm-usage-cursor" x1={x(shown)} x2={x(shown)} y1={TOP} y2={bottom} />}
             {shown && lines.map((line, i) => {
-              const value = shown[line.measure];
+              const value = valueOf(shown, line.measure);
               return value !== null && <circle key={line.measure} className={i ? "vm-usage-dot is-second" : "vm-usage-dot"} cx={x(shown)} cy={y(value)} r="4" />;
             })}
           </svg>
@@ -300,10 +327,10 @@ function UsageCard({ chart, from, to, step, points, picked, onPick }: CardProps)
             <div className="vm-usage-tip" role="status" style={x(shown) > width * 0.6 ? { right: width - x(shown) + 10 } : { left: x(shown) + 10 }}>
               <div className="muted">{when(shown.at, step, language)}{step > 60000 && ` ${t.usageAverage}`}</div>
               {shown.state !== "ok" ? (
-                <div>{stateText(shown.state, t)}</div>
+                <div>{stateText(shown.state, off, t)}</div>
               ) : (
                 lines.map((line, i) => {
-                  const value = shown[line.measure];
+                  const value = valueOf(shown, line.measure);
                   return (
                     <div key={line.measure}>
                       {lines.length > 1 && <LineKey second={i > 0} />}

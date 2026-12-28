@@ -2,9 +2,9 @@ import { useQuery } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
 import { Link } from "react-router";
 import { api } from "../../api";
-import type { Host } from "../../api";
+import type { Host, StorageUsage } from "../../api";
 import { keys, LIST_REFRESH_MS } from "../../app/queries";
-import { fill, formatBytes } from "../../format";
+import { fill, formatBytes, formatTime } from "../../format";
 import { statusTone, useI18n } from "../../i18n";
 import { Alert, Badge, Button, Card, Empty, PageHeader, Spinner } from "../../ui";
 import { StaleAlert } from "../listParts";
@@ -14,6 +14,7 @@ export function Cluster() {
   const { t, statusText, errorText } = useI18n();
   const preflight = useQuery({ queryKey: keys.preflight, queryFn: ({ signal }) => api.preflight(signal), refetchInterval: LIST_REFRESH_MS });
   const hosts = useQuery({ queryKey: keys.adminHosts, queryFn: ({ signal }) => api.admin.hosts(signal), refetchInterval: LIST_REFRESH_MS });
+  const storage = useQuery({ queryKey: keys.adminStorage, queryFn: ({ signal }) => api.admin.storage(signal), refetchInterval: 60000 });
 
   return (
     <>
@@ -27,7 +28,7 @@ export function Cluster() {
           )
         }
         actions={
-          <Button icon={RefreshCw} loading={preflight.isFetching || hosts.isFetching} onClick={() => void Promise.all([preflight.refetch(), hosts.refetch()])}>
+          <Button icon={RefreshCw} loading={preflight.isFetching || hosts.isFetching} onClick={() => void Promise.all([preflight.refetch(), hosts.refetch(), storage.refetch()])}>
             {t.adminRecheck}
           </Button>
         }
@@ -35,7 +36,7 @@ export function Cluster() {
 
       <StaleAlert query={hosts} />
       {hosts.data?.map((host) => <HostDown key={host.name} host={host} />)}
-      {hosts.data && <Totals hosts={hosts.data} />}
+      {hosts.data && <Totals hosts={hosts.data} storage={storage.isLoading ? undefined : storage.data ?? null} />}
       <Card
         title={
           <>
@@ -47,7 +48,13 @@ export function Cluster() {
         {hosts.isLoading ? (
           <Empty title={<Spinner label={t.loading} />} />
         ) : hosts.data ? (
-          <HostTable hosts={hosts.data} />
+          <>
+            <HostTable hosts={hosts.data} />
+            <div className="share-key">
+              <span><b />{t.hostUsed}</span>
+              <span><i />{t.hostGiven}</span>
+            </div>
+          </>
         ) : (
           <div style={{ padding: 16 }}>
             <Alert tone="error">{errorText(hosts.error)}</Alert>
@@ -96,8 +103,8 @@ export function Cluster() {
 }
 
 // Totals counts only hosts that VMs can start on: what is left on the others is of no use.
-function Totals({ hosts }: { hosts: Host[] }) {
-  const { t } = useI18n();
+function Totals({ hosts, storage }: { hosts: Host[]; storage?: StorageUsage | null }) {
+  const { t, language } = useI18n();
   const able = hosts.filter((host) => !host.whyNoVms);
   const known = able.every((host) => host.load);
   const sum = (of: (host: Host) => number) => able.reduce((total, host) => total + of(host), 0);
@@ -128,19 +135,34 @@ function Totals({ hosts }: { hosts: Host[] }) {
         </span>
         {known && (
           <>
-            <Share given={givenMemory} all={memory}>
-              {`${t.hostGiven} ${formatBytes(givenMemory)} / ${formatBytes(memory)}`}
-            </Share>
+            <span className="stat-note">{`${t.hostGiven} ${formatBytes(givenMemory)} / ${formatBytes(memory)}`}</span>
             <span className="stat-note">{fill(t.hostMemoryLargest, { size: formatBytes(Math.max(0, ...able.map((host) => host.freeMemoryBytes))) })}</span>
           </>
         )}
       </div>
+      {storage !== undefined && (
+        <div className="stat">
+          <span className="stat-label">{t.hostStorageFree}</span>
+          <span className="stat-value">
+            {storage ? formatBytes(storage.totalBytes - storage.usedBytes) : "—"} {!storage && <small>{t.statusUnknown}</small>}
+          </span>
+          {storage && (
+            <>
+              <Share used={storage.usedBytes} all={storage.totalBytes} />
+              <span className="stat-note">{`${t.hostUsed} ${formatBytes(storage.usedBytes)} / ${formatBytes(storage.totalBytes)}`}</span>
+              {Date.now() - Date.parse(storage.at) > 5 * 60000 && <span className="stat-note">{fill(t.hostAsOf, { time: formatTime(storage.at, language) })}</span>}
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }
 
 function HostTable({ hosts }: { hosts: Host[] }) {
   const { t, language } = useI18n();
+  const used = (amount: number | null | undefined, text: (amount: number) => string) => `${t.hostUsed} ${amount == null ? t.statusUnknown : text(amount)}`;
+  const given = (host: Host, text: (load: NonNullable<Host["load"]>) => string) => `${t.hostGiven} ${host.load ? text(host.load) : t.statusUnknown}`;
   return (
     <div className="table-wrap">
       <table className="table">
@@ -149,8 +171,9 @@ function HostTable({ hosts }: { hosts: Host[] }) {
             <th>{t.name}</th>
             <th>{t.status}</th>
             <th>{t.hostRunsVms}</th>
-            <th>{t.hostCpuGiven}</th>
-            <th>{t.hostMemoryGiven}</th>
+            <th>CPU</th>
+            <th>{t.memory}</th>
+            <th>{t.hostDisk}</th>
             <th>{t.navVMs}</th>
           </tr>
         </thead>
@@ -177,19 +200,21 @@ function HostTable({ hosts }: { hosts: Host[] }) {
                 )}
               </td>
               <td>
-                <div className="cell-main">
-                  {host.load ? `${host.load.vcpus} vCPU` : t.statusUnknown}
-                  <span className="cell-sub">{fill(t.hostCores, { n: host.cores })}</span>
-                </div>
+                <Share used={host.usage?.cpuPercent} all={100}>
+                  <div>{used(host.usage?.cpuPercent, (n) => `${Math.round(n)}%`)}</div>
+                  <span className="cell-sub">{`${given(host, (load) => `${load.vcpus} vCPU`)} · ${fill(t.hostCores, { n: host.cores })}`}</span>
+                </Share>
               </td>
               <td>
-                {host.load ? (
-                  <Share given={host.load.memoryBytes} all={host.memoryBytes}>
-                    {`${formatBytes(host.load.memoryBytes)} / ${formatBytes(host.memoryBytes)}`}
-                  </Share>
-                ) : (
-                  t.statusUnknown
-                )}
+                <Share used={host.usage?.memoryBytes} given={host.load?.memoryBytes} all={host.usage?.memoryTotalBytes ?? host.memoryBytes}>
+                  <div>{used(host.usage?.memoryBytes, (n) => `${formatBytes(n)} / ${formatBytes(host.usage?.memoryTotalBytes ?? host.memoryBytes)}`)}</div>
+                  <span className="cell-sub">{given(host, (load) => `${formatBytes(load.memoryBytes)} / ${formatBytes(host.memoryBytes)}`)}</span>
+                </Share>
+              </td>
+              <td>
+                <Share used={host.usage?.diskBytes} all={host.usage?.diskTotalBytes}>
+                  {used(host.usage?.diskBytes, (n) => `${formatBytes(n)} / ${formatBytes(host.usage?.diskTotalBytes ?? 0)}`)}
+                </Share>
               </td>
               <td>{host.load?.vms ?? t.statusUnknown}</td>
             </tr>

@@ -21,10 +21,12 @@ type HostReader interface {
 type hostAnswer struct {
 	domain.Host
 	FreeMemoryBytes int64 `json:"freeMemoryBytes"`
+	// Usage is what the host uses now; nil when that is not known.
+	Usage *domain.HostUsage `json:"usage,omitempty"`
 }
 
 // registerHostRoutes has the hosts, which only admins get to (WithAccounts).
-func registerHostRoutes(router chi.Router, store Store, hosts HostReader) {
+func registerHostRoutes(router chi.Router, store Store, hosts HostReader, usage HostUsageStore) {
 	list := func(w http.ResponseWriter, r *http.Request) (context.Context, context.CancelFunc, []domain.Host, bool) {
 		if hosts == nil {
 			writeError(w, http.StatusNotImplemented, "HOSTS_DISABLED", "there is no cluster to read hosts from")
@@ -42,14 +44,15 @@ func registerHostRoutes(router chi.Router, store Store, hosts HostReader) {
 	}
 
 	router.Get("/api/v1/admin/hosts", func(w http.ResponseWriter, r *http.Request) {
-		_, cancel, found, ok := list(w, r)
+		ctx, cancel, found, ok := list(w, r)
 		if !ok {
 			return
 		}
 		defer cancel()
+		used := usageOfHosts(ctx, usage, "")
 		answer := make([]hostAnswer, len(found))
 		for i, host := range found {
-			answer[i] = hostAnswer{host, host.FreeMemory()}
+			answer[i] = hostAnswer{host, host.FreeMemory(), used[host.Name]}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"data": answer})
 	})
@@ -61,14 +64,14 @@ func registerHostRoutes(router chi.Router, store Store, hosts HostReader) {
 		}
 		defer cancel()
 		for _, host := range found {
-			if host.Name != chi.URLParam(r, "hostName") {
+			if host.Name != hostNameParam(r) {
 				continue
 			}
 			answer := struct {
 				hostAnswer
 				VMs       []domain.HostVM `json:"virtualMachines"`
 				VMsUnread bool            `json:"virtualMachinesUnread,omitempty"`
-			}{hostAnswer: hostAnswer{host, host.FreeMemory()}}
+			}{hostAnswer: hostAnswer{host, host.FreeMemory(), usageOfHosts(ctx, usage, host.Name)[host.Name]}}
 			vms, err := hosts.HostVMs(ctx, host.Name)
 			if err != nil {
 				log.Printf("read what runs on host %s: %v", host.Name, err)

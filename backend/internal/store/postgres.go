@@ -358,7 +358,7 @@ SELECT * FROM (VALUES
 ) AS defaults (id, project_id, name, os_type, source_url, status, scope)
 WHERE EXISTS (SELECT 1 FROM first)
 ON CONFLICT (id) DO NOTHING;
-`+securityGroupSchema+seedDefaultSecurityGroups+floatingIPSchema+loadBalancerSchema+vpcDNSSchema+vmAddressSchema+containerSchema+accountSchema+projectQuotaSchema+kubernetesClusterSchema+kubernetesWorkerSchema+auditSchema+keyPairSchema+vmUsageSchema)
+`+securityGroupSchema+seedDefaultSecurityGroups+floatingIPSchema+loadBalancerSchema+vpcDNSSchema+vmAddressSchema+containerSchema+accountSchema+projectQuotaSchema+kubernetesClusterSchema+kubernetesWorkerSchema+auditSchema+keyPairSchema+vmUsageSchema+hostUsageSchema)
 	return err
 }
 

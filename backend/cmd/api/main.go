@@ -123,6 +123,13 @@ func main() {
 		if err != nil {
 			log.Fatalf("vm usage reader setup failed: %v", err)
 		}
+		hostUsageReader, err := kubevirt.NewDynamicHostUsageReader(statusReader, cfg.KubeconfigPath, cfg.KubeletInsecureTLS)
+		if err != nil {
+			log.Fatalf("host usage reader setup failed: %v", err)
+		}
+		if cfg.KubeletInsecureTLS {
+			log.Print("FJORD_KUBELET_INSECURE_TLS is on: what the hosts use is read without checking whose certificate it is")
+		}
 		uploads := httpapi.NewUploadTable()
 		imageCache := kubevirt.NewImageCache(cfg.KubeVirtNamespace, cfg.KubeVirtStorageClassName, cfg.KubeVirtDiskAccessMode, applier, statusReader, db,
 			httpapi.NewImageSnapshotSource(db, statusReader)).WithUploads(uploads, time.Now())
@@ -159,6 +166,7 @@ func main() {
 			SnapshotStateReader: statusReader,
 			VMUsage:             db,
 			Hosts:               statusReader,
+			HostUsage:           db,
 		}
 		accountOptions.ProjectLeftovers = func(ctx context.Context, projectID string) ([]string, error) {
 			return statusReader.ProjectLeftovers(ctx, cfg.KubernetesNamespace, projectID)
@@ -292,6 +300,7 @@ func main() {
 		} else {
 			// It changes nothing in the cluster, and what it writes to a copy of the database is lost.
 			go httpapi.NewVMUsageSync(usageReader, db).Run(context.Background(), domain.VMUsageEvery)
+			go httpapi.NewHostUsageSync(hostUsageReader, db).Run(context.Background(), domain.VMUsageEvery)
 		}
 		log.Printf("kubevirt provisioning enabled: namespace=%s storageClass=%s", cfg.KubeVirtNamespace, cfg.KubeVirtStorageClassName)
 	}

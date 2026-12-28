@@ -211,6 +211,62 @@ subjects:
     name: fjord-api
     namespace: fjord-system
 ---
+# What the hosts use is read from the kubelet of each with a token of this account, never the API's own: a kubelet's
+# certificate often cannot be checked (FJORD_KUBELET_INSECURE_TLS). It may do nothing else, and no pod runs as it.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: fjord-host-stats
+  namespace: fjord-system
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: fjord-host-stats
+rules:
+  - apiGroups: [""]
+    resources: ["nodes/stats"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: fjord-host-stats
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: fjord-host-stats
+subjects:
+  - kind: ServiceAccount
+    name: fjord-host-stats
+    namespace: fjord-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: fjord-api-host-stats
+  namespace: fjord-system
+rules:
+  - apiGroups: [""]
+    resources: ["serviceaccounts/token"]
+    resourceNames: ["fjord-host-stats"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: fjord-api-host-stats
+  namespace: fjord-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: fjord-api-host-stats
+subjects:
+  - kind: ServiceAccount
+    name: fjord-api
+    namespace: fjord-system
+---
 # What the VMs use is read from the virt-handler of each node, whose certificate is checked with KubeVirt's CA.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
