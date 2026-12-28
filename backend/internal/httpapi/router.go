@@ -1055,6 +1055,8 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 				writeError(w, http.StatusBadRequest, "KEY_PAIR_NOT_FOUND", "you have no key pair cloudInit.keyPairId")
 			case errors.Is(err, storepkg.ErrKeyPairUnsupported):
 				writeKeyPairUnsupported(w)
+			case errors.Is(err, storepkg.ErrCloudInitUnsupported):
+				writeError(w, http.StatusBadRequest, "CLOUD_INIT_UNSUPPORTED", err.Error())
 			case errors.Is(err, storepkg.ErrImageIsISO):
 				writeError(w, http.StatusBadRequest, "IMAGE_IS_ISO", "an install iso cannot be a virtual machine's disk")
 			case errors.Is(err, storepkg.ErrImageNotISO):
@@ -1739,7 +1741,7 @@ func mountableImage(ctx context.Context, store Store, projectID, imageID string,
 	}
 	for _, image := range images {
 		if image.ID == imageID {
-			return image.OSType != "windows"
+			return image.OSType != "windows" && !image.NoCloudInit
 		}
 	}
 	return true

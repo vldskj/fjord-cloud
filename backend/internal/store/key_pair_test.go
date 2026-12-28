@@ -125,6 +125,17 @@ func TestVirtualMachineWithKeyPair(t *testing.T) {
 	if _, err := create("small", "small", "minji"); !errors.Is(err, ErrKeyPairUnsupported) {
 		t.Errorf("an image without cloud-init: %v", err)
 	}
+	for _, given := range []domain.CloudInitConfig{{Username: "me"}, {Password: "pw"}, {SSHPublicKey: key.PublicKey}} {
+		if _, err := db.CreateVirtualMachine(ctx, "platform", domain.CreateVirtualMachineInput{Name: "small", ImageID: "small", MachineTypeID: "small", CloudInit: &given}); !errors.Is(err, ErrCloudInitUnsupported) {
+			t.Errorf("%+v for an image without cloud-init: %v", given, err)
+		}
+	}
+	if _, err := db.CreateVirtualMachine(ctx, "platform", domain.CreateVirtualMachineInput{Name: "bare", ImageID: "small", MachineTypeID: "small", CloudInit: &domain.CloudInitConfig{Username: " "}}); err != nil {
+		t.Errorf("nothing given: %v", err)
+	}
+	if err := db.DeleteVirtualMachine(ctx, "platform", "platform-bare"); err != nil {
+		t.Fatal(err)
+	}
 	images, err := db.ListImages(ctx, "platform")
 	if err != nil {
 		t.Fatal(err)

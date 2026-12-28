@@ -2,6 +2,8 @@ package domain
 
 import (
 	"errors"
+	"net/url"
+	"path"
 	"strings"
 	"time"
 )
@@ -84,10 +86,20 @@ type Image struct {
 }
 
 // IgnoresCloudInit says whether an image is known to go by none of a VM's cloud-init settings. CirrOS runs user data
-// only when it is a script (cirros-dev/cirros@0.6.2:src/sbin/cirros-userdata). It is known by what it was made from, so
-// one under another name is not found.
+// only when it is a script (cirros-dev/cirros@0.6.2:src/sbin/cirros-userdata). It is known by the name of the file it
+// was made from, as its makers call it, and never by a name somebody here gave: to take another image for it is worse
+// than to miss it. So one made from a VM's disk is not found.
 func (i Image) IgnoresCloudInit() bool {
-	return strings.Contains(strings.ToLower(i.SourceURL+" "+i.SourceName), "cirros")
+	file := ""
+	switch i.SourceKind {
+	case ImageSourceURL:
+		if source, err := url.Parse(i.SourceURL); err == nil {
+			file = path.Base(source.Path)
+		}
+	case ImageSourceUpload:
+		file = i.SourceName
+	}
+	return strings.HasPrefix(strings.ToLower(file), "cirros-")
 }
 
 // Image cache states.

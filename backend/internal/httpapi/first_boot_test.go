@@ -66,16 +66,20 @@ func TestEmptyLoginFieldsReachTheFirstBoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	size := int64(1 << 30)
-	win, err := db.CreateImage(ctx, "platform", domain.CreateImageInput{Name: fmt.Sprintf("win-%d", time.Now().UnixNano()%1e6), OSType: "windows",
-		SourceURL: "https://example.com/win.qcow2", Format: domain.ImageFormatDisk, VirtualSizeBytes: &size})
-	if err != nil {
-		t.Fatal(err)
+	image := func(osType string) string {
+		made, err := db.CreateImage(ctx, "platform", domain.CreateImageInput{Name: fmt.Sprintf("%s-%d", osType, time.Now().UnixNano()%1e6), OSType: osType,
+			SourceURL: "https://example.com/" + osType + ".qcow2", Format: domain.ImageFormatDisk, VirtualSizeBytes: &size})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.DeleteImage(context.Background(), "platform", made.ID, made.CreatedAt, nil) })
+		if ok, err := db.SetImageCacheState(ctx, made.ID, made.CacheStatus, domain.ImageCacheState{CacheVolume: domain.ImageCacheVolumeName(made.ID),
+			CacheStatus: domain.ImageCacheReady, Status: "Ready"}); err != nil || !ok {
+			t.Fatalf("%s image ready: %v %v", osType, ok, err)
+		}
+		return made.ID
 	}
-	t.Cleanup(func() { _ = db.DeleteImage(context.Background(), "platform", win.ID, win.CreatedAt, nil) })
-	if ok, err := db.SetImageCacheState(ctx, win.ID, win.CacheStatus, domain.ImageCacheState{CacheVolume: domain.ImageCacheVolumeName(win.ID),
-		CacheStatus: domain.ImageCacheReady, Status: "Ready"}); err != nil || !ok {
-		t.Fatalf("windows image ready: %v %v", ok, err)
-	}
+	win, linux := image("windows"), image("linux")
 	// Deleted after the VMs: cleanups run last first.
 	network, err := db.CreateNetwork(ctx, "platform", fmt.Sprintf("fb-%d", time.Now().UnixNano()%1e6), "10.41.0.0/16")
 	if err != nil {
@@ -96,9 +100,9 @@ func TestEmptyLoginFieldsReachTheFirstBoot(t *testing.T) {
 	}{
 		{"platform-cirros", `"cloudInit":{}`, "users: []\nssh_pwauth: null\n"},
 		{"platform-cirros", `"cloudInit":{"username":"","password":"","sshPublicKey":""}`, "users: []\nssh_pwauth: null\n"},
-		{"platform-cirros", `"cloudInit":{"password":"pw"}`, "name: cloudia"},
-		{"platform-cirros", `"cloudInit":{},"mountVolumes":true,"volumes":[{"name":"VOLUME","sizeGiB":1}]`, "/mnt/"},
-		{win.ID, `"cloudInit":{}`, ""},
+		{linux, `"cloudInit":{"password":"pw"}`, "name: cloudia"},
+		{linux, `"cloudInit":{},"mountVolumes":true,"volumes":[{"name":"VOLUME","sizeGiB":1}]`, "/mnt/"},
+		{win, `"cloudInit":{}`, ""},
 		{"platform-cirros", `"cloudInit":null`, ""},
 	} {
 		n++

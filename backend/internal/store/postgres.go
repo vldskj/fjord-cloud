@@ -624,6 +624,9 @@ func (p *Postgres) CreateVirtualMachine(ctx context.Context, projectID string, i
 	}
 
 	var keyPair domain.KeyPair
+	if given := input.CloudInit; given != nil && image.IgnoresCloudInit() && strings.TrimSpace(given.Username+given.Password+given.SSHPublicKey) != "" {
+		return domain.VirtualMachineProvisioningPlan{}, ErrCloudInitUnsupported
+	}
 	if input.CloudInit != nil && input.CloudInit.KeyPairID != "" {
 		if boot != nil || osType == "windows" || image.IgnoresCloudInit() {
 			return domain.VirtualMachineProvisioningPlan{}, ErrKeyPairUnsupported
