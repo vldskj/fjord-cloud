@@ -246,6 +246,48 @@ func TestDeleteVirtualMachineDeletesOnlyItsMarkedCopies(t *testing.T) {
 	}
 }
 
+// A copy whose DataVolume is the VM's and claim another's, or the other way round, is left whole by the delete, and so
+// is not waited for: the VM does not stay deleting for it.
+func TestHalfMarkedCopyIsNeitherDeletedNorWaitedFor(t *testing.T) {
+	vm := plainPlan().VirtualMachine
+	vm.CreatedAt = time.Date(2026, 12, 28, 9, 30, 0, 0, time.UTC)
+	vm.MediaNewest = 1
+	copyPart := func(apiVersion, kind string, ours bool) map[string]any {
+		meta := map[string]any{"name": MediaName(vm.ID, 1), "namespace": "fjord-vms"}
+		if ours {
+			annotations := map[string]any{}
+			for k, v := range mediaMarks(vm, 1) {
+				annotations[k] = v
+			}
+			meta["annotations"] = annotations
+		}
+		return map[string]any{"apiVersion": apiVersion, "kind": kind, "metadata": meta}
+	}
+	for _, c := range []struct {
+		name              string
+		dvOurs, claimOurs bool
+	}{{"the DataVolume ours, the claim another's", true, false}, {"the DataVolume another's, the claim ours", false, true}} {
+		existing := []map[string]any{copyPart("cdi.kubevirt.io/v1beta1", "DataVolume", c.dvOurs), copyPart("v1", "PersistentVolumeClaim", c.claimOurs)}
+		applier := &recordingApplier{existing: existing}
+		if err := NewProvisioner("fjord-vms", "kvirt", applier).DeleteVirtualMachine(context.Background(), vm); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		for _, r := range applier.deletedResources {
+			if strings.Contains(nameOf(r), "cdrom-media") {
+				t.Errorf("%s: deleted %s", c.name, r["kind"])
+			}
+		}
+		var objects []runtime.Object
+		for _, obj := range existing {
+			objects = append(objects, &unstructured.Unstructured{Object: obj})
+		}
+		left, err := mediaReader(objects...).VirtualMachineLeft(context.Background(), vm)
+		if err != nil || len(left) != 0 {
+			t.Errorf("%s: waits for %v %v", c.name, left, err)
+		}
+	}
+}
+
 func mediaVM(name, drive string) *unstructured.Unstructured {
 	disks := []any{map[string]any{"name": "rootdisk"}, map[string]any{"name": "cdrom-media", "cdrom": map[string]any{"bus": "sata"}}}
 	volumes := []any{map[string]any{"name": "rootdisk", "dataVolume": map[string]any{"name": name + "-rootdisk"}}}

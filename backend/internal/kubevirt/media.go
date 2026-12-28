@@ -179,8 +179,8 @@ func (p *Provisioner) deleteMediaCopies(ctx context.Context, vm domain.VirtualMa
 	for _, generation := range generations {
 		name := MediaName(vm.ID, generation)
 		dv, claim := dvs[name], claims[name]
-		dvOurs, claimOurs := mediaCopyOurs(dv, claim, vm, generation)
-		if dv != nil && !dvOurs || claim != nil && !claimOurs {
+		dvOurs, claimOurs, kept := mediaCopyToDelete(dv, claim, vm, generation)
+		if kept {
 			keptDisks.note(name, "is not marked as "+vm.ID+"'s ISO copy "+strconv.Itoa(generation)+"; left as it is")
 			continue
 		}
@@ -205,6 +205,17 @@ func (p *Provisioner) deleteMediaCopies(ctx context.Context, vm domain.VirtualMa
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// mediaCopyToDelete says which of a copy's DataVolume and claim, either of which may be nil, a delete of the VM's copy
+// deletes, and so waits for: both of what is there, when all of it is marked as this VM's copy of this number. When any
+// of it is not, kept is set and nothing is: a disk of the name that is not ours is left whole.
+func mediaCopyToDelete(dv, claim map[string]any, vm domain.VirtualMachine, generation int) (dvOurs, claimOurs, kept bool) {
+	dvOurs, claimOurs = mediaCopyOurs(dv, claim, vm, generation)
+	if dv != nil && !dvOurs || claim != nil && !claimOurs {
+		return false, false, true
+	}
+	return dvOurs, claimOurs, false
 }
 
 // mediaCopyOurs says which of a copy's DataVolume and claim, either of which may be nil, are marked as this VM's copy
