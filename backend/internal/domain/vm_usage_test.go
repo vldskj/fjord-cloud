@@ -149,3 +149,12 @@ func TestVMUsageWithoutMemory(t *testing.T) {
 		t.Errorf("%+v", p)
 	}
 }
+
+// Readings of a version that did not write down when the counts are from: the memory is known, the rest is not.
+func TestVMUsageWithoutATime(t *testing.T) {
+	readings := usage(0, "0444")
+	readings[0].Sample.CountedAt, readings[1].Sample.CountedAt = nil, nil
+	if got := drawn(t, VMUsagePoints(readings, usageStart, usageStart.Add(3*time.Minute), time.Minute)); got != "mm4" {
+		t.Errorf("got %q", got)
+	}
+}

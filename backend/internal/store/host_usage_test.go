@@ -40,3 +40,40 @@ func TestHostUsage(t *testing.T) {
 		t.Errorf("after deleting: %v", err)
 	}
 }
+
+// The tables stay when a trial of a version is over, also those of one from before the counts had a time.
+func TestUsageTablesOfAnEarlierVersion(t *testing.T) {
+	db, ctx := accountDB(t), context.Background()
+	exec(t, db, `ALTER TABLE vm_usage DROP COLUMN counted_at`)
+	exec(t, db, `ALTER TABLE host_usage DROP COLUMN counted_at`)
+	if err := db.ApplySchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now()
+	if err := db.SaveHostUsage(ctx, at, []domain.HostUsageSample{{Host: "a", CountedAt: &at}}, nil); err != nil {
+		t.Error(err)
+	}
+	usageVM(t, db, "platform", "platform-web", at)
+	saveUsage(t, db, at, domain.VMUsageSample{VMID: "platform-web", StartedAt: at, VCPUs: 1, CountedAt: &at})
+	if got := usageOf(t, db, "platform", "platform-web", at.Add(-time.Second)); got != "unread " {
+		t.Errorf("got %q", got)
+	}
+}
+
+// What the version before the counts had a time writes, when it is put back. Its counts are of no use without one.
+func TestUsageOfAnEarlierVersion(t *testing.T) {
+	db, ctx := accountDB(t), context.Background()
+	at := time.Now().Truncate(time.Microsecond)
+	usageVM(t, db, "platform", "platform-web", at)
+	exec(t, db, `INSERT INTO vm_usage_rounds (at) VALUES ($1)`, at)
+	exec(t, db, `INSERT INTO vm_usage (vm_id, at, started_at, vcpus, cpu_ns, memory_used, disk_read, disk_written, net_received, net_sent)
+VALUES ('platform-web', $1, $1, 2, 1, 2, 3, 4, 5, 6)`, at)
+	exec(t, db, `INSERT INTO host_usage (host, at, answered, cores, cpu_ns, memory_used, memory_total, disk_used, disk_total)
+VALUES ('a', $1, true, 4, 1, 2, 3, 4, 5)`, at)
+	if vms, err := db.ListVMUsage(ctx, "platform", "platform-web", at); err != nil || len(vms) != 1 || vms[0].Sample == nil || vms[0].Sample.CountedAt != nil || *vms[0].Sample.CPUNanos != 1 {
+		t.Errorf("%+v %v", vms, err)
+	}
+	if hosts, err := db.ListHostUsage(ctx, "a", at); err != nil || len(hosts) != 1 || hosts[0].CountedAt != nil || *hosts[0].CPUNanos != 1 {
+		t.Errorf("%+v %v", hosts, err)
+	}
+}

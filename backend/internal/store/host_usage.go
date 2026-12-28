@@ -17,7 +17,6 @@ CREATE TABLE IF NOT EXISTS host_usage ( -- measurements
   at timestamptz NOT NULL,
   answered boolean NOT NULL,
   cores bigint NOT NULL,
-  counted_at timestamptz,
   cpu_ns bigint,
   memory_used bigint,
   memory_total bigint,
@@ -25,6 +24,7 @@ CREATE TABLE IF NOT EXISTS host_usage ( -- measurements
   disk_total bigint,
   PRIMARY KEY (host, at)
 );
+ALTER TABLE host_usage ADD COLUMN IF NOT EXISTS counted_at timestamptz;
 CREATE TABLE IF NOT EXISTS storage_usage ( -- measurements
   at timestamptz PRIMARY KEY,
   used bigint NOT NULL,
