@@ -1344,6 +1344,7 @@ const ko = {
   errorVM_RESTORING: "가상 머신을 백업으로 만드는 중이거나 확인이 필요합니다",
   errorBACKUP_NOT_VM: "가상 머신의 백업이 아닙니다",
   errorBACKUP_NOT_VOLUME: "볼륨의 백업이 아닙니다. 가상 머신의 백업으로는 가상 머신을 만드세요",
+  vmRestoreLoginWarning: "비밀번호와 SSH 키가 백업할 때의 것으로 돌아갑니다",
   errorBACKUP_IMAGE_GONE: "가상 머신을 만든 이미지가 삭제되어 만들 수 없습니다",
   errorINVALID_VM_NAME: "이름은 소문자, 숫자, -로 63자까지입니다",
 };
@@ -2683,6 +2684,7 @@ const en: Messages = {
   errorVM_RESTORING: "The virtual machine is being made from a backup, or needs a look",
   errorBACKUP_NOT_VM: "The backup is not of a virtual machine",
   errorBACKUP_NOT_VOLUME: "The backup is not of a volume. Make a virtual machine from a virtual machine's backup",
+  vmRestoreLoginWarning: "Passwords and SSH keys go back to what they were when it was backed up",
   errorBACKUP_IMAGE_GONE: "The image the virtual machine was made from was deleted",
   errorINVALID_VM_NAME: "Use lowercase letters, digits and -, up to 63 characters",
 };

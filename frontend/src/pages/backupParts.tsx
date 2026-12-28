@@ -470,6 +470,7 @@ export function RestoreVMDialog({
             </div>
           )}
         </Field>
+        <Alert tone="warning">{t.vmRestoreLoginWarning}</Alert>
         {create.isError && <Alert tone="error">{errorText(create.error)}</Alert>}
       </div>
     </Modal>

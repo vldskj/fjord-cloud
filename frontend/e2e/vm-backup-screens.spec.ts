@@ -163,6 +163,8 @@ test("a VM is made from a VM's backup with new disks, in a subnet picked", async
   // The subnet the VM had is offered first.
   await expect(dialog.getByLabel("서브넷")).toHaveValue("s-db");
   await expect(dialog.getByText("새로 만듦")).toHaveCount(2);
+  // What logs in to it is what was on its disks when it was backed up.
+  await expect(dialog.getByText("비밀번호와 SSH 키가 백업할 때의 것으로 돌아갑니다")).toBeVisible();
   await dialog.getByLabel("이름").fill("db-back");
   await dialog.getByRole("button", { name: "만들기" }).click();
   await expect.poll(() => state.calls).toEqual(["POST backups/b-vm/vms"]);
