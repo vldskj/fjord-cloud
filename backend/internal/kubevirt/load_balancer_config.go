@@ -115,6 +115,12 @@ func BuildLoadBalancerConfig(lb domain.LoadBalancer) string {
 		// The target port is in the name so that changing it starts with fresh states: HAProxy finds a server's
 		// saved state by name, and takes the port from there over the one in the config.
 		fmt.Fprintf(&b, "\nlisten l%d-%d\n  bind %s:%d\n  balance %s\n", l.Port, l.TargetPort, lb.PrivateIP, l.Port, haproxyAlgorithms[l.Algorithm])
+		// A target that is turned off or dies counts as up until three checks have failed. A connection it does not take
+		// goes to another target after "timeout connect", or at once when it is refused; nothing the client sent has gone
+		// out by then. source would pick the same target again, only without the second it otherwise waits for it.
+		if l.Algorithm != domain.AlgorithmSourceIP {
+			b.WriteString("  option redispatch 1\n")
+		}
 		for _, t := range l.Targets {
 			// An address must not lead back into the pod.
 			addr, err := netip.ParseAddr(t.PrivateIP)
