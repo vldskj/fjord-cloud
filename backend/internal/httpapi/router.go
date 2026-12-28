@@ -595,6 +595,9 @@ func NewRouterWithProvisionerStatusReaderAndConsoleStreamer(version string, stor
 	})
 }
 
+// forceStopWait is how long a force stop waits for another change of the VM. Tests shorten it.
+var forceStopWait = 5 * time.Second
+
 func NewRouterWithDependencies(deps Dependencies) http.Handler {
 	router, _, _, _, _, _, _, _, _ := NewRouterWithSyncs(deps)
 	return router
@@ -1259,8 +1262,12 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			return
 		}
 		projectID, vmID := chi.URLParam(r, "projectID"), chi.URLParam(r, "vmID")
-		unlockVM, ok := lockVM(w, r, vmLocks, projectID, vmID)
-		if !ok {
+		// The last resort for a VM that is stuck, so it does not wait long for a change that may be stuck too.
+		wait, cancel := context.WithTimeout(r.Context(), forceStopWait)
+		defer cancel()
+		unlockVM, err := vmLocks.lock(wait, vmLock(projectID, vmID))
+		if err != nil {
+			writeError(w, http.StatusConflict, "VM_BUSY", "another change of the virtual machine is under way; try again")
 			return
 		}
 		defer unlockVM()
