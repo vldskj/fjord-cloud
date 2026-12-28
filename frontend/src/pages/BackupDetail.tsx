@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { api } from "../api";
 import { projectPath, useProject } from "../app/Layout";
-import { BUSY_REFRESH_MS, isBackupBusy, keys, LIST_REFRESH_MS, machineTypeMap, untilLost, useAllMachineTypes, useBackups, useVMs, useVolumes } from "../app/queries";
+import { BUSY_REFRESH_MS, isBackupBusy, keys, LIST_REFRESH_MS, machineTypeName, untilLost, useAllMachineTypes, useBackups, useVMs, useVolumes } from "../app/queries";
 import { fill, formatBytes, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
 import type { Messages } from "../i18n";
@@ -160,7 +160,7 @@ export function BackupDetail() {
                     label: t.backupMachineType,
                     value: fill(t.backupWhenBackedUp, {
                       name: backup.vm.machineTypeId
-                        ? machineTypeMap(machineTypes.data).get(backup.vm.machineTypeId)?.name ?? backup.vm.machineTypeId
+                        ? machineTypeName(backup.vm, machineTypes, t)
                         : `${backup.vm.cpu} vCPU · ${formatBytes(backup.vm.memoryBytes)}`,
                     }),
                   },

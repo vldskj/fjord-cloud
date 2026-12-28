@@ -5,7 +5,14 @@ import { expect, test, type Page } from "@playwright/test";
 const createdAt = "2026-12-27T00:00:00Z";
 const GIB = 2 ** 30;
 
-type Mock = { growth: boolean; volume?: Record<string, unknown>; vm?: Record<string, unknown>; asked: unknown[]; diskBytes?: number };
+type Mock = {
+  growth: boolean;
+  volume?: Record<string, unknown>;
+  vm?: Record<string, unknown>;
+  asked: unknown[];
+  diskBytes?: number;
+  backups?: Record<string, unknown>[];
+};
 
 async function mock(page: Page, m: Mock) {
   await page.addInitScript(() => window.localStorage.setItem("fjord-language", "ko"));
@@ -21,7 +28,9 @@ async function mock(page: Page, m: Mock) {
     }
     switch (path) {
       case "/health":
-        return route.fulfill({ json: { status: "ok", vpcNetworking: true, snapshots: true, volumeGrowth: m.growth } });
+        return route.fulfill({ json: { status: "ok", vpcNetworking: true, snapshots: true, volumeGrowth: m.growth, backups: Boolean(m.backups) } });
+      case "/projects/p/backups":
+        return route.fulfill({ json: { data: m.backups ?? [], store: { known: true } } });
       case "/auth/me":
         return ok({ id: "admin", displayName: "Admin", role: "admin", mustChangePassword: false });
       case "/projects":
@@ -119,4 +128,23 @@ test("a volume whose state the cluster did not give in time says so, on the list
   await page.goto("/projects/p/volumes/d");
   await expect(page.getByRole("heading", { name: "data-1" })).toBeVisible();
   await expect(page.getByText("최신 상태를 불러오지 못했습니다")).toHaveCount(0);
+});
+
+// A disk a backup is to read, or one being filled from a backup, does not grow: the copy would not be the size recorded.
+test("a disk does not grow while a backup reads it, and says which", async ({ page }) => {
+  const backups = [{ id: "b", projectId: "p", name: "nightly", kind: "vm", sourceId: "x", status: "Running", createdAt }];
+  await mock(page, { growth: true, volume: { ...volume, status: "InUse", vmId: "x" }, vm, backups, asked: [] });
+  await page.goto("/projects/p/volumes/d");
+  await expect(page.getByRole("button", { name: "크기 늘리기" })).toBeDisabled();
+  await expect(page.getByText("크기 늘리기: 백업 nightly이(가) 끝날 때까지 늘릴 수 없습니다")).toBeVisible();
+  await page.goto("/projects/p/vms/x/volumes");
+  await expect(page.getByRole("button", { name: "크기 늘리기" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "크기 늘리기" })).toHaveAttribute("title", "백업 nightly이(가) 끝날 때까지 늘릴 수 없습니다");
+});
+
+test("a disk being filled from a backup does not grow", async ({ page }) => {
+  await mock(page, { growth: true, volume: { ...volume, status: "Restoring", restoreState: "Running" }, asked: [] });
+  await page.goto("/projects/p/volumes/d");
+  await expect(page.getByRole("button", { name: "크기 늘리기" })).toBeDisabled();
+  await expect(page.getByText("크기 늘리기: 백업으로 채우는 중이거나 확인이 필요해 늘릴 수 없습니다")).toBeVisible();
 });

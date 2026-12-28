@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -396,5 +397,57 @@ func TestADiskGrownSinceItsBackupIsRestoredAtTheBackupsSize(t *testing.T) {
 	if made.VirtualMachine.RootDiskBytes != vm.RootDiskBytes || made.Volumes[0].SizeBytes != v.SizeBytes {
 		t.Fatalf("restored at %d and %d, backed up at %d and %d", made.VirtualMachine.RootDiskBytes, made.Volumes[0].SizeBytes,
 			vm.RootDiskBytes, v.SizeBytes)
+	}
+}
+
+// However a restore of a VM ended, cancelled, failed or held, the VM's delete takes its volumes with it to the end.
+func TestEveryEndedRestoreLetsItsVolumesGoWithTheVM(t *testing.T) {
+	db, ctx, sfx := backupTestDB(t)
+	_, _, b := readyVMBackup(t, db, "vend-"+sfx)
+	running := func(id string, made domain.VirtualMachineProvisioningPlan) {
+		w := domain.BackupWork{Kind: BackupWorkRestoreVM, Backup: b, VM: made.VirtualMachine, Volumes: made.Volumes}
+		if err := db.StartBackupWork(ctx, w); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, end := range map[string]func(string, domain.VirtualMachineProvisioningPlan) error{
+		"cancelled while queued": func(id string, _ domain.VirtualMachineProvisioningPlan) error {
+			return db.FailQueuedVMRestore(ctx, id, RestoreCancelled)
+		},
+		"cancelled while running": func(id string, made domain.VirtualMachineProvisioningPlan) error {
+			running(id, made)
+			if _, err := db.CancelVMRestore(ctx, "platform", id); err != nil {
+				return err
+			}
+			return db.FinishVMRestore(ctx, id, "")
+		},
+		"failed": func(id string, made domain.VirtualMachineProvisioningPlan) error {
+			running(id, made)
+			return db.FinishVMRestore(ctx, id, "disk 0 differs from its backup")
+		},
+		"held": func(id string, _ domain.VirtualMachineProvisioningPlan) error {
+			return db.HoldQueuedVMRestore(ctx, id, "looked at")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			made, err := db.CreateVMFromBackup(ctx, "platform", domain.RestoreVMInput{Name: fmt.Sprintf("ve%d-%s", len(name), sfx)}, b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := made.VirtualMachine.ID
+			if err := end(id, made); err != nil {
+				t.Fatal(err)
+			}
+			ids := []string{made.Volumes[0].ID}
+			if err := db.MarkVirtualMachineDeleting(ctx, "platform", id, ids); err != nil {
+				t.Fatalf("mark the VM deleting: %v", err)
+			}
+			if err := db.DeleteVolumeWithVM(ctx, "platform", ids[0], id, func(domain.Volume) error { return nil }); err != nil {
+				t.Fatalf("delete its volume with it: %v", err)
+			}
+			if _, err := db.GetVolume(ctx, "platform", ids[0]); !errors.Is(err, ErrVolumeNotFound) {
+				t.Fatalf("the volume is still there: %v", err)
+			}
+		})
 	}
 }

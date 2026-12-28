@@ -766,8 +766,8 @@ func volumeBackedUp(ctx context.Context, q queryer, v domain.Volume) error {
 	return nil
 }
 
-// CheckVolumeFree says whether a volume can be changed in the cluster (a snapshot taken, its disk grown): not while a
-// backup of it waits or is copied, nor while it is filled from a backup. It holds nothing.
+// CheckVolumeFree says whether a snapshot can be taken of a volume: not while a backup of it waits or is copied, nor
+// while it is filled from a backup. It holds nothing. A grow checks the same in its own transaction (GrowVolume).
 func (p *Postgres) CheckVolumeFree(ctx context.Context, projectID string, volumeID string) error {
 	v, err := p.GetVolume(ctx, projectID, volumeID)
 	if err != nil {

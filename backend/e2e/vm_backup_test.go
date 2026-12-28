@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +24,8 @@ type restoredVMView struct {
 //   - the VM made has the same bytes on its root disk and its volume as the VM backed up, and boots and takes the
 //     password that was inside its disk;
 //   - with its new network card it gets its address and reaches out, and keeps its host key and its name;
-//   - a running backup, cancelled, lets the VM start again; how long that takes is logged.
+//   - a running backup, cancelled, lets the VM start again; how long that takes is logged;
+//   - a VM made from it whose filling is cancelled goes with its volumes when they are asked for.
 //
 // It also logs the size of the blank root disk made for the restore next to the source's: the mover needs them equal.
 func TestVMBackups(t *testing.T) {
@@ -253,4 +255,55 @@ func TestVMBackups(t *testing.T) {
 		return code == http.StatusAccepted, fmt.Sprint(code)
 	})
 	t.Logf("a cancelled running backup let the VM start after %s", time.Since(cancelled).Round(time.Second))
+
+	// A VM made from the backup whose filling is cancelled goes with its volumes when they are asked for: the volumes'
+	// own delete does not wait on the VM's ended restore. Only GETs follow the delete, so a volume left is seen.
+	e.deleteVM(t, project, rid)
+	made = slices.DeleteFunc(made, func(m string) bool { return m == "vm:"+rid })
+	var again struct{ Data struct{ ID string } }
+	e.mustCall(t, http.MethodPost, base+"/backups/"+b+"/vms", map[string]any{"name": name + "-c", "subnetId": subnet},
+		http.StatusCreated, &again)
+	cid := again.Data.ID
+	made = append(made, "vm:"+cid)
+	if code, err := e.request(http.MethodPost, base+"/vms/"+cid+"/restore/cancel", nil, nil); err != nil ||
+		(code != http.StatusAccepted && code != http.StatusNoContent) {
+		t.Fatalf("cancel the VM's restore: %d %v", code, err)
+	}
+	ended := ""
+	eventually(t, 10*time.Minute, "the cancelled VM restore to end", func() (bool, string) {
+		var got struct {
+			Data struct{ VirtualMachine restoredVMView }
+		}
+		e.mustCall(t, http.MethodGet, base+"/vms/"+cid, nil, http.StatusOK, &got)
+		ended = got.Data.VirtualMachine.RestoreState
+		return ended == "Failed" || ended == "Held" || ended == "", ended
+	})
+	if ended == "" {
+		t.Log("the restore was done before the cancel came: its VM's delete is not one of an ended restore")
+	}
+	going := volumesOf(cid)
+	if len(going) == 0 {
+		t.Fatal("the VM made from the backup has no volume")
+	}
+	ids := make([]string, 0, len(going))
+	for _, id := range going {
+		ids = append(ids, id)
+	}
+	if code, err := e.request(http.MethodDelete, base+"/vms/"+cid+"?volumes="+strings.Join(ids, ","), nil, nil); err != nil ||
+		(code != http.StatusAccepted && code != http.StatusNoContent) {
+		t.Fatalf("delete the VM with its volumes: %d %v", code, err)
+	}
+	for _, path := range append([]string{base + "/vms/" + cid}, func() (paths []string) {
+		for _, id := range ids {
+			paths = append(paths, base+"/volumes/"+id)
+		}
+		return
+	}()...) {
+		eventually(t, 10*time.Minute, path+" to go", func() (bool, string) {
+			code, err := e.request(http.MethodGet, path, nil, nil)
+			return err == nil && code == http.StatusNotFound, fmt.Sprintf("%d %v", code, err)
+		})
+	}
+	made = slices.DeleteFunc(made, func(m string) bool { return m == "vm:"+cid })
+	t.Logf("a VM whose restore ended %q went with its %d volume(s)", ended, len(ids))
 }

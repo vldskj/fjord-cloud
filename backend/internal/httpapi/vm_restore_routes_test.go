@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 )
 
@@ -128,5 +129,62 @@ func TestVMRestoreRoutes(t *testing.T) {
 		if vm.Name == "vrr-failed" && vm.RestoreState != domain.RestoreFailed {
 			t.Fatalf("not made, not failed: %+v", vm)
 		}
+	}
+}
+
+// A VM made from a backup whose filling was cancelled, failed or is held goes with the volumes chosen, to the end: the
+// volume's own delete does not wait on the VM's ended restore.
+func TestARestoredVMGoesWithItsVolumesHoweverTheRestoreEnded(t *testing.T) {
+	e := newBackupEnv(t, true)
+	e.known(t)
+	ctx := t.Context()
+	src, _ := e.vm(t, "vgo")
+	b, err := e.db.CreateVMBackup(ctx, "platform", "vgo-b", src.ID, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.StartBackupWork(ctx, domain.BackupWork{Kind: storepkg.BackupWorkBackup, Backup: b}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.FinishBackup(ctx, b.ID, []domain.BackupDisk{{File: "disk-0.img.gz"}, {File: "disk-1.img.gz"}}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if b, err = e.db.GetBackup(ctx, "platform", b.ID); err != nil {
+		t.Fatal(err)
+	}
+	for name, end := range map[string]func(domain.VirtualMachineProvisioningPlan) error{
+		"cancelled": func(p domain.VirtualMachineProvisioningPlan) error {
+			return e.db.FailQueuedVMRestore(ctx, p.VirtualMachine.ID, storepkg.RestoreCancelled)
+		},
+		"failed": func(p domain.VirtualMachineProvisioningPlan) error {
+			w := domain.BackupWork{Kind: storepkg.BackupWorkRestoreVM, Backup: b, VM: p.VirtualMachine, Volumes: p.Volumes}
+			if err := e.db.StartBackupWork(ctx, w); err != nil {
+				return err
+			}
+			return e.db.FinishVMRestore(ctx, p.VirtualMachine.ID, "disk 0 differs from its backup")
+		},
+		"held": func(p domain.VirtualMachineProvisioningPlan) error {
+			return e.db.HoldQueuedVMRestore(ctx, p.VirtualMachine.ID, "looked at")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			made, err := e.db.CreateVMFromBackup(ctx, "platform", domain.RestoreVMInput{Name: "vgo-" + name}, b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := end(made); err != nil {
+				t.Fatal(err)
+			}
+			id, volume := made.VirtualMachine.ID, made.Volumes[0].ID
+			e.states[volume] = kubevirt.VolumeState{Status: kubevirt.VolumeAvailable} // the cluster has let it go with the VM
+			code, out := e.do(t, http.MethodDelete, projectBase+"/vms/"+id+"?volumes="+volume, "")
+			t.Logf("delete: %d %v", code, out)
+			if code != http.StatusNoContent && code != http.StatusAccepted {
+				t.Fatalf("delete: %d %v", code, out)
+			}
+			if _, err := e.db.GetVolume(ctx, "platform", volume); !errors.Is(err, storepkg.ErrVolumeNotFound) {
+				t.Fatalf("the volume is still there: %v", err)
+			}
+		})
 	}
 }

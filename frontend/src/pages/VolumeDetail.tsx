@@ -10,7 +10,7 @@ import { BUSY_REFRESH_MS, isVolumeBusy, keys, LIST_REFRESH_MS, nameOr, untilLost
 import { fill, formatBytes, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
 import { revertBlockReason, RevertDialog, snapshotBlockReason, SnapshotStatus, storedText, TakeSnapshotDialog, useSnapshotRefresh } from "./snapshotParts";
-import { backupBlockReason, BackupStatus, backupStoredText, CreateBackupDialog, useBackupRefresh } from "./backupParts";
+import { backupBlockReason, BackupStatus, backupStoredText, CreateBackupDialog, useBackupRefresh, volumeBackupWaiting } from "./backupParts";
 import { AttachToVMDialog, DetachDialog, useVolumeRefresh, volumeMessage, VolumeStatus, volumeStatusText } from "./volumeParts";
 import { Alert, Badge, Button, Card, DescriptionList, Empty, PageHeader, Spinner, useConfirm } from "../ui";
 import { GrowDiskDialog } from "./growParts";
@@ -92,13 +92,18 @@ export function VolumeDetail() {
   const heldInUse = held && volume.status !== "Held";
   const backupBlocked = !backups.data ? unknown(backups) : !backups.data.store.known ? t.backupStoreUnknown : backupBlockReason(t, volume);
   const revertBlocked = reverting ? undefined : snapshots.data ? revertBlockReason(t, volume, own) : unknown(snapshots);
+  const growBackup = volumeBackupWaiting(backups.data?.data, volume);
   const growBlocked = !growthOn
     ? t.growOff
     : volume.growing
       ? t.growBusy
-      : volume.status !== "Available" && volume.status !== "InUse"
-        ? t.growNeedsState
-        : undefined;
+      : volume.restoreState
+        ? t.growRestoring
+        : growBackup
+          ? fill(t.growBackupWaiting, { name: growBackup.name })
+          : volume.status !== "Available" && volume.status !== "InUse"
+            ? t.growNeedsState
+            : undefined;
 
   async function onCancelRestore() {
     const ok = await confirm({

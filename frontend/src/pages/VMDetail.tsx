@@ -448,7 +448,19 @@ export function VMDetail() {
           rootSize={formatQuantity(data.pvcCapacity) || formatBytes(vm.rootDiskBytes)}
           rootGrowing={Boolean(data.rootDiskGrowing)}
           rootGrowMessage={data.rootDiskGrowMessage}
-          rootBusy={reverting ? t.errorVM_REVERTING : deleting ? t.errorVM_DELETING : data.moving ? t.errorVM_MOVING : undefined}
+          rootBusy={
+            reverting
+              ? t.errorVM_REVERTING
+              : deleting
+                ? t.errorVM_DELETING
+                : data.moving
+                  ? t.errorVM_MOVING
+                  : restoreState
+                    ? t.growRestoring
+                    : backup
+                      ? fill(t.growBackupWaiting, { name: backup.name })
+                      : undefined
+          }
           onRootGrown={refresh}
           imageName={nameOf(vm.imageId)}
           fromIso={fromIso}

@@ -68,7 +68,7 @@ type Store interface {
 	projectUsageStore
 	CreateVolume(ctx context.Context, projectID string, in domain.CreateVolumeInput) (domain.Volume, error)
 	ListVolumes(ctx context.Context, projectID string) ([]domain.Volume, error)
-	// CheckVolumeFree says whether a volume may be changed in the cluster: not while a backup of it waits or runs.
+	// CheckVolumeFree says whether a snapshot may be taken of a volume: not while a backup of it waits or runs.
 	CheckVolumeFree(ctx context.Context, projectID string, volumeID string) error
 	// CheckVMFree says whether a VM may be started or changed: not while a backup of it waits or runs.
 	CheckVMFree(ctx context.Context, projectID string, vmID string) error

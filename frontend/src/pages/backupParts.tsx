@@ -4,7 +4,7 @@ import { Link } from "react-router";
 import { api } from "../api";
 import type { Backup, BackupStoreView, VirtualMachine, Volume } from "../api";
 import { projectPath } from "../app/Layout";
-import { isBackupBusy, keys, machineTypeMap, useAllMachineTypes, useAllSubnets, useNetworks, useVPCNetworking } from "../app/queries";
+import { isBackupBusy, keys, machineTypeName, useAllMachineTypes, useAllSubnets, useNetworks, useVPCNetworking } from "../app/queries";
 import { fill, formatBytes, formatDateTime } from "../format";
 import { statusTone, useI18n } from "../i18n";
 import type { Language, Messages } from "../i18n";
@@ -164,6 +164,12 @@ export function vmBackupBlockReason(t: Messages, vm: VirtualMachine, status = vm
 // vmBackupWaiting is the backup that holds the VM, waiting or being made, if any: until it ends the VM cannot start.
 export function vmBackupWaiting(backups: Backup[] | undefined, vmId: string): Backup | undefined {
   return backups?.find((b) => b.kind === "vm" && b.sourceId === vmId && isBackupBusy(b.status) && b.status !== "Deleting");
+}
+
+// volumeBackupWaiting finds the backup that reads a volume now or will: its own, or that of the VM it is attached to.
+export function volumeBackupWaiting(backups: Backup[] | undefined, volume: { id: string; vmId?: string }): Backup | undefined {
+  const own = backups?.find((b) => b.kind === "volume" && b.sourceId === volume.id && isBackupBusy(b.status) && b.status !== "Deleting");
+  return own ?? (volume.vmId ? vmBackupWaiting(backups, volume.vmId) : undefined);
 }
 
 // useBackupRefresh reloads what a backup change shows up in.
@@ -402,7 +408,7 @@ export function RestoreVMDialog({
   const needsSubnet = networking && choices.length > 0;
   const valid = name.trim() !== "" && !volumeNameError(t, name) && (!needsSubnet || subnetId !== "");
   const typeID = backup.vm?.machineTypeId;
-  const typeName = typeID ? machineTypeMap(machineTypes.data).get(typeID)?.name ?? typeID : "";
+  const typeName = typeID ? machineTypeName({ machineTypeId: typeID }, machineTypes, t) : "";
   return (
     <Modal
       title={t.backupRestoreVM}
