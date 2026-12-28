@@ -288,3 +288,43 @@ func TestAVMBackupIsNotMadeIntoAVolume(t *testing.T) {
 		t.Fatalf("made a volume of it: %v", err)
 	}
 }
+
+// A VM made from a backup keeps the name its guest had: the backup's, or for a backup that has none, its VM's ID,
+// which the guest was named after. A backup of it hands the same name on.
+func TestARestoredVMKeepsItsGuestsName(t *testing.T) {
+	db, ctx, sfx := backupTestDB(t)
+	src, _, b := readyVMBackup(t, db, "vhn-"+sfx)
+	if b.VM.Hostname != src.ID {
+		t.Fatalf("the backup took %q as its guest's name, not %q", b.VM.Hostname, src.ID)
+	}
+	made, err := db.CreateVMFromBackup(ctx, "platform", domain.RestoreVMInput{Name: "vhm-" + sfx}, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if made.VirtualMachine.GuestHostname != src.ID {
+		t.Fatalf("made with the guest name %q", made.VirtualMachine.GuestHostname)
+	}
+	w := domain.BackupWork{Kind: BackupWorkRestoreVM, Backup: b, VM: made.VirtualMachine, Volumes: made.Volumes}
+	if err := db.StartBackupWork(ctx, w); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.FinishVMRestore(ctx, made.VirtualMachine.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	again, err := db.CreateVMBackup(ctx, "platform", "vhm-b-"+sfx, made.VirtualMachine.ID, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.VM.Hostname != src.ID {
+		t.Fatalf("its backup took %q", again.VM.Hostname)
+	}
+	old := b
+	old.VM.Hostname = ""
+	made, err = db.CreateVMFromBackup(ctx, "platform", domain.RestoreVMInput{Name: "vho-" + sfx}, old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if made.VirtualMachine.GuestHostname != b.SourceID {
+		t.Fatalf("from a backup without a guest name: %q", made.VirtualMachine.GuestHostname)
+	}
+}

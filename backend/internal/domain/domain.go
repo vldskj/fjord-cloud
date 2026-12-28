@@ -255,6 +255,9 @@ type VirtualMachine struct {
 	SourceBackupID string `json:"sourceBackupId,omitempty"`
 	RestoreState   string `json:"restoreState,omitempty"`
 	RestoreError   string `json:"restoreError,omitempty"`
+	// GuestHostname is, for a VM made from a backup, the name its guest had; empty for any other, whose guest is
+	// named after its ID.
+	GuestHostname string `json:"-"`
 }
 
 // RestoreVMInput is what a VM made from a backup takes of its own: its name and network. The rest is the backup's.

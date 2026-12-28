@@ -104,7 +104,8 @@ func (p *Postgres) CreateVMBackup(ctx context.Context, projectID string, name st
 			size += v.SizeBytes
 		}
 		settings := domain.BackupVM{ImageID: vm.ImageID, MachineTypeID: vm.MachineTypeID, CPU: vm.CPU, MemoryBytes: vm.MemoryBytes,
-			RootDiskBytes: vm.RootDiskBytes, SubnetID: vm.SubnetID, OSType: vm.OSType, Firmware: vm.Firmware}
+			RootDiskBytes: vm.RootDiskBytes, SubnetID: vm.SubnetID, OSType: vm.OSType, Firmware: vm.Firmware,
+			Hostname: vm.GuestName()}
 		encodedParts, err := json.Marshal(parts)
 		if err != nil {
 			return domain.Backup{}, err

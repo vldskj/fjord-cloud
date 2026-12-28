@@ -1,5 +1,7 @@
 package domain
 
+import "strings"
+
 import "time"
 
 // What a backup is of.
@@ -36,6 +38,8 @@ type BackupVM struct {
 	SubnetID      string `json:"subnetId,omitempty"`
 	OSType        string `json:"osType,omitempty"`
 	Firmware      string `json:"firmware,omitempty"`
+	// Hostname is the name the VM's guest had, which a VM made from the backup keeps.
+	Hostname string `json:"hostname,omitempty"`
 }
 
 // The states of a backup, in the order a backup goes through them. A backup that is Queued waits its turn in the one
@@ -140,4 +144,19 @@ type BackupStoreState struct {
 	CheckError string
 	FreeBytes  int64
 	TotalBytes int64
+}
+
+// GuestName is the name a VM's guest has: the one it kept from a backup, or what KubeVirt makes of the VM's ID, the
+// part before a dot, at most 63 characters.
+func (vm VirtualMachine) GuestName() string {
+	if vm.GuestHostname != "" {
+		return vm.GuestHostname
+	}
+	return VMGuestName(vm.ID)
+}
+
+// VMGuestName is the name KubeVirt gives the guest of the VM of an ID that sets none.
+func VMGuestName(id string) string {
+	name, _, _ := strings.Cut(id, ".")
+	return name[:min(len(name), 63)]
 }

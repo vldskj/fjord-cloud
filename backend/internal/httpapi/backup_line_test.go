@@ -124,7 +124,7 @@ func (f *fakeMover) State(_ context.Context, name string) (kubevirt.MoverState, 
 	}
 	return kubevirt.MoverState{Gone: true}, nil
 }
-func (f *fakeMover) Remove(_ context.Context, name string) (bool, error) {
+func (f *fakeMover) Remove(_ context.Context, name, _ string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.stuck[name] {
@@ -317,7 +317,7 @@ func TestLineFailures(t *testing.T) {
 	}
 	vanished := lt.backup("g", lt.volume("g"))
 	lt.round()
-	lt.mover.Remove(lt.ctx, kubevirt.MoverJobName("backup", vanished.ID))
+	lt.mover.Remove(lt.ctx, kubevirt.MoverJobName("backup", vanished.ID), vanished.ID)
 	lt.round()
 	if got := lt.status(vanished); got.Status != domain.BackupFailed || !strings.Contains(got.StatusMessage, "went away") {
 		t.Fatalf("vanished %+v", got)
@@ -577,7 +577,7 @@ func TestLineHoldsVolumesThatMayHoldData(t *testing.T) {
 	vanished := lt.restore("vanished", b, kubevirt.VolumeAvailable)
 	lt.round()
 	lt.round() // its Job is started
-	lt.mover.Remove(lt.ctx, kubevirt.MoverJobName("restore", vanished.ID))
+	lt.mover.Remove(lt.ctx, kubevirt.MoverJobName("restore", vanished.ID), vanished.SourceBackupID)
 	lt.round()
 	if got := lt.volumeNow(vanished.ID); got.RestoreState != domain.RestoreHeld {
 		t.Fatalf("vanished %q %q", got.RestoreState, got.RestoreError)
@@ -681,7 +681,9 @@ func TestLineCancelBeforeBlankHolds(t *testing.T) {
 		after func(lt *lineTest, v domain.Volume)
 	}{
 		{"reading", func(*lineTest, domain.Volume) {}},
-		{"gone", func(lt *lineTest, v domain.Volume) { lt.mover.Remove(lt.ctx, kubevirt.MoverJobName("restore", v.ID)) }},
+		{"gone", func(lt *lineTest, v domain.Volume) {
+			lt.mover.Remove(lt.ctx, kubevirt.MoverJobName("restore", v.ID), v.SourceBackupID)
+		}},
 		{"unread", func(lt *lineTest, _ domain.Volume) { lt.mover.stateErr = errors.New("the kubelet does not answer") }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
