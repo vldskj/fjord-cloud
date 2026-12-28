@@ -211,6 +211,8 @@ func writeVolumeError(w http.ResponseWriter, code int, err error) {
 		writeError(w, http.StatusConflict, "BACKUP_IN_PROGRESS", "a backup of the volume waits or is being made; wait for it, or cancel it")
 	case errors.Is(err, storepkg.ErrVMReverting):
 		writeError(w, http.StatusConflict, "VM_REVERTING", err.Error())
+	case errors.Is(err, storepkg.ErrVMRestoring):
+		writeError(w, http.StatusConflict, "VM_RESTORING", err.Error())
 	case errors.Is(err, storepkg.ErrVolumeRestoring):
 		writeError(w, http.StatusConflict, "VOLUME_RESTORING", "the volume is still being made from its backup")
 	case errors.Is(err, storepkg.ErrVolumeOtherVM):

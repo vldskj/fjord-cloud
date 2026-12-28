@@ -29,7 +29,9 @@ func newBackupEnv(t *testing.T, enabled bool) *backupEnv {
 	db, _ := ownTestDB(t)
 	e := &backupEnv{db: db, prov: &recordingProvisioner{}, states: fakeVolumeStates{},
 		snaps: &fakeSnapshotReader{states: map[string]kubevirt.SnapshotState{}, halted: map[string]bool{}}}
-	deps := Dependencies{Version: "test", Store: db, Provisioner: e.prov, VolumeStateReader: e.states, SnapshotStateReader: e.snaps}
+	// The cluster of these tests has no VPC networking, so a VM made from a backup needs no subnet.
+	deps := Dependencies{Version: "test", Store: db, Provisioner: e.prov, VolumeStateReader: e.states, SnapshotStateReader: e.snaps,
+		VPCNetworkingUnavailable: true}
 	if enabled {
 		e.line = NewBackupLine(db, newFakeMover(), e.states, e.prov, 0)
 		deps.Backups = &Backups{Store: db, Line: e.line, ReadMiBps: 40}

@@ -66,6 +66,10 @@ func refuseWhileVMBackedUp(w http.ResponseWriter, r *http.Request, store Store, 
 		writeError(w, http.StatusConflict, "BACKUP_IN_PROGRESS", err.Error())
 		return false
 	}
+	if errors.Is(err, storepkg.ErrVMRestoring) {
+		writeError(w, http.StatusConflict, "VM_RESTORING", err.Error())
+		return false
+	}
 	if err != nil {
 		log.Printf("vm %s: look for its backups: %v", vm.ID, err)
 		writeError(w, http.StatusInternalServerError, "BACKUP_LOOKUP_FAILED", "could not tell whether a backup of the virtual machine is being made; try again")

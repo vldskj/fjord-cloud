@@ -875,18 +875,8 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			request.CloudInit = &domain.CloudInitConfig{} // the user data that mounts them
 		}
 		request.SubnetID = strings.TrimSpace(request.SubnetID)
-		if request.SubnetID != "" && deps.VPCNetworkingUnavailable {
-			writeError(w, http.StatusConflict, "VPC_NETWORKING_UNAVAILABLE", "this cluster has no VPC networking; create the VM on the default network")
-			return
-		}
-		// The default network is only for clusters without VPC networking.
-		if request.SubnetID == "" && !deps.VPCNetworkingUnavailable {
-			writeError(w, http.StatusBadRequest, "SUBNET_REQUIRED", "subnetId is required")
-			return
-		}
 		request.PrivateIP = strings.TrimSpace(request.PrivateIP)
-		if request.PrivateIP != "" && request.SubnetID == "" {
-			writeError(w, http.StatusBadRequest, "INVALID_PRIVATE_IP", "privateIp needs a subnetId")
+		if !checkVMNetwork(w, deps, request.SubnetID, request.PrivateIP) {
 			return
 		}
 		projectID := chi.URLParam(r, "projectID")
@@ -896,38 +886,11 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			return
 		}
 		defer unlockVM()
-		releaseIP := func() {} // for when there will be no VM record
-		if request.SubnetID != "" {
-			// Hold the VPC lock until the VM is in the cluster, so a change to its security groups cannot come
-			// in between and be overwritten.
-			subnet, err := store.GetSubnet(r.Context(), projectID, request.SubnetID)
-			if errors.Is(err, storepkg.ErrNotFound) {
-				writeError(w, http.StatusBadRequest, "INVALID_SUBNET", "subnetId not found in this project")
-				return
-			}
-			if err != nil {
-				log.Printf("create virtual machine: read subnet %s: %v", request.SubnetID, err)
-				writeError(w, http.StatusInternalServerError, "VM_CREATE_FAILED", "failed to create virtual machine")
-				return
-			}
-			unlock, err := locks.lock(r.Context(), subnet.NetworkID)
-			if err != nil {
-				writeError(w, http.StatusServiceUnavailable, "NETWORK_BUSY", "the vpc is busy; try again")
-				return
-			}
-			defer unlock()
-			if apiErr := refuseUnusableSubnet(r.Context(), deps, subnet); apiErr != nil {
-				apiErr.write(w)
-				return
-			}
-			if request.PrivateIP != "" {
-				if apiErr := reservePrivateIP(r.Context(), deps, store, networkProvisioner, subnet, request.PrivateIP); apiErr != nil {
-					apiErr.write(w)
-					return
-				}
-				releaseIP = func() { releasePrivateIP(r.Context(), networkProvisioner, subnet, request.PrivateIP) }
-			}
+		unlockVPC, releaseIP, ok := holdVMNetwork(w, r, deps, store, networkProvisioner, locks, projectID, request.SubnetID, request.PrivateIP)
+		if !ok {
+			return
 		}
+		defer unlockVPC()
 		// The VM's new volumes exist before the VM so it can be created with them attached. Any failure
 		// below removes them again; the VM record stays as it always has.
 		// From here on what is made must be finished or removed again, also when the client leaves meanwhile.
@@ -1045,8 +1008,10 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 		if refuseRecreated(w, createdAt, vm.CreatedAt) {
 			return
 		}
+		// One made from a backup whose filling ended held or failed can go; one still being filled cannot.
+		restoreEnded := vm.RestoreState == domain.RestoreHeld || vm.RestoreState == domain.RestoreFailed
 		if vm.Status != domain.VirtualMachineDeleting && (!refuseWhileVMReverting(w, vm) || !refuseWhileRootSnapshotting(w, r, store, deps.SnapshotStateReader, vm) ||
-			!refuseWhileVMBackedUp(w, r, store, vm)) {
+			!restoreEnded && !refuseWhileVMBackedUp(w, r, store, vm)) {
 			return
 		}
 		// The load balancers go first, as taking the VM out of them can be undone when a later step fails.
@@ -1306,6 +1271,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 	registerVolumeRoutes(router, store, provisioner, deps.VolumeStateReader, deps.SnapshotStateReader, vmLocks)
 	registerSnapshotRoutes(router, store, provisioner, deps.SnapshotStateReader, deps.VolumeStateReader, vmLocks)
 	registerBackupRoutes(router, deps.Backups, store, provisioner, deps.VolumeStateReader, deps.SnapshotStateReader, vmLocks)
+	registerVMRestoreRoutes(router, deps, store, provisioner, networkProvisioner, locks, vmLocks)
 	registerRevertRoutes(router, store, provisioner, deps.VolumeStateReader, deps.SnapshotStateReader, vmLocks)
 	registerVMRevertRoutes(router, store, provisioner, deps.SnapshotStateReader, vmLocks)
 	registerCDROMRoutes(router, store, provisioner, deps.SnapshotStateReader, vmLocks)

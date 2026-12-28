@@ -37,6 +37,10 @@ type BackupStore interface {
 	GetBackupStore(ctx context.Context) (domain.BackupStoreState, error)
 	ListAllBackups(ctx context.Context) ([]domain.Backup, error)
 	UnfinishedRestores(ctx context.Context) ([]int64, error)
+	CreateVMFromBackup(ctx context.Context, projectID string, input domain.RestoreVMInput, b domain.Backup) (domain.VirtualMachineProvisioningPlan, error)
+	CancelVMRestore(ctx context.Context, projectID string, vmID string) (domain.VirtualMachine, error)
+	AcceptVMRestore(ctx context.Context, projectID string, vmID string) (domain.VirtualMachine, error)
+	FailQueuedVMRestore(ctx context.Context, vmID string, why string) error
 }
 
 // Backups are volume backups, when the API has a backup store.
