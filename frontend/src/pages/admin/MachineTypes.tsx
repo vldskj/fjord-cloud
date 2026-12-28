@@ -43,7 +43,6 @@ export function MachineTypes() {
       <ListCard
         title={t.adminMachineTypes}
         count={machineTypes.isSuccess ? all.length : undefined}
-        description={t.adminMachineTypesDesc}
         actions={
           <>
             {/* This list has no search row to hold the count, and one that appears would push the table down. */}
@@ -247,7 +246,7 @@ function CustomSizeCard() {
   const settings = useCustomMachineType();
   if (!settings.data) {
     return (
-      <Card title={t.adminCustomTitle} description={t.adminCustomDesc}>
+      <Card title={t.adminCustomTitle}>
         {settings.isError ? <Alert tone="error">{errorText(settings.error)}</Alert> : <Spinner label={t.loading} />}
       </Card>
     );
@@ -301,7 +300,6 @@ function CustomSizeForm({ initial, onSaved }: { initial: CustomMachineTypeSettin
   return (
     <Card
       title={t.adminCustomTitle}
-      description={t.adminCustomDesc}
       actions={<Switch checked={enabled} onChange={setEnabled} label={t.adminCustomAllow} />}
     >
       <form className="stack" onSubmit={submit} aria-label={t.adminCustomTitle}>

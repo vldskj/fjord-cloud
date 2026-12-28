@@ -52,7 +52,6 @@ export function Subnets() {
       <ListCard
         title={t.subnetListTitle}
         count={loaded ? all.length : undefined}
-        description={t.subnetListSubtitle}
         actions={
           <>
             {/* Whether a subnet is in use is only known once the lists of VMs and containers are in. */}
@@ -111,7 +110,7 @@ export function Subnets() {
           </div>
         ) : all.length === 0 ? (
           <Empty icon={Network} title={t.subnetEmpty}>
-            {!networking ? null : networkList.length === 0 ? <Link to={projectPath(projectId, "vpcs/new")}>{t.subnetNeedsVpc}</Link> : t.subnetListEmptyHint}
+            {networking && networkList.length === 0 && <Link to={projectPath(projectId, "vpcs/new")}>{t.subnetNeedsVpc}</Link>}
           </Empty>
         ) : visible.length === 0 ? (
           <Empty title={t.noMatch} />

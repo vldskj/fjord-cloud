@@ -46,7 +46,6 @@ export function VPCList() {
       <ListCard
         title={t.vpcTitle}
         count={networks.data ? all.length : undefined}
-        description={t.vpcSubtitle}
         actions={
           <>
             {/* Whether a VPC still has subnets is only known once every subnet list is in. */}
@@ -86,9 +85,7 @@ export function VPCList() {
             <Alert tone="error">{errorText(networks.error)}</Alert>
           </div>
         ) : all.length === 0 ? (
-          <Empty icon={Network} title={t.vpcEmpty}>
-            {networking ? t.vpcEmptyHint : null}
-          </Empty>
+          <Empty icon={Network} title={t.vpcEmpty} />
         ) : visible.length === 0 ? (
           <Empty title={t.noMatch} />
         ) : (

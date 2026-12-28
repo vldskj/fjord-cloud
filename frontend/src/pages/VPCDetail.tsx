@@ -101,7 +101,7 @@ export function VPCDetail() {
         badge={
           <NetworkStatus status={network.status} message={network.statusMessage} />
         }
-        subtitle={network.cidr ? `${network.cidr} · ${t.vpcIsolated}` : t.vpcLegacy}
+        subtitle={network.cidr || t.vpcLegacy}
         actions={
           <Button variant="danger" icon={Trash2} disabled={groups.isLoading} loading={deleteVPC.isPending} onClick={removeVPC}>
             {t.vpcDelete}
@@ -226,7 +226,7 @@ export function VPCDetail() {
             </table>
           </div>
         )}
-        {publicCount > 0 && (
+        {publicCount > 1 && (
           <div style={{ padding: 16 }}>
             <Alert tone="info">{t.subnetNatNote}</Alert>
           </div>

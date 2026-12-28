@@ -123,7 +123,6 @@ export function Dashboard() {
     <>
       <PageHeader
         title={t.navDashboard}
-        subtitle={fill(t.dashSubtitle, { project: projectName })}
         actions={
           <>
             <Button icon={ImageIcon} onClick={() => navigate(projectPath(projectId, "images"))}>

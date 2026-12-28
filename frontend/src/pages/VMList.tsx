@@ -129,7 +129,6 @@ export function VMList() {
       <ListCard
         title={t.vmTitle}
         count={vms.data ? all.length : undefined}
-        description={fill(t.vmSubtitle, { project: projectName })}
         actions={
           <>
             <ActionMenu
@@ -221,9 +220,7 @@ export function VMList() {
             <Alert tone="error">{errorText(vms.error)}</Alert>
           </div>
         ) : all.length === 0 ? (
-          <Empty icon={Server} title={t.vmEmpty}>
-            {t.vmEmptyHint}
-          </Empty>
+          <Empty icon={Server} title={t.vmEmpty} />
         ) : visible.length === 0 ? (
           <Empty title={t.vmNoMatch} />
         ) : (
