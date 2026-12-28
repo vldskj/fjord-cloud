@@ -180,3 +180,24 @@ for (const [name, growth, growMessage, blocked] of [
     await check();
   });
 }
+
+for (const [reason, text] of [
+  ["BACKUP_IN_PROGRESS", "볼륨은 만들었지만 가상 머신에 붙이지 못했습니다: 백업이 기다리거나 진행 중입니다. 끝나거나 취소한 뒤에 하세요. 볼륨은 볼륨 목록에 있습니다"],
+  ["SOMETHING_NEW", "볼륨은 만들었지만 가상 머신에 붙이지 못했습니다. 볼륨은 볼륨 목록에 있습니다"],
+  [undefined, "볼륨은 만들었지만 가상 머신에 붙이지 못했습니다. 볼륨은 볼륨 목록에 있습니다"],
+] as const) {
+  test(`a new volume that was not attached says why: ${reason ?? "not told"}`, async ({ page }) => {
+    await open(page, "vms/x/volumes", { backups: [] });
+    await page.route(/\/projects\/p\/volumes(\?|$)/, (route) =>
+      route.request().method() === "POST"
+        ? route.fulfill({ status: 409, json: { error: { code: "VOLUME_CREATED_NOT_ATTACHED", message: "volume data-2 was created: node-7", reason } } })
+        : route.fallback(),
+    );
+    await button(page, "볼륨 추가").click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("textbox", { name: "이름" }).fill("data-2");
+    await dialog.getByRole("button", { name: "만들고 붙이기" }).click();
+    await expect(dialog.getByText(text, { exact: true })).toBeVisible();
+    await expect(dialog.getByText("node-7")).toHaveCount(0);
+  });
+}

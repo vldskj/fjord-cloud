@@ -722,6 +722,7 @@ export class ApiError extends Error {
     readonly line = 0, // of a field with several lines, counted from 1, when that one is refused
     readonly existing = "", // the name of what there is already
     readonly diskBytes = 0, // how large a disk is already, when a grow is refused for it
+    readonly reason = "", // the code of what kept a volume that was made from being attached
   ) {
     super(message);
   }
@@ -750,10 +751,11 @@ async function send(method: string, path: string, body?: unknown, signal?: Abort
     let line: number | undefined;
     let existing: string | undefined;
     let diskBytes = 0;
+    let reason: string | undefined;
     let message = `${method} ${path}: ${response.status}`;
     try {
       const payload = (await response.json()) as {
-        error?: { code?: string; message?: string; leftovers?: string[]; exceeded?: QuotaExcess[]; line?: number; name?: string; diskBytes?: number };
+        error?: { code?: string; message?: string; leftovers?: string[]; exceeded?: QuotaExcess[]; line?: number; name?: string; diskBytes?: number; reason?: string };
       };
       code = payload.error?.code ?? "";
       message = payload.error?.message ?? message;
@@ -762,10 +764,11 @@ async function send(method: string, path: string, body?: unknown, signal?: Abort
       line = payload.error?.line;
       existing = payload.error?.name;
       diskBytes = payload.error?.diskBytes ?? 0;
+      reason = payload.error?.reason;
     } catch {
       // Not a JSON error body (e.g. a proxy error page).
     }
-    throw new ApiError(code, response.status, message, leftovers, Number(response.headers.get("Retry-After")) || 0, exceeded, line, existing, diskBytes);
+    throw new ApiError(code, response.status, message, leftovers, Number(response.headers.get("Retry-After")) || 0, exceeded, line, existing, diskBytes, reason);
   }
   return response;
 }
