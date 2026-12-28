@@ -32,13 +32,17 @@ type fakeMediaDrives struct {
 	insertLands        bool
 	readErrAfterInsert error
 	tried              bool
-	// duringInsert runs as the cluster is asked to insert, before it answers.
+	// duringInsert and duringEject run as the cluster is asked to insert or eject, before it answers.
 	duringInsert func()
+	duringEject  func()
 	// onDelete runs for each copy deleted.
 	onDelete func(vmID string, generation int)
 }
 
-func (p *recordingProvisioner) MediaDrive(_ context.Context, vm domain.VirtualMachine) (bool, int, error) {
+func (p *recordingProvisioner) MediaDrive(ctx context.Context, vm domain.VirtualMachine) (bool, int, error) {
+	if err := ctx.Err(); err != nil {
+		return false, 0, err
+	}
 	if p.media.tried && p.media.readErrAfterInsert != nil {
 		return false, 0, p.media.readErrAfterInsert
 	}
@@ -66,6 +70,9 @@ func (p *recordingProvisioner) InsertMedia(_ context.Context, vm domain.VirtualM
 }
 
 func (p *recordingProvisioner) EjectMedia(_ context.Context, vm domain.VirtualMachine) error {
+	if p.media.duringEject != nil {
+		p.media.duringEject()
+	}
 	if p.media.ejectErr != nil {
 		return p.media.ejectErr
 	}
@@ -118,7 +125,10 @@ func (s *fakeCatalogStore) InsertMedia(_ context.Context, projectID, vmID, image
 	return in, nil
 }
 
-func (s *fakeCatalogStore) UndoMediaInsert(_ context.Context, projectID, vmID string, in storepkg.MediaInsert, inTheWay bool) error {
+func (s *fakeCatalogStore) UndoMediaInsert(ctx context.Context, projectID, vmID string, in storepkg.MediaInsert, inTheWay bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	i := s.findVM(projectID, vmID)
 	if i < 0 {
 		return nil
@@ -140,7 +150,10 @@ func (s *fakeCatalogStore) MarkMediaCleared(_ context.Context, read domain.Virtu
 	return nil
 }
 
-func (s *fakeCatalogStore) EjectMedia(_ context.Context, projectID, vmID string) error {
+func (s *fakeCatalogStore) EjectMedia(ctx context.Context, projectID, vmID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	i := s.findVM(projectID, vmID)
 	if i < 0 {
 		return storepkg.ErrNotFound
@@ -286,6 +299,48 @@ func TestInsertISOThatFailsPutsTheDriveBack(t *testing.T) {
 		if left := e.media().MediaLeft; (c.code == "CDROM_DISK_IN_THE_WAY") != slices.Equal(left, []int{2}) {
 			t.Fatalf("%v: left apart %v", c.err, left)
 		}
+	}
+}
+
+// An insert that fails as the time for the change runs out is still put back: the drive does not stay recorded with a
+// copy that is not in it, whether the cluster failed or a disk was in the way.
+func TestAnInsertThatRanOutOfTimeIsPutBack(t *testing.T) {
+	old := mediaChangeTimeout
+	mediaChangeTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { mediaChangeTimeout = old })
+	for _, err := range []error{errors.New("cluster down"), kubevirt.ErrMadeElsewhere} {
+		e := mediaEnv()
+		mediaCopies(e)
+		if code, _ := e.putISO(t, "platform-tools"); code != http.StatusAccepted {
+			t.Fatal(code)
+		}
+		e.prov.media.insertErr = err
+		e.prov.media.duringInsert = func() { time.Sleep(2 * mediaChangeTimeout) }
+		if code, body := e.putISO(t, "public-virtio"); code < 400 {
+			t.Fatalf("%v: %d %v", err, code, body)
+		}
+		if vm := e.media(); vm.MediaImageID != "platform-tools" || vm.MediaGeneration != 1 {
+			t.Fatalf("%v: not put back: %+v", err, vm)
+		}
+	}
+}
+
+// An eject whose time ran out in the cluster is still recorded once the cluster has taken the ISO out.
+func TestAnEjectThatRanOutOfTimeIsRecorded(t *testing.T) {
+	old := mediaChangeTimeout
+	mediaChangeTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { mediaChangeTimeout = old })
+	e := mediaEnv()
+	mediaCopies(e)
+	if code, _ := e.putISO(t, "platform-tools"); code != http.StatusAccepted {
+		t.Fatal(code)
+	}
+	e.prov.media.duringEject = func() { time.Sleep(2 * mediaChangeTimeout) }
+	if code, body := e.do(t, http.MethodDelete, "/vms/"+testVM+"/cdrom", ""); code != http.StatusAccepted {
+		t.Fatalf("eject: %d %v", code, body)
+	}
+	if vm := e.media(); vm.MediaImageID != "" {
+		t.Fatalf("the eject was not recorded: %+v", vm)
 	}
 }
 
