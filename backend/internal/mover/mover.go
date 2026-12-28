@@ -54,11 +54,12 @@ func CheckMark(dir string, id string) error {
 // The names in a backup's folder.
 const (
 	ManifestFile = "backup.json"
-	diskFile     = "disk-0.img.gz"
-	partial      = ".partial"
-	markDir      = ".fjord-store"
-	markFile     = "id"
-	chunk        = 1 << 20
+	// diskFileFormat names the file of each disk of a backup by its place, from 0.
+	diskFileFormat = "disk-%d.img.gz"
+	partial        = ".partial"
+	markDir        = ".fjord-store"
+	markFile       = "id"
+	chunk          = 1 << 20
 )
 
 // Disk is one disk of a backup: its file, its size, and the SHA-256 of the disk as read and of the file as written.
@@ -151,41 +152,74 @@ func (o Options) roomFor(dir string, more int64) error {
 // has room for the whole disk uncompressed on top of the reserve, and stops when the room goes. Whatever way it fails,
 // it leaves no file.
 func Backup(ctx context.Context, src string, dir string, o Options) (Manifest, error) {
-	in, err := os.Open(src)
-	if err != nil {
+	return BackupDisks(ctx, []string{src}, dir, o)
+}
+
+// BackupDisks copies each disk of srcs into dir, in order, one file each, and writes backup.json last. Its progress
+// runs on from one disk to the next. It does not start unless the store has room for all the disks uncompressed on top
+// of the reserve, and stops when the room goes. Whatever way it fails, it leaves no file.
+func BackupDisks(ctx context.Context, srcs []string, dir string, o Options) (m Manifest, err error) {
+	if len(srcs) == 0 {
+		return Manifest{}, errors.New("no disk to back up")
+	}
+	ins := make([]*os.File, 0, len(srcs))
+	defer func() {
+		for _, in := range ins {
+			in.Close()
+		}
+	}()
+	sizes := make([]int64, len(srcs))
+	var total int64
+	for i, src := range srcs {
+		in, err := os.Open(src)
+		if err != nil {
+			return Manifest{}, err
+		}
+		ins = append(ins, in)
+		fi, err := in.Stat()
+		if err != nil {
+			return Manifest{}, err
+		}
+		sizes[i] = fi.Size()
+		total += sizes[i]
+	}
+	if err := o.roomFor(dir, total); err != nil {
 		return Manifest{}, err
 	}
-	defer in.Close()
-	fi, err := in.Stat()
-	if err != nil {
-		return Manifest{}, err
+	m = Manifest{Version: 1}
+	defer func() {
+		if err != nil {
+			for _, d := range m.Disks {
+				os.Remove(filepath.Join(dir, d.File))
+			}
+		}
+	}()
+	var base int64
+	for i, in := range ins {
+		disk := Disk{File: fmt.Sprintf(diskFileFormat, i)}
+		disk.FileBytes, disk.FileSHA256, err = writeAtomically(dir, disk.File, func(out io.Writer) (err error) {
+			disk.SizeBytes, disk.DiskSHA256, err = compress(ctx, in, out, sizes[i], dir, o, base)
+			return err
+		})
+		if err != nil {
+			return m, err
+		}
+		m.Disks = append(m.Disks, disk)
+		base += sizes[i]
 	}
-	size := fi.Size()
-	if err := o.roomFor(dir, size); err != nil {
-		return Manifest{}, err
-	}
-	disk := Disk{File: diskFile}
-	disk.FileBytes, disk.FileSHA256, err = writeAtomically(dir, diskFile, func(out io.Writer) (err error) {
-		disk.SizeBytes, disk.DiskSHA256, err = compress(ctx, in, out, size, dir, o)
-		return err
-	})
-	if err != nil {
-		return Manifest{}, err
-	}
-	m := Manifest{Version: 1, Disks: []Disk{disk}}
 	encoded, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
-		return Manifest{}, err
+		return m, err
 	}
-	if _, _, err := writeAtomically(dir, ManifestFile, func(out io.Writer) error { _, err := out.Write(encoded); return err }); err != nil {
-		os.Remove(filepath.Join(dir, diskFile))
-		return Manifest{}, err
+	if _, _, err = writeAtomically(dir, ManifestFile, func(out io.Writer) error { _, err := out.Write(encoded); return err }); err != nil {
+		return m, err
 	}
 	return m, nil
 }
 
-// compress reads the disk, a chunk at a time, into gzip, and returns how much it read and the SHA-256 of that.
-func compress(ctx context.Context, in io.Reader, out io.Writer, size int64, dir string, o Options) (int64, string, error) {
+// compress reads the disk, a chunk at a time, into gzip, and returns how much it read and the SHA-256 of that. Its
+// progress is reported from base on.
+func compress(ctx context.Context, in io.Reader, out io.Writer, size int64, dir string, o Options, base int64) (int64, string, error) {
 	z, err := gzip.NewWriterLevel(out, gzip.BestSpeed)
 	if err != nil {
 		return 0, "", err
@@ -204,7 +238,7 @@ func compress(ctx context.Context, in io.Reader, out io.Writer, size int64, dir 
 			done += int64(n)
 			if done-checked >= o.checkEvery() {
 				checked = done
-				fmt.Fprintf(o.Progress, "progress %d\n", done)
+				fmt.Fprintf(o.Progress, "progress %d\n", base+done)
 				if err := o.roomFor(dir, 0); err != nil {
 					return 0, "", err
 				}
@@ -228,7 +262,7 @@ func compress(ctx context.Context, in io.Reader, out io.Writer, size int64, dir 
 	if err := z.Close(); err != nil {
 		return 0, "", err
 	}
-	fmt.Fprintf(o.Progress, "progress %d\n", done)
+	fmt.Fprintf(o.Progress, "progress %d\n", base+done)
 	return done, hex.EncodeToString(h.Sum(nil)), nil
 }
 
@@ -279,8 +313,14 @@ func readManifest(dir string) (Manifest, error) {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return Manifest{}, fmt.Errorf("read %s: %w", ManifestFile, err)
 	}
-	if len(m.Disks) != 1 || m.Disks[0].File != diskFile {
-		return Manifest{}, fmt.Errorf("%s names %d disks; one, %s, is expected", ManifestFile, len(m.Disks), diskFile)
+	if len(m.Disks) == 0 {
+		return Manifest{}, fmt.Errorf("%s names no disk", ManifestFile)
+	}
+	for i, d := range m.Disks {
+		// The file names are ours, by place: a manifest naming another file, such as one outside the folder, is not.
+		if want := fmt.Sprintf(diskFileFormat, i); d.File != want {
+			return Manifest{}, fmt.Errorf("%s names %q as disk %d; %s is expected", ManifestFile, d.File, i, want)
+		}
 	}
 	return m, nil
 }
@@ -342,63 +382,93 @@ func expand(ctx context.Context, dir string, d Disk, o Options, base int64, each
 }
 
 // Restore fills target, a blank disk the size of the backup's (as CDI makes one: sparse, all zeros), from the backup
-// in dir. It first reads the whole target, and writes nothing when any byte of it is not zero: that is a volume that
-// may hold someone's data. Chunks of zeros are not written, so the disk stays sparse. Then the target is synced, read
-// back, and its SHA-256 checked. Whether it is fit to use is told by the error alone: on any, it is not.
+// in dir. It is RestoreDisks with one target.
 func Restore(ctx context.Context, dir string, target string, o Options) error {
+	return RestoreDisks(ctx, dir, []string{target}, o)
+}
+
+// RestoreDisks fills targets, blank disks each the size of the backup's disk in its place (as CDI makes them: sparse,
+// all zeros), from the backup in dir. It first reads every target whole, and writes nothing when any byte of any is not
+// zero: that is a volume that may hold someone's data. Only then does it tell "blank", once. Chunks of zeros are not
+// written, so the disks stay sparse. Then each target is synced, read back, and its SHA-256 checked. Whether they are
+// fit to use is told by the error alone: on any, none is. Progress runs on through the three passes over all the disks.
+func RestoreDisks(ctx context.Context, dir string, targets []string, o Options) error {
 	m, err := readManifest(dir)
 	if err != nil {
 		return err
 	}
-	d := m.Disks[0]
-	out, err := os.OpenFile(target, os.O_RDWR, 0)
-	if err != nil {
-		return err
+	if len(targets) != len(m.Disks) {
+		return fmt.Errorf("%d disks to fill for a backup of %d", len(targets), len(m.Disks))
 	}
-	defer out.Close()
-	fi, err := out.Stat()
-	if err != nil {
-		return err
-	}
-	if fi.Size() != d.SizeBytes {
-		return fmt.Errorf("%w: %d bytes, the backup's disk %d", ErrTargetSize, fi.Size(), d.SizeBytes)
+	outs := make([]*os.File, 0, len(targets))
+	defer func() {
+		for _, out := range outs {
+			out.Close()
+		}
+	}()
+	var total int64
+	for i, target := range targets {
+		out, err := os.OpenFile(target, os.O_RDWR, 0)
+		if err != nil {
+			return err
+		}
+		outs = append(outs, out)
+		fi, err := out.Stat()
+		if err != nil {
+			return err
+		}
+		if d := m.Disks[i]; fi.Size() != d.SizeBytes {
+			return fmt.Errorf("%w: disk %d is %d bytes, the backup's %d", ErrTargetSize, i, fi.Size(), d.SizeBytes)
+		}
+		total += m.Disks[i].SizeBytes
 	}
 	zero := make([]byte, chunk)
-	if err := readDisk(ctx, out, o, 0, func(off int64, b []byte) error {
-		if !bytes.Equal(b, zero[:len(b)]) {
-			return fmt.Errorf("%w: a byte near offset %d is not zero; nothing was written", ErrTargetHasData, off)
+	var base int64
+	for i, out := range outs {
+		if err := readDisk(ctx, out, o, base, func(off int64, b []byte) error {
+			if !bytes.Equal(b, zero[:len(b)]) {
+				return fmt.Errorf("%w: a byte near offset %d of disk %d is not zero; nothing was written", ErrTargetHasData, off, i)
+			}
+			return nil
+		}); err != nil {
+			return err
 		}
-		return nil
-	}); err != nil {
-		return err
+		base += m.Disks[i].SizeBytes
 	}
-	// From here on what is on the target is ours: the line may delete it when the restore is cancelled.
+	// From here on what is on the targets is ours: the line may delete them when the restore is cancelled.
 	fmt.Fprintln(o.Progress, "blank")
 	beforeWrite()
-	if err := expand(ctx, dir, d, o, d.SizeBytes, func(off int64, b []byte) error {
-		if bytes.Equal(b, zero[:len(b)]) {
-			return nil
+	base = total
+	for i, out := range outs {
+		if err := expand(ctx, dir, m.Disks[i], o, base, func(off int64, b []byte) error {
+			if bytes.Equal(b, zero[:len(b)]) {
+				return nil
+			}
+			_, err := out.WriteAt(b, off)
+			return err
+		}); err != nil {
+			return err
 		}
-		_, err := out.WriteAt(b, off)
-		return err
-	}); err != nil {
-		return err
+		if err := out.Sync(); err != nil {
+			return err
+		}
+		base += m.Disks[i].SizeBytes
 	}
-	if err := out.Sync(); err != nil {
-		return err
-	}
-	if err := afterWrite(out); err != nil {
-		return err
-	}
-	h := sha256.New()
-	if err := readDisk(ctx, out, o, 2*d.SizeBytes, func(_ int64, b []byte) error {
-		h.Write(b)
-		return nil
-	}); err != nil {
-		return err
-	}
-	if hex.EncodeToString(h.Sum(nil)) != d.DiskSHA256 {
-		return fmt.Errorf("%w: the volume read back is not the backup's disk", ErrChecksum)
+	for i, out := range outs {
+		if err := afterWrite(out); err != nil {
+			return err
+		}
+		h := sha256.New()
+		if err := readDisk(ctx, out, o, base, func(_ int64, b []byte) error {
+			h.Write(b)
+			return nil
+		}); err != nil {
+			return err
+		}
+		if hex.EncodeToString(h.Sum(nil)) != m.Disks[i].DiskSHA256 {
+			return fmt.Errorf("%w: disk %d read back is not the backup's disk", ErrChecksum, i)
+		}
+		base += m.Disks[i].SizeBytes
 	}
 	return nil
 }

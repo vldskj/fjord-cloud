@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/mover"
@@ -25,9 +26,9 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
 	fs := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
-	src := fs.String("source", "/source/disk.img", "the disk to back up")
+	src := fs.String("source", "/source/disk.img", "the disks to back up, in order, split by commas")
 	store := fs.String("store", "/store", "the backup's folder in the store, or for check the store itself")
-	target := fs.String("target", "/target/disk.img", "the blank disk to fill")
+	target := fs.String("target", "/target/disk.img", "the blank disks to fill, in the backup's order, split by commas")
 	reserve := fs.Int64("reserve-percent", 20, "percent of the store to keep free")
 	readMiBps := fs.Int64("read-mibps", 40, "MiB read each second at most; 0 is no limit")
 	mark := fs.Bool("mark", false, "check: write a mark when the store has none")
@@ -44,9 +45,9 @@ func main() {
 	var err error
 	switch os.Args[1] {
 	case "backup":
-		result, err = mover.Backup(ctx, *src, *store, o)
+		result, err = mover.BackupDisks(ctx, strings.Split(*src, ","), *store, o)
 	case "restore":
-		err = mover.Restore(ctx, *store, *target, o)
+		err = mover.RestoreDisks(ctx, *store, strings.Split(*target, ","), o)
 	case "delete":
 		err = mover.Delete(*store)
 	case "check":
