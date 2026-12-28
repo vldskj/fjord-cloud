@@ -124,9 +124,10 @@ FJORD_VPC_DNS_ADDRESS=198.18.0.53
 # the nodes' own disks (local-path), it can be the disk of the biggest node.
 FJORD_KUBELET_INSECURE_TLS=false
 # The volume claims of Fjord Cloud itself (database, backups), as namespace/name,... with those that a pod always mounts
-# first. Where the database is in another storage class than the backups, name its claim too, and give the API the right to
-# get it: each claim here needs that, by name, as in the Role of deploy/kvirt/backup.yaml. Admins see the storages (storage classes) they are in next to
-# FJORD_KUBEVIRT_STORAGE_CLASS, and how full those are also while no VM is on. Empty: only that class, as VMs' disks tell.
+# first. Admins see the storages (storage classes) they are in next to FJORD_KUBEVIRT_STORAGE_CLASS, and how full those
+# are also while no VM is on. Empty: only that class, as VMs' disks tell. The API needs the right to get each claim by
+# name, as in the Role of deploy/kvirt/backup.yaml. Where the database is in another storage class than the backups,
+# name its claim here and in the Role too.
 FJORD_STORAGE_CLAIMS=
 # Access mode of VM root disks. ReadWriteMany (needs a storage class that supports it, such as NFS) lets
 # KubeVirt live-migrate VMs; the default is ReadWriteOnce. Draining a node migrates VMs only if KubeVirt's
