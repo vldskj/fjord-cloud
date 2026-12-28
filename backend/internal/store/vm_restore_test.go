@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -449,5 +450,105 @@ func TestEveryEndedRestoreLetsItsVolumesGoWithTheVM(t *testing.T) {
 				t.Fatalf("the volume is still there: %v", err)
 			}
 		})
+	}
+}
+
+// A backup whose store is lost for good can have its record forgotten: not while it is copied or its files are being
+// deleted by the line, nor while something is being made from it.
+func TestABackupsRecordIsForgottenOnlyWhenNothingUsesIt(t *testing.T) {
+	db, ctx, sfx := backupTestDB(t)
+	_, _, b := readyVMBackup(t, db, "fgt-"+sfx)
+
+	made, err := db.CreateVMFromBackup(ctx, "platform", domain.RestoreVMInput{Name: "fgm-" + sfx}, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ForgetBackup(ctx, "platform", b.ID); !errors.Is(err, ErrBackupInUse) {
+		t.Fatalf("a backup a VM is made from: %v", err)
+	}
+	if err := db.FailQueuedVMRestore(ctx, made.VirtualMachine.ID, RestoreCancelled); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.MarkVirtualMachineDeleting(ctx, "platform", made.VirtualMachine.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DeleteVirtualMachine(ctx, "platform", made.VirtualMachine.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range made.Volumes {
+		if err := db.DeleteVolume(ctx, "platform", v.ID, func(domain.Volume) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Its files being deleted by the line: not until the line lets it go.
+	if err := db.MarkBackupDeleting(ctx, "platform", b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.StartBackupWork(ctx, domain.BackupWork{Kind: BackupWorkDelete, Backup: b}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ForgetBackup(ctx, "platform", b.ID); !errors.Is(err, ErrBackupLineBusy) {
+		t.Fatalf("a backup the line deletes now: %v", err)
+	}
+	if err := db.FailBackupDelete(ctx, b.ID, "the store does not answer"); err != nil {
+		t.Fatal(err)
+	}
+	gone, err := db.ForgetBackup(ctx, "platform", b.ID)
+	if err != nil {
+		t.Fatalf("a backup waiting to be deleted again: %v", err)
+	}
+	if gone.ID != b.ID || gone.Name != b.Name {
+		t.Fatalf("forgot %+v", gone)
+	}
+	if _, err := db.GetBackup(ctx, "platform", b.ID); !errors.Is(err, ErrBackupNotFound) {
+		t.Fatalf("the record is still there: %v", err)
+	}
+}
+
+func TestABackupBeingCopiedIsNotForgotten(t *testing.T) {
+	db, ctx, sfx := backupTestDB(t)
+	vm := createTestVM(t, db, ctx, "platform", "fgc-"+sfx)
+	b, err := db.CreateVMBackup(ctx, "platform", "fgc-b-"+sfx, vm.ID, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ForgetBackup(ctx, "platform", b.ID); !errors.Is(err, ErrBackupBeingCopied) {
+		t.Fatalf("a backup waiting to be copied: %v", err)
+	}
+}
+
+// A VM installed from an ISO is backed up with its ISO in, as a backup reads only its root disk and volumes. A VM made
+// from that backup has no ISO in its drive, so it boots its own disk and not the installer again.
+func TestAVMInstalledFromAnISOIsRestoredWithoutIt(t *testing.T) {
+	db, ctx, sfx := backupTestDB(t)
+	iso := registerReadyISO(t, db, ctx, "bki-"+sfx)
+	plan := isoVM(t, db, ctx, "bki-"+sfx, domain.BootFromISO{ISO: iso.ID, OSType: "linux"})
+	if !plan.VirtualMachine.InstallISOAttached {
+		t.Fatal("the ISO is not in")
+	}
+	b, err := db.CreateVMBackup(ctx, "platform", "bki-b-"+sfx, plan.VirtualMachine.ID, "admin")
+	if err != nil {
+		t.Fatalf("back up a VM with its ISO in: %v", err)
+	}
+	if len(b.Parts) != 1 || b.Parts[0].Kind != domain.BackupPartRootDisk {
+		t.Fatalf("the backup reads %+v", b.Parts)
+	}
+	if err := db.StartBackupWork(ctx, domain.BackupWork{Kind: BackupWorkBackup, Backup: b}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.FinishBackup(ctx, b.ID, []domain.BackupDisk{{File: "disk-0.img.gz"}}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if b, err = db.GetBackup(ctx, "platform", b.ID); err != nil {
+		t.Fatal(err)
+	}
+	made, err := db.CreateVMFromBackup(ctx, "platform", domain.RestoreVMInput{Name: "bkr-" + sfx}, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.DeleteVirtualMachine(context.Background(), "platform", made.VirtualMachine.ID) })
+	if made.InstallISO != nil || made.DriverISO != nil || made.VirtualMachine.InstallISOAttached || made.VirtualMachine.DriverISOImageID != "" {
+		t.Fatalf("the VM made has an ISO: install %v driver %v attached %t", made.InstallISO, made.DriverISO, made.VirtualMachine.InstallISOAttached)
 	}
 }

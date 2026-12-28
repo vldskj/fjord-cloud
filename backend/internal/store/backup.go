@@ -94,6 +94,8 @@ var (
 	ErrBackupLineBusy = errors.New("the backup line is doing something else")
 	// ErrBackupWorkGone is returned when what the line was to start was cancelled or deleted in the meantime.
 	ErrBackupWorkGone = errors.New("the work was cancelled or deleted")
+	// ErrBackupBeingCopied refuses to forget a backup that waits to be copied, is copied or is cancelled.
+	ErrBackupBeingCopied = errors.New("the backup is waiting to be copied or being copied; delete it to cancel that first")
 	// ErrVolumeRestoring is returned for a volume that is still being filled from its backup.
 	ErrVolumeRestoring = errors.New("the volume is still being made from its backup")
 	// ErrRestoreNotRunning is returned when cancelling the filling of a volume that is not waiting or being filled.
@@ -530,6 +532,46 @@ WHERE id = $1 AND status = 'Deleting'`, id, why); err != nil {
 		}
 		return freeLine(ctx, tx, id)
 	})
+}
+
+// ForgetBackup deletes the record of a ready or failed backup, or of one whose files wait to be deleted, and leaves
+// its files as they are: for a store lost for good, where they cannot be deleted. Not while the backup is copied,
+// nor while the line works on it, nor while a volume or VM is being made from it. It returns the backup forgotten.
+func (p *Postgres) ForgetBackup(ctx context.Context, projectID string, id string) (domain.Backup, error) {
+	var b domain.Backup
+	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		var err error
+		if b, err = scanBackup(tx.QueryRow(ctx, `SELECT `+backupSelectColumns+` FROM backups WHERE project_id = $1 AND id = $2 FOR UPDATE`, projectID, id)); err != nil {
+			return err
+		}
+		switch b.Status {
+		case domain.BackupReady, domain.BackupFailed, domain.BackupDeleting:
+		default:
+			return ErrBackupBeingCopied
+		}
+		var working bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM backup_store WHERE work_id = $1)`, id).Scan(&working); err != nil {
+			return err
+		}
+		if working {
+			return fmt.Errorf("%w: its files are being deleted now; try again once that pod is gone", ErrBackupLineBusy)
+		}
+		var using []string
+		rows, err := tx.Query(ctx, `SELECT 'volume ' || name FROM volumes WHERE source_backup_id = $1 AND restore_state <> ''
+UNION ALL SELECT 'virtual machine ' || name FROM virtual_machines WHERE source_backup_id = $1 AND restore_state <> '' ORDER BY 1`, id)
+		if err != nil {
+			return err
+		}
+		if using, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			return err
+		}
+		if len(using) > 0 {
+			return fmt.Errorf("%w: %s; delete it first", ErrBackupInUse, strings.Join(using, ", "))
+		}
+		_, err = tx.Exec(ctx, `DELETE FROM backups WHERE id = $1`, id)
+		return err
+	})
+	return b, err
 }
 
 // MarkBackupDeleting asks for a backup to go. A backup still waiting goes at once, as it has no files; a ready or
