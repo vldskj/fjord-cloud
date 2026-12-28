@@ -95,7 +95,7 @@ func applyVolumeStates(volumes []domain.Volume, states map[string]kubevirt.Volum
 		v := &volumes[i]
 		if st, ok := states[v.ID]; ok {
 			v.Status, v.StatusMessage = st.Status, st.Message
-			v.Growing, v.GrowMessage = st.Growing, st.GrowMessage
+			v.Growing, v.GrowMessage, v.GrowthUnread = st.Growing, st.GrowMessage, st.GrowthUnread
 		} else if v.RevertingTo != "" {
 			v.Status = kubevirt.VolumeReverting
 		} else if v.VMID != "" {
