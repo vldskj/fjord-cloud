@@ -45,6 +45,8 @@ type VolumeState struct {
 	// grows a disk no further than its storage has room for.
 	Growing     bool
 	GrowMessage string
+	// GrowthUnread says that a part of what tells whether the disk grows could not be read, so Growing may be missing.
+	GrowthUnread bool
 	// StaleDisks are the generations of disks the volume has in the cluster but neither uses nor is making:
 	// an old disk whose removal failed, or the disk of a revert the cluster refused halfway.
 	StaleDisks []int
@@ -105,6 +107,7 @@ func (r *StatusReader) VolumeStates(ctx context.Context, volumes []domain.Volume
 				}
 			}
 		}
+		st.GrowthUnread = claimByName == nil || !growableKnown || growable && !overheadKnown
 		st.StaleDisks = staleDisks(v, byVolume[volumeHash(v.ID)])
 		states[v.ID] = st
 	}

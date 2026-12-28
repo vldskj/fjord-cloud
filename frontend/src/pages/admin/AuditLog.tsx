@@ -221,13 +221,36 @@ function changeOf(detail: string, t: Messages) {
     "how:restart": t.moveRestart,
     "to:any": `${t.audToHost}: ${t.audAnyHost}`,
   };
+  const labels = new Map([
+    ["from", t.audFromHost],
+    ["to", t.audToHost],
+    ["vm", t.navVMs],
+    ["volumes", t.navVolumes],
+    ["snapshot", t.navSnapshots],
+    ["iso", t.mediaIsoLabel],
+    ["sizeGiB", t.volSize],
+    ["ports", t.lbPort],
+    ["targets", t.lbTargets],
+  ]);
+  const value = (key: string, text: string) => {
+    switch (key) {
+      case "sizeGiB":
+        return `${text} GiB`;
+      case "ports":
+        return text.replace(/>/g, " → ").replace(/,/g, ", ");
+      case "volumes":
+      case "targets":
+        return text.replace(/,/g, ", ");
+    }
+    return text;
+  };
   return detail
     .split(" ")
-    .map(
-      (part) =>
-        names[part] ??
-        quotaText.limit(t, part) ??
-        part.replace(/^from:/, `${t.audFromHost}: `).replace(/^to:/, `${t.audToHost}: `),
-    )
-    .join(", ");
+    .map((part) => {
+      const known = names[part] ?? quotaText.limit(t, part);
+      const at = part.indexOf(":");
+      const key = part.slice(0, Math.max(at, 0));
+      return known ?? (labels.has(key) ? `${labels.get(key)}: ${value(key, part.slice(at + 1))}` : part);
+    })
+    .join(" · ");
 }

@@ -437,6 +437,7 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 			if !moves.refuse(w, r, vm.ID) {
 				return
 			}
+			auditDetail(w, "vm:"+detailName(vm.Name))
 		}
 		var v domain.Volume
 		if request.SnapshotID != "" {
@@ -452,6 +453,9 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 				return
 			}
 		}
+		// It is there from here on, also when it cannot be attached.
+		auditTarget(w, v.ID)
+		auditName(w, v.Name)
 		// A new volume is still being created, so it is attached without waiting for it to be available.
 		if request.VMID != "" {
 			unlock, ok := lockVM(w, r, vmLocks, projectID, request.VMID)
@@ -570,6 +574,7 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 		if refuseOtherVM(w, r, "vmCreatedAt", vm) {
 			return
 		}
+		auditDetail(w, "vm:"+detailName(vm.Name))
 		if v.VMID != "" && v.VMID != request.VMID {
 			writeVolumeError(w, 0, storepkg.ErrVolumeOtherVM)
 			return
@@ -618,8 +623,11 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 			return
 		}
 		// A VM being deleted may still run on it; the volume comes free with the VM's record.
-		if vm, err := store.GetVirtualMachine(r.Context(), projectID, v.VMID); err == nil && (!refuseWhileVMDeleting(w, vm) || !refuseWhileVMBackedUp(w, r, store, vm)) {
-			return
+		if vm, err := store.GetVirtualMachine(r.Context(), projectID, v.VMID); err == nil {
+			auditDetail(w, "vm:"+detailName(vm.Name))
+			if !refuseWhileVMDeleting(w, vm) || !refuseWhileVMBackedUp(w, r, store, vm) {
+				return
+			}
 		}
 		if !moves.refuse(w, r, v.VMID) {
 			return

@@ -259,10 +259,15 @@ func vmDisksGrowing(ctx context.Context, store Store, reader StatusReader, volum
 	if err != nil {
 		return false, err
 	}
+	unread := false
 	for _, v := range attached {
 		if states[v.ID].Growing {
 			return true, nil
 		}
+		unread = unread || states[v.ID].GrowthUnread
+	}
+	if unread {
+		return false, errors.New("the sizes of the volumes' disks could not be read")
 	}
 	return false, nil
 }

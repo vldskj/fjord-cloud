@@ -206,6 +206,7 @@ func registerVMRevertRoutes(router chi.Router, store Store, provisioner Provisio
 			writeError(w, http.StatusBadRequest, "SNAPSHOT_OF_OTHER_VM", "a virtual machine reverts only to snapshots of its own root disk")
 			return
 		}
+		auditDetail(w, "snapshot:"+detailName(s.Name))
 		if !refuseWhileVMReverting(w, vm) || !refuseUnlessHalted(w, r, snapshots, vm) || !refuseUnlessRootDiskReady(w, r, snapshots, vm) {
 			return
 		}
