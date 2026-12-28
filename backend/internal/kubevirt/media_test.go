@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -176,21 +177,71 @@ func TestEjectMediaEmptiesTheDrive(t *testing.T) {
 }
 
 // Every copy a VM's drive has had goes with the VM, and the cluster has let the VM go only when they are gone.
-func TestVMDiskNamesHoldEveryMediaCopy(t *testing.T) {
+// A VM's copies are every one its drive has had, but disks that were in the way of a copy; they are not among the disks
+// deleted by name.
+func TestVMMediaGenerationsHoldEveryCopy(t *testing.T) {
 	vm := domain.VirtualMachine{ID: "p-x", MediaImageID: "p-iso", MediaGeneration: 2, MediaNewest: 3}
-	names := vmDiskNames(vm)
-	for _, want := range []string{"p-x-cdrom-media-1", "p-x-cdrom-media-2", "p-x-cdrom-media-3"} {
-		if !slices.Contains(names, want) {
-			t.Fatalf("%s not in %v", want, names)
-		}
+	if got := vmMediaGenerations(vm); !slices.Equal(got, []int{1, 2, 3}) {
+		t.Fatalf("copies %v", got)
 	}
 	vm.MediaImageID = ""
-	if !slices.Contains(vmDiskNames(vm), "p-x-cdrom-media-3") {
-		t.Fatal("an ejected copy is left out")
+	if got := vmMediaGenerations(vm); !slices.Equal(got, []int{1, 2, 3}) {
+		t.Fatalf("an ejected copy is left out: %v", got)
 	}
 	vm.MediaLeft = []int{2}
-	if slices.Contains(vmDiskNames(vm), "p-x-cdrom-media-2") {
-		t.Fatal("a disk that was in the way goes with the VM")
+	if got := vmMediaGenerations(vm); !slices.Equal(got, []int{1, 3}) {
+		t.Fatalf("a disk that was in the way goes with the VM: %v", got)
+	}
+	for _, name := range vmDiskNames(vm) {
+		if strings.Contains(name, "cdrom-media") {
+			t.Fatalf("%s is deleted by name", name)
+		}
+	}
+}
+
+// Deleting a VM deletes the copies marked as its own and leaves any other disk of their names, which does not hold
+// the delete up; nor is the VM waited for until such a disk goes.
+func TestDeleteVirtualMachineDeletesOnlyItsMarkedCopies(t *testing.T) {
+	vm := plainPlan().VirtualMachine
+	vm.CreatedAt = time.Date(2026, 12, 28, 9, 30, 0, 0, time.UTC)
+	vm.MediaNewest = 2
+	marked := func(apiVersion, kind string, generation int, ours bool) map[string]any {
+		meta := map[string]any{"name": MediaName(vm.ID, generation), "namespace": "fjord-vms"}
+		if ours {
+			annotations := map[string]any{}
+			for k, v := range mediaMarks(vm, generation) {
+				annotations[k] = v
+			}
+			meta["annotations"] = annotations
+		}
+		return map[string]any{"apiVersion": apiVersion, "kind": kind, "metadata": meta}
+	}
+	existing := []map[string]any{
+		marked("cdi.kubevirt.io/v1beta1", "DataVolume", 1, true), marked("v1", "PersistentVolumeClaim", 1, true),
+		marked("cdi.kubevirt.io/v1beta1", "DataVolume", 2, false),
+	}
+	applier := &recordingApplier{existing: existing}
+	if err := NewProvisioner("fjord-vms", "kvirt", applier).DeleteVirtualMachine(context.Background(), vm); err != nil {
+		t.Fatal(err)
+	}
+	var copies []string
+	for _, r := range applier.deletedResources {
+		if name := nameOf(r); strings.Contains(name, "cdrom-media") {
+			copies = append(copies, r["kind"].(string)+" "+name)
+		}
+	}
+	want := []string{"DataVolume " + MediaName(vm.ID, 1), "PersistentVolumeClaim " + MediaName(vm.ID, 1)}
+	if !slices.Equal(copies, want) {
+		t.Fatalf("deleted %v, want %v", copies, want)
+	}
+
+	var objects []runtime.Object
+	for _, obj := range existing {
+		objects = append(objects, &unstructured.Unstructured{Object: obj})
+	}
+	left, err := mediaReader(objects...).VirtualMachineLeft(context.Background(), vm)
+	if err != nil || !slices.Equal(left, []string{"DataVolume " + MediaName(vm.ID, 1), "PersistentVolumeClaim " + MediaName(vm.ID, 1)}) {
+		t.Fatalf("left %v %v", left, err)
 	}
 }
 
