@@ -1,5 +1,5 @@
 // What a page does about a change that ends when the user may have gone elsewhere.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import type { NavigateOptions } from "react-router";
 import { fill } from "../format";
@@ -9,7 +9,8 @@ import { addNotice, noticeEpoch } from "../notices";
 // useHere tells whether the component is still in sight.
 function useHere() {
   const here = useRef(true);
-  useEffect(() => {
+  // Its cleanup runs as the component goes. That of useEffect comes a little later, and what failed in between was lost.
+  useLayoutEffect(() => {
     here.current = true;
     return () => {
       here.current = false;
