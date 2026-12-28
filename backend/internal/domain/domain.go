@@ -369,15 +369,15 @@ type SubnetInside struct {
 // MediaClearable is what MediaCleared may become when a read of the cluster finds no old copy of the VM's drive: the
 // number below the copy in the drive, as that copy is still there and is to be found and deleted once it is taken
 // out; the newest when the drive is empty.
-// MediaToClear says whether the VM's drive may have old copies to clear: not all of them are known gone, or an insert
-// beside the ISO in the drive failed, whose copy is numbered past it, where the cleared mark does not reach.
-func (vm VirtualMachine) MediaToClear() bool {
-	return vm.MediaCleared < vm.MediaClearable() || vm.MediaImageID != "" && vm.MediaNewest > vm.MediaGeneration
-}
-
 func (vm VirtualMachine) MediaClearable() int {
 	if vm.MediaImageID != "" {
 		return min(vm.MediaGeneration-1, vm.MediaNewest)
 	}
 	return vm.MediaNewest
+}
+
+// MediaToClear says whether the VM's drive may have old copies to clear: not all of them are known gone, or an insert
+// beside the ISO in the drive failed, whose copy is numbered past it, where the cleared mark does not reach.
+func (vm VirtualMachine) MediaToClear() bool {
+	return vm.MediaCleared < vm.MediaClearable() || vm.MediaImageID != "" && vm.MediaNewest > vm.MediaGeneration
 }
