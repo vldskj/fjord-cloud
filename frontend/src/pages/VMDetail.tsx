@@ -23,7 +23,7 @@ import { CreateBackupDialog, useBackupRefresh, vmBackupBlockReason, vmBackupWait
 import { StaleAlert } from "./listParts";
 import { GoingVolumes, KeptSnapshots } from "./vmDeleteParts";
 import { hostPath } from "./admin/hostParts";
-import { snapshotHold, WhyNot } from "./holdParts";
+import { backupHold, snapshotHold, WhyNot } from "./holdParts";
 
 const tabValues = ["overview", "network", "volumes", "snapshots", "console", "monitoring", "events"] as const;
 type ConsoleView = "screen" | "serial";
@@ -139,14 +139,15 @@ export function VMDetail() {
   const backup = vmBackupWaiting(backups.data?.data, vm.id);
   // The volumes, the CD-ROM drive and the snapshots of a VM that is being deleted, or moved by a restart, stay as they are.
   const going = deleting ? t.errorVM_DELETING : data.moving ? t.holdMoving : undefined;
+  const held = going ?? backupHold(t, backup, restoreState);
   const attached = (volumes.data ?? []).filter((v) => v.vmId === vm.id);
   const ownSnapshots = (snapshots.data ?? []).filter((s) => s.source === "rootdisk" && s.vmId === vm.id);
   const rootHold = snapshotHold(t, ownSnapshots);
   const diskHold =
     rootHold ?? snapshotHold(t, (snapshots.data ?? []).filter((s) => s.source !== "rootdisk" && attached.some((v) => v.id === s.volumeId)));
   const startBlocked = reverting ? t.errorVM_REVERTING : restoreState ? t.errorVM_RESTORING : backup ? fill(t.vmBackupWaiting, { name: backup.name }) : data.moving ? t.holdMoving : diskHold;
-  const deleteBlocked = reverting ? t.errorVM_REVERTING : deleting ? t.errorVM_DELETING : filling ? t.errorVM_RESTORING : rootHold;
-  const imageBlocked = reverting ? t.makeImageReverting : (going ?? (restoreState ? t.errorVM_RESTORING : undefined));
+  const deleteBlocked = reverting ? t.errorVM_REVERTING : deleting ? t.errorVM_DELETING : filling ? t.errorVM_RESTORING : (rootHold ?? (restoreState ? undefined : backupHold(t, backup)));
+  const imageBlocked = reverting ? t.makeImageReverting : held;
   const backupBlocked = !backups.data
     ? t.loading
     : !backups.data.store.known
@@ -322,7 +323,7 @@ export function VMDetail() {
         <WhyNot
           actions={[
             { label: t.vmStart, reason: stopped && startBlocked === diskHold ? diskHold : undefined },
-            { label: t.vmDelete, reason: deleteBlocked === rootHold ? rootHold : undefined },
+            { label: t.vmDelete, reason: reverting || deleting || filling ? undefined : deleteBlocked },
           ]}
         />
       )}
@@ -467,7 +468,7 @@ export function VMDetail() {
           rootSize={formatQuantity(data.pvcCapacity) || formatBytes(vm.rootDiskBytes)}
           rootGrowing={Boolean(data.rootDiskGrowing)}
           rootGrowMessage={data.rootDiskGrowMessage}
-          volumesBlocked={going}
+          volumesBlocked={held}
           driveBlocked={going}
           rootBusy={
             reverting
@@ -492,7 +493,7 @@ export function VMDetail() {
         />
       )}
 
-      {tab === "snapshots" && snapshotsOn && <SnapshotsTab projectId={projectId} vm={vm} status={status} hold={going} />}
+      {tab === "snapshots" && snapshotsOn && <SnapshotsTab projectId={projectId} vm={vm} status={status} hold={held} />}
 
       {tab === "console" && (
         <div className="stack">

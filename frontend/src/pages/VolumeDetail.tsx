@@ -15,7 +15,7 @@ import { AttachToVMDialog, DetachDialog, useVolumeRefresh, volumeMessage, Volume
 import { Alert, Badge, Button, Card, DescriptionList, Empty, PageHeader, Spinner, useConfirm } from "../ui";
 import { GrowDiskDialog } from "./growParts";
 import { StaleAlert } from "./listParts";
-import { snapshotHold, WhyNot } from "./holdParts";
+import { backupHold, snapshotHold, WhyNot } from "./holdParts";
 
 export function VolumeDetail() {
   const { t, language, statusText, errorText } = useI18n();
@@ -84,30 +84,31 @@ export function VolumeDetail() {
   const own = (snapshots.data ?? []).filter((s) => s.volumeId === volume.id);
   const unknown = (query: { isLoading: boolean }) => (query.isLoading ? t.loading : t.loadFailed);
   const loadError = [vms, ...(snapshotsOn ? [snapshots] : [])].find((query) => query.isError && !query.data)?.error;
-  const blocked = volume.vmId && !vms.data ? unknown(vms) : snapshotBlockReason(t, volume, vm);
+  const waiting = volumeBackupWaiting(backups.data?.data, volume);
+  const busy = backupHold(t, waiting, vm?.restoreState);
+  const blocked = volume.vmId && !vms.data ? unknown(vms) : (snapshotBlockReason(t, volume, vm) ?? busy);
   const reverting = volume.status === "Reverting";
   const ownBackups = (backups.data?.data ?? []).filter((b) => b.sourceId === volume.id);
   const restoringNow = volume.status === "Restoring" && volume.restoreState !== "Cancelling";
   // A held volume may be attached in the cluster: its status then says so, and restoreState that it is held.
   const held = volume.restoreState === "Held";
   const heldInUse = held && volume.status !== "Held";
-  // What a snapshot of the volume, or its VM, keeps from happening to it.
-  const ownHold = snapshotHold(t, own);
-  const detachBlocked = vm?.status === "Deleting" ? t.errorVM_DELETING : undefined;
+  // What a snapshot or a backup of the volume, or its VM, keeps from happening to it.
+  const ownHold = snapshotHold(t, own) ?? busy;
+  const detachBlocked = vm?.status === "Deleting" ? t.errorVM_DELETING : busy;
   const notAvailable = volume.status === "Available" ? undefined : fill(t.revertBlockedBusy, { status: volumeStatusText(t, volume.status) });
   const attachBlocked = notAvailable ?? ownHold;
   const backupBlocked = !backups.data ? unknown(backups) : !backups.data.store.known ? t.backupStoreUnknown : (backupBlockReason(t, volume) ?? ownHold ?? (volume.growing ? t.growBusy : undefined));
   const revertReason = volume.vmId || volume.status !== "Available" ? revertBlockReason(t, volume, own) : (ownHold ?? revertBlockReason(t, volume, own));
   const revertBlocked = reverting ? undefined : snapshots.data ? revertReason : unknown(snapshots);
-  const growBackup = volumeBackupWaiting(backups.data?.data, volume);
   const growBlocked = !growthOn
     ? t.growOff
     : volume.growing
       ? t.growBusy
       : volume.restoreState
         ? t.growRestoring
-        : growBackup
-          ? fill(t.growBackupWaiting, { name: growBackup.name })
+        : waiting
+          ? fill(t.growBackupWaiting, { name: waiting.name })
           : volume.status !== "Available" && volume.status !== "InUse"
             ? t.growNeedsState
             : undefined;

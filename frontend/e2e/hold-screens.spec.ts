@@ -114,3 +114,38 @@ test("a VM does not start while a snapshot of its volume is taken, and can be de
   await off(page, ["시작"], "스냅샷을 뜨는 중입니다");
   await on(page, ["삭제"]);
 });
+
+const backup = (kind: string, sourceId: string) => ({ id: "b", projectId: "p", name: "nightly", kind, sourceId, status: "Queued", createdAt });
+
+test("a VM whose backup waits keeps its disks as they are, but not its ISO", async ({ page }) => {
+  const reason = "백업 nightly 진행 중입니다";
+  await open(page, "vms/x", { volume: attached, snapshots: [snapshot("ready", "Ready")], backups: [backup("vm", "x")] });
+  await off(page, ["삭제", "이미지로 만들기"], reason);
+  await expect(page.getByText(`삭제: ${reason}`)).toBeVisible();
+  await page.getByRole("tab", { name: "볼륨" }).click();
+  await off(page, ["볼륨 추가", "떼기"], reason);
+  await on(page, ["바꾸기", "빼기"]);
+  await page.getByRole("tab", { name: "스냅샷" }).click();
+  await off(page, ["스냅샷 뜨기", "스냅샷으로 되돌리기"], reason);
+  await page.goto("/projects/p/volumes/d");
+  await off(page, ["스냅샷 뜨기", "떼기"], reason);
+  await page.goto("/projects/p/snapshots/ready");
+  await expect(page.getByText(new RegExp(`되돌리기: ${reason}`))).toBeVisible();
+});
+
+test("a volume whose backup waits is not attached, snapshotted, reverted, backed up again or deleted", async ({ page }) => {
+  const reason = "백업 nightly 진행 중입니다";
+  await open(page, "volumes/d", { snapshots: [snapshot("ready", "Ready", ofVolume)], backups: [backup("volume", "d")] });
+  await off(page, ["스냅샷 뜨기", "스냅샷으로 되돌리기", "가상 머신에 붙이기", "백업 만들기", "삭제"], reason);
+  await expect(page.getByText(`스냅샷 뜨기 · 스냅샷으로 되돌리기 · 가상 머신에 붙이기 · 삭제: ${reason}`)).toBeVisible();
+});
+
+test("a VM held after it was made from a backup can be deleted, and nothing else is done to its disks", async ({ page }) => {
+  const reason = "가상 머신을 백업으로 만드는 중이거나 확인이 필요합니다";
+  await open(page, "vms/x", { vm: { restoreState: "Held" }, volume: attached, snapshots: [snapshot("ready", "Ready")], backups: [] });
+  await on(page, ["삭제"]);
+  await page.getByRole("tab", { name: "볼륨" }).click();
+  await off(page, ["볼륨 추가", "떼기"], reason);
+  await page.getByRole("tab", { name: "스냅샷" }).click();
+  await off(page, ["스냅샷 뜨기", "스냅샷으로 되돌리기"], reason);
+});
