@@ -21,7 +21,6 @@ CREATE TABLE IF NOT EXISTS vm_usage ( -- measurements
   at timestamptz NOT NULL,
   started_at timestamptz NOT NULL,
   vcpus int NOT NULL,
-  counted_at timestamptz,
   cpu_ns bigint,
   memory_used bigint,
   disk_read bigint,
@@ -30,6 +29,7 @@ CREATE TABLE IF NOT EXISTS vm_usage ( -- measurements
   net_sent bigint,
   PRIMARY KEY (vm_id, at)
 );
+ALTER TABLE vm_usage ADD COLUMN IF NOT EXISTS counted_at timestamptz;
 CREATE TABLE IF NOT EXISTS vm_usage_rounds ( -- measurements
   at timestamptz PRIMARY KEY
 );

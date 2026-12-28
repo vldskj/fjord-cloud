@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -20,10 +21,12 @@ type fakeHostUsage struct {
 	saved   []domain.HostUsageSample
 	stored  *domain.StorageUsage
 	deleted int
+	rounds  atomic.Int32
 }
 
 func (u *fakeHostUsage) SaveHostUsage(_ context.Context, _ time.Time, samples []domain.HostUsageSample, storage *domain.StorageUsage) error {
 	u.saved, u.stored = samples, storage
+	u.rounds.Add(1)
 	return u.err
 }
 
@@ -64,27 +67,22 @@ func TestHostUsageWaitsAtFirst(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		go NewHostUsageSync(fakeHostUsageReader{usage}, usage).Run(ctx, time.Minute)
-		time.Sleep(hostUsageFirst - time.Second)
-		synctest.Wait()
-		if usage.saved != nil {
-			t.Error("the hosts were read at once")
-		}
-		time.Sleep(2 * time.Second)
-		synctest.Wait()
-		if usage.saved == nil {
-			t.Error("the hosts were not read")
-		}
-		usage.saved = nil
-		time.Sleep(time.Minute)
-		synctest.Wait()
-		if usage.saved == nil {
-			t.Error("the hosts were not read again")
+		for _, step := range []struct {
+			wait time.Duration
+			want int32
+		}{{hostUsageFirst - time.Second, 0}, {2 * time.Second, 1}, {time.Minute, 2}} {
+			time.Sleep(step.wait)
+			synctest.Wait()
+			if got := usage.rounds.Load(); got != step.want {
+				t.Errorf("%d rounds, want %d", got, step.want)
+			}
 		}
 	})
 }
 
 func TestHostUsageRoutes(t *testing.T) {
-	now, n := time.Now(), func(v int64) *int64 { return &v }
+	// At full minutes, as an average over parts of two is 49.99999999999999.
+	now, n := time.Now().Truncate(time.Minute), func(v int64) *int64 { return &v }
 	usage := &fakeHostUsage{storage: &domain.StorageUsage{At: now, UsedBytes: 7, TotalBytes: 70}}
 	for i := range 10 {
 		at := now.Add(time.Duration(i-9) * time.Minute)
