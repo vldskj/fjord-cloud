@@ -24,6 +24,9 @@ import (
 // An idle connection may stay for an hour, with keepalives to find peers that are gone. On the target's side
 // tcp-ut below ends a connection a minute after its last answer, so several probes have to fit in that. A
 // connection one side has closed gets a minute: the other side may be a hung server.
+//
+// A target is in the same VPC and takes a connection within milliseconds, or after a second when a packet was lost. One that
+// was turned off answers nothing, and each new connection to it waits for "timeout connect" before it goes to another.
 const loadBalancerConfigHeader = `global
   maxconn 2000
   nbthread 4
@@ -38,7 +41,7 @@ const loadBalancerConfigHeader = `global
 
 defaults
   mode tcp
-  timeout connect 5s
+  timeout connect 2s
   timeout client 1m
   timeout server 1m
   timeout tunnel 1h
