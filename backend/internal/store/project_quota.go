@@ -47,7 +47,10 @@ func projectAmounts(id string) string {
     WHERE k.project_id = ` + id + `) k`
 	sum := func(what, from string) string { return `(SELECT COALESCE(sum(` + what + `), 0) FROM ` + from + `)` }
 	of := func(table string) string { return table + ` WHERE project_id = ` + id }
-	cdroms := `virtual_machines v JOIN images i ON (i.id = v.image_id AND v.install_iso_attached) OR i.id = v.driver_iso_image_id OR i.id = v.media_image_id WHERE v.project_id = ` + id
+	// One row a CD-ROM: the same ISO in two of a VM's CD-ROMs is copied twice.
+	cdroms := `(SELECT CASE WHEN v.install_iso_attached THEN v.image_id END AS iso FROM virtual_machines v WHERE v.project_id = ` + id + `
+    UNION ALL SELECT v.driver_iso_image_id FROM virtual_machines v WHERE v.project_id = ` + id + `
+    UNION ALL SELECT v.media_image_id FROM virtual_machines v WHERE v.project_id = ` + id + `) c JOIN images i ON i.id = c.iso`
 	amounts := map[domain.QuotaResource]string{
 		domain.QuotaCPUMillis:          sum("cpu", of("virtual_machines")) + ` * 1000 + ` + sum("cpu_millis", of("containers")) + ` + ` + sum("k.cpu * k.n", workers) + ` * 1000`,
 		domain.QuotaMemoryBytes:        sum("memory_bytes", of("virtual_machines")) + ` + ` + sum("memory_bytes", of("containers")) + ` + ` + sum("k.memory_bytes * k.n", workers),

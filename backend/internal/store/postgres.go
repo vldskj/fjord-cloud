@@ -320,10 +320,14 @@ EXCEPTION WHEN duplicate_object THEN NULL;
 END $$;
 -- media_image_id is the ISO in a VM's own CD-ROM drive, which any VM can have an ISO put in and taken out of;
 -- media_generation numbers the copy of it in the drive, media_newest the newest copy made, so names are never reused.
+-- media_cleared is the newest number up to which no copy is left in the cluster but the one in the drive, and
+-- media_left the numbers of disks found in the way of a copy, which are not ours to delete.
 ALTER TABLE virtual_machines
   ADD COLUMN IF NOT EXISTS media_image_id text,
   ADD COLUMN IF NOT EXISTS media_generation integer NOT NULL DEFAULT 0,
-  ADD COLUMN IF NOT EXISTS media_newest integer NOT NULL DEFAULT 0;
+  ADD COLUMN IF NOT EXISTS media_newest integer NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS media_cleared integer NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS media_left integer[] NOT NULL DEFAULT '{}';
 DO $$ BEGIN
   ALTER TABLE virtual_machines ADD CONSTRAINT virtual_machines_media_image_id_fkey
     FOREIGN KEY (media_image_id) REFERENCES images(id);
@@ -462,7 +466,7 @@ ORDER BY created_at DESC, name`, projectID)
 
 const vmSelectColumns = "id, project_id, name, image_id, machine_type_id, subnet_id, status, created_at, cpu, memory_bytes, root_disk_bytes, " +
 	"root_disk_generation, revert_disk, COALESCE(reverting_to, ''), COALESCE(revert_error, ''), os_type, firmware, install_iso_attached, " +
-	"COALESCE(driver_iso_image_id, ''), key_pair_name, key_pair_fingerprint, COALESCE(media_image_id, ''), media_generation, media_newest"
+	"COALESCE(driver_iso_image_id, ''), key_pair_name, key_pair_fingerprint, COALESCE(media_image_id, ''), media_generation, media_newest, media_cleared, media_left"
 
 // scanVirtualMachine reads a row selected with vmSelectColumns.
 func scanVirtualMachine(row pgx.Row) (domain.VirtualMachine, error) {
@@ -471,7 +475,7 @@ func scanVirtualMachine(row pgx.Row) (domain.VirtualMachine, error) {
 	if err := row.Scan(&vm.ID, &vm.ProjectID, &vm.Name, &vm.ImageID, &machineTypeID, &subnetID, &vm.Status, &vm.CreatedAt,
 		&vm.CPU, &vm.MemoryBytes, &vm.RootDiskBytes, &vm.RootDiskGeneration, &vm.RevertDisk, &vm.RevertingTo, &vm.RevertError,
 		&vm.OSType, &vm.Firmware, &vm.InstallISOAttached, &vm.DriverISOImageID, &vm.KeyPairName, &vm.KeyPairFingerprint,
-		&vm.MediaImageID, &vm.MediaGeneration, &vm.MediaNewest); err != nil {
+		&vm.MediaImageID, &vm.MediaGeneration, &vm.MediaNewest, &vm.MediaCleared, &vm.MediaLeft); err != nil {
 		return domain.VirtualMachine{}, err
 	}
 	if machineTypeID != nil {

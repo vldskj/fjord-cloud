@@ -46,12 +46,26 @@ func (p *Postgres) InsertMedia(ctx context.Context, projectID, vmID, imageID str
 }
 
 // UndoMediaInsert puts back what a VM's drive held before an insert whose copy could not be made. A change made since
-// stays. The copy's number stays used.
-func (p *Postgres) UndoMediaInsert(ctx context.Context, projectID, vmID string, in MediaInsert) error {
+// stays. The copy's number stays used; with inTheWay, a disk not made here had that name, and its number is kept apart
+// so that it is neither taken for an old copy nor deleted with the VM.
+func (p *Postgres) UndoMediaInsert(ctx context.Context, projectID, vmID string, in MediaInsert, inTheWay bool) error {
 	_, err := p.pool.Exec(ctx, `
-UPDATE virtual_machines SET media_image_id = NULLIF($4, ''), media_generation = $5
-WHERE project_id = $1 AND id = $2 AND media_generation = $3 AND media_image_id IS NOT NULL`,
-		projectID, vmID, in.Generation, in.Before.MediaImageID, in.Before.MediaGeneration)
+UPDATE virtual_machines SET
+  media_image_id = CASE WHEN media_generation = $3 AND media_image_id IS NOT NULL THEN NULLIF($4, '') ELSE media_image_id END,
+  media_generation = CASE WHEN media_generation = $3 AND media_image_id IS NOT NULL THEN $5 ELSE media_generation END,
+  media_left = CASE WHEN $6 AND NOT $3 = ANY(media_left) THEN array_append(media_left, $3) ELSE media_left END
+WHERE project_id = $1 AND id = $2`,
+		projectID, vmID, in.Generation, in.Before.MediaImageID, in.Before.MediaGeneration, inTheWay)
+	return err
+}
+
+// MarkMediaCleared records that the cluster has no copy numbered up to read's newest but the one in its drive, unless
+// the drive changed since the VM was read.
+func (p *Postgres) MarkMediaCleared(ctx context.Context, read domain.VirtualMachine) error {
+	_, err := p.pool.Exec(ctx, `
+UPDATE virtual_machines SET media_cleared = $3
+WHERE project_id = $1 AND id = $2 AND media_newest = $3 AND COALESCE(media_image_id, '') = $4 AND media_generation = $5`,
+		read.ProjectID, read.ID, read.MediaNewest, read.MediaImageID, read.MediaGeneration)
 	return err
 }
 

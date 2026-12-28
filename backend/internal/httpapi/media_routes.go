@@ -37,7 +37,7 @@ func registerMediaRoutes(router chi.Router, store Store, provisioner Provisioner
 			return
 		}
 		defer unlock()
-		drive, err := provisioner.MediaDrive(r.Context(), vm)
+		drive, _, err := provisioner.MediaDrive(r.Context(), vm)
 		if err != nil {
 			log.Printf("read the drive of %s: %v", vm.ID, err)
 			writeError(w, http.StatusBadGateway, "CDROM_INSERT_FAILED", "could not read the virtual machine in the cluster; try again")
@@ -84,16 +84,9 @@ func registerMediaRoutes(router chi.Router, store Store, provisioner Provisioner
 		}
 		if err := provisioner.InsertMedia(r.Context(), in.Before, in.Image, in.Generation); err != nil {
 			log.Printf("insert ISO %s in %s as copy %d: %v", in.Image.ID, vm.ID, in.Generation, err)
-			// The copy, if made, is not in the drive and goes as an old one.
-			if undoErr := store.UndoMediaInsert(context.WithoutCancel(r.Context()), vm.ProjectID, vm.ID, in); undoErr != nil {
-				log.Printf("put back the drive of %s: %v", vm.ID, undoErr)
-			}
-			if errors.Is(err, kubevirt.ErrMadeElsewhere) {
-				writeError(w, http.StatusConflict, "CDROM_DISK_IN_THE_WAY", diskInTheWay)
+			if !undoMediaInsert(context.WithoutCancel(r.Context()), store, provisioner, vm, in, err, w) {
 				return
 			}
-			writeError(w, http.StatusBadGateway, "CDROM_INSERT_FAILED", "the cluster could not put the ISO in; try again")
-			return
 		}
 		cur, err := store.GetVirtualMachine(r.Context(), vm.ProjectID, vm.ID)
 		if err != nil {
@@ -123,6 +116,34 @@ func registerMediaRoutes(router chi.Router, store Store, provisioner Provisioner
 	})
 }
 
+// undoMediaInsert puts the drive back as it was before an insert that failed, and answers the request, unless the
+// cluster took the change all the same: its answer can be lost after it did. It reports whether the insert stands.
+func undoMediaInsert(ctx context.Context, store Store, provisioner Provisioner, vm domain.VirtualMachine, in storepkg.MediaInsert, err error, w http.ResponseWriter) bool {
+	inTheWay := errors.Is(err, kubevirt.ErrMadeElsewhere)
+	if !inTheWay {
+		_, holds, readErr := provisioner.MediaDrive(ctx, vm)
+		if readErr != nil {
+			// Not known either way: the ISO stays recorded, which shows the drive as it is and lets it be taken out.
+			log.Printf("read the drive of %s after a failed insert: %v", vm.ID, readErr)
+			writeError(w, http.StatusBadGateway, "CDROM_INSERT_FAILED", "the cluster could not put the ISO in; try again")
+			return false
+		}
+		if holds == in.Generation {
+			return true
+		}
+	}
+	// The copy, if made, is not in the drive and goes as an old one; a disk in the way stays, not counted as ours.
+	if undoErr := store.UndoMediaInsert(ctx, vm.ProjectID, vm.ID, in, inTheWay); undoErr != nil {
+		log.Printf("put back the drive of %s: %v", vm.ID, undoErr)
+	}
+	if inTheWay {
+		writeError(w, http.StatusConflict, "CDROM_DISK_IN_THE_WAY", diskInTheWay)
+	} else {
+		writeError(w, http.StatusBadGateway, "CDROM_INSERT_FAILED", "the cluster could not put the ISO in; try again")
+	}
+	return false
+}
+
 // mediaVM reads the VM of a drive request under its lock, refusing one being deleted or made anew since it was seen.
 func mediaVM(w http.ResponseWriter, r *http.Request, store Store, vmLocks *vpcLocks) (domain.VirtualMachine, func(), bool) {
 	projectID, vmID := chi.URLParam(r, "projectID"), chi.URLParam(r, "vmID")
@@ -144,7 +165,8 @@ func mediaVM(w http.ResponseWriter, r *http.Request, store Store, vmLocks *vpcLo
 }
 
 // settleMedia reads the drives of these VMs and deletes the old copies nothing has any more, reading each VM again under
-// its lock, as every copy is made under it. It returns the states read; nil when they could not be read.
+// its lock, as every copy is made under it. Like a revert it goes on beside the look, which waits for it no longer than
+// settleWait. It returns the states read; nil when they could not be read, which the look is told of.
 func settleMedia(ctx context.Context, store Store, provisioner Provisioner, reader SnapshotStateReader, locks *vpcLocks, vms []domain.VirtualMachine) map[string]kubevirt.MediaState {
 	if reader == nil || len(vms) == 0 {
 		return nil
@@ -152,15 +174,25 @@ func settleMedia(ctx context.Context, store Store, provisioner Provisioner, read
 	states, err := reader.MediaStates(ctx, vms)
 	if err != nil {
 		log.Printf("read CD-ROM drives: %v", err)
+		fullLookOf(ctx).couldNotRead(fmt.Errorf("read CD-ROM drives: %w", err))
 		return nil
 	}
+	wait, cancel := context.WithTimeout(ctx, settleWait)
+	defer cancel()
 	for _, read := range vms {
-		if len(states[read.ID].Stale) == 0 {
+		if states[read.ID].Cleared && read.MediaCleared < read.MediaNewest {
+			if err := store.MarkMediaCleared(ctx, read); err != nil {
+				log.Printf("record that %s has no old ISO copies: %v", read.ID, err)
+			}
+		}
+		stale := states[read.ID].Stale
+		if len(stale) == 0 {
 			continue
 		}
-		if err := removeStaleMedia(ctx, store, provisioner, locks, read, states[read.ID].Stale); err != nil {
-			log.Printf("remove old ISO copies: %v", err)
-		}
+		// Not under the VM's own name: a revert settled meanwhile would be taken for this.
+		settle(wait, locks, lockName{"vm-media", read.ProjectID, read.ID}, func(ctx context.Context) (bool, error) {
+			return true, removeStaleMedia(ctx, store, provisioner, locks, read, stale)
+		})
 	}
 	return states
 }
@@ -200,11 +232,11 @@ func mediaOf(vm domain.VirtualMachine, states map[string]kubevirt.MediaState) *d
 	return &domain.MediaDrive{Drive: st.Drive, ImageID: vm.MediaImageID, Status: st.Status, Message: st.Message}
 }
 
-// withMediaCopies are the VMs whose drive has ever held an ISO: only they can have old copies.
+// withMediaCopies are the VMs whose drive may have copies: one is in it, or not all old ones are known gone.
 func withMediaCopies(vms []domain.VirtualMachine) []domain.VirtualMachine {
 	var out []domain.VirtualMachine
 	for _, vm := range vms {
-		if vm.MediaNewest > 0 {
+		if vm.MediaImageID != "" || vm.MediaNewest > vm.MediaCleared {
 			out = append(out, vm)
 		}
 	}

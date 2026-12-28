@@ -217,6 +217,10 @@ type VirtualMachine struct {
 	MediaImageID    string `json:"mediaImageId,omitempty"`
 	MediaGeneration int    `json:"-"`
 	MediaNewest     int    `json:"-"`
+	// MediaCleared is the newest number up to which no copy is left in the cluster but the one in the drive.
+	// MediaLeft numbers disks that were in the way of a copy: they are not the VM's, and never deleted with it.
+	MediaCleared int   `json:"-"`
+	MediaLeft    []int `json:"-"`
 	// The key pair the VM was created with, as it was then; empty without one.
 	KeyPairName        string `json:"keyPairName,omitempty"`
 	KeyPairFingerprint string `json:"keyPairFingerprint,omitempty"`

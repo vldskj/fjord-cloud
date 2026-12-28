@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -182,8 +183,11 @@ func vmDiskNames(vm domain.VirtualMachine) []string {
 		names = append(names, CDROMName(vm.ID, 1))
 	}
 	// Every copy its own drive has had: an old one goes only once the VM has let it go, which may not have come.
+	// A disk that was in the way of a copy is not the VM's.
 	for generation := 1; generation <= vm.MediaNewest; generation++ {
-		names = append(names, MediaName(vm.ID, generation))
+		if !slices.Contains(vm.MediaLeft, generation) {
+			names = append(names, MediaName(vm.ID, generation))
+		}
 	}
 	return names
 }

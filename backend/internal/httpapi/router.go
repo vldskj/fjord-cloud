@@ -49,7 +49,8 @@ type Store interface {
 	// InsertMedia records an ISO in a VM's own drive with a new copy number, before the copy is made; UndoMediaInsert
 	// puts back what the drive held when the copy could not be made, and EjectMedia records the drive empty.
 	InsertMedia(ctx context.Context, projectID, vmID, imageID string) (storepkg.MediaInsert, error)
-	UndoMediaInsert(ctx context.Context, projectID, vmID string, in storepkg.MediaInsert) error
+	UndoMediaInsert(ctx context.Context, projectID, vmID string, in storepkg.MediaInsert, inTheWay bool) error
+	MarkMediaCleared(ctx context.Context, read domain.VirtualMachine) error
 	EjectMedia(ctx context.Context, projectID, vmID string) error
 	ListNetworks(ctx context.Context, projectID string) ([]domain.Network, error)
 	GetNetwork(ctx context.Context, projectID string, networkID string) (domain.Network, error)
@@ -198,7 +199,7 @@ type Provisioner interface {
 	EjectCDROM(ctx context.Context, vm domain.VirtualMachine, index int) error
 	// MediaDrive says whether the VM has its own drive; InsertMedia copies an ISO into it as the copy of this
 	// generation, adding the drive when it is missing; EjectMedia empties it; DeleteMedia deletes an old copy.
-	MediaDrive(ctx context.Context, vm domain.VirtualMachine) (bool, error)
+	MediaDrive(ctx context.Context, vm domain.VirtualMachine) (drive bool, holds int, err error)
 	InsertMedia(ctx context.Context, vm domain.VirtualMachine, iso domain.Image, generation int) error
 	EjectMedia(ctx context.Context, vm domain.VirtualMachine) error
 	DeleteMedia(ctx context.Context, vm domain.VirtualMachine, generation int) error
@@ -306,8 +307,8 @@ func (noopProvisioner) CreateRootRevertDisk(context.Context, domain.VirtualMachi
 func (noopProvisioner) DeleteRootDisk(context.Context, domain.VirtualMachine, int) error  { return nil }
 func (noopProvisioner) UseRootDisk(context.Context, domain.VirtualMachine, int) error     { return nil }
 func (noopProvisioner) EjectCDROM(context.Context, domain.VirtualMachine, int) error      { return nil }
-func (noopProvisioner) MediaDrive(context.Context, domain.VirtualMachine) (bool, error) {
-	return true, nil
+func (noopProvisioner) MediaDrive(context.Context, domain.VirtualMachine) (bool, int, error) {
+	return true, 0, nil
 }
 func (noopProvisioner) InsertMedia(context.Context, domain.VirtualMachine, domain.Image, int) error {
 	return nil
