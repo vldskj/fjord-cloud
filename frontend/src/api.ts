@@ -11,6 +11,8 @@ export type HealthResponse = {
   floatingIps?: boolean;
   // True when the cluster serves volume snapshots. Absent from older APIs, which means false.
   snapshots?: boolean;
+  // True when the storage class lets volumes and root disks grow. Absent from older APIs, which means false.
+  volumeGrowth?: boolean;
   // True when the cluster can run containers. Absent from older APIs, which means false.
   containers?: boolean;
   // True when users can keep key pairs. Absent from older APIs, which means false.
@@ -259,6 +261,8 @@ export type VirtualMachineDetail = {
   dataVolumeStatus: string;
   pvcPhase: string;
   pvcCapacity: string;
+  rootDiskGrowing?: boolean; // the cluster has not given the root disk rootDiskBytes yet
+  rootDiskGrowMessage?: string; // what the cluster says against growing it
   consoleAvailable: boolean;
   subnet?: Subnet;
   network?: Network;
@@ -584,6 +588,8 @@ export type Volume = {
   sourceSnapshotId?: string; // the snapshot it was made from
   revertingTo?: string; // the snapshot it is being reverted to
   revertError?: string; // why the last revert failed
+  growing?: boolean; // the cluster has not given the disk sizeBytes yet
+  growMessage?: string; // what the cluster says against growing it
   stateUnread?: boolean; // the cluster did not answer in time: status is what the database alone implies
   createdAt: string;
 };
@@ -642,6 +648,7 @@ export class ApiError extends Error {
     readonly exceeded: QuotaExcess[] = [], // the limits a refused request would go over
     readonly line = 0, // of a field with several lines, counted from 1, when that one is refused
     readonly existing = "", // the name of what there is already
+    readonly diskBytes = 0, // how large a disk is already, when a grow is refused for it
   ) {
     super(message);
   }
@@ -669,19 +676,23 @@ async function send(method: string, path: string, body?: unknown, signal?: Abort
     let exceeded: QuotaExcess[] | undefined;
     let line: number | undefined;
     let existing: string | undefined;
+    let diskBytes = 0;
     let message = `${method} ${path}: ${response.status}`;
     try {
-      const payload = (await response.json()) as { error?: { code?: string; message?: string; leftovers?: string[]; exceeded?: QuotaExcess[]; line?: number; name?: string } };
+      const payload = (await response.json()) as {
+        error?: { code?: string; message?: string; leftovers?: string[]; exceeded?: QuotaExcess[]; line?: number; name?: string; diskBytes?: number };
+      };
       code = payload.error?.code ?? "";
       message = payload.error?.message ?? message;
       leftovers = payload.error?.leftovers;
       exceeded = payload.error?.exceeded;
       line = payload.error?.line;
       existing = payload.error?.name;
+      diskBytes = payload.error?.diskBytes ?? 0;
     } catch {
       // Not a JSON error body (e.g. a proxy error page).
     }
-    throw new ApiError(code, response.status, message, leftovers, Number(response.headers.get("Retry-After")) || 0, exceeded, line, existing);
+    throw new ApiError(code, response.status, message, leftovers, Number(response.headers.get("Retry-After")) || 0, exceeded, line, existing, diskBytes);
   }
   return response;
 }
@@ -880,6 +891,11 @@ export const api = {
   attachVolume: (projectId: string, volumeId: string, vmId: string, vmCreatedAt?: string) =>
     request<void>("POST", `/projects/${projectId}/volumes/${volumeId}/attach${onlyVM(vmCreatedAt)}`, { vmId }),
   detachVolume: (projectId: string, volumeId: string) => request<void>("POST", `/projects/${projectId}/volumes/${volumeId}/detach`),
+  // A disk only grows, never shrinks. The answer is 202, read as nothing: the page loads the disk again.
+  growVolume: (projectId: string, volumeId: string, sizeGiB: number) =>
+    request<void>("POST", `/projects/${projectId}/volumes/${volumeId}/grow`, { sizeGiB }),
+  growRootDisk: (projectId: string, vmId: string, sizeGiB: number) =>
+    request<void>("POST", `/projects/${projectId}/vms/${vmId}/grow-root-disk`, { sizeGiB }),
   // A volume made from a snapshot has the snapshot's size.
   createVolumeFromSnapshot: (projectId: string, input: { name: string; snapshotId: string; vmId?: string }, vmCreatedAt?: string) =>
     data<Volume>("POST", `/projects/${projectId}/volumes${onlyVM(vmCreatedAt)}`, input),

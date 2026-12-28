@@ -134,6 +134,7 @@ var projectCalls = map[string][]projectCall{
 	"GET /vms/{vmID}/usage":             {{path: "/vms/<vm>/usage?range=1h"}, {path: "/vms/<vm>/usage?range=24h"}},
 	"GET /vms/{vmID}/console/stream":    {{path: "/vms/<vm>/console/stream"}},
 	"POST /vms/{vmID}/force-stop":       {{path: "/vms/<vm>/force-stop"}},
+	"POST /vms/{vmID}/grow-root-disk":   {{path: "/vms/<vm>/grow-root-disk", body: `{"sizeGiB":900}`}},
 	"POST /vms/{vmID}/restart":          {{path: "/vms/<vm>/restart"}},
 	"POST /vms/{vmID}/revert":           {{path: "/vms/<vm>/revert", body: `{"snapshotId":"<rootSnapshot>"}`}},
 	"DELETE /vms/{vmID}/revert":         {{path: "/vms/<vm>/revert", own: http.StatusConflict}},
@@ -146,6 +147,7 @@ var projectCalls = map[string][]projectCall{
 	"DELETE /volumes/{volumeID}":        {{path: "/volumes/<volume>"}},
 	"POST /volumes/{volumeID}/attach":   {{path: "/volumes/<volume>/attach", body: `{"vmId":"<vm>"}`}},
 	"POST /volumes/{volumeID}/detach":   {{path: "/volumes/<usedVolume>/detach"}},
+	"POST /volumes/{volumeID}/grow":     {{path: "/volumes/<volume>/grow", body: `{"sizeGiB":900}`}},
 	"POST /volumes/{volumeID}/revert":   {{path: "/volumes/<volume>/revert", body: `{"snapshotId":"<snapshot>"}`}},
 	"DELETE /volumes/{volumeID}/revert": {{path: "/volumes/<volume>/revert", own: http.StatusConflict}},
 	"POST /volumes": {

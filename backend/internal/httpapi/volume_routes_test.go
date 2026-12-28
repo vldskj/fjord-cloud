@@ -626,10 +626,13 @@ func (stuckVolumeStates) VolumeStates(ctx context.Context, _ []domain.Volume) (m
 }
 
 // A cluster that does not answer costs the volume lists their states, not the lists: they answer within the time
-// a status read may take, with what the database says and that the state was not read.
+// a status read may take, with what the database says and that the state was not read. A request that changes a
+// volume still needs its state, and is refused.
 func TestVolumeListsAnswerWhenTheClusterDoesNot(t *testing.T) {
 	defer func(d time.Duration) { statusReadTimeout = d }(statusReadTimeout)
 	statusReadTimeout = 100 * time.Millisecond
+	defer func(d time.Duration) { stateToChangeTimeout = d }(stateToChangeTimeout)
+	stateToChangeTimeout = 200 * time.Millisecond
 	e := newVolumeEnv()
 	e.router = NewRouterWithDependencies(Dependencies{Version: "test", Store: e.store, Provisioner: e.prov, VolumeStateReader: stuckVolumeStates{}})
 	e.store.volumes = []domain.Volume{{ID: "platform-data", ProjectID: "platform", Name: "data", SizeBytes: 1 << 30, VMID: "platform-web-01"},
@@ -647,6 +650,16 @@ func TestVolumeListsAnswerWhenTheClusterDoesNot(t *testing.T) {
 		v, _ := data.(map[string]any)
 		if code != http.StatusOK || v["status"] != kubevirt.VolumeInUse || v["stateUnread"] != true {
 			t.Errorf("%s: %d %v", path, code, body)
+		}
+	}
+	for _, c := range []struct{ method, path, body string }{
+		{http.MethodPost, "/volumes/platform-free/attach", `{"vmId":"platform-web-01"}`},
+		{http.MethodDelete, "/volumes/platform-free", ""},
+	} {
+		start := time.Now()
+		code, body := e.do(t, c.method, c.path, c.body)
+		if took := time.Since(start); took > patience || code != http.StatusServiceUnavailable {
+			t.Errorf("%s %s with the state unread: %d %v after %v", c.method, c.path, code, body, took)
 		}
 	}
 }
