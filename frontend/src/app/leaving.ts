@@ -6,10 +6,10 @@ import { fill } from "../format";
 import { useI18n } from "../i18n";
 import { addNotice, noticeEpoch } from "../notices";
 
-// useHere tells whether the component is still in sight. A layout effect ends as the next page is put in its place; an
-// ordinary one ends a moment later, and what failed in between would be told nowhere.
+// useHere tells whether the component is still in sight.
 function useHere() {
   const here = useRef(true);
+  // Its cleanup runs as the component goes. That of useEffect comes a little later, and what failed in between was lost.
   useLayoutEffect(() => {
     here.current = true;
     return () => {
