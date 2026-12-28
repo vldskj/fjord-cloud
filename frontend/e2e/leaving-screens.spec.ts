@@ -236,3 +236,31 @@ test("a failure is for the one who was logged in", async ({ page }) => {
   await page.waitForTimeout(300);
   await expect(notices(page)).toHaveCount(0);
 });
+
+// The page can have gone from sight before React has run its effects' cleanup. A failure right then is not lost.
+test("a failure in the very moment that the page goes is told of", async ({ page }) => {
+  await page.addInitScript(() => {
+    const send = window.fetch.bind(window);
+    window.fetch = (input, init) =>
+      String(input).endsWith("/rules/delete")
+        ? new Promise((_, reject) => {
+            new MutationObserver((_, observer) => {
+              if (!document.querySelector("[role=dialog]")) {
+                observer.disconnect();
+                reject(new TypeError("cut off"));
+              }
+            }).observe(document.body, { childList: true, subtree: true });
+          })
+        : send(input, init);
+  });
+  await open(page, "/projects/p/volumes", "POST", "/never");
+  await page.evaluate(() => {
+    window.history.pushState(null, "", "/projects/p/security-groups/g");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
+  await page.getByRole("checkbox", { name: "모두 선택" }).check();
+  await page.getByRole("button", { name: "삭제", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: /3개/ }).click();
+  await page.goBack();
+  await expect(notices(page)).toContainText("규칙 삭제 실패: 3개", { timeout: 5000 });
+});
