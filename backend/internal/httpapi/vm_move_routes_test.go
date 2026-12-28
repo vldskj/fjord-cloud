@@ -257,3 +257,19 @@ func TestMovesTurnedOff(t *testing.T) {
 	}
 	a.want(a.send("root", "GET", "/api/v1/admin/moves", ""), http.StatusNotImplemented, "VM_MOVES_DISABLED")
 }
+
+func TestAMoveByARestartIsRefusedWithAFailedDisk(t *testing.T) {
+	f := newMoveFixture(t, "Running", moveHost("kvm2", "", 4<<30))
+	f.moves.failedDisk = "platform-data-volume"
+	if w := f.send("root", "POST", movePath, `{"restart":true}`); w.Code != 409 || errorCode(t, w) != "VM_DISK_FAILED" || f.moves.move.State != "" {
+		t.Errorf("%d %s, recorded %+v", w.Code, w.Body, f.moves.move)
+	}
+	f.moves.fails = "failed disk"
+	if w := f.send("root", "POST", movePath, `{"restart":true}`); w.Code != 503 || f.moves.move.State != "" {
+		t.Errorf("not read: %d %s, recorded %+v", w.Code, w.Body, f.moves.move)
+	}
+	f.moves.fails = ""
+	if w := f.send("root", "POST", movePath, `{}`); w.Code != 202 { // it goes on running
+		t.Errorf("while it runs: %d %s", w.Code, w.Body)
+	}
+}

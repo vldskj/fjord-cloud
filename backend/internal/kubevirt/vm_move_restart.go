@@ -147,6 +147,38 @@ func (v *VMMover) Restart(ctx context.Context, move domain.VMMove, act string) e
 	})
 }
 
+// FailedDisk names a disk that the VM is to have and that could not be made. KubeVirt lets a VM run on without a disk that
+// was to be attached to it then, but starts none with a failed DataVolume
+// (kubevirt v1.9.1 pkg/virt-controller/watch/vmi/lifecycle.go updateStatus).
+func (v *VMMover) FailedDisk(ctx context.Context, vmID string) (string, error) {
+	vm, err := v.client.Resource(virtualMachines).Namespace(v.namespace).Get(ctx, vmID, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	volumes, _, _ := unstructured.NestedSlice(vm.Object, "spec", "template", "spec", "volumes")
+	for _, volume := range volumes {
+		volume, _ := volume.(map[string]any)
+		name, _, _ := unstructured.NestedString(volume, "dataVolume", "name")
+		if name == "" { // a claim has the name of the DataVolume it was made by
+			name, _, _ = unstructured.NestedString(volume, "persistentVolumeClaim", "claimName")
+		}
+		if name == "" {
+			continue
+		}
+		dv, err := v.client.Resource(dataVolumes).Namespace(v.namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil && !apierrors.IsNotFound(err) {
+			return "", err
+		}
+		if err == nil && statusField(dv, "phase") == "Failed" {
+			return name, nil
+		}
+	}
+	return "", nil
+}
+
 // LookAtRestart reads what the cluster has of a VM that is moved by a restart.
 func (v *VMMover) LookAtRestart(ctx context.Context, vmID string) (domain.VMRestartLook, error) {
 	var look domain.VMRestartLook

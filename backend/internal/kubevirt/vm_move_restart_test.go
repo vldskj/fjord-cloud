@@ -171,3 +171,20 @@ func TestStartUntiesAVM(t *testing.T) {
 		t.Errorf("run strategies %v", applier.runStrategies)
 	}
 }
+
+func TestVMMoverFindsTheDiskThatFailed(t *testing.T) {
+	vm := parsed(t, `{"apiVersion":"kubevirt.io/v1","kind":"VirtualMachine","metadata":{"name":"platform-web","namespace":"fjord-vms"},"spec":{"template":{"spec":{"volumes":[
+		{"name":"root","dataVolume":{"name":"root"}},{"name":"init","cloudInitNoCloud":{}},{"name":"gone","dataVolume":{"name":"gone"}},
+		{"name":"data","persistentVolumeClaim":{"claimName":"data-1","hotpluggable":true}}]}}}}`)
+	for phase, want := range map[string]string{"Succeeded": "", "ImportInProgress": "", "Failed": "data-1"} {
+		got, err := moverOf(vm, moveObject("cdi.kubevirt.io/v1beta1", "DataVolume", "root", nil, map[string]any{"phase": "Succeeded"}),
+			moveObject("cdi.kubevirt.io/v1beta1", "DataVolume", "of-another", nil, map[string]any{"phase": "Failed"}),
+			moveObject("cdi.kubevirt.io/v1beta1", "DataVolume", "data-1", nil, map[string]any{"phase": phase})).FailedDisk(context.Background(), "platform-web")
+		if err != nil || got != want {
+			t.Errorf("%s: %q %v", phase, got, err)
+		}
+	}
+	if got, err := moverOf().FailedDisk(context.Background(), "platform-web"); err != nil || got != "" {
+		t.Errorf("no VM: %q %v", got, err)
+	}
+}
