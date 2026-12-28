@@ -15,7 +15,8 @@ import (
 
 // TestVMDeleteTakesTheVolumesAskedFor deletes two VMs at once, each asked to take some of its volumes, while the API
 // restarts. The volumes asked for go, one with a snapshot too (the snapshot stays); the one not asked for stays with
-// what was written on it. A snapshot of the root disk stays too, no longer tied to the VM. Only small blank volumes, and everything made here is named with one prefix and is gone at
+// what was written on it. A snapshot of the root disk stays too, no longer tied to the VM, and a volume made of it
+// after the VM is gone holds what was written on the root disk. Only small blank volumes, and everything made here is named with one prefix and is gone at
 // the end.
 func TestVMDeleteTakesTheVolumesAskedFor(t *testing.T) {
 	e := newEnv(t)
@@ -85,6 +86,11 @@ func TestVMDeleteTakesTheVolumesAskedFor(t *testing.T) {
 	if rc, out := c.run(fmt.Sprintf("printf %s | sudo dd of=%s bs=512 count=1 conv=fsync", mark, kept.DevicePath), time.Minute); rc != 0 {
 		t.Fatalf("write the mark: %d %s", rc, out)
 	}
+	// And one on the root disk, to read back from a volume made of its snapshot once the VM is gone.
+	rootMark := prefix + "-rootmark"
+	if rc, out := c.run(fmt.Sprintf("echo %s | sudo tee /fjord-root-mark >/dev/null && sync", rootMark), time.Minute); rc != 0 {
+		t.Fatalf("write the root mark: %d %s", rc, out)
+	}
 
 	// A snapshot of a volume on a stopped VM.
 	e.mustCall(t, http.MethodPost, base+"/vms/"+a+"/stop", nil, http.StatusAccepted, nil)
@@ -153,6 +159,14 @@ func TestVMDeleteTakesTheVolumesAskedFor(t *testing.T) {
 		t.Errorf("the root disk snapshot of a deleted VM: %+v", rootKept.Data)
 	}
 
+	// The root disk snapshot is still whole: a volume made of it, after its VM and disk are gone, holds the mark.
+	restored := prefix + "-restored"
+	e.mustCall(t, http.MethodPost, base+"/volumes", map[string]any{"name": restored, "snapshotId": root.Data.ID}, http.StatusCreated, nil)
+	eventually(t, 10*time.Minute, restored+" to be made", func() (bool, string) {
+		v := ours()[restored]
+		return v.Status == "Available", v.Status
+	})
+
 	// The volume not asked for keeps what was written on it.
 	d := makeVM(prefix + "-d")
 	e.waitRunning(t, project, d)
@@ -166,6 +180,16 @@ func TestVMDeleteTakesTheVolumesAskedFor(t *testing.T) {
 	c.login()
 	if rc, out := c.run(fmt.Sprintf("sudo dd if=%s bs=%d count=1 2>/dev/null", kept.DevicePath, len(mark)), time.Minute); rc != 0 || !strings.Contains(out, mark) {
 		t.Fatalf("the mark on the kept volume: %d %q", rc, out)
+	}
+	restoredID := ours()[restored].ID
+	e.mustCall(t, http.MethodPost, base+"/volumes/"+restoredID+"/attach", map[string]string{"vmId": d}, http.StatusNoContent, nil)
+	var copied volume
+	eventually(t, 5*time.Minute, restored+" on "+d, func() (bool, string) {
+		copied = ours()[restored]
+		return copied.Status == "InUse" && copied.DevicePath != "", copied.Status
+	})
+	if rc, out := c.run(fmt.Sprintf("sudo grep -a -c %s %s", rootMark, copied.DevicePath), 5*time.Minute); rc != 0 || strings.TrimSpace(out) == "0" {
+		t.Fatalf("the root mark in a volume made of the snapshot of a deleted VM's root disk: %d %q", rc, out)
 	}
 	e.mustCall(t, http.MethodDelete, base+"/vms/"+d, nil, http.StatusAccepted, nil)
 	e.deleteVM(t, project, d)
