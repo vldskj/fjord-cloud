@@ -109,8 +109,8 @@ type claimWant struct {
 	again func(ctx context.Context) (int64, bool, error)
 }
 
-// rowRead is again's answer to a row that could not be read: one that is gone, or whose disk stays, leaves its claim, any other failure is
-// an error, so that a round that read nothing is not taken for done.
+// rowRead is again's answer to a row that could not be read: one that is gone, or whose disk stays, leaves its claim.
+// Any other failure is an error, so that a round that read nothing is not taken for done.
 func rowRead(err error) (int64, bool, error) {
 	if errors.Is(err, ErrRowGone) || errors.Is(err, ErrDiskStays) {
 		return 0, false, nil
