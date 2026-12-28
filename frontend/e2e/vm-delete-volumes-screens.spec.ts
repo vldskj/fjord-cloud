@@ -247,6 +247,10 @@ test("a volume attached while the delete runs changes nothing of what was presse
   await expect.poll(() => state.web2Held).toBe(true);
   state.volumes.push({ id: "p-new", projectId: "p", name: "web-2-new", sizeBytes: GiB, vmId: "p-web-2", status: "InUse", devicePath: "/dev/sdc", createdAt });
   await readVolumesAgain(page, state);
+  // What is shown stays what was pressed.
+  await expect(dialog.getByRole("checkbox", { name: "붙은 볼륨 3개도 삭제" })).toBeChecked();
+  await expect(dialog.getByText("web-2-new")).toHaveCount(0);
+  await expect(dialog.getByText("볼륨과 그 안의 데이터도 지웁니다. 되돌릴 수 없습니다. 볼륨의 스냅샷은 남습니다.")).toBeVisible();
   state.release();
   await expect.poll(() => state.calls.length).toBe(3);
   expect(state.calls.sort()).toEqual(["DELETE vms/p-web-1 volumes=p-data,p-logs", "DELETE vms/p-web-2 volumes=p-shared", "DELETE vms/p-web-2 volumes=p-shared"]);
