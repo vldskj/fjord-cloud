@@ -2,13 +2,13 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router";
 import { api } from "../api";
-import type { Backup, BackupStoreView, Volume } from "../api";
+import type { Backup, BackupStoreView, VirtualMachine, Volume } from "../api";
 import { projectPath } from "../app/Layout";
-import { isBackupBusy, keys } from "../app/queries";
+import { isBackupBusy, keys, machineTypeMap, useAllMachineTypes, useAllSubnets, useNetworks, useVPCNetworking } from "../app/queries";
 import { fill, formatBytes, formatDateTime } from "../format";
-import { useI18n } from "../i18n";
+import { statusTone, useI18n } from "../i18n";
 import type { Language, Messages } from "../i18n";
-import { Alert, Badge, Button, Field, Input, Modal, Select } from "../ui";
+import { Alert, Badge, Button, Field, Input, Modal, Segmented, Select } from "../ui";
 import type { Tone } from "../ui";
 import { defaultSnapshotName } from "./snapshotParts";
 import { volumeNameError, volumeStatusText } from "./volumeParts";
@@ -57,17 +57,40 @@ export function BackupStatus({ backup }: { backup: Backup }) {
 
 // BackupSource links to the volume a backup was made of, or says it was deleted. Volumes that did not load are
 // undefined: then it is only named.
-export function BackupSource({ projectId, backup, volumes }: { projectId: string; backup: Backup; volumes?: Volume[] }) {
+export function BackupSource({
+  projectId,
+  backup,
+  volumes,
+  vms,
+}: {
+  projectId: string;
+  backup: Backup;
+  volumes?: Volume[];
+  vms?: VirtualMachine[];
+}) {
   const { t } = useI18n();
-  const name = fill(t.backupSourceVolume, { name: backup.sourceName });
-  if (!volumes) {
+  const ofVM = backup.kind === "vm";
+  const name = fill(ofVM ? t.backupSourceVM : t.backupSourceVolume, { name: backup.sourceName });
+  const sources: Array<{ id: string }> | undefined = ofVM ? vms : volumes;
+  if (!sources) {
     return <span>{name}</span>;
   }
-  return volumes.some((v) => v.id === backup.sourceId) ? (
-    <Link to={projectPath(projectId, `volumes/${backup.sourceId}`)}>{name}</Link>
+  return sources.some((s) => s.id === backup.sourceId) ? (
+    <Link to={projectPath(projectId, `${ofVM ? "vms" : "volumes"}/${backup.sourceId}`)}>{name}</Link>
   ) : (
-    <span className="muted">{fill(t.backupSourceGone, { name: backup.sourceName })}</span>
+    <span className="muted">{fill(ofVM ? t.backupSourceVMGone : t.backupSourceGone, { name: backup.sourceName })}</span>
   );
+}
+
+// BackupDisks names a VM backup's disks in the order it holds them, the root disk first.
+export function backupDisksText(t: Messages, backup: Backup): string {
+  return (backup.parts ?? [])
+    .map((part) =>
+      part.kind === "rootdisk"
+        ? fill(t.backupDiskRoot, { size: formatBytes(part.sizeBytes) })
+        : fill(t.backupDiskVolume, { name: part.name, size: formatBytes(part.sizeBytes) }),
+    )
+    .join(" · ");
 }
 
 export function backupStoredText(backup: Backup): string {
@@ -99,37 +122,98 @@ export function backupBlockReason(t: Messages, volume: Volume): string | undefin
   return volume.status === "Available" ? undefined : volumeStatusText(t, volume.status);
 }
 
+// VMRestoreStatus is a VM's status, or while it is made from a backup, where that is.
+export function VMRestoreStatus({ vm }: { vm: VirtualMachine }) {
+  const { t, statusText } = useI18n();
+  if (!vm.restoreState) {
+    return <Badge tone={statusTone(vm.status)} dot>{statusText(vm.status)}</Badge>;
+  }
+  return (
+    <Badge tone={restoreTone(vm.restoreState)} dot title={vm.restoreError}>
+      {vmRestoreText(t, vm.restoreState)}
+    </Badge>
+  );
+}
+
+export function vmRestoreText(t: Messages, state: string): string {
+  switch (state) {
+    case "Held":
+      return t.volStatusHeld;
+    case "Failed":
+      return t.statusFailed;
+    case "Cancelling":
+      return t.backupStatusCancelling;
+    default:
+      return t.vmStatusRestoring;
+  }
+}
+
+function restoreTone(state: string): Tone {
+  return state === "Held" ? "warning" : state === "Failed" ? "error" : "info";
+}
+
+// vmBackupBlockReason says why a backup of the VM cannot be taken now, or nothing when it can: it must be stopped, and
+// not still being made from a backup.
+export function vmBackupBlockReason(t: Messages, vm: VirtualMachine, status = vm.status): string | undefined {
+  if (vm.restoreState) {
+    return t.errorVM_RESTORING;
+  }
+  return status === "Stopped" ? undefined : t.backupVMRunning;
+}
+
+// vmBackupWaiting is the backup that holds the VM, waiting or being made, if any: until it ends the VM cannot start.
+export function vmBackupWaiting(backups: Backup[] | undefined, vmId: string): Backup | undefined {
+  return backups?.find((b) => b.kind === "vm" && b.sourceId === vmId && isBackupBusy(b.status) && b.status !== "Deleting");
+}
+
 // useBackupRefresh reloads what a backup change shows up in.
 export function useBackupRefresh(projectId: string) {
   const queryClient = useQueryClient();
   return () => {
     void queryClient.invalidateQueries({ queryKey: keys.backups(projectId) });
     void queryClient.invalidateQueries({ queryKey: keys.volumes(projectId) });
+    void queryClient.invalidateQueries({ queryKey: keys.vms(projectId) });
   };
 }
 
-// CreateBackupDialog backs up a volume: the one given, or one picked from those that can be.
+// CreateBackupDialog backs up a volume or a stopped VM: the one given, or one picked from those that can be.
 export function CreateBackupDialog({
   projectId,
   volumes,
-  volume: given,
+  volume: givenVolume,
+  vms,
+  vm: givenVM,
   backups,
   onClose,
 }: {
   projectId: string;
   volumes: Volume[];
   volume?: Volume;
+  vms?: VirtualMachine[];
+  vm?: VirtualMachine;
   backups: Backup[];
   onClose: () => void;
 }) {
   const { t, errorText } = useI18n();
   const refresh = useBackupRefresh(projectId);
-  const free = volumes.filter((v) => !backupBlockReason(t, v));
-  const [volumeId, setVolumeId] = useState(given?.id ?? free[0]?.id ?? "");
-  const picked = volumes.find((v) => v.id === volumeId);
-  const [name, setName] = useState(() => (picked ? defaultSnapshotName(picked.name) : ""));
+  const freeVolumes = volumes.filter((v) => !backupBlockReason(t, v));
+  const freeVMs = (vms ?? []).filter((vm) => !vmBackupBlockReason(t, vm));
+  const given = givenVM ?? givenVolume;
+  const [kind, setKind] = useState<"volume" | "vm">(givenVM ? "vm" : givenVolume || !vms || freeVolumes.length > 0 ? "volume" : "vm");
+  const firstID = (next: "volume" | "vm") => given?.id ?? (next === "vm" ? freeVMs[0]?.id : freeVolumes[0]?.id) ?? "";
+  const [sourceId, setSourceId] = useState(() => firstID(kind));
+  const sources: Array<Volume | VirtualMachine> = kind === "vm" ? [...(givenVM ? [givenVM] : []), ...freeVMs] : [...(givenVolume ? [givenVolume] : []), ...freeVolumes];
+  const picked = sources.find((s) => s.id === sourceId);
+  const [name, setName] = useState(() => (given ? defaultSnapshotName(given.name) : picked ? defaultSnapshotName(picked.name) : ""));
+  const pick = (id: string) => {
+    const next = sources.find((s) => s.id === id);
+    setSourceId(id);
+    if (next) {
+      setName(defaultSnapshotName(next.name));
+    }
+  };
   const create = useMutation({
-    mutationFn: () => api.createBackup(projectId, { name: name.trim(), volumeId }),
+    mutationFn: () => api.createBackup(projectId, kind === "vm" ? { name: name.trim(), vmId: sourceId } : { name: name.trim(), volumeId: sourceId }),
     onSuccess: () => {
       refresh();
       onClose();
@@ -138,12 +222,17 @@ export function CreateBackupDialog({
   });
   const ahead = backups.filter((b) => isBackupBusy(b.status)).length;
   const estimate = useQuery({
-    queryKey: [...keys.backups(projectId), "estimate", volumeId],
-    queryFn: ({ signal }) => api.backupEstimate(projectId, volumeId, signal),
-    enabled: volumeId !== "",
+    queryKey: [...keys.backups(projectId), "estimate", kind, sourceId],
+    queryFn: ({ signal }) => (kind === "vm" ? api.vmBackupEstimate(projectId, sourceId, signal) : api.backupEstimate(projectId, sourceId, signal)),
+    enabled: sourceId !== "",
   });
   const minutes = estimate.data?.seconds ? Math.max(1, Math.ceil(estimate.data.seconds / 60)) : 0;
+  const time = minutes >= 60 ? fill(t.backupHours, { h: Math.floor(minutes / 60), m: minutes % 60 }) : fill(t.backupMinutes, { m: minutes });
   const valid = picked !== undefined && name.trim() !== "" && !volumeNameError(t, name);
+  const detail = (s: Volume | VirtualMachine) =>
+    "rootDiskBytes" in s
+      ? fill(t.backupVMDisks, { root: formatBytes(s.rootDiskBytes), n: volumes.filter((v) => v.vmId === s.id).length })
+      : formatBytes(s.sizeBytes);
   return (
     <Modal
       title={t.backupCreate}
@@ -160,31 +249,39 @@ export function CreateBackupDialog({
       }
     >
       <div className="stack">
-        <Field label={t.backupVolume} hint={ahead > 0 ? fill(t.backupQueueAhead, { n: ahead }) : undefined}>
+        {!given && vms && (
+          <Segmented
+            label={t.backupSourceKind}
+            name="backup-source"
+            value={kind}
+            onChange={(next) => {
+              setKind(next);
+              const id = firstID(next);
+              setSourceId(id);
+              const first = (next === "vm" ? freeVMs : freeVolumes).find((s) => s.id === id);
+              setName(first ? defaultSnapshotName(first.name) : "");
+            }}
+            options={[
+              { value: "volume", label: t.backupKindVolume },
+              { value: "vm", label: t.backupKindVM },
+            ]}
+          />
+        )}
+        <Field label={kind === "vm" ? t.backupVM : t.backupVolume} hint={ahead > 0 ? fill(t.backupQueueAhead, { n: ahead }) : undefined}>
           {(id) =>
             given ? (
               <span id={id}>
-                {given.name} <span className="muted">· {formatBytes(given.sizeBytes)}</span>
+                {given.name} <span className="muted">· {detail(given)}</span>
               </span>
-            ) : free.length === 0 ? (
+            ) : sources.length === 0 ? (
               <span id={id} className="muted">
-                {t.backupVolumeNone}
+                {kind === "vm" ? t.backupVMNoneStopped : t.backupVolumeNone}
               </span>
             ) : (
-              <Select
-                id={id}
-                value={volumeId}
-                onChange={(event) => {
-                  const next = volumes.find((v) => v.id === event.target.value);
-                  setVolumeId(event.target.value);
-                  if (next) {
-                    setName(defaultSnapshotName(next.name));
-                  }
-                }}
-              >
-                {free.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.name} · {formatBytes(v.sizeBytes)}
+              <Select id={id} value={sourceId} onChange={(event) => pick(event.target.value)}>
+                {sources.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} · {detail(s)}
                   </option>
                 ))}
               </Select>
@@ -196,7 +293,13 @@ export function CreateBackupDialog({
         </Field>
         {picked && (
           <Alert tone={minutes >= 60 ? "warning" : "info"}>
-            {minutes ? fill(t.backupLockEstimate, { time: minutes >= 60 ? fill(t.backupHours, { h: Math.floor(minutes / 60), m: minutes % 60 }) : fill(t.backupMinutes, { m: minutes }) }) : t.backupLockNote}
+            {kind === "vm"
+              ? minutes
+                ? fill(t.backupVMLockEstimate, { time })
+                : t.backupVMLockNote
+              : minutes
+                ? fill(t.backupLockEstimate, { time })
+                : t.backupLockNote}
           </Alert>
         )}
         {create.isError && <Alert tone="error">{errorText(create.error)}</Alert>}
@@ -253,6 +356,118 @@ export function RestoreBackupDialog({
             <span id={id}>
               {formatBytes(backup.sizeBytes)} <span className="muted">· {t.snapRestoreSameSize}</span>
             </span>
+          )}
+        </Field>
+        {create.isError && <Alert tone="error">{errorText(create.error)}</Alert>}
+      </div>
+    </Modal>
+  );
+}
+
+const unusableSubnet = (status: string) => ["Failed", "Missing", "Unavailable", "Deleting"].includes(status);
+
+// RestoreVMDialog makes a new VM from a ready VM backup: stopped, with new disks the backup line fills. Its machine type
+// and disks are the backup's; only its name and subnet are picked. Security groups are the VPC's default, changed later.
+export function RestoreVMDialog({
+  projectId,
+  backup,
+  onClose,
+  onCreated,
+}: {
+  projectId: string;
+  backup: Backup;
+  onClose: () => void;
+  onCreated: (vm: VirtualMachine) => void;
+}) {
+  const { t, errorText } = useI18n();
+  const refresh = useBackupRefresh(projectId);
+  const machineTypes = useAllMachineTypes();
+  const networking = useVPCNetworking();
+  const networks = useNetworks(projectId);
+  const subnets = useAllSubnets(projectId, networking ? networks.data : undefined);
+  const choices = (networks.data ?? []).flatMap((network) =>
+    (subnets.byNetwork.get(network.id) ?? []).filter((s) => !unusableSubnet(s.status)).map((subnet) => ({ network, subnet })),
+  );
+  const [pickedSubnet, setSubnet] = useState<string>();
+  const subnetId = pickedSubnet ?? choices.find((c) => c.subnet.id === backup.vm?.subnetId)?.subnet.id ?? choices[0]?.subnet.id ?? "";
+  const [name, setName] = useState("");
+  const create = useMutation({
+    mutationFn: () => api.createVMFromBackup(projectId, backup.id, { name: name.trim(), ...(networking && subnetId ? { subnetId } : {}) }),
+    onSuccess: (vm) => {
+      refresh();
+      onCreated(vm);
+    },
+    onError: refresh,
+  });
+  const needsSubnet = networking && choices.length > 0;
+  const valid = name.trim() !== "" && !volumeNameError(t, name) && (!needsSubnet || subnetId !== "");
+  const typeID = backup.vm?.machineTypeId;
+  const typeName = typeID ? machineTypeMap(machineTypes.data).get(typeID)?.name ?? typeID : "";
+  return (
+    <Modal
+      title={t.backupRestoreVM}
+      onClose={() => !create.isPending && onClose()}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose} disabled={create.isPending}>
+            {t.cancel}
+          </Button>
+          <Button variant="primary" disabled={!valid} loading={create.isPending} onClick={() => create.mutate()}>
+            {t.create}
+          </Button>
+        </>
+      }
+    >
+      <div className="stack">
+        <Field label={t.name} hint={t.volNameHint} error={volumeNameError(t, name)}>
+          {(id) => <Input id={id} value={name} onChange={(event) => setName(event.target.value)} placeholder={`${backup.sourceName}-restore`} autoComplete="off" />}
+        </Field>
+        <Field label={t.backupMachineType}>
+          {(id) => (
+            <span id={id}>
+              {typeName ? fill(t.backupWhenBackedUp, { name: typeName }) : "—"}
+              {backup.vm && (
+                <span className="muted">
+                  {" "}
+                  · {backup.vm.cpu} vCPU · {formatBytes(backup.vm.memoryBytes)}
+                </span>
+              )}
+            </span>
+          )}
+        </Field>
+        {networking && (
+          <Field label={t.createSubnetLabel}>
+            {(id) =>
+              choices.length === 0 ? (
+                <span id={id} className="muted">
+                  {networks.isLoading || subnets.loading ? t.loading : t.createNoSubnets}
+                </span>
+              ) : (
+                <Select id={id} value={subnetId} onChange={(event) => setSubnet(event.target.value)}>
+                  {choices.map(({ network, subnet }) => (
+                    <option key={subnet.id} value={subnet.id}>
+                      {network.name} / {subnet.name} ({subnet.cidr})
+                    </option>
+                  ))}
+                </Select>
+              )
+            }
+          </Field>
+        )}
+        <Field label={t.backupDisks}>
+          {(id) => (
+            <div id={id} className="stack">
+              {(backup.parts ?? []).map((part, i) => (
+                <div key={i} className="row spread">
+                  <span>
+                    {part.kind === "rootdisk"
+                      ? fill(t.backupDiskRoot, { size: formatBytes(part.sizeBytes) })
+                      : fill(t.backupDiskVolume, { name: part.name, size: formatBytes(part.sizeBytes) })}
+                  </span>
+                  <span className="muted">{t.backupNewDisk}</span>
+                </div>
+              ))}
+            </div>
           )}
         </Field>
         {create.isError && <Alert tone="error">{errorText(create.error)}</Alert>}

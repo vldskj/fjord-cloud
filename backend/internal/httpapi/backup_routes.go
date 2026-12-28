@@ -27,6 +27,7 @@ type BackupStore interface {
 	ListBackups(ctx context.Context, projectID string) ([]domain.Backup, error)
 	GetBackup(ctx context.Context, projectID string, id string) (domain.Backup, error)
 	CreateBackup(ctx context.Context, projectID string, name string, v domain.Volume, createdBy string) (domain.Backup, error)
+	CreateVMBackup(ctx context.Context, projectID string, name string, vmID string, createdBy string) (domain.Backup, error)
 	MarkBackupDeleting(ctx context.Context, projectID string, id string) error
 	CreateVolumeFromBackup(ctx context.Context, projectID string, name string, b domain.Backup) (domain.Volume, error)
 	ListVolumesFromBackup(ctx context.Context, projectID string, backupID string) ([]domain.Volume, error)
@@ -36,6 +37,10 @@ type BackupStore interface {
 	GetBackupStore(ctx context.Context) (domain.BackupStoreState, error)
 	ListAllBackups(ctx context.Context) ([]domain.Backup, error)
 	UnfinishedRestores(ctx context.Context) ([]int64, error)
+	CreateVMFromBackup(ctx context.Context, projectID string, input domain.RestoreVMInput, b domain.Backup) (domain.VirtualMachineProvisioningPlan, error)
+	CancelVMRestore(ctx context.Context, projectID string, vmID string) (domain.VirtualMachine, error)
+	AcceptVMRestore(ctx context.Context, projectID string, vmID string) (domain.VirtualMachine, error)
+	FailQueuedVMRestore(ctx context.Context, vmID string, why string) error
 }
 
 // Backups are volume backups, when the API has a backup store.
@@ -148,6 +153,43 @@ func writeBackupError(w http.ResponseWriter, err error) {
 	}
 }
 
+// createVMBackup asks for a backup of a stopped VM, its root disk and its attached volumes, under the VM's lock: no
+// start, attach or snapshot of it can come between the look and the record, and from the record on they are refused.
+func createVMBackup(w http.ResponseWriter, r *http.Request, backups *Backups, store Store, snapshots SnapshotStateReader, locks *vpcLocks, projectID, name, vmID, createdBy string) {
+	unlock, ok := lockVM(w, r, locks, projectID, vmID)
+	if !ok {
+		return
+	}
+	defer unlock()
+	vm, err := store.GetVirtualMachine(r.Context(), projectID, vmID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
+		return
+	}
+	if !refuseWhileVMDeleting(w, vm) || !refuseWhileVMReverting(w, vm) || !refuseUnlessHalted(w, r, snapshots, vm) ||
+		!refuseWhileRootSnapshotting(w, r, store, snapshots, vm) {
+		return
+	}
+	attached, err := store.ListVolumesOfVM(r.Context(), projectID, vm.ID)
+	if err != nil {
+		writeBackupError(w, err)
+		return
+	}
+	volumeIDs := make([]string, len(attached))
+	for i, v := range attached {
+		volumeIDs[i] = v.ID
+	}
+	if !refuseWhileSnapshotting(w, r, store, snapshots, projectID, volumeIDs) {
+		return
+	}
+	b, err := backups.Store.CreateVMBackup(r.Context(), projectID, name, vm.ID, createdBy)
+	if err != nil {
+		writeBackupError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"data": b})
+}
+
 // registerBackupRoutes serves volume backups. Without a backup store every route answers that there are none.
 func registerBackupRoutes(router chi.Router, backups *Backups, store Store, provisioner Provisioner, volumes VolumeStateReader, snapshots SnapshotStateReader, locks *vpcLocks) {
 	const base = "/api/v1/projects/{projectID}/backups"
@@ -163,6 +205,7 @@ func registerBackupRoutes(router chi.Router, backups *Backups, store Store, prov
 		router.Post("/api/v1/projects/{projectID}/volumes/{volumeID}/restore/cancel", off)
 		router.Post("/api/v1/projects/{projectID}/volumes/{volumeID}/restore/accept", off)
 		router.Get("/api/v1/projects/{projectID}/volumes/{volumeID}/backup-estimate", off)
+		router.Get("/api/v1/projects/{projectID}/vms/{vmID}/backup-estimate", off)
 		router.Get("/api/v1/admin/backup-store", off)
 		return
 	}
@@ -200,14 +243,27 @@ func registerBackupRoutes(router chi.Router, backups *Backups, store Store, prov
 		var request struct {
 			Name     string `json:"name"`
 			VolumeID string `json:"volumeId"`
+			VMID     string `json:"vmId"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			writeError(w, http.StatusBadRequest, "INVALID_JSON", "request body must be valid JSON")
 			return
 		}
+		if (request.VolumeID == "") == (request.VMID == "") {
+			writeError(w, http.StatusBadRequest, "INVALID_BACKUP_SOURCE", "give either a volume or a virtual machine to back up")
+			return
+		}
 		projectID := chi.URLParam(r, "projectID")
 		if view, err := backups.view(r.Context(), false); err != nil || !view.Known {
 			writeError(w, http.StatusServiceUnavailable, "BACKUP_STORE_UNKNOWN", "the backup store has not been checked yet, or the last check failed")
+			return
+		}
+		createdBy := ""
+		if u, ok := CurrentUser(r.Context()); ok {
+			createdBy = u.ID
+		}
+		if request.VMID != "" {
+			createVMBackup(w, r, backups, store, snapshots, locks, projectID, request.Name, request.VMID, createdBy)
 			return
 		}
 		unlockVolume, ok := takeLock(w, r, locks, volumeLock(projectID, request.VolumeID))
@@ -231,10 +287,6 @@ func registerBackupRoutes(router chi.Router, backups *Backups, store Store, prov
 		if v.VMID == "" && state.Status != kubevirt.VolumeAvailable {
 			writeError(w, http.StatusConflict, "VOLUME_BUSY", "a backup can be taken only of an available volume; it is "+state.Status)
 			return
-		}
-		createdBy := ""
-		if u, ok := CurrentUser(r.Context()); ok {
-			createdBy = u.ID
 		}
 		b, err := backups.Store.CreateBackup(r.Context(), projectID, request.Name, v, createdBy)
 		if err != nil {
@@ -374,6 +426,31 @@ func registerBackupRoutes(router chi.Router, backups *Backups, store Store, prov
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"data": applyVolumeStates([]domain.Volume{v}, nil)[0]})
+	})
+
+	// The estimate is about how long a backup of the VM, its root disk and attached volumes, asked for now, would hold it.
+	router.Get("/api/v1/projects/{projectID}/vms/{vmID}/backup-estimate", func(w http.ResponseWriter, r *http.Request) {
+		projectID := chi.URLParam(r, "projectID")
+		vm, err := store.GetVirtualMachine(r.Context(), projectID, chi.URLParam(r, "vmID"))
+		if err != nil {
+			writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
+			return
+		}
+		volumes, err := store.ListVolumesOfVM(r.Context(), projectID, vm.ID)
+		if err != nil {
+			writeBackupError(w, err)
+			return
+		}
+		size := vm.RootDiskBytes
+		for _, v := range volumes {
+			size += v.SizeBytes
+		}
+		seconds, err := backups.estimate(r.Context(), size)
+		if err != nil {
+			writeBackupError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"data": map[string]int64{"seconds": seconds}})
 	})
 
 	// The estimate is about how long a backup of the volume, asked for now, would hold it.

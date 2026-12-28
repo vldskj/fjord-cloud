@@ -3,12 +3,12 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { api } from "../api";
 import { projectPath, useProject } from "../app/Layout";
-import { useBackups, useBackupsOn, useVolumes } from "../app/queries";
+import { useBackups, useBackupsOn, useVMs, useVolumes } from "../app/queries";
 import { fill, formatBytes, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
 import { BulkDeleteDialog, useDeleteFailureText, StaleAlert } from "./listParts";
 import { BackupSource, BackupStatus, backupStatusText, BackupStoreAlerts, backupStoredText, CreateBackupDialog, shownStatus, useBackupRefresh } from "./backupParts";
-import { Alert, Breadcrumbs, Button, Empty, Input, ListCard, Select, Spinner, useSelection } from "../ui";
+import { Alert, Breadcrumbs, Button, Empty, Input, ListCard, Segmented, Select, Spinner, useSelection } from "../ui";
 
 const statuses = ["Ready", "Queued", "Running", "Failed", "Missing"];
 
@@ -20,6 +20,8 @@ export function BackupList() {
   const failureText = useDeleteFailureText();
   const backups = useBackups(projectId, on);
   const volumes = useVolumes(projectId);
+  const vms = useVMs(projectId);
+  const [kind, setKind] = useState<"all" | "volume" | "vm">("all");
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("all");
   const [creating, setCreating] = useState(false);
@@ -29,10 +31,12 @@ export function BackupList() {
   const all = backups.data?.data ?? [];
   const store = backups.data?.store;
   const query = search.trim().toLowerCase();
-  const visible = all.filter((b) => (status === "all" || shownStatus(b) === status) && (!query || `${b.name} ${b.sourceName}`.toLowerCase().includes(query)));
+  const visible = all.filter((b) => (kind === "all" || b.kind === kind) && (status === "all" || shownStatus(b) === status) && (!query || `${b.name} ${b.sourceName}`.toLowerCase().includes(query)));
   const selection = useSelection(visible, (b) => b.id);
-  // A backup a volume is still being made from cannot be deleted; the API refuses it too.
-  const restoring = new Set((volumes.data ?? []).filter((v) => v.sourceBackupId && v.restoreState && v.restoreState !== "Failed").map((v) => v.sourceBackupId));
+  // A backup a volume or VM is still being made from cannot be deleted; the API refuses it too.
+  const restoring = new Set(
+    [...(volumes.data ?? []), ...(vms.data ?? [])].filter((v) => v.sourceBackupId && v.restoreState && v.restoreState !== "Failed").map((v) => v.sourceBackupId),
+  );
   const skipText = (id: string, ready: boolean) => (restoring.has(id) ? t.backupSkipRestoring : ready && store && !store.known ? t.errorBACKUP_STORE_UNKNOWN : undefined);
 
   return (
@@ -63,6 +67,17 @@ export function BackupList() {
         }
         filters={
           <>
+            <Segmented
+              label={t.backupSourceKind}
+              name="backup-kind"
+              value={kind}
+              onChange={setKind}
+              options={[
+                { value: "all", label: t.backupKindAll },
+                { value: "volume", label: t.backupKindVolume },
+                { value: "vm", label: t.backupKindVM },
+              ]}
+            />
             <div className="toolbar-search row" style={{ flexWrap: "nowrap" }}>
               <Search size={16} className="muted" aria-hidden />
               <Input type="search" aria-label={t.backupSearch} placeholder={t.backupSearch} value={search} onChange={(event) => setSearch(event.target.value)} />
@@ -122,7 +137,7 @@ export function BackupList() {
                       <BackupStatus backup={b} />
                     </td>
                     <td>
-                      <BackupSource projectId={projectId} backup={b} volumes={volumes.data} />
+                      <BackupSource projectId={projectId} backup={b} volumes={volumes.data} vms={vms.data} />
                     </td>
                     <td className="num">{formatBytes(b.sizeBytes)}</td>
                     <td className="num">{backupStoredText(b)}</td>
@@ -135,7 +150,7 @@ export function BackupList() {
         )}
       </ListCard>
 
-      {creating && <CreateBackupDialog projectId={projectId} volumes={volumes.data ?? []} backups={all} onClose={() => setCreating(false)} />}
+      {creating && <CreateBackupDialog projectId={projectId} volumes={volumes.data ?? []} vms={vms.data} backups={all} onClose={() => setCreating(false)} />}
       {deleting && (
         <BulkDeleteDialog
           noun={t.nounBackup}

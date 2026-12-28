@@ -1,0 +1,257 @@
+package store
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+)
+
+// readyVMBackup backs up a VM with one volume, and has the line finish the copy.
+func readyVMBackup(t *testing.T, db *Postgres, name string) (domain.VirtualMachine, domain.Volume, domain.Backup) {
+	t.Helper()
+	ctx := t.Context()
+	vm := createTestVM(t, db, ctx, "platform", name)
+	v := createTestVolume(t, db, ctx, "platform", name+"-data")
+	if err := db.AttachVolume(ctx, "platform", v.ID, vm.ID); err != nil {
+		t.Fatal(err)
+	}
+	b, err := db.CreateVMBackup(ctx, "platform", name+"-b", vm.ID, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.StartBackupWork(ctx, domain.BackupWork{Kind: BackupWorkBackup, Backup: b}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.FinishBackup(ctx, b.ID, []domain.BackupDisk{{File: "disk-0.img.gz"}, {File: "disk-1.img.gz"}}, ""); err != nil {
+		t.Fatal(err)
+	}
+	b, err = db.GetBackup(ctx, "platform", b.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return vm, v, b
+}
+
+// A VM made from a backup has the backup's size, firmware and disks, no first-boot setup, and a volume for each
+// backed-up volume, attached in the backup's order. Until the line has filled them it does not start or change.
+func TestVMRestoreWaitsToBeFilled(t *testing.T) {
+	db, ctx, sfx := backupTestDB(t)
+	src, srcVolume, b := readyVMBackup(t, db, "vrs-"+sfx)
+	plan, err := db.CreateVMFromBackup(ctx, "platform", domain.RestoreVMInput{Name: "vrn-" + sfx}, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vm := plan.VirtualMachine
+	if !plan.FromBackup || plan.CloudInit != nil || plan.MountVolumes || vm.RestoreState != domain.RestoreQueued || vm.SourceBackupID != b.ID ||
+		vm.CPU != src.CPU || vm.MemoryBytes != src.MemoryBytes || vm.RootDiskBytes != src.RootDiskBytes || vm.ImageID != src.ImageID ||
+		vm.MachineTypeID != src.MachineTypeID || vm.Firmware != src.Firmware || vm.OSType != src.OSType || vm.RootDiskGeneration != 0 {
+		t.Fatalf("plan %+v of %+v", plan, src)
+	}
+	// The backed-up volume is still there, so its copy is named after the VM too.
+	if len(plan.Volumes) != 1 {
+		t.Fatalf("volumes %+v", plan.Volumes)
+	}
+	nv := plan.Volumes[0]
+	if nv.Name != srcVolume.Name+"-vrn-"+sfx || nv.VMID != vm.ID || nv.SizeBytes != srcVolume.SizeBytes || nv.RestoreState != domain.RestoreQueued ||
+		nv.SourceBackupID != b.ID || nv.DiskGeneration != 0 {
+		t.Fatalf("volume %+v", nv)
+	}
+	if _, err := db.CreateVMFromBackup(ctx, "platform", domain.RestoreVMInput{Name: "vrn-" + sfx}, b); !errors.Is(err, ErrVirtualMachineNameTaken) {
+		t.Fatalf("same name: %v", err)
+	}
+
+	locked := func(when string, deletable bool) {
+		t.Helper()
+		if err := db.CheckVMFree(ctx, "platform", vm.ID); !errors.Is(err, ErrVMRestoring) {
+			t.Errorf("%s: check: %v", when, err)
+		}
+		if err := db.DetachVolume(ctx, "platform", nv.ID); !errors.Is(err, ErrVMRestoring) {
+			t.Errorf("%s: detach: %v", when, err)
+		}
+		if _, err := db.CreateVMBackup(ctx, "platform", "vrbb-"+sfx, vm.ID, "admin"); !errors.Is(err, ErrVMRestoring) {
+			t.Errorf("%s: back up: %v", when, err)
+		}
+		if _, err := db.AcceptRestore(ctx, "platform", nv.ID); err == nil {
+			t.Errorf("%s: its volume kept alone", when)
+		}
+		if _, err := db.CancelRestore(ctx, "platform", nv.ID); err == nil {
+			t.Errorf("%s: its volume cancelled alone", when)
+		}
+		err := db.MarkVirtualMachineDeleting(ctx, "platform", vm.ID, nil)
+		if deletable != (err == nil) || !deletable && !errors.Is(err, ErrVMRestoring) {
+			t.Errorf("%s: delete: %v", when, err)
+		}
+	}
+	locked("queued", false)
+	if err := db.MarkBackupDeleting(ctx, "platform", b.ID); !errors.Is(err, ErrBackupInUse) || !strings.Contains(err.Error(), "vrn-"+sfx) {
+		t.Fatalf("delete the backup: %v", err)
+	}
+
+	w, ok, err := db.NextBackupWork(ctx)
+	if err != nil || !ok || w.Kind != BackupWorkRestoreVM || w.VM.ID != vm.ID || len(w.Volumes) != 1 || w.Volumes[0].ID != nv.ID || w.Backup.ID != b.ID {
+		t.Fatalf("next: %+v %v %v", w, ok, err)
+	}
+	if err := db.StartBackupWork(ctx, w); err != nil {
+		t.Fatal(err)
+	}
+	cur, err := db.CurrentBackupWork(ctx)
+	if err != nil || cur.Kind != BackupWorkRestoreVM || cur.ID != vm.ID || cur.VM.RestoreState != domain.RestoreRunning ||
+		len(cur.Volumes) != 1 || cur.Volumes[0].RestoreState != domain.RestoreRunning || cur.Backup.ID != b.ID {
+		t.Fatalf("current %+v %v", cur, err)
+	}
+	locked("running", false)
+	if err := db.FinishVMRestore(ctx, vm.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if cur, _ := db.CurrentBackupWork(ctx); cur.Busy {
+		t.Fatal("line still busy")
+	}
+	if got := mustVM(t, db, vm.ID); got.RestoreState != "" || got.SourceBackupID != b.ID {
+		t.Fatalf("filled VM %+v", got)
+	}
+	if got := mustVolume(t, db, nv.ID); got.RestoreState != "" {
+		t.Fatalf("filled volume %+v", got)
+	}
+	if err := db.CheckVMFree(ctx, "platform", vm.ID); err != nil {
+		t.Fatalf("once filled: %v", err)
+	}
+}
+
+// A VM whose disks may hold data it was not filled with is held, its volumes with it, until its owner keeps it as it
+// is or deletes it; one that failed can only be deleted. Its volumes go with it.
+func TestHeldOrFailedVMRestore(t *testing.T) {
+	db, ctx, sfx := backupTestDB(t)
+	_, _, b := readyVMBackup(t, db, "vhs-"+sfx)
+	start := func(name string) domain.VirtualMachineProvisioningPlan {
+		t.Helper()
+		plan, err := db.CreateVMFromBackup(ctx, "platform", domain.RestoreVMInput{Name: name}, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w, ok, err := db.NextBackupWork(ctx)
+		if err != nil || !ok || w.VM.ID != plan.VirtualMachine.ID {
+			t.Fatalf("next %+v %v %v", w, ok, err)
+		}
+		if err := db.StartBackupWork(ctx, w); err != nil {
+			t.Fatal(err)
+		}
+		return plan
+	}
+	held := start("vh-" + sfx)
+	if err := db.HoldVMRestore(ctx, held.VirtualMachine.ID, "disk 1 (data) already holds data"); err != nil {
+		t.Fatal(err)
+	}
+	if cur, _ := db.CurrentBackupWork(ctx); cur.Busy {
+		t.Fatal("line still busy")
+	}
+	got := mustVM(t, db, held.VirtualMachine.ID)
+	if got.RestoreState != domain.RestoreHeld || got.RestoreError != "disk 1 (data) already holds data" {
+		t.Fatalf("held %+v", got)
+	}
+	if v := mustVolume(t, db, held.Volumes[0].ID); v.RestoreState != domain.RestoreHeld {
+		t.Fatalf("its volume %+v", v)
+	}
+	if err := db.CheckVMFree(ctx, "platform", got.ID); !errors.Is(err, ErrVMRestoring) || !strings.Contains(err.Error(), "held") {
+		t.Fatalf("start a held VM: %v", err)
+	}
+	if _, err := db.AcceptVMRestore(ctx, "platform", "platform-nope"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("keep another: %v", err)
+	}
+	kept, err := db.AcceptVMRestore(ctx, "platform", got.ID)
+	if err != nil || kept.RestoreState != "" || kept.RestoreError != "" {
+		t.Fatalf("keep it: %+v %v", kept, err)
+	}
+	if v := mustVolume(t, db, held.Volumes[0].ID); v.RestoreState != "" {
+		t.Fatalf("its volume once kept %+v", v)
+	}
+	if err := db.CheckVMFree(ctx, "platform", got.ID); err != nil {
+		t.Fatalf("start once kept: %v", err)
+	}
+
+	failed := start("vf-" + sfx)
+	if _, err := db.AcceptVMRestore(ctx, "platform", failed.VirtualMachine.ID); !errors.Is(err, ErrVMRestoring) {
+		t.Fatalf("keep a running one: %v", err)
+	}
+	if err := db.FinishVMRestore(ctx, failed.VirtualMachine.ID, "disk 0 differs from its backup"); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustVM(t, db, failed.VirtualMachine.ID); got.RestoreState != domain.RestoreFailed || got.RestoreError != "disk 0 differs from its backup" {
+		t.Fatalf("failed %+v", got)
+	}
+	if err := db.CheckVMFree(ctx, "platform", failed.VirtualMachine.ID); !errors.Is(err, ErrVMRestoring) {
+		t.Fatalf("start a failed one: %v", err)
+	}
+	if err := db.MarkVirtualMachineDeleting(ctx, "platform", failed.VirtualMachine.ID, nil); err != nil {
+		t.Fatalf("delete a failed one: %v", err)
+	}
+}
+
+// Cancelling a VM made from a backup: one waiting is left for the caller to delete at once; one being filled waits
+// for the line to stop its pod, and then fails as cancelled.
+func TestCancelVMRestore(t *testing.T) {
+	db, ctx, sfx := backupTestDB(t)
+	_, _, b := readyVMBackup(t, db, "vcs-"+sfx)
+	queued, err := db.CreateVMFromBackup(ctx, "platform", domain.RestoreVMInput{Name: "vcq-" + sfx}, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vm, err := db.CancelVMRestore(ctx, "platform", queued.VirtualMachine.ID)
+	if err != nil || vm.RestoreState != domain.RestoreQueued {
+		t.Fatalf("cancel a waiting one: %+v %v", vm, err)
+	}
+	if err := db.FailQueuedVMRestore(ctx, vm.ID, RestoreCancelled); err != nil {
+		t.Fatal(err)
+	}
+	if v := mustVolume(t, db, queued.Volumes[0].ID); v.RestoreState != domain.RestoreFailed {
+		t.Fatalf("its volume %+v", v)
+	}
+	if err := db.MarkVirtualMachineDeleting(ctx, "platform", vm.ID, nil); err != nil {
+		t.Fatalf("delete it: %v", err)
+	}
+	if _, ok, _ := db.NextBackupWork(ctx); ok {
+		t.Fatal("a cancelled restore is still to do")
+	}
+
+	running, err := db.CreateVMFromBackup(ctx, "platform", domain.RestoreVMInput{Name: "vcr-" + sfx}, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, _, _ := db.NextBackupWork(ctx)
+	if err := db.StartBackupWork(ctx, w); err != nil {
+		t.Fatal(err)
+	}
+	if vm, err := db.CancelVMRestore(ctx, "platform", running.VirtualMachine.ID); err != nil || vm.RestoreState != domain.RestoreCancelling {
+		t.Fatalf("cancel a running one: %+v %v", vm, err)
+	}
+	if err := db.FinishVMRestore(ctx, running.VirtualMachine.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustVM(t, db, running.VirtualMachine.ID); got.RestoreState != domain.RestoreFailed || got.RestoreError != RestoreCancelled {
+		t.Fatalf("cancelled %+v", got)
+	}
+	if _, err := db.CancelVMRestore(ctx, "platform", running.VirtualMachine.ID); !errors.Is(err, ErrRestoreNotRunning) {
+		t.Fatalf("cancel an ended one: %v", err)
+	}
+}
+
+// Only a ready backup of a VM makes a VM.
+func TestVMRestoreNeedsAReadyVMBackup(t *testing.T) {
+	db, ctx, sfx := backupTestDB(t)
+	volumeBackup := readyStoreBackup(t, db, ctx, "vnb-"+sfx)
+	if _, err := db.CreateVMFromBackup(ctx, "platform", domain.RestoreVMInput{Name: "vnv-" + sfx}, volumeBackup); !errors.Is(err, ErrBackupNotVM) {
+		t.Fatalf("from a volume's backup: %v", err)
+	}
+	vm := createTestVM(t, db, ctx, "platform", "vnq-"+sfx)
+	queued, err := db.CreateVMBackup(ctx, "platform", "vnqb-"+sfx, vm.ID, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CreateVMFromBackup(ctx, "platform", domain.RestoreVMInput{Name: "vnn-" + sfx}, queued); !errors.Is(err, ErrBackupNotReady) {
+		t.Fatalf("from a waiting backup: %v", err)
+	}
+	if _, err := db.CreateVMFromBackup(ctx, "platform", domain.RestoreVMInput{Name: "Bad Name"}, queued); err == nil {
+		t.Fatal("a bad name")
+	}
+}

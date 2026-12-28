@@ -7,7 +7,8 @@ import { projectPath, useProject } from "../app/Layout";
 import { machineTypeName, nameOr, firstLoad, keys, LIST_REFRESH_MS, neverLoaded, noteVMAction, useAllSubnets, useAllMachineTypes, useImages, useNetworks, useVMs } from "../app/queries";
 import { useTellElsewhere } from "../app/leaving";
 import { fill, formatBytes, formatDateTime } from "../format";
-import { statusTone, useI18n } from "../i18n";
+import { useI18n } from "../i18n";
+import { VMRestoreStatus } from "./backupParts";
 import { ActionMenu, Alert, Badge, Breadcrumbs, Button, Empty, IconButton, Input, ListCard, Select, Spinner, useConfirm, useSelection } from "../ui";
 import { useDeleteFailureText, StaleAlert } from "./listParts";
 import { VMDeleteDialog } from "./vmDeleteParts";
@@ -264,9 +265,7 @@ export function VMList() {
                         </div>
                       </td>
                       <td>
-                        <Badge tone={statusTone(vm.status)} dot>
-                          {statusText(vm.status)}
-                        </Badge>
+                        <VMRestoreStatus vm={vm} />
                       </td>
                       <td>{nameOr(imageNames.get(vm.imageId), vm.imageId, images, t.loading)}</td>
                       <td>

@@ -85,6 +85,9 @@ const names: Record<string, [ko: string, en: string]> = {
   "POST /projects/{projectID}/backups/{backupID}/volumes": ["백업으로 볼륨 만들기", "Create volume from backup"],
   "POST /projects/{projectID}/volumes/{volumeID}/restore/cancel": ["볼륨 복원 취소", "Cancel volume restore"],
   "POST /projects/{projectID}/volumes/{volumeID}/restore/accept": ["복원된 볼륨 그대로 쓰기", "Keep restored volume as it is"],
+  "POST /projects/{projectID}/backups/{backupID}/vms": ["백업으로 가상 머신 만들기", "Create virtual machine from backup"],
+  "POST /projects/{projectID}/vms/{vmID}/restore/cancel": ["가상 머신 복원 취소", "Cancel virtual machine restore"],
+  "POST /projects/{projectID}/vms/{vmID}/restore/accept": ["복원된 가상 머신 그대로 쓰기", "Keep restored virtual machine as it is"],
   "POST /projects/{projectID}/snapshots": ["스냅샷 만들기", "Create snapshot"],
   "DELETE /projects/{projectID}/snapshots/{snapshotID}": ["스냅샷 삭제", "Delete snapshot"],
 };

@@ -156,6 +156,10 @@ var projectCalls = map[string][]projectCall{
 	"GET /backups/{backupID}":                 {{path: "/backups/<backup>"}},
 	"DELETE /backups/{backupID}":              {{path: "/backups/<freeBackup>"}},
 	"POST /backups/{backupID}/volumes":        {{path: "/backups/<backup>/volumes", body: `{"name":"new"}`}},
+	"POST /backups/{backupID}/vms":            {{path: "/backups/<vmBackup>/vms", body: `{"name":"new","subnetId":"<subnet>"}`}},
+	"GET /vms/{vmID}/backup-estimate":         {{path: "/vms/<vm>/backup-estimate"}},
+	"POST /vms/{vmID}/restore/cancel":         {{path: "/vms/<vm>/restore/cancel", own: http.StatusConflict}},
+	"POST /vms/{vmID}/restore/accept":         {{path: "/vms/<vm>/restore/accept", own: http.StatusConflict}},
 	"POST /volumes": {
 		{path: "/volumes", body: `{"name":"new","sizeGiB":1,"vmId":"<vm>"}`},
 		{path: "/volumes", body: `{"name":"new","snapshotId":"<snapshot>"}`}},
@@ -765,7 +769,7 @@ func TestLocksGoByProject(t *testing.T) {
 	}
 }
 
-// backups gives a project two ready backups, of a volume of their own, and a volume being made from one and one held.
+// backups gives a project two ready backups of a volume of their own, one of its VM, and a volume being made from one and one held.
 func (w *twoProjects) backups(project string, add func(kind, path, body string) string) {
 	w.t.Helper()
 	ctx := context.Background()
@@ -788,6 +792,17 @@ func (w *twoProjects) backups(project string, add func(kind, path, body string) 
 		if err := w.store.FinishBackup(ctx, id, []domain.BackupDisk{{File: "disk-0.img.gz", SizeBytes: b.SizeBytes}}, ""); err != nil {
 			w.t.Fatal(err)
 		}
+	}
+	vmBackup := add("vmBackup", "/backups", `{"name":"NAME","vmId":"<vm>"}`)
+	b, err := w.store.GetBackup(ctx, project, vmBackup)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	if err := w.store.StartBackupWork(ctx, domain.BackupWork{Kind: storepkg.BackupWorkBackup, Backup: b}); err != nil {
+		w.t.Fatal(err)
+	}
+	if err := w.store.FinishBackup(ctx, vmBackup, []domain.BackupDisk{{File: "disk-0.img.gz", SizeBytes: b.SizeBytes}}, ""); err != nil {
+		w.t.Fatal(err)
 	}
 	w.volumes[add("restoringVolume", "/backups/<backup>/volumes", `{"name":"NAME"}`)] = kubevirt.VolumeState{Status: kubevirt.VolumeAvailable}
 	held := add("heldVolume", "/backups/<backup>/volumes", `{"name":"NAME"}`)

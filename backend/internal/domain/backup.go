@@ -5,7 +5,38 @@ import "time"
 // What a backup is of.
 const (
 	BackupKindVolume = "volume"
+	// BackupKindVM is a backup of a stopped VM: its root disk and every volume attached to it, in one copy.
+	BackupKindVM = "vm"
 )
+
+// What a disk of a VM's backup was.
+const (
+	BackupPartRootDisk = "rootdisk"
+	BackupPartVolume   = "volume"
+)
+
+// BackupPart is one disk of a VM's backup as it was when the backup was asked for, in the order the backup holds them:
+// the root disk first, then the attached volumes.
+type BackupPart struct {
+	Kind string `json:"kind"`
+	// VolumeID is the volume's, for a volume; Name is the volume's name, or the VM's for its root disk.
+	VolumeID       string `json:"volumeId,omitempty"`
+	Name           string `json:"name"`
+	SizeBytes      int64  `json:"sizeBytes"`
+	DiskGeneration int    `json:"diskGeneration"`
+}
+
+// BackupVM is what a VM's backup keeps of the VM itself, to make a VM like it again.
+type BackupVM struct {
+	ImageID       string `json:"imageId,omitempty"`
+	MachineTypeID string `json:"machineTypeId,omitempty"`
+	CPU           int    `json:"cpu"`
+	MemoryBytes   int64  `json:"memoryBytes"`
+	RootDiskBytes int64  `json:"rootDiskBytes"`
+	SubnetID      string `json:"subnetId,omitempty"`
+	OSType        string `json:"osType,omitempty"`
+	Firmware      string `json:"firmware,omitempty"`
+}
 
 // The states of a backup, in the order a backup goes through them. A backup that is Queued waits its turn in the one
 // line of disk copies; Running is being copied to the backup store; Ready can make volumes. Cancelling and Deleting wait
@@ -37,8 +68,11 @@ type Backup struct {
 	SourceName string `json:"sourceName"`
 	// SourceDiskGeneration is the disk of the volume the backup is taken of.
 	SourceDiskGeneration int `json:"-"`
-	// SizeBytes is the volume's size, which a volume made from the backup also gets.
+	// SizeBytes is the volume's size, which a volume made from the backup also gets; for a VM, all its disks'.
 	SizeBytes int64 `json:"sizeBytes"`
+	// Parts are the disks of a VM's backup, and VM what it keeps of the VM; none for a volume's.
+	Parts []BackupPart `json:"parts,omitempty"`
+	VM    *BackupVM    `json:"vm,omitempty"`
 	// StoredBytes is the space the backup takes in the store, compressed, once it is ready.
 	StoredBytes int64 `json:"storedBytes,omitempty"`
 	// Disks are the files of the backup, with their checksums, once it is ready.
@@ -87,6 +121,9 @@ type BackupWork struct {
 	Backup Backup
 	// Volume is the volume a restore fills.
 	Volume Volume
+	// VM and Volumes are the VM a VM's restore makes, and its volumes in the backup's order.
+	VM      VirtualMachine
+	Volumes []Volume
 	// Age is how long ago the volume of a restore was asked for, by the database's clock.
 	Age time.Duration
 }

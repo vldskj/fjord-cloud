@@ -4,11 +4,23 @@ import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { api } from "../api";
 import { projectPath, useProject } from "../app/Layout";
-import { BUSY_REFRESH_MS, isBackupBusy, keys, LIST_REFRESH_MS, untilLost, useBackups, useVolumes } from "../app/queries";
+import { BUSY_REFRESH_MS, isBackupBusy, keys, LIST_REFRESH_MS, machineTypeMap, untilLost, useAllMachineTypes, useBackups, useVMs, useVolumes } from "../app/queries";
 import { fill, formatBytes, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
 import type { Messages } from "../i18n";
-import { BackupSource, BackupStatus, backupStatusText, BackupStoreAlerts, backupStoredText, RestoreBackupDialog, shownStatus, useBackupRefresh } from "./backupParts";
+import {
+  backupDisksText,
+  BackupSource,
+  BackupStatus,
+  backupStatusText,
+  BackupStoreAlerts,
+  backupStoredText,
+  RestoreBackupDialog,
+  RestoreVMDialog,
+  shownStatus,
+  useBackupRefresh,
+  VMRestoreStatus,
+} from "./backupParts";
 import { VolumeStatus } from "./volumeParts";
 import { Alert, Button, Card, DescriptionList, Empty, PageHeader, Spinner, useConfirm } from "../ui";
 import { StaleAlert } from "./listParts";
@@ -30,6 +42,8 @@ export function BackupDetail() {
   const confirm = useConfirm();
   const refresh = useBackupRefresh(projectId);
   const volumes = useVolumes(projectId);
+  const vms = useVMs(projectId);
+  const machineTypes = useAllMachineTypes();
   const list = useBackups(projectId);
   const [restoring, setRestoring] = useState(false);
   const detail = useQuery({
@@ -62,11 +76,14 @@ export function BackupDetail() {
     );
   }
   const backup = shown.data;
-  const made = shown.volumes ?? [];
+  const ofVM = backup.kind === "vm";
+  // A VM's backup makes VMs; the volumes they come with are theirs and are listed on them.
+  const made = ofVM ? [] : shown.volumes ?? [];
+  const madeVMs = ofVM ? (vms.data ?? []).filter((vm) => vm.sourceBackupId === backup.id) : [];
   const store = list.data?.store;
   const waiting = backup.status === "Queued" || backup.status === "Running";
   // A volume still tied to its backup, being made, failed or held, keeps it: the API names them, and so does this.
-  const holding = made.filter((v) => v.restoreState).map((v) => v.name);
+  const holding = [...made, ...madeVMs].filter((v) => v.restoreState).map((v) => v.name);
   const ready = shownStatus(backup) === "Ready";
   const deleteBlocked =
     holding.length > 0
@@ -107,7 +124,7 @@ export function BackupDetail() {
           ) : (
             <>
               <Button variant="primary" icon={Plus} disabled={!ready} onClick={() => setRestoring(true)}>
-                {t.backupRestore}
+                {ofVM ? t.backupRestoreVM : t.backupRestore}
               </Button>
               <Button
                 variant="danger"
@@ -136,7 +153,20 @@ export function BackupDetail() {
         <DescriptionList
           items={[
             { label: t.status, value: backupStatusText(t, shownStatus(backup)) },
-            { label: t.backupSource, value: <BackupSource projectId={projectId} backup={backup} volumes={volumes.data} /> },
+            { label: t.backupSource, value: <BackupSource projectId={projectId} backup={backup} volumes={volumes.data} vms={vms.data} /> },
+            ...(ofVM && backup.vm
+              ? [
+                  {
+                    label: t.backupMachineType,
+                    value: fill(t.backupWhenBackedUp, {
+                      name: backup.vm.machineTypeId
+                        ? machineTypeMap(machineTypes.data).get(backup.vm.machineTypeId)?.name ?? backup.vm.machineTypeId
+                        : `${backup.vm.cpu} vCPU · ${formatBytes(backup.vm.memoryBytes)}`,
+                    }),
+                  },
+                  { label: t.backupDisks, value: backupDisksText(t, backup) },
+                ]
+              : []),
             { label: t.volSize, value: formatBytes(backup.sizeBytes) },
             { label: t.snapStored, value: backupStoredText(backup) },
             { label: t.backupDuration, value: took(t, backup.startedAt, backup.finishedAt) },
@@ -145,6 +175,40 @@ export function BackupDetail() {
           ]}
         />
       </Card>
+      {ofVM ? (
+        <Card title={`${t.backupMadeVMs} (${madeVMs.length})`} flush>
+          {madeVMs.length === 0 ? (
+            <p className="muted" style={{ margin: 0, padding: 16 }}>
+              {t.backupNoVolumes}
+            </p>
+          ) : (
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>{t.name}</th>
+                    <th>{t.status}</th>
+                    <th>{t.created}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {madeVMs.map((vm) => (
+                    <tr key={vm.id}>
+                      <td>
+                        <Link to={projectPath(projectId, `vms/${vm.id}`)}>{vm.name}</Link>
+                      </td>
+                      <td>
+                        <VMRestoreStatus vm={vm} />
+                      </td>
+                      <td className="muted">{formatDateTime(vm.createdAt, language)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+      ) : (
       <Card title={`${t.backupMadeVolumes} (${made.length})`} flush>
         {made.length === 0 ? (
           <p className="muted" style={{ margin: 0, padding: 16 }}>
@@ -177,8 +241,12 @@ export function BackupDetail() {
           </div>
         )}
       </Card>
+      )}
 
-      {restoring && (
+      {restoring && ofVM && (
+        <RestoreVMDialog projectId={projectId} backup={backup} onClose={() => setRestoring(false)} onCreated={(vm) => navigate(projectPath(projectId, `vms/${vm.id}`))} />
+      )}
+      {restoring && !ofVM && (
         <RestoreBackupDialog
           projectId={projectId}
           backup={backup}

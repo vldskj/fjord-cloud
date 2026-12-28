@@ -167,6 +167,10 @@ func writeSnapshotError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusNotFound, "SNAPSHOT_NOT_FOUND", "snapshot was not found")
 	case errors.Is(err, storepkg.ErrVolumeNotFound):
 		writeError(w, http.StatusNotFound, "VOLUME_NOT_FOUND", "volume was not found")
+	case errors.Is(err, storepkg.ErrBackupInProgress):
+		writeError(w, http.StatusConflict, "BACKUP_IN_PROGRESS", err.Error())
+	case errors.Is(err, storepkg.ErrVMRestoring):
+		writeError(w, http.StatusConflict, "VM_RESTORING", err.Error())
 	default:
 		log.Printf("snapshot request: %v", err)
 		writeError(w, http.StatusInternalServerError, "SNAPSHOT_REQUEST_FAILED", "failed to handle the snapshot request")

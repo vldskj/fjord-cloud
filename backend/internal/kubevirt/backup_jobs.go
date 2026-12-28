@@ -175,10 +175,55 @@ func (m *MoverJobs) StartBackup(ctx context.Context, b domain.Backup, reservePer
 		return "", err
 	}
 	name := MoverJobName("backup", b.ID)
+	sources := []moverMount{{name: "source", claim: VolumeClaimName(b.SourceID, b.SourceDiskGeneration), path: "/source", readOnly: true}}
+	if b.Kind == domain.BackupKindVM {
+		if sources, err = vmBackupSources(b); err != nil {
+			return "", err
+		}
+	}
+	files := make([]string, len(sources))
+	for i, s := range sources {
+		files[i] = s.path + "/disk.img"
+	}
+	mounts := append(sources, moverMount{name: "store", claim: m.settings.StoreClaim, path: "/store", subPath: folder}, mark)
 	return m.start(ctx, m.job(name, "backup", b, m.deadline(b.SizeBytes),
-		append([]string{"--source", "/source/disk.img", "--store", "/store", "--read-mibps", m.rate(), "--reserve-percent", strconv.FormatInt(reservePercent, 10)}, args...),
-		moverMount{name: "source", claim: VolumeClaimName(b.SourceID, b.SourceDiskGeneration), path: "/source", readOnly: true},
-		moverMount{name: "store", claim: m.settings.StoreClaim, path: "/store", subPath: folder}, mark))
+		append([]string{"--source", strings.Join(files, ","), "--store", "/store", "--read-mibps", m.rate(), "--reserve-percent", strconv.FormatInt(reservePercent, 10)}, args...),
+		mounts...))
+}
+
+// BackupSourceClaims are the claims a backup reads, in its order: a volume's disk, or a VM's root disk and volumes.
+func BackupSourceClaims(b domain.Backup) ([]string, error) {
+	if b.Kind != domain.BackupKindVM {
+		return []string{VolumeClaimName(b.SourceID, b.SourceDiskGeneration)}, nil
+	}
+	sources, err := vmBackupSources(b)
+	claims := make([]string, len(sources))
+	for i, s := range sources {
+		claims[i] = s.claim
+	}
+	return claims, err
+}
+
+// vmBackupSources mount each disk of a VM's backup read-only at /source-<n>, in the backup's order.
+func vmBackupSources(b domain.Backup) ([]moverMount, error) {
+	if len(b.Parts) == 0 || !safeID.MatchString(b.SourceID) {
+		return nil, fmt.Errorf("backup %q names no disk of a virtual machine", b.ID)
+	}
+	var sources []moverMount
+	for i, part := range b.Parts {
+		var claim string
+		switch {
+		case part.Kind == domain.BackupPartRootDisk && i == 0:
+			claim = RootDiskName(b.SourceID, part.DiskGeneration)
+		case part.Kind == domain.BackupPartVolume && i > 0 && safeID.MatchString(part.VolumeID):
+			claim = VolumeClaimName(part.VolumeID, part.DiskGeneration)
+		default:
+			return nil, fmt.Errorf("backup %q: disk %d is not one this cloud names", b.ID, i)
+		}
+		name := fmt.Sprintf("source-%d", i)
+		sources = append(sources, moverMount{name: name, claim: claim, path: "/" + name, readOnly: true})
+	}
+	return sources, nil
 }
 
 // StartRestore starts the Job that fills a new volume's blank disk from a backup in the store marked storeID. It reads
@@ -200,6 +245,41 @@ func (m *MoverJobs) StartRestore(ctx context.Context, b domain.Backup, v domain.
 		append([]string{"--store", "/store", "--target", "/target/disk.img", "--read-mibps", m.rate()}, args...),
 		moverMount{name: "store", claim: m.settings.StoreClaim, path: "/store", subPath: folder, readOnly: true},
 		moverMount{name: "target", claim: VolumeClaimName(v.ID, v.DiskGeneration), path: "/target"}, mark))
+}
+
+// StartVMRestore starts the Job that fills the blank disks of a VM made from a VM's backup: its root disk, then each
+// of volumes, in the backup's order.
+func (m *MoverJobs) StartVMRestore(ctx context.Context, b domain.Backup, vm domain.VirtualMachine, volumes []domain.Volume, storeID string) (string, error) {
+	folder, err := backupFolder(b)
+	if err != nil {
+		return "", err
+	}
+	claims := []string{RootDiskName(vm.ID, vm.RootDiskGeneration)}
+	ids := []string{vm.ID}
+	for _, v := range volumes {
+		claims = append(claims, VolumeClaimName(v.ID, v.DiskGeneration))
+		ids = append(ids, v.ID)
+	}
+	for _, id := range ids {
+		if !safeID.MatchString(id) {
+			return "", fmt.Errorf("disk of %q cannot be filled", id)
+		}
+	}
+	args, mark, err := m.markArgs(storeID)
+	if err != nil {
+		return "", err
+	}
+	mounts := []moverMount{{name: "store", claim: m.settings.StoreClaim, path: "/store", subPath: folder, readOnly: true}}
+	files := make([]string, len(claims))
+	for i, claim := range claims {
+		target := fmt.Sprintf("target-%d", i)
+		files[i] = "/" + target + "/disk.img"
+		mounts = append(mounts, moverMount{name: target, claim: claim, path: "/" + target})
+	}
+	name := MoverJobName("restorevm", vm.ID)
+	return m.start(ctx, m.job(name, "restore", b, 3*m.deadline(b.SizeBytes),
+		append([]string{"--store", "/store", "--target", strings.Join(files, ","), "--read-mibps", m.rate()}, args...),
+		append(mounts, mark)...))
 }
 
 // StartDelete starts the Job that empties a backup's folder in the store marked storeID.

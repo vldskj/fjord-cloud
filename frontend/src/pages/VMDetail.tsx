@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CircleAlert, ImagePlus, Info, Play, Power, RotateCw, Server, Square, Terminal, Trash2, TriangleAlert } from "lucide-react";
+import { Archive, CircleAlert, ImagePlus, Info, Play, Power, RotateCw, Server, Square, Terminal, Trash2, TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import { Link, useParams } from "react-router";
 import { api } from "../api";
@@ -7,7 +7,7 @@ import type { VirtualMachineDetail } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { useSession } from "../app/session";
 import { useNavigateHere, useTellElsewhere } from "../app/leaving";
-import { BUSY_REFRESH_MS, isVMBusy, keys, LIST_REFRESH_MS, machineTypeName, nameOr, noteVMAction, readVM, untilLost, useAllMachineTypes, useFloatingIPs, useFloatingIPsOn, useImages, useMonitoringOn, useSecurityGroups, useSnapshotsOn, useVPCNetworking, vmActionSettling } from "../app/queries";
+import { BUSY_REFRESH_MS, isVMBusy, keys, LIST_REFRESH_MS, machineTypeName, nameOr, noteVMAction, readVM, untilLost, useAllMachineTypes, useBackups, useBackupsOn, useFloatingIPs, useFloatingIPsOn, useImages, useMonitoringOn, useSecurityGroups, useSnapshotsOn, useVolumes, useVPCNetworking, vmActionSettling } from "../app/queries";
 import { fill, formatBytes, formatQuantity, formatDateTime, formatRelative } from "../format";
 import { statusTone, useI18n } from "../i18n";
 import { Alert, Badge, Button, Card, DescriptionList, Empty, PageHeader, Segmented, Spinner, Tabs, useConfirm } from "../ui";
@@ -19,6 +19,7 @@ import { SnapshotsTab } from "./vmSnapshotsTab";
 import { MonitoringTab } from "./vmMonitoringTab";
 import { isMediaBusy, VolumesTab } from "./vmVolumesTab";
 import { MakeImageDialog } from "./makeImageDialog";
+import { CreateBackupDialog, useBackupRefresh, vmBackupBlockReason, vmBackupWaiting } from "./backupParts";
 import { StaleAlert } from "./listParts";
 import { GoingVolumes, KeptSnapshots } from "./vmDeleteParts";
 import { hostPath } from "./admin/hostParts";
@@ -46,6 +47,18 @@ export function VMDetail() {
   const snapshotsOn = useSnapshotsOn();
   const monitoringOn = useMonitoringOn();
   const [makingImage, setMakingImage] = useState(false);
+  const [backingUp, setBackingUp] = useState(false);
+  const backupsOn = useBackupsOn();
+  const backups = useBackups(projectId, backupsOn);
+  const volumes = useVolumes(projectId);
+  const backupRefresh = useBackupRefresh(projectId);
+  const restore = useMutation({
+    mutationFn: (kind: "cancel" | "accept") => (kind === "cancel" ? api.cancelVMRestore(projectId, vmId) : api.acceptVMRestore(projectId, vmId).then(() => undefined)),
+    onSettled: () => {
+      backupRefresh();
+      void queryClient.invalidateQueries({ queryKey: keys.vm(projectId, vmId) });
+    },
+  });
   // Unset until the user picks: VMs installed from an ISO open on the screen, others on the serial console.
   const [pickedConsoleView, setConsoleView] = useState<ConsoleView>();
   const detail = useQuery({
@@ -113,6 +126,19 @@ export function VMDetail() {
   const paused = status === "Paused";
   // A stopping guest still runs, and one that does not shut down is watched from its console.
   const consoleOpen = running || status === "Stopping";
+  // A VM made from a backup cannot start until its disks are filled and, if held, kept; while it is being filled it
+  // cannot be deleted either, only cancelled.
+  const restoreState = vm.restoreState ?? "";
+  const filling = restoreState !== "" && restoreState !== "Held" && restoreState !== "Failed";
+  const backup = vmBackupWaiting(backups.data?.data, vm.id);
+  const startBlocked = reverting ? t.errorVM_REVERTING : restoreState ? t.errorVM_RESTORING : backup ? fill(t.vmBackupWaiting, { name: backup.name }) : undefined;
+  const backupBlocked = !backups.data
+    ? t.loading
+    : !backups.data.store.known
+      ? t.backupStoreUnknown
+      : backup
+        ? fill(t.vmBackupWaiting, { name: backup.name })
+        : vmBackupBlockReason(t, vm, status);
   // Off at once, for a guest that does not shut down when asked or holds up its deletion. A VM being deleted whose
   // guest is gone already waits only for its disks, which a force stop does nothing for.
   const forceStoppable = status === "Stopping" || (deleting && data.vmiPhase !== "");
@@ -179,6 +205,19 @@ export function VMDetail() {
     action.mutate({ kind, createdAt: vm.createdAt, volumeIds: going?.get(vm.id) });
   }
 
+  async function onRestore(kind: "cancel" | "accept") {
+    const ok = await confirm({
+      title: kind === "cancel" ? t.volRestoreCancel : t.volRestoreKeep,
+      message: `${vm.name} — ${kind === "cancel" ? t.vmRestoreCancelMessage : t.vmKeepMessage}`,
+      confirmLabel: kind === "cancel" ? t.volRestoreCancel : t.volRestoreKeep,
+      cancelLabel: t.cancel,
+      danger: kind === "cancel",
+    });
+    if (ok) {
+      restore.mutate(kind);
+    }
+  }
+
   const subnetLabel = data.subnet
     ? `${data.subnet.name} · ${data.subnet.cidr} · ${data.subnet.type === "public" ? t.detailSubnetPublic : t.detailSubnetPrivate}`
     : "";
@@ -211,8 +250,8 @@ export function VMDetail() {
             {stopped || reverting ? (
               <Button
                 icon={Play}
-                disabled={reverting}
-                title={reverting ? t.errorVM_REVERTING : undefined}
+                disabled={Boolean(startBlocked)}
+                title={startBlocked}
                 loading={action.isPending && action.variables?.kind === "start"}
                 onClick={() => run("start")}
               >
@@ -236,11 +275,16 @@ export function VMDetail() {
             <Button icon={RotateCw} disabled={!running} loading={action.isPending && action.variables?.kind === "restart"} onClick={() => run("restart")}>
               {t.vmRestart}
             </Button>
+            {backupsOn && (
+              <Button icon={Archive} disabled={Boolean(backupBlocked)} title={backupBlocked} onClick={() => setBackingUp(true)}>
+                {t.backupCreate}
+              </Button>
+            )}
             {snapshotsOn && (
               <Button
                 icon={ImagePlus}
-                disabled={reverting || deleting}
-                title={reverting ? t.makeImageReverting : deleting ? t.errorVM_DELETING : undefined}
+                disabled={reverting || deleting || restoreState !== ""}
+                title={reverting ? t.makeImageReverting : deleting ? t.errorVM_DELETING : restoreState ? t.errorVM_RESTORING : undefined}
                 onClick={() => setMakingImage(true)}
               >
                 {t.makeImage}
@@ -249,8 +293,8 @@ export function VMDetail() {
             <Button
               variant="danger"
               icon={Trash2}
-              disabled={reverting || deleting}
-              title={reverting ? t.errorVM_REVERTING : deleting ? t.errorVM_DELETING : undefined}
+              disabled={reverting || deleting || filling}
+              title={reverting ? t.errorVM_REVERTING : deleting ? t.errorVM_DELETING : filling ? t.errorVM_RESTORING : undefined}
               loading={action.isPending && action.variables?.kind === "delete"}
               onClick={() => run("delete")}
             >
@@ -262,6 +306,55 @@ export function VMDetail() {
       <StaleAlert query={detail} />
       {data.stateUnread && <Alert tone="warning" title={t.loadStale} />}
       {data.moving && <Alert tone="info">{t.vmMoving}</Alert>}
+      {backingUp && (
+        <CreateBackupDialog
+          projectId={projectId}
+          volumes={volumes.data ?? []}
+          vms={[vm]}
+          vm={vm}
+          backups={backups.data?.data ?? []}
+          onClose={() => setBackingUp(false)}
+        />
+      )}
+      {backup && stopped && (
+        <Alert tone="info">
+          {fill(t.vmBackupWaiting, { name: backup.name })} <Link to={projectPath(projectId, `backups/${backup.id}`)}>{t.backupCancel}</Link>
+        </Alert>
+      )}
+      {filling && (
+        <Alert
+          tone="info"
+          title={restoreState === "Cancelling" ? t.backupStatusCancelling : t.vmRestoringTitle}
+          action={
+            restoreState !== "Cancelling" && (
+              <Button size="sm" variant="danger" loading={restore.isPending} onClick={() => void onRestore("cancel")}>
+                {t.volRestoreCancel}
+              </Button>
+            )
+          }
+        >
+          {t.vmRestoringMessage}
+        </Alert>
+      )}
+      {restoreState === "Held" && (
+        <Alert
+          tone="warning"
+          title={t.volHeldTitle}
+          action={
+            <Button size="sm" loading={restore.isPending} onClick={() => void onRestore("accept")}>
+              {t.volRestoreKeep}
+            </Button>
+          }
+        >
+          {vm.restoreError}
+        </Alert>
+      )}
+      {restoreState === "Failed" && (
+        <Alert tone="error" title={t.vmRestoreFailedTitle}>
+          {vm.restoreError}
+        </Alert>
+      )}
+      {restore.isError && <Alert tone="error">{errorText(restore.error)}</Alert>}
       {makingImage && <MakeImageDialog projectId={projectId} vm={{ ...vm, status }} onClose={() => setMakingImage(false)} />}
       {action.isError && <Alert tone="error">{errorText(action.error)}</Alert>}
       {vm.revertError && !reverting && (

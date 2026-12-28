@@ -35,6 +35,11 @@ type BackupLineStore interface {
 	FailQueuedRestore(ctx context.Context, volumeID string, why string) error
 	HoldRestore(ctx context.Context, volumeID string, why string) error
 	HoldQueuedRestore(ctx context.Context, volumeID string, why string) error
+	FinishVMRestore(ctx context.Context, vmID string, failure string) error
+	ListUnfinishedVMRestores(ctx context.Context) ([]domain.BackupWork, error)
+	FailQueuedVMRestore(ctx context.Context, vmID string, why string) error
+	HoldVMRestore(ctx context.Context, vmID string, why string) error
+	HoldQueuedVMRestore(ctx context.Context, vmID string, why string) error
 	ListUnfinishedRestores(ctx context.Context) ([]domain.Volume, error)
 	ListAllBackups(ctx context.Context) ([]domain.Backup, error)
 	FinishCheck(ctx context.Context) error
@@ -48,6 +53,7 @@ type BackupLineStore interface {
 type MoverJobs interface {
 	StartBackup(ctx context.Context, b domain.Backup, reservePercent int64, storeID string) (string, error)
 	StartRestore(ctx context.Context, b domain.Backup, v domain.Volume, storeID string) (string, error)
+	StartVMRestore(ctx context.Context, b domain.Backup, vm domain.VirtualMachine, volumes []domain.Volume, storeID string) (string, error)
 	StartDelete(ctx context.Context, b domain.Backup, storeID string) (string, error)
 	StartCheck(ctx context.Context, mark bool) (string, error)
 	State(ctx context.Context, name string) (kubevirt.MoverState, error)
@@ -99,6 +105,8 @@ type BackupLine struct {
 	disks   volumeDeleter
 	// reservePercent of the store is kept free; 0 follows its storage.
 	reservePercent int64
+	// vms tells whether a VM is stopped, for the backups of VMs; without it they do not start.
+	vms vmHaltedReader
 
 	mu     sync.Mutex
 	status BackupLineStatus
@@ -107,6 +115,39 @@ type BackupLine struct {
 func NewBackupLine(store BackupLineStore, jobs MoverJobs, volumes VolumeStateReader, disks volumeDeleter, reservePercent int64) *BackupLine {
 	return &BackupLine{store: store, jobs: jobs, volumes: volumes, disks: disks, reservePercent: reservePercent,
 		status: BackupLineStatus{Storage: kubevirt.StoreStorageUnknown}}
+}
+
+// vmHaltedReader tells whether a VM is stopped: halted, with no instance; and of a VM made from a backup, whether its
+// blank disks are made.
+type vmHaltedReader interface {
+	VirtualMachineHalted(ctx context.Context, vmID string) (bool, error)
+	VMDiskStates(ctx context.Context, vm domain.VirtualMachine, volumes []domain.Volume) ([]kubevirt.VolumeState, error)
+}
+
+// WatchVMs has the line read whether VMs are stopped, which a VM's backup needs to start and to go on.
+func (l *BackupLine) WatchVMs(vms vmHaltedReader) { l.vms = vms }
+
+// vmStillStopped says how a VM's backup goes on. Its copy starts only once the VM is seen stopped (wait is true
+// until then), and is given up when that is not seen for a while. Once started, a VM found running fails it, as the
+// copy may hold disks read while they changed; a VM that cannot be read then is read again next round.
+func (l *BackupLine) vmStillStopped(ctx context.Context, cur storepkg.LineWork, stalled bool) (failure string, ended, wait bool, err error) {
+	halted, err := false, errors.New("the line cannot tell whether VMs are stopped")
+	if l.vms != nil {
+		halted, err = l.vms.VirtualMachineHalted(ctx, cur.Backup.SourceID)
+	}
+	switch {
+	case err == nil && halted:
+		return "", false, false, nil
+	case err == nil && cur.Started:
+		return "the virtual machine was found running while it was backed up", true, false, nil
+	case cur.Started:
+		return "", false, false, err
+	case stalled && err != nil:
+		return fmt.Sprintf("whether the virtual machine is stopped could not be read for %s: %v", backupStallAfter, err), true, false, nil
+	case stalled:
+		return "the virtual machine was not stopped for " + backupStallAfter.String(), true, false, nil
+	}
+	return "", false, true, nil
 }
 
 // Status is what the console tells of the line.
@@ -170,6 +211,20 @@ func (l *BackupLine) startNext(ctx context.Context) (bool, error) {
 		if err != nil || !ok {
 			return false, err
 		}
+		if w.Kind == storepkg.BackupWorkRestoreVM {
+			ready, err := l.vmDisksReady(ctx, w)
+			if err != nil {
+				return false, err
+			}
+			if !ready {
+				skip = append(skip, w.VM.ID)
+				continue
+			}
+			if err := l.store.StartBackupWork(ctx, w); err != nil {
+				return false, ignoreBusy(err)
+			}
+			return true, nil
+		}
 		notReady, state, err := l.diskReady(ctx, w)
 		if err != nil {
 			return false, err
@@ -198,6 +253,11 @@ func (l *BackupLine) diskReady(ctx context.Context, w domain.BackupWork) (string
 	if w.Kind != storepkg.BackupWorkRestore && w.Kind != storepkg.BackupWorkBackup {
 		return "", kubevirt.VolumeState{}, nil
 	}
+	// A VM's disks are read once the VM is seen stopped; a disk not there keeps its copy from starting, which is then
+	// given up for making no progress.
+	if w.Kind == storepkg.BackupWorkBackup && w.Backup.Kind == domain.BackupKindVM {
+		return "", kubevirt.VolumeState{}, nil
+	}
 	v := w.Volume
 	if w.Kind == storepkg.BackupWorkBackup {
 		v = domain.Volume{ID: w.Backup.SourceID, ProjectID: w.Backup.ProjectID, DiskGeneration: w.Backup.SourceDiskGeneration}
@@ -218,6 +278,69 @@ func (l *BackupLine) diskReady(ctx context.Context, w domain.BackupWork) (string
 		notReady += ": " + state.Message
 	}
 	return notReady, state, nil
+}
+
+// vmDisksReady says whether a VM made from a backup can be filled now: its blank disks are made, and it is stopped.
+// One whose disk is not made is waited for a while, then fails; one whose disk failed fails; one found started may
+// have written to its disks, so it is held.
+func (l *BackupLine) vmDisksReady(ctx context.Context, w domain.BackupWork) (bool, error) {
+	if l.vms == nil {
+		return false, nil
+	}
+	states, err := l.vms.VMDiskStates(ctx, w.VM, w.Volumes)
+	if err != nil {
+		return false, err
+	}
+	for i, st := range states {
+		why := fmt.Sprintf("its %s is %s", vmDiskName(w.VM, w.Volumes, i), st.Status)
+		if st.Message != "" {
+			why += ": " + st.Message
+		}
+		switch {
+		case st.Status == kubevirt.VolumeAvailable:
+			continue
+		case st.Status == kubevirt.VolumeFailed:
+			return false, l.store.FailQueuedVMRestore(ctx, w.VM.ID, why)
+		case st.Status == kubevirt.VolumeCreating && w.Age >= restoreCreatingFor:
+			return false, l.store.FailQueuedVMRestore(ctx, w.VM.ID, fmt.Sprintf("%s for more than %s", why, restoreCreatingFor))
+		case st.Status == kubevirt.VolumeMissing && w.Age >= restoreMissingFor:
+			return false, l.store.FailQueuedVMRestore(ctx, w.VM.ID, why)
+		}
+		return false, nil
+	}
+	halted, err := l.vms.VirtualMachineHalted(ctx, w.VM.ID)
+	if err != nil || halted {
+		return halted, err
+	}
+	return false, l.store.HoldQueuedVMRestore(ctx, w.VM.ID, "it was found running before its disks were filled; they may hold data it was not made from")
+}
+
+// vmDiskName names disk i of a VM made from a backup, as the mover numbers them: 0 is its root disk.
+func vmDiskName(vm domain.VirtualMachine, volumes []domain.Volume, i int) string {
+	if i == 0 {
+		return "root disk (disk 0)"
+	}
+	if i <= len(volumes) {
+		return fmt.Sprintf("volume %s (disk %d)", volumes[i-1].Name, i)
+	}
+	return fmt.Sprintf("disk %d", i)
+}
+
+// namedDisks adds to what the mover says of a VM's disks, by number, which disk each is.
+func namedDisks(message string, cur storepkg.LineWork) string {
+	if cur.Kind != storepkg.BackupWorkRestoreVM {
+		return message
+	}
+	var names []string
+	for i := range len(cur.Volumes) + 1 {
+		if strings.Contains(message, fmt.Sprintf("disk %d", i)) {
+			names = append(names, vmDiskName(cur.VM, cur.Volumes, i))
+		}
+	}
+	if len(names) == 0 {
+		return message
+	}
+	return message + " (" + strings.Join(names, ", ") + ")"
 }
 
 // notReadyRestore settles a restore whose blank disk is not ready, which the line then passes over. One being made,
@@ -244,7 +367,8 @@ func (l *BackupLine) notReadyRestore(ctx context.Context, w domain.BackupWork, s
 
 // listWork, in read-only mode, starts nothing: it lists what the line would do, by the IDs of what it works on.
 func (l *BackupLine) listWork(ctx context.Context, cur storepkg.LineWork) error {
-	if cur.Busy && !(cur.Kind == storepkg.BackupWorkRestore && cur.Volume.RestoreState == domain.RestoreCancelling) {
+	if cur.Busy && !(cur.Kind == storepkg.BackupWorkRestore && cur.Volume.RestoreState == domain.RestoreCancelling) &&
+		!(cur.Kind == storepkg.BackupWorkRestoreVM && cur.VM.RestoreState == domain.RestoreCancelling) {
 		readonly.Would("change", "follow the backup line's %s %s, and end it", cur.Kind, cur.ID)
 	}
 	st, err := l.store.GetBackupStore(ctx)
@@ -266,11 +390,35 @@ func (l *BackupLine) listWork(ctx context.Context, cur storepkg.LineWork) error 
 		}
 		readonly.Would("create", "a Job to fill volume %s of project %s from backup %s (%s)", v.ID, v.ProjectID, v.SourceBackupID, v.RestoreState)
 	}
+	vmRestores, err := l.store.ListUnfinishedVMRestores(ctx)
+	if err != nil {
+		return err
+	}
+	for _, w := range vmRestores {
+		what := fmt.Sprintf("virtual machine %s (%d disks) of project %s from backup %s", w.VM.ID, len(w.Volumes)+1, w.VM.ProjectID, w.Backup.ID)
+		if w.VM.RestoreState == domain.RestoreCancelling {
+			readonly.Would("delete", "the Job filling %s, once it has stopped, and keep it failed or held", what)
+			continue
+		}
+		readonly.Would("create", "a Job to fill %s (%s)", what, w.VM.RestoreState)
+	}
 	backups, err := l.store.ListAllBackups(ctx)
 	if err != nil {
 		return err
 	}
 	for _, b := range backups {
+		if b.Kind == domain.BackupKindVM {
+			what := fmt.Sprintf("virtual machine %s (%d disks) of project %s into backup %s", b.SourceID, len(b.Parts), b.ProjectID, b.ID)
+			switch b.Status {
+			case domain.BackupQueued, domain.BackupRunning:
+				readonly.Would("create", "a Job to copy %s (%s)", what, b.Status)
+			case domain.BackupCancelling:
+				readonly.Would("delete", "the Job copying %s, then its files", what)
+			case domain.BackupDeleting:
+				readonly.Would("create", "a Job to delete the files of backup %s of project %s", b.ID, b.ProjectID)
+			}
+			continue
+		}
 		switch b.Status {
 		case domain.BackupQueued, domain.BackupRunning:
 			readonly.Would("create", "a Job to copy volume %s of project %s into backup %s (%s)", b.SourceID, b.ProjectID, b.ID, b.Status)
@@ -333,13 +481,19 @@ func (l *BackupLine) follow(ctx context.Context, cur storepkg.LineWork) error {
 
 // watch starts the work's Job when it has none, and reads it otherwise. ended says how it ended is known.
 func (l *BackupLine) watch(ctx context.Context, cur storepkg.LineWork) (failure, result string, ended bool, err error) {
-	if cur.Kind == storepkg.BackupWorkRestore {
+	if cur.Kind == storepkg.BackupWorkRestore || cur.Kind == storepkg.BackupWorkRestoreVM {
 		return l.watchRestore(ctx, cur)
 	}
 	if cur.Backup.Status == domain.BackupCancelling {
 		return cancelled, "", true, nil
 	}
 	stalled := cur.ProgressAge >= backupStallAfter
+	if cur.Kind == storepkg.BackupWorkBackup && cur.Backup.Kind == domain.BackupKindVM {
+		failure, ended, wait, err := l.vmStillStopped(ctx, cur, stalled)
+		if err != nil || ended || wait {
+			return failure, "", ended, err
+		}
+	}
 	if !cur.Started {
 		if stalled {
 			return "the mover's Job could not be made for " + backupStallAfter.String(), "", true, nil
@@ -382,6 +536,20 @@ func (l *BackupLine) watchRestore(ctx context.Context, cur storepkg.LineWork) (f
 	}
 	stalled := cur.ProgressAge >= backupStallAfter
 	cancelling := cur.Volume.RestoreState == domain.RestoreCancelling
+	if cur.Kind == storepkg.BackupWorkRestoreVM {
+		cancelling = cur.VM.RestoreState == domain.RestoreCancelling
+		// A VM started meanwhile may have written to its disks, or be using what the copy wrote.
+		if l.vms == nil {
+			return "", "", false, errors.New("the line cannot tell whether VMs are stopped")
+		}
+		halted, err := l.vms.VirtualMachineHalted(ctx, cur.VM.ID)
+		if err != nil {
+			return "", "", false, err
+		}
+		if !halted {
+			return hold("the virtual machine was found running while its disks were filled")
+		}
+	}
 	if !cur.Started {
 		switch {
 		case cancelling:
@@ -400,7 +568,7 @@ func (l *BackupLine) watchRestore(ctx context.Context, cur storepkg.LineWork) (f
 	case err != nil:
 		return "", "", false, err
 	case s.Refused == kubevirt.RefusedHasData:
-		return s.Message, heldResult, true, nil
+		return namedDisks(s.Message, cur), heldResult, true, nil
 	case s.Gone:
 		return hold("its copy went away before it ended")
 	case cancelling && s.Blank:
@@ -450,13 +618,19 @@ func (l *BackupLine) start(ctx context.Context, cur storepkg.LineWork) error {
 	var err error
 	switch cur.Kind {
 	case storepkg.BackupWorkBackup:
-		storage := l.jobs.StoreStorage(ctx, kubevirt.VolumeClaimName(cur.Backup.SourceID, cur.Backup.SourceDiskGeneration))
+		claims, err := kubevirt.BackupSourceClaims(cur.Backup)
+		if err != nil {
+			return err
+		}
+		storage := l.jobs.StoreStorage(ctx, claims[0])
 		l.mu.Lock()
 		l.status.Storage = storage
 		l.mu.Unlock()
 		_, err = l.jobs.StartBackup(ctx, cur.Backup, l.reserve(storage), storeID)
 	case storepkg.BackupWorkRestore:
 		_, err = l.jobs.StartRestore(ctx, cur.Backup, cur.Volume, storeID)
+	case storepkg.BackupWorkRestoreVM:
+		_, err = l.jobs.StartVMRestore(ctx, cur.Backup, cur.VM, cur.Volumes, storeID)
 	case storepkg.BackupWorkDelete:
 		_, err = l.jobs.StartDelete(ctx, cur.Backup, storeID)
 	case storepkg.BackupWorkCheck:
@@ -492,6 +666,8 @@ func (l *BackupLine) end(ctx context.Context, cur storepkg.LineWork) error {
 			}
 			if err := json.Unmarshal([]byte(cur.Result), &m); err != nil || len(m.Disks) == 0 {
 				failure = "the mover's result could not be read"
+			} else if want := max(len(cur.Backup.Parts), 1); len(m.Disks) != want {
+				failure = fmt.Sprintf("the mover copied %d disks of %d", len(m.Disks), want)
 			}
 			disks = m.Disks
 		}
@@ -515,6 +691,12 @@ func (l *BackupLine) end(ctx context.Context, cur storepkg.LineWork) error {
 		}
 		// What was cancelled goes, its disk with it; if that fails it stays, failed, for its owner to delete.
 		return l.store.DeleteVolume(ctx, cur.Volume.ProjectID, cur.ID, func(v domain.Volume) error { return l.disks.DeleteVolume(ctx, v) })
+	case storepkg.BackupWorkRestoreVM:
+		// One cancelled stays, failed as cancelled, for its owner to delete with its volumes.
+		if cur.Result == heldResult {
+			return l.store.HoldVMRestore(ctx, cur.ID, namedDisks(cur.Failure, cur))
+		}
+		return l.store.FinishVMRestore(ctx, cur.ID, namedDisks(cur.Failure, cur))
 	case storepkg.BackupWorkCheck:
 		var c kubevirt.CheckResult
 		failure := cur.Failure

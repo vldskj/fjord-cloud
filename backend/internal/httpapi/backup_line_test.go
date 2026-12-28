@@ -99,6 +99,10 @@ func (f *fakeMover) StartRestore(_ context.Context, _ domain.Backup, v domain.Vo
 	f.storeIDs = append(f.storeIDs, storeID)
 	return f.add("restore", v.ID)
 }
+func (f *fakeMover) StartVMRestore(_ context.Context, _ domain.Backup, vm domain.VirtualMachine, _ []domain.Volume, storeID string) (string, error) {
+	f.storeIDs = append(f.storeIDs, storeID)
+	return f.add("restorevm", vm.ID)
+}
 func (f *fakeMover) StartDelete(_ context.Context, b domain.Backup, storeID string) (string, error) {
 	f.storeIDs = append(f.storeIDs, storeID)
 	return f.add("delete", b.ID)
@@ -777,5 +781,240 @@ func TestLineInReadOnlyModeTellsDeletes(t *testing.T) {
 	readonly.Summarize()
 	if strings.Contains(out.String(), "fill volume "+v.ID) || !strings.Contains(out.String(), "would delete volume "+v.ID) {
 		t.Fatalf("%q", out.String())
+	}
+}
+
+// vmBackup makes a VM with a volume, stopped, and a backup of it.
+func (lt *lineTest) vmBackup(name string) (domain.VirtualMachine, domain.Backup) {
+	lt.t.Helper()
+	plan, err := lt.db.CreateVirtualMachine(lt.ctx, "platform", domain.CreateVirtualMachineInput{Name: name, ImageID: "platform-cirros", MachineTypeID: "small"})
+	if err != nil {
+		lt.t.Fatal(err)
+	}
+	v := lt.volume(name + "-data")
+	if err := lt.db.AttachVolume(lt.ctx, "platform", v.ID, plan.VirtualMachine.ID); err != nil {
+		lt.t.Fatal(err)
+	}
+	b, err := lt.db.CreateVMBackup(lt.ctx, "platform", name+"-1", plan.VirtualMachine.ID, "admin")
+	if err != nil {
+		lt.t.Fatal(err)
+	}
+	return plan.VirtualMachine, b
+}
+
+const twoDisks = `{"version":1,"disks":[{"file":"disk-0.img.gz","sizeBytes":2147483648,"diskSha256":"aa","fileBytes":4096,"fileSha256":"bb"},` +
+	`{"file":"disk-1.img.gz","sizeBytes":1073741824,"diskSha256":"cc","fileBytes":2048,"fileSha256":"dd"}]}`
+
+// A VM's backup is copied while the VM stays stopped: it starts only when the VM is seen stopped, holds a file for
+// each of its disks, and fails when the VM is found running meanwhile.
+func TestLineBacksUpAVM(t *testing.T) {
+	lt := newLineTest(t)
+	halted := fakeHalted{}
+	lt.line.WatchVMs(halted)
+	lt.marked()
+	vm, b := lt.vmBackup("vbl")
+	lt.round()
+	if got := lt.status(b); got.Status != domain.BackupRunning || len(lt.mover.jobs) != 0 {
+		t.Fatalf("started with the VM not seen stopped: %s %q %v", got.Status, got.StatusMessage, lt.mover.jobs)
+	}
+	halted[vm.ID] = true
+	lt.round()
+	if len(lt.mover.jobs) != 1 {
+		t.Fatalf("not started once stopped: %v", lt.mover.started)
+	}
+	lt.mover.set("backup", b.ID, func(s *kubevirt.MoverState) { s.Done, s.Result = true, manifest })
+	lt.round()
+	if got := lt.status(b); got.Status != domain.BackupFailed || !strings.Contains(got.StatusMessage, "disk") {
+		t.Fatalf("one file for two disks: %+v", got)
+	}
+
+	vm2, b2 := lt.vmBackup("vbm")
+	halted[vm2.ID] = true
+	lt.round()
+	lt.round()
+	lt.mover.set("backup", b2.ID, func(s *kubevirt.MoverState) { s.Done, s.Result = true, twoDisks })
+	lt.round()
+	if got := lt.status(b2); got.Status != domain.BackupReady || len(got.Disks) != 2 || got.StoredBytes != 6144 {
+		t.Fatalf("ready %+v", got)
+	}
+
+	vm3, b3 := lt.vmBackup("vbr")
+	halted[vm3.ID] = true
+	lt.round()
+	lt.round()
+	if len(lt.mover.jobs) != 1 {
+		t.Fatalf("not started: %v", lt.mover.jobs)
+	}
+	halted[vm3.ID] = false
+	lt.round()
+	if got := lt.status(b3); got.Status != domain.BackupFailed || !strings.Contains(got.StatusMessage, "running") {
+		t.Fatalf("the VM ran meanwhile: %+v", got)
+	}
+	if len(lt.mover.jobs) != 0 {
+		t.Fatalf("its job is left: %v", lt.mover.jobs)
+	}
+}
+
+type fakeHalted map[string]bool
+
+func (f fakeHalted) VirtualMachineHalted(_ context.Context, vmID string) (bool, error) {
+	return f[vmID], nil
+}
+
+// VMDiskStates says every disk is made, unless told otherwise in fakeDisks.
+func (f fakeHalted) VMDiskStates(_ context.Context, vm domain.VirtualMachine, volumes []domain.Volume) ([]kubevirt.VolumeState, error) {
+	states := make([]kubevirt.VolumeState, len(volumes)+1)
+	for i := range states {
+		states[i] = kubevirt.VolumeState{Status: kubevirt.VolumeAvailable}
+		if st, ok := fakeDisks[fmt.Sprintf("%s/%d", vm.ID, i)]; ok {
+			states[i] = st
+		}
+	}
+	return states, nil
+}
+
+// fakeDisks holds the disk states a test sets, by VM ID and disk number.
+var fakeDisks = map[string]kubevirt.VolumeState{}
+
+// readyVMBackup is a backup of a VM with a volume, copied.
+func (lt *lineTest) readyVMBackup(name string, halted fakeHalted) domain.Backup {
+	lt.t.Helper()
+	vm, b := lt.vmBackup(name)
+	halted[vm.ID] = true
+	lt.round()
+	lt.round()
+	lt.mover.set("backup", b.ID, func(s *kubevirt.MoverState) { s.Done, s.Result = true, twoDisks })
+	lt.round()
+	if got := lt.status(b); got.Status != domain.BackupReady {
+		lt.t.Fatalf("backup %+v", got)
+	}
+	return lt.status(b)
+}
+
+// restoreVM makes a VM from a backup, stopped.
+func (lt *lineTest) restoreVM(name string, b domain.Backup, halted fakeHalted) domain.VirtualMachineProvisioningPlan {
+	lt.t.Helper()
+	plan, err := lt.db.CreateVMFromBackup(lt.ctx, "platform", domain.RestoreVMInput{Name: name}, b)
+	if err != nil {
+		lt.t.Fatal(err)
+	}
+	halted[plan.VirtualMachine.ID] = true
+	return plan
+}
+
+func (lt *lineTest) vmRestore(id string) domain.VirtualMachine {
+	lt.t.Helper()
+	vm, err := lt.db.GetVirtualMachine(lt.ctx, "platform", id)
+	if err != nil {
+		lt.t.Fatal(err)
+	}
+	return vm
+}
+
+// A VM made from a backup is filled once its blank disks are made and it is stopped, by one Job for all its disks;
+// one whose disk could not be made fails, one found started before or while it is filled is held, and one whose disk
+// already holds data is held with that disk named.
+func TestLineRestoresAVM(t *testing.T) {
+	lt := newLineTest(t)
+	halted := fakeHalted{}
+	lt.line.WatchVMs(halted)
+	lt.marked()
+	b := lt.readyVMBackup("vrl", halted)
+
+	plan := lt.restoreVM("vrl-new", b, halted)
+	id := plan.VirtualMachine.ID
+	fakeDisks[id+"/1"] = kubevirt.VolumeState{Status: kubevirt.VolumeCreating}
+	lt.round()
+	if got := lt.vmRestore(id); got.RestoreState != domain.RestoreQueued || len(lt.mover.jobs) != 0 {
+		t.Fatalf("started before its disks were made: %+v %v", got, lt.mover.jobs)
+	}
+	delete(fakeDisks, id+"/1")
+	lt.round()
+	if got := lt.vmRestore(id); got.RestoreState != domain.RestoreRunning || len(lt.mover.jobs) != 1 {
+		t.Fatalf("not started: %+v %v", got, lt.mover.started)
+	}
+	lt.mover.set("restorevm", id, func(s *kubevirt.MoverState) { s.Blank, s.Done = true, true })
+	lt.round()
+	if got := lt.vmRestore(id); got.RestoreState != "" {
+		t.Fatalf("filled %+v", got)
+	}
+	if v, _ := lt.db.GetVolume(lt.ctx, "platform", plan.Volumes[0].ID); v.RestoreState != "" {
+		t.Fatalf("its volume %+v", v)
+	}
+
+	failed := lt.restoreVM("vrl-failed", b, halted)
+	fakeDisks[failed.VirtualMachine.ID+"/0"] = kubevirt.VolumeState{Status: kubevirt.VolumeFailed, Message: "no space"}
+	lt.round()
+	if got := lt.vmRestore(failed.VirtualMachine.ID); got.RestoreState != domain.RestoreFailed || !strings.Contains(got.RestoreError, "no space") ||
+		!strings.Contains(got.RestoreError, "root disk") {
+		t.Fatalf("a disk that could not be made: %+v", got)
+	}
+
+	started := lt.restoreVM("vrl-started", b, halted)
+	halted[started.VirtualMachine.ID] = false
+	lt.round()
+	if got := lt.vmRestore(started.VirtualMachine.ID); got.RestoreState != domain.RestoreHeld || len(lt.mover.jobs) != 0 {
+		t.Fatalf("started before it was filled: %+v %v", got, lt.mover.jobs)
+	}
+
+	data := lt.restoreVM("vrl-data", b, halted)
+	lt.round()
+	lt.mover.set("restorevm", data.VirtualMachine.ID, func(s *kubevirt.MoverState) {
+		s.Failed, s.Refused, s.Message = true, kubevirt.RefusedHasData, "the target already holds data, of disk 1"
+	})
+	lt.round()
+	if got := lt.vmRestore(data.VirtualMachine.ID); got.RestoreState != domain.RestoreHeld || !strings.Contains(got.RestoreError, "volume "+data.Volumes[0].Name) {
+		t.Fatalf("a disk with data: %+v", got)
+	}
+
+	running := lt.restoreVM("vrl-running", b, halted)
+	lt.round()
+	lt.mover.set("restorevm", running.VirtualMachine.ID, func(s *kubevirt.MoverState) { s.Blank = true })
+	halted[running.VirtualMachine.ID] = false
+	lt.round()
+	if got := lt.vmRestore(running.VirtualMachine.ID); got.RestoreState != domain.RestoreHeld || !strings.Contains(got.RestoreError, "running") {
+		t.Fatalf("started while filled: %+v", got)
+	}
+	if len(lt.mover.jobs) != 0 {
+		t.Fatalf("its job is left: %v", lt.mover.jobs)
+	}
+
+	cancelled := lt.restoreVM("vrl-cancel", b, halted)
+	lt.round()
+	lt.mover.set("restorevm", cancelled.VirtualMachine.ID, func(s *kubevirt.MoverState) { s.Blank = true })
+	if _, err := lt.db.CancelVMRestore(lt.ctx, "platform", cancelled.VirtualMachine.ID); err != nil {
+		t.Fatal(err)
+	}
+	lt.round()
+	if got := lt.vmRestore(cancelled.VirtualMachine.ID); got.RestoreState != domain.RestoreFailed || got.RestoreError != storepkg.RestoreCancelled {
+		t.Fatalf("cancelled after the disks were found blank: %+v", got)
+	}
+}
+
+// In read-only mode the line lists, without starting them, the backups of VMs and the VMs to be filled, by VM ID and
+// how many disks.
+func TestLineInReadOnlyModeTellsVMs(t *testing.T) {
+	lt := newLineTest(t)
+	halted := fakeHalted{}
+	lt.line.WatchVMs(halted)
+	lt.marked()
+	b := lt.readyVMBackup("rov", halted)
+	restored := lt.restoreVM("rov-new", b, halted)
+	vm, queued := lt.vmBackup("rovq")
+	started := len(lt.mover.started)
+	var out strings.Builder
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+	readonly.Enable("backup line")
+	defer readonly.Disable()
+	lt.round()
+	if len(lt.mover.started) != started {
+		t.Fatalf("started %v", lt.mover.started[started:])
+	}
+	for _, want := range []string{"virtual machine " + vm.ID + " (2 disks) of project platform into backup " + queued.ID,
+		"virtual machine " + restored.VirtualMachine.ID + " (2 disks) of project platform from backup " + b.ID} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("%q not listed in %q", want, out.String())
+		}
 	}
 }

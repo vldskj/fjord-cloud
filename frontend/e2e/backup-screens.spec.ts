@@ -111,7 +111,7 @@ test("a backup is taken of a detached volume, after being told how long the volu
   await expect(page.getByText("같은 저장소에 있습니다")).toHaveCount(0);
   await page.getByRole("button", { name: "백업 만들기" }).click();
   const dialog = page.getByRole("dialog");
-  const volume = dialog.getByLabel("볼륨");
+  const volume = dialog.getByRole("combobox", { name: "볼륨" });
   // Only detached, available volumes are offered.
   await expect(volume.locator("option")).toHaveText(["data · 100 GiB", "logs · 20 GiB"]);
   await expect(dialog.getByText("앞에 2개가 기다립니다")).toBeVisible();

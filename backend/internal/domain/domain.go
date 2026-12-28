@@ -247,6 +247,19 @@ type VirtualMachine struct {
 	// The key pair the VM was created with, as it was then; empty without one.
 	KeyPairName        string `json:"keyPairName,omitempty"`
 	KeyPairFingerprint string `json:"keyPairFingerprint,omitempty"`
+	// SourceBackupID is the backup a VM was made from. Until the line has filled its disks from it, RestoreState says
+	// where that is (the values of a volume's), and RestoreError why it failed or is held; both are empty after.
+	SourceBackupID string `json:"sourceBackupId,omitempty"`
+	RestoreState   string `json:"restoreState,omitempty"`
+	RestoreError   string `json:"restoreError,omitempty"`
+}
+
+// RestoreVMInput is what a VM made from a backup takes of its own: its name and network. The rest is the backup's.
+type RestoreVMInput struct {
+	Name             string
+	SubnetID         string
+	PrivateIP        string
+	SecurityGroupIDs []string
 }
 
 type CreateVirtualMachineInput struct {
@@ -320,6 +333,9 @@ type VirtualMachineProvisioningPlan struct {
 	// InstallISO and DriverISO are set for an ISO install: the root disk is blank and they go in CD-ROMs.
 	InstallISO *Image
 	DriverISO  *Image
+	// FromBackup is set for a VM made from a backup: its disks are blank, to be filled by the backup line, and it
+	// stays stopped meanwhile.
+	FromBackup bool
 }
 
 // MediaDrive is a VM's own CD-ROM drive: whether the VM has it, the ISO in it, and how putting it in or taking it out
