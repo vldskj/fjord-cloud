@@ -188,8 +188,8 @@ func TestCDROMsTakeTheConfiguredDiskAccessMode(t *testing.T) {
 			t.Errorf("%v: access modes %v", at(t, decoded(t, resource), "metadata", "name"), modes)
 		}
 	}
-	if disks < 2 {
-		t.Fatalf("%d disks, want the root disk and a CD-ROM", disks)
+	if disks != 3 {
+		t.Fatalf("%d disks, want the root disk and two CD-ROMs", disks)
 	}
 }
 
