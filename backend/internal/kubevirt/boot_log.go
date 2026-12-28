@@ -4,10 +4,14 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 )
 
@@ -25,10 +29,11 @@ const (
 type BootLogReader struct {
 	namespace string
 	client    kubernetes.Interface
+	instances dynamic.Interface
 }
 
-func NewBootLogReader(namespace string, client kubernetes.Interface) *BootLogReader {
-	return &BootLogReader{namespace: namespace, client: client}
+func NewBootLogReader(namespace string, client kubernetes.Interface, instances dynamic.Interface) *BootLogReader {
+	return &BootLogReader{namespace: namespace, client: client, instances: instances}
 }
 
 // NewKubernetesBootLogReader builds a BootLogReader from a kubeconfig, or in-cluster config when empty.
@@ -41,7 +46,11 @@ func NewKubernetesBootLogReader(namespace string, kubeconfigPath string) (*BootL
 	if err != nil {
 		return nil, err
 	}
-	return NewBootLogReader(namespace, client), nil
+	instances, err := dynamic.NewForConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return NewBootLogReader(namespace, client, instances), nil
 }
 
 // BootLog returns the last lines of the guest console log.
@@ -86,7 +95,9 @@ func (r *BootLogReader) read(ctx context.Context, vmID string, begin *time.Timer
 	return string(raw), err
 }
 
-// launcherPod finds the VM's newest virt-launcher pod; a restarted VM briefly has an old one terminating.
+// launcherPod finds the virt-launcher pod the VM runs in. A restarted VM briefly has an old one terminating, so it
+// is the newest. A VM moving to another node has a second one there, with nothing in its log until the VM arrives, so
+// among several it is the newest on the VM's node.
 func (r *BootLogReader) launcherPod(ctx context.Context, vmID string) (string, error) {
 	pods, err := r.client.CoreV1().Pods(r.namespace).List(ctx, metav1.ListOptions{
 		LabelSelector: "kubevirt.io=virt-launcher,vm.kubevirt.io/name=" + vmID,
@@ -94,20 +105,34 @@ func (r *BootLogReader) launcherPod(ctx context.Context, vmID string) (string, e
 	if err != nil {
 		return "", err
 	}
-	var newest *corev1.Pod
+	var logging []*corev1.Pod
 	for i := range pods.Items {
-		pod := &pods.Items[i]
-		if !consoleLogStarted(pod) {
-			continue // still starting, or serial console logging is off for this VM
-		}
-		if newest == nil || pod.CreationTimestamp.After(newest.CreationTimestamp.Time) {
-			newest = pod
+		if consoleLogStarted(&pods.Items[i]) { // else still starting, or serial console logging is off for this VM
+			logging = append(logging, &pods.Items[i])
 		}
 	}
-	if newest == nil {
+	if len(logging) == 0 {
 		return "", ErrBootLogUnavailable
 	}
-	return newest.Name, nil
+	node := ""
+	if len(logging) > 1 {
+		vmi, err := r.instances.Resource(vmInstances).Namespace(r.namespace).Get(ctx, vmID, metav1.GetOptions{})
+		if err != nil && !apierrors.IsNotFound(err) {
+			return "", err
+		}
+		if err == nil {
+			node, _, _ = unstructured.NestedString(vmi.Object, "status", "nodeName")
+		}
+	}
+	return slices.MaxFunc(logging, func(a, b *corev1.Pod) int {
+		if onA, onB := a.Spec.NodeName == node, b.Spec.NodeName == node; onA != onB {
+			if onA {
+				return 1
+			}
+			return -1
+		}
+		return a.CreationTimestamp.Compare(b.CreationTimestamp.Time)
+	}).Name, nil
 }
 
 // consoleLogStarted reports whether the pod runs and its guest-console-log container (a native sidecar in
