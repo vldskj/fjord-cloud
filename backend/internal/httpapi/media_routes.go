@@ -181,7 +181,7 @@ func settleMedia(ctx context.Context, store Store, provisioner Provisioner, read
 	wait, cancel := context.WithTimeout(ctx, settleWait)
 	defer cancel()
 	for _, read := range vms {
-		if states[read.ID].Cleared && read.MediaCleared < read.MediaNewest {
+		if states[read.ID].Cleared && read.MediaCleared < read.MediaClearable() {
 			if err := store.MarkMediaCleared(ctx, read); err != nil {
 				log.Printf("record that %s has no old ISO copies: %v", read.ID, err)
 			}

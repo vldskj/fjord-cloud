@@ -163,6 +163,8 @@ func (p *Provisioner) DeleteVirtualMachine(ctx context.Context, vm domain.Virtua
 	for _, name := range vmDiskNames(vm) {
 		errs = append(errs, p.deleteDisk(ctx, name))
 	}
+	// The drive's copies go only when they say they are this VM's: another disk of their name is left, and logged.
+	errs = append(errs, p.deleteMediaCopies(ctx, vm, vmMediaGenerations(vm)))
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("%w: %w", domain.ErrVMDisksLeft, err)
 	}
@@ -183,14 +185,19 @@ func vmDiskNames(vm domain.VirtualMachine) []string {
 	if vm.DriverISOImageID != "" {
 		names = append(names, CDROMName(vm.ID, 1))
 	}
-	// Every copy its own drive has had: an old one goes only once the VM has let it go, which may not have come.
-	// A disk that was in the way of a copy is not the VM's.
+	return names
+}
+
+// vmMediaGenerations number every copy the VM's own drive has had: an old one goes only once the VM has let it go,
+// which may not have come. A disk that was in the way of a copy is not the VM's.
+func vmMediaGenerations(vm domain.VirtualMachine) []int {
+	var generations []int
 	for generation := 1; generation <= vm.MediaNewest; generation++ {
 		if !slices.Contains(vm.MediaLeft, generation) {
-			names = append(names, MediaName(vm.ID, generation))
+			generations = append(generations, generation)
 		}
 	}
-	return names
+	return generations
 }
 
 // EjectCDROM takes a CD-ROM out of a stopped VM and deletes the copy of the ISO in it. Doing it again changes

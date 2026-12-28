@@ -218,6 +218,14 @@ func TestMediaClearedOnlyForWhatWasRead(t *testing.T) {
 		}
 	}
 	read, _ := db.GetVirtualMachine(ctx, "platform", vm.ID)
+	// With copy 2 in the drive, no more than copy 1 is recorded cleared: copy 2 is still there.
+	if err := db.MarkMediaCleared(ctx, read); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := db.GetVirtualMachine(ctx, "platform", vm.ID); got.MediaCleared != 1 {
+		t.Fatalf("cleared with copy 2 in the drive: %+v", got)
+	}
+	exec(t, db, `UPDATE virtual_machines SET media_cleared = 0 WHERE id = '`+vm.ID+`'`)
 	older := read
 	older.MediaNewest, older.MediaGeneration = 1, 1
 	if err := db.MarkMediaCleared(ctx, older); err != nil {

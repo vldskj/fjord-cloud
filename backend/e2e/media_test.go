@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -10,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 // TestANewVMHasAnEmptyDrive is the first check of a cluster: a new VM is made with its empty CD-ROM drive, runs, and
@@ -120,6 +123,31 @@ func TestISOInARunningVMsDrive(t *testing.T) {
 			return dvErr != nil && pvcErr != nil, fmt.Sprintf("dv %v, pvc %v", dvErr, pvcErr)
 		})
 	}
+	// copiesLeft names the VM's ISO copies in the cluster, DataVolumes and claims, but the one numbered inDrive.
+	copiesLeft := func(inDrive int) []string {
+		t.Helper()
+		var left []string
+		for _, gvr := range []schema.GroupVersionResource{gvrDV, gvrPVC} {
+			list, err := e.kube.Resource(gvr).Namespace(vmNamespace).List(context.Background(), metav1.ListOptions{})
+			if err != nil {
+				t.Fatalf("list %s: %v", gvr.Resource, err)
+			}
+			for _, item := range list.Items {
+				if strings.HasPrefix(item.GetName(), id+"-cdrom-media-") && item.GetName() != fmt.Sprintf("%s-cdrom-media-%d", id, inDrive) {
+					left = append(left, gvr.Resource+"/"+item.GetName())
+				}
+			}
+		}
+		return left
+	}
+	noCopiesLeft := func(when string, inDrive int) {
+		t.Helper()
+		eventually(t, 5*time.Minute, when+": no other ISO copy", func() (bool, string) {
+			read()
+			left := copiesLeft(inDrive)
+			return len(left) == 0, fmt.Sprint(left)
+		})
+	}
 
 	if m := read(); !m.Drive || m.Status != "Empty" {
 		t.Fatalf("a new VM's drive: %+v", m)
@@ -137,6 +165,22 @@ func TestISOInARunningVMsDrive(t *testing.T) {
 
 	e.mustCall(t, http.MethodPut, base+"/vms/"+id+"/cdrom", map[string]string{"imageId": isoID}, http.StatusAccepted, nil)
 	waitMedia("Inserted")
+	// Whether CDI carries the copy's marks over to its claim decides what is done with a claim left without its
+	// DataVolume: the line says, for the turn's notes.
+	marks := func(gvr schema.GroupVersionResource) map[string]string {
+		obj, err := e.get(t, gvr, vmNamespace, id+"-cdrom-media-1")
+		if err != nil {
+			return map[string]string{"error": err.Error()}
+		}
+		out := map[string]string{}
+		for k, v := range obj.GetAnnotations() {
+			if strings.HasPrefix(k, "fjord-cloud.io/") {
+				out[k] = v
+			}
+		}
+		return out
+	}
+	t.Logf("copy marks: datavolume %v; claim %v", marks(gvrDV), marks(gvrPVC))
 	eventually(t, 2*time.Minute, "the guest to see the disc", func() (bool, string) {
 		size := discSize()
 		return size != "0" && size != "", size
@@ -146,11 +190,13 @@ func TestISOInARunningVMsDrive(t *testing.T) {
 	e.mustCall(t, http.MethodPut, base+"/vms/"+id+"/cdrom", map[string]string{"imageId": isoID}, http.StatusAccepted, nil)
 	waitMedia("Inserted")
 	copyGone(1)
+	noCopiesLeft("swapped", 2)
 	noRestart("swapped")
 
 	e.mustCall(t, http.MethodDelete, base+"/vms/"+id+"/cdrom", nil, http.StatusAccepted, nil)
 	waitMedia("Empty")
 	copyGone(2)
+	noCopiesLeft("ejected", 0)
 	eventually(t, 2*time.Minute, "the guest to see the drive empty", func() (bool, string) {
 		size := discSize()
 		return size == "0", size

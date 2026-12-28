@@ -5,9 +5,12 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -175,21 +178,71 @@ func TestEjectMediaEmptiesTheDrive(t *testing.T) {
 }
 
 // Every copy a VM's drive has had goes with the VM, and the cluster has let the VM go only when they are gone.
-func TestVMDiskNamesHoldEveryMediaCopy(t *testing.T) {
+// A VM's copies are every one its drive has had, but disks that were in the way of a copy; they are not among the disks
+// deleted by name.
+func TestVMMediaGenerationsHoldEveryCopy(t *testing.T) {
 	vm := domain.VirtualMachine{ID: "p-x", MediaImageID: "p-iso", MediaGeneration: 2, MediaNewest: 3}
-	names := vmDiskNames(vm)
-	for _, want := range []string{"p-x-cdrom-media-1", "p-x-cdrom-media-2", "p-x-cdrom-media-3"} {
-		if !slices.Contains(names, want) {
-			t.Fatalf("%s not in %v", want, names)
-		}
+	if got := vmMediaGenerations(vm); !slices.Equal(got, []int{1, 2, 3}) {
+		t.Fatalf("copies %v", got)
 	}
 	vm.MediaImageID = ""
-	if !slices.Contains(vmDiskNames(vm), "p-x-cdrom-media-3") {
-		t.Fatal("an ejected copy is left out")
+	if got := vmMediaGenerations(vm); !slices.Equal(got, []int{1, 2, 3}) {
+		t.Fatalf("an ejected copy is left out: %v", got)
 	}
 	vm.MediaLeft = []int{2}
-	if slices.Contains(vmDiskNames(vm), "p-x-cdrom-media-2") {
-		t.Fatal("a disk that was in the way goes with the VM")
+	if got := vmMediaGenerations(vm); !slices.Equal(got, []int{1, 3}) {
+		t.Fatalf("a disk that was in the way goes with the VM: %v", got)
+	}
+	for _, name := range vmDiskNames(vm) {
+		if strings.Contains(name, "cdrom-media") {
+			t.Fatalf("%s is deleted by name", name)
+		}
+	}
+}
+
+// Deleting a VM deletes the copies marked as its own and leaves any other disk of their names, which does not hold
+// the delete up; nor is the VM waited for until such a disk goes.
+func TestDeleteVirtualMachineDeletesOnlyItsMarkedCopies(t *testing.T) {
+	vm := plainPlan().VirtualMachine
+	vm.CreatedAt = time.Date(2026, 12, 28, 9, 30, 0, 0, time.UTC)
+	vm.MediaNewest = 2
+	marked := func(apiVersion, kind string, generation int, ours bool) map[string]any {
+		meta := map[string]any{"name": MediaName(vm.ID, generation), "namespace": "fjord-vms"}
+		if ours {
+			annotations := map[string]any{}
+			for k, v := range mediaMarks(vm, generation) {
+				annotations[k] = v
+			}
+			meta["annotations"] = annotations
+		}
+		return map[string]any{"apiVersion": apiVersion, "kind": kind, "metadata": meta}
+	}
+	existing := []map[string]any{
+		marked("cdi.kubevirt.io/v1beta1", "DataVolume", 1, true), marked("v1", "PersistentVolumeClaim", 1, true),
+		marked("cdi.kubevirt.io/v1beta1", "DataVolume", 2, false),
+	}
+	applier := &recordingApplier{existing: existing}
+	if err := NewProvisioner("fjord-vms", "kvirt", applier).DeleteVirtualMachine(context.Background(), vm); err != nil {
+		t.Fatal(err)
+	}
+	var copies []string
+	for _, r := range applier.deletedResources {
+		if name := nameOf(r); strings.Contains(name, "cdrom-media") {
+			copies = append(copies, r["kind"].(string)+" "+name)
+		}
+	}
+	want := []string{"DataVolume " + MediaName(vm.ID, 1), "PersistentVolumeClaim " + MediaName(vm.ID, 1)}
+	if !slices.Equal(copies, want) {
+		t.Fatalf("deleted %v, want %v", copies, want)
+	}
+
+	var objects []runtime.Object
+	for _, obj := range existing {
+		objects = append(objects, &unstructured.Unstructured{Object: obj})
+	}
+	left, err := mediaReader(objects...).VirtualMachineLeft(context.Background(), vm)
+	if err != nil || !slices.Equal(left, []string{"DataVolume " + MediaName(vm.ID, 1), "PersistentVolumeClaim " + MediaName(vm.ID, 1)}) {
+		t.Fatalf("left %v %v", left, err)
 	}
 }
 
@@ -327,5 +380,100 @@ func TestOneDriveIsReadByName(t *testing.T) {
 	states, err = r.MediaStates(context.Background(), []domain.VirtualMachine{{ID: "p-a", MediaNewest: 1, MediaCleared: 1}})
 	if err != nil || !reflect.DeepEqual(states["p-a"], MediaState{Drive: true, Status: MediaEmpty, Cleared: true}) {
 		t.Fatalf("cleared: %+v %v", states["p-a"], err)
+	}
+}
+
+// A copy carries whose it is, so that only a copy made for this VM, of this number, is ever deleted as one.
+func TestInsertMediaMarksTheCopyAsTheVMs(t *testing.T) {
+	applier := &recordingApplier{vm: decoded(t, BuildResources("fjord-vms", "kvirt", plainPlan()).VirtualMachine)}
+	addMediaDrive(applier.vm)
+	vm := plainPlan().VirtualMachine
+	vm.CreatedAt = time.Date(2026, 12, 28, 9, 30, 0, 123456000, time.UTC)
+	if err := NewProvisioner("fjord-vms", "kvirt", applier).InsertMedia(context.Background(), vm, readyISO(), 2); err != nil {
+		t.Fatal(err)
+	}
+	dv := decoded(t, applier.resources[0])
+	want := map[string]any{mediaOfAnnotation: vm.ID, mediaGenerationAnnotation: "2", mediaVMCreatedAnnotation: "2026-12-28T09:30:00.123456Z"}
+	got, _ := at(t, dv, "metadata", "annotations").(map[string]any)
+	for k, v := range want {
+		if got[k] != v {
+			t.Fatalf("annotations %v, want %v", got, want)
+		}
+	}
+	if labels, _ := at(t, dv, "metadata", "labels").(map[string]any); labels[mediaCopyLabel] != "true" {
+		t.Fatalf("labels %v", labels)
+	}
+}
+
+// A copy is deleted only when it says it is this VM's, of this number; its claim goes with it. Anything else of that
+// name is left as it is.
+func TestDeleteMediaDeletesOnlyTheVMsOwnCopy(t *testing.T) {
+	vm := plainPlan().VirtualMachine
+	vm.CreatedAt = time.Date(2026, 12, 28, 9, 30, 0, 0, time.UTC)
+	name := MediaName(vm.ID, 3)
+	marks := func(id, gen, created string) map[string]any {
+		return map[string]any{mediaOfAnnotation: id, mediaGenerationAnnotation: gen, mediaVMCreatedAnnotation: created}
+	}
+	dv := func(annotations map[string]any) map[string]any {
+		return map[string]any{"apiVersion": "cdi.kubevirt.io/v1beta1", "kind": "DataVolume",
+			"metadata": map[string]any{"name": name, "labels": map[string]any{mediaCopyLabel: "true"}, "annotations": annotations}}
+	}
+	claim := func(meta map[string]any) map[string]any {
+		meta["name"] = name
+		return map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": meta}
+	}
+	owned := map[string]any{"ownerReferences": []any{map[string]any{"kind": "DataVolume", "name": name}}}
+	ours := marks(vm.ID, "3", "2026-12-28T09:30:00Z")
+	for _, c := range []struct {
+		name     string
+		existing []map[string]any
+		deleted  []string
+	}{
+		{"ours, with its claim", []map[string]any{dv(ours), claim(owned)}, []string{"DataVolume", "PersistentVolumeClaim"}},
+		{"ours, its claim marked", []map[string]any{dv(ours), claim(map[string]any{"annotations": ours})}, []string{"DataVolume", "PersistentVolumeClaim"}},
+		{"a claim left marked as ours", []map[string]any{claim(map[string]any{"annotations": ours})}, []string{"PersistentVolumeClaim"}},
+		{"another VM of the name, made before", []map[string]any{dv(marks(vm.ID, "3", "2026-12-27T09:30:00Z")), claim(owned)}, nil},
+		{"another number", []map[string]any{dv(marks(vm.ID, "2", "2026-12-28T09:30:00Z"))}, nil},
+		{"unmarked", []map[string]any{dv(nil), claim(owned)}, nil},
+		{"a claim alone, unmarked", []map[string]any{claim(owned)}, nil},
+		{"nothing", nil, nil},
+	} {
+		applier := &recordingApplier{existing: c.existing}
+		if err := NewProvisioner("fjord-vms", "kvirt", applier).DeleteMedia(context.Background(), vm, 3); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		var deleted []string
+		for _, r := range applier.deletedResources {
+			deleted = append(deleted, r["kind"].(string))
+		}
+		if !reflect.DeepEqual(deleted, c.deleted) {
+			t.Errorf("%s: deleted %v, want %v", c.name, deleted, c.deleted)
+		}
+	}
+	// What is deleted is what was read: the UID it had, and none was read for an object that has none.
+	read := dv(ours)
+	read["metadata"].(map[string]any)["uid"] = "dv-uid"
+	readClaim := claim(map[string]any{"uid": "claim-uid", "ownerReferences": owned["ownerReferences"]})
+	applier := &recordingApplier{existing: []map[string]any{read, readClaim}}
+	if err := NewProvisioner("fjord-vms", "kvirt", applier).DeleteMedia(context.Background(), vm, 3); err != nil {
+		t.Fatal(err)
+	}
+	var uids []any
+	for _, r := range applier.deletedResources {
+		uids = append(uids, r["metadata"].(map[string]any)["uid"])
+	}
+	if !reflect.DeepEqual(uids, []any{"dv-uid", "claim-uid"}) {
+		t.Fatalf("deleted with %v", uids)
+	}
+	// Put in its place meanwhile: the API server refuses, and the copy is kept, not an error.
+	conflict := apierrors.NewConflict(schema.GroupResource{Resource: "persistentvolumeclaims"}, name, errors.New("uid differs"))
+	applier = &recordingApplier{existing: []map[string]any{read, readClaim},
+		deleteErrs: map[string]error{"DataVolume": conflict, "PersistentVolumeClaim": conflict}}
+	if err := NewProvisioner("fjord-vms", "kvirt", applier).DeleteMedia(context.Background(), vm, 3); err != nil {
+		t.Fatalf("replaced meanwhile: %v", err)
+	}
+	applier = &recordingApplier{existing: []map[string]any{dv(ours)}, listErr: errors.New("cluster down")}
+	if err := NewProvisioner("fjord-vms", "kvirt", applier).DeleteMedia(context.Background(), vm, 3); err == nil || len(applier.deletedResources) != 0 {
+		t.Fatalf("unread: %v, deleted %v", err, applier.deletedResources)
 	}
 }

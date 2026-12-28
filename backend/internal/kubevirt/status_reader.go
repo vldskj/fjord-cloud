@@ -606,5 +606,27 @@ func (r *StatusReader) VirtualMachineLeft(ctx context.Context, vm domain.Virtual
 			return nil, err
 		}
 	}
+	// The drive's copies, but a disk of their name not marked as the VM's: the delete leaves it, so it is not waited for.
+	dvResource := schema.GroupVersionResource{Group: "cdi.kubevirt.io", Version: "v1beta1", Resource: "datavolumes"}
+	claimResource := schema.GroupVersionResource{Version: "v1", Resource: "persistentvolumeclaims"}
+	for _, generation := range vmMediaGenerations(vm) {
+		name := MediaName(vm.ID, generation)
+		var found [2]map[string]any
+		for i, resource := range []schema.GroupVersionResource{dvResource, claimResource} {
+			obj, err := r.get(ctx, resource, name)
+			if err == nil {
+				found[i] = obj.Object
+			} else if !apierrors.IsNotFound(err) {
+				return nil, err
+			}
+		}
+		dvOurs, claimOurs := mediaCopyOurs(found[0], found[1], vm, generation)
+		if dvOurs {
+			left = append(left, "DataVolume "+name)
+		}
+		if claimOurs {
+			left = append(left, "PersistentVolumeClaim "+name)
+		}
+	}
 	return left, nil
 }

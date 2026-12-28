@@ -59,13 +59,13 @@ WHERE project_id = $1 AND id = $2`,
 	return err
 }
 
-// MarkMediaCleared records that the cluster has no copy numbered up to read's newest but the one in its drive, unless
-// the drive changed since the VM was read.
+// MarkMediaCleared records that the cluster has no copy left, as read found it, up to read.MediaClearable(): below the
+// copy in its drive, or the newest when it is empty. Nothing changes when the drive changed since the VM was read.
 func (p *Postgres) MarkMediaCleared(ctx context.Context, read domain.VirtualMachine) error {
 	_, err := p.pool.Exec(ctx, `
-UPDATE virtual_machines SET media_cleared = $3
+UPDATE virtual_machines SET media_cleared = $6
 WHERE project_id = $1 AND id = $2 AND media_newest = $3 AND COALESCE(media_image_id, '') = $4 AND media_generation = $5`,
-		read.ProjectID, read.ID, read.MediaNewest, read.MediaImageID, read.MediaGeneration)
+		read.ProjectID, read.ID, read.MediaNewest, read.MediaImageID, read.MediaGeneration, read.MediaClearable())
 	return err
 }
 

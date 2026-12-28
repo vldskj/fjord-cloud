@@ -6,8 +6,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
 )
@@ -173,5 +175,44 @@ func TestStopVirtualMachineNowAsksKubeVirtForNoGracePeriod(t *testing.T) {
 	status = http.StatusInternalServerError
 	if err := applier.StopVirtualMachineNow(context.Background(), "fjord-vms", "platform-win-01"); err == nil || errors.Is(err, ErrVirtualMachineNotRunning) {
 		t.Fatalf("KubeVirt's 500 should come back as an error of its own, got %v", err)
+	}
+}
+
+// A resource given with its UID is deleted only while it is still that object: one put in its place under the same
+// name is not deleted, and the API server's refusal is the caller's to see. Without a UID, the name is enough.
+func TestDeleteKeepsToTheUIDItWasGiven(t *testing.T) {
+	var bodies []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, r.Method+" "+r.URL.Path+" "+string(body))
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(string(body), `"uid":"old"`) {
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Conflict","code":409}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Success"}`))
+	}))
+	defer server.Close()
+	applier, err := newDynamicApplierForConfig(&rest.Config{Host: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim := func(uid string) map[string]any {
+		meta := map[string]any{"name": "platform-web-media-r1", "namespace": "fjord-vms"}
+		if uid != "" {
+			meta["uid"] = uid
+		}
+		return map[string]any{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": meta}
+	}
+	if err := applier.Delete(context.Background(), claim("old")); !apierrors.IsConflict(err) {
+		t.Fatalf("another object under the name: %v", err)
+	}
+	if err := applier.Delete(context.Background(), claim("")); err != nil {
+		t.Fatal(err)
+	}
+	if len(bodies) != 2 || !strings.Contains(bodies[0], `"preconditions":{"uid":"old"}`) || strings.Contains(bodies[1], "preconditions") ||
+		!strings.HasPrefix(bodies[0], "DELETE /api/v1/namespaces/fjord-vms/persistentvolumeclaims/platform-web-media-r1 ") {
+		t.Fatalf("requests %q", bodies)
 	}
 }
