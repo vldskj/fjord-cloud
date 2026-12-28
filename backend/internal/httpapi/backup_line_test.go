@@ -420,7 +420,7 @@ func TestLineRestores(t *testing.T) {
 	bad, _ := lt.db.CreateVolumeFromBackup(lt.ctx, "platform", "bad", b)
 	lt.states[bad.ID] = kubevirt.VolumeState{Status: kubevirt.VolumeFailed, Message: "no space"}
 	lt.round()
-	if got, _ := lt.db.GetVolume(lt.ctx, "platform", bad.ID); got.RestoreState != domain.RestoreFailed || !strings.Contains(got.RestoreError, "no space") {
+	if got, _ := lt.db.GetVolume(lt.ctx, "platform", bad.ID); got.RestoreState != domain.RestoreFailed || !strings.Contains(got.RestoreError, "Failed") {
 		t.Fatalf("bad %+v", got)
 	}
 	// A cancelled one is deleted once its pod is gone, in the cluster too.
@@ -859,7 +859,7 @@ type fakeHalted map[string]bool
 
 func (f fakeHalted) VirtualMachineHalted(_ context.Context, vmID string) (bool, error) {
 	if unreadVMs[vmID] {
-		return false, errors.New("cluster down")
+		return false, errors.New("dial tcp " + clusterAddress + ":6443: cluster down")
 	}
 	return f[vmID], nil
 }
@@ -951,7 +951,7 @@ func TestLineRestoresAVM(t *testing.T) {
 	failed := lt.restoreVM("vrl-failed", b, halted)
 	fakeDisks[failed.VirtualMachine.ID+"/0"] = kubevirt.VolumeState{Status: kubevirt.VolumeFailed, Message: "no space"}
 	lt.round()
-	if got := lt.vmRestore(failed.VirtualMachine.ID); got.RestoreState != domain.RestoreFailed || !strings.Contains(got.RestoreError, "no space") ||
+	if got := lt.vmRestore(failed.VirtualMachine.ID); got.RestoreState != domain.RestoreFailed || !strings.Contains(got.RestoreError, "Failed") ||
 		!strings.Contains(got.RestoreError, "root disk") {
 		t.Fatalf("a disk that could not be made: %+v", got)
 	}

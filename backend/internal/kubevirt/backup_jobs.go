@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"regexp"
 	"strconv"
 	"strings"
@@ -352,6 +353,9 @@ func (m *MoverJobs) pods(ctx context.Context, job string) ([]corev1.Pod, error) 
 	return list.Items, nil
 }
 
+// jobReason is what a Job's failure reason looks like, a word such as DeadlineExceeded.
+var jobReason = regexp.MustCompile(`^[A-Za-z]{1,64}$`)
+
 // State reads a Job and the end of its pod's log.
 func (m *MoverJobs) State(ctx context.Context, name string) (MoverState, error) {
 	var s MoverState
@@ -367,7 +371,12 @@ func (m *MoverJobs) State(ctx context.Context, name string) (MoverState, error) 
 	s.Done = job.Status.Succeeded > 0
 	for _, c := range job.Status.Conditions {
 		if c.Type == batchv1.JobFailed && c.Status == corev1.ConditionTrue {
-			s.Failed, s.Message = true, strings.TrimSpace(c.Reason+": "+c.Message)
+			// Its reason is a word Kubernetes picks; its message may name a node, and stays in the server's log.
+			s.Failed, s.Message = true, "the mover's Job failed"
+			if jobReason.MatchString(c.Reason) {
+				s.Message += " (" + c.Reason + ")"
+			}
+			log.Printf("mover Job %s failed: %s: %s", name, c.Reason, c.Message)
 		}
 	}
 	if job.Status.Failed > 0 && !s.Failed {
@@ -382,16 +391,17 @@ func (m *MoverJobs) State(ctx context.Context, name string) (MoverState, error) 
 		if p.Status.Phase == corev1.PodPending {
 			continue
 		}
-		log, err := m.logs(ctx, p.Name)
+		text, err := m.logs(ctx, p.Name)
 		if err != nil {
 			// A log that cannot be read does not hold the line: a Job that ended is told without it, and one that runs
 			// shows no progress, which the line gives up on in time.
 			if s.Failed {
-				s.Message = strings.TrimSpace(s.Message + "; its log could not be read: " + err.Error())
+				s.Message += "; its log could not be read"
 			}
+			log.Printf("read the log of mover pod %s: %v", p.Name, err)
 			continue
 		}
-		for _, line := range strings.Split(log, "\n") {
+		for _, line := range strings.Split(text, "\n") {
 			switch {
 			case strings.HasPrefix(line, "progress "):
 				if n, err := strconv.ParseInt(strings.TrimPrefix(line, "progress "), 10, 64); err == nil {

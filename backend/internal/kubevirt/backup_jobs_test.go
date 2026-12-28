@@ -314,15 +314,24 @@ func TestJobStateWithoutLogs(t *testing.T) {
 	ctx := context.Background()
 	name, _ := m.StartBackup(ctx, testBackup, 20, "store-a")
 	client.CoreV1().Pods("fjord-vms").Create(ctx, moverPod(name, corev1.PodRunning), metav1.CreateOptions{})
-	m.logs = func(context.Context, string) (string, error) { return "", errors.New("the kubelet does not answer") }
+	m.logs = func(context.Context, string) (string, error) {
+		return "", errors.New(`Get "https://10.9.8.7:10250/containerLogs/x": dial tcp 10.9.8.7:10250`)
+	}
 	if s, err := m.State(ctx, name); err != nil || s.Failed || s.Done || s.Progress != 0 {
 		t.Fatalf("running %+v %v", s, err)
 	}
 	job, _ := client.BatchV1().Jobs("fjord-vms").Get(ctx, name, metav1.GetOptions{})
 	job.Status.Failed = 1
 	client.BatchV1().Jobs("fjord-vms").UpdateStatus(ctx, job, metav1.UpdateOptions{})
-	if s, err := m.State(ctx, name); err != nil || !s.Failed || !strings.Contains(s.Message, "log could not be read") {
+	// The kubelet's error stays in the server's log: it names a node.
+	if s, err := m.State(ctx, name); err != nil || !s.Failed || !strings.Contains(s.Message, "log could not be read") || strings.Contains(s.Message, "10.9.8.7") {
 		t.Fatalf("failed %+v %v", s, err)
+	}
+	job, _ = client.BatchV1().Jobs("fjord-vms").Get(ctx, name, metav1.GetOptions{})
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: "PodFailurePolicy", Message: "Container mover on node 10.9.8.7 failed"}}
+	client.BatchV1().Jobs("fjord-vms").UpdateStatus(ctx, job, metav1.UpdateOptions{})
+	if s, _ := m.State(ctx, name); !s.Failed || !strings.Contains(s.Message, "PodFailurePolicy") || strings.Contains(s.Message, "10.9.8.7") {
+		t.Fatalf("the Job's own words %+v", s)
 	}
 }
 
