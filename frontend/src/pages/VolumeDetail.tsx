@@ -1,15 +1,16 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Camera, HardDrive, History, Link2, Link2Off, Trash2, X } from "lucide-react";
+import { Archive, Camera, Check, HardDrive, History, Link2, Link2Off, Trash2, X } from "lucide-react";
 import { useState } from "react";
 import { Link, useParams } from "react-router";
 import { api } from "../api";
 import type { Volume } from "../api";
 import { projectPath, useProject } from "../app/Layout";
 import { useNavigateHere, useTellElsewhere } from "../app/leaving";
-import { BUSY_REFRESH_MS, isVolumeBusy, keys, LIST_REFRESH_MS, nameOr, untilLost, useSnapshots, useSnapshotsOn, useVMs, useVolumes } from "../app/queries";
+import { BUSY_REFRESH_MS, isVolumeBusy, keys, LIST_REFRESH_MS, nameOr, untilLost, useBackups, useBackupsOn, useSnapshots, useSnapshotsOn, useVMs, useVolumes } from "../app/queries";
 import { fill, formatBytes, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
 import { revertBlockReason, RevertDialog, snapshotBlockReason, SnapshotStatus, storedText, TakeSnapshotDialog, useSnapshotRefresh } from "./snapshotParts";
+import { backupBlockReason, BackupStatus, backupStoredText, CreateBackupDialog, useBackupRefresh } from "./backupParts";
 import { AttachToVMDialog, DetachDialog, useVolumeRefresh, volumeMessage, VolumeStatus, volumeStatusText } from "./volumeParts";
 import { Alert, Button, Card, DescriptionList, Empty, PageHeader, Spinner, useConfirm } from "../ui";
 import { StaleAlert } from "./listParts";
@@ -24,10 +25,21 @@ export function VolumeDetail() {
   const refresh = useVolumeRefresh(projectId);
   const vms = useVMs(projectId);
   const volumes = useVolumes(projectId);
-  const [dialog, setDialog] = useState<"" | "attach" | "detach" | "snapshot" | "revert">("");
+  const [dialog, setDialog] = useState<"" | "attach" | "detach" | "snapshot" | "revert" | "backup">("");
   const snapshotRefresh = useSnapshotRefresh(projectId);
   const snapshotsOn = useSnapshotsOn();
   const snapshots = useSnapshots(projectId, snapshotsOn);
+  const backupsOn = useBackupsOn();
+  const backups = useBackups(projectId, backupsOn);
+  const backupRefresh = useBackupRefresh(projectId);
+  const cancelRestore = useMutation({
+    mutationFn: () => api.cancelRestore(projectId, volumeId),
+    onSettled: backupRefresh,
+  });
+  const acceptRestore = useMutation({
+    mutationFn: () => api.acceptRestore(projectId, volumeId),
+    onSettled: backupRefresh,
+  });
   const detail = useQuery({
     queryKey: [...keys.volumes(projectId), volumeId],
     queryFn: ({ signal }) => api.volume(projectId, volumeId, signal),
@@ -69,7 +81,38 @@ export function VolumeDetail() {
   const loadError = [vms, ...(snapshotsOn ? [snapshots] : [])].find((query) => query.isError && !query.data)?.error;
   const blocked = volume.vmId && !vms.data ? unknown(vms) : snapshotBlockReason(t, volume, vm);
   const reverting = volume.status === "Reverting";
+  const ownBackups = (backups.data?.data ?? []).filter((b) => b.sourceId === volume.id);
+  const restoringNow = volume.status === "Restoring" && volume.restoreState !== "Cancelling";
+  // A held volume may be attached in the cluster: its status then says so, and restoreState that it is held.
+  const held = volume.restoreState === "Held";
+  const heldInUse = held && volume.status !== "Held";
+  const backupBlocked = !backups.data ? unknown(backups) : !backups.data.store.known ? t.backupStoreUnknown : backupBlockReason(t, volume);
   const revertBlocked = reverting ? undefined : snapshots.data ? revertBlockReason(t, volume, own) : unknown(snapshots);
+
+  async function onCancelRestore() {
+    const ok = await confirm({
+      title: t.volRestoreCancel,
+      message: `${volume.name} — ${t.volRestoreCancelMessage}`,
+      confirmLabel: t.volRestoreCancel,
+      cancelLabel: t.cancel,
+      danger: true,
+    });
+    if (ok) {
+      cancelRestore.mutate();
+    }
+  }
+
+  async function onKeep() {
+    const ok = await confirm({
+      title: t.volRestoreKeep,
+      message: `${volume.name} — ${t.volKeepMessage}`,
+      confirmLabel: t.volRestoreKeep,
+      cancelLabel: t.cancel,
+    });
+    if (ok) {
+      acceptRestore.mutate();
+    }
+  }
 
   async function onDelete() {
     const ok = await confirm({
@@ -97,6 +140,21 @@ export function VolumeDetail() {
         subtitle={<span className="mono">{volume.id}</span>}
         actions={
           <>
+            {restoringNow && (
+              <Button variant="danger" icon={X} loading={cancelRestore.isPending} onClick={onCancelRestore}>
+                {t.volRestoreCancel}
+              </Button>
+            )}
+            {held && (
+              <Button icon={Check} loading={acceptRestore.isPending} onClick={onKeep}>
+                {t.volRestoreKeep}
+              </Button>
+            )}
+            {backupsOn && (
+              <Button icon={Archive} disabled={Boolean(backupBlocked)} title={backupBlocked} onClick={() => setDialog("backup")}>
+                {t.backupCreate}
+              </Button>
+            )}
             {snapshotsOn && reverting && (
               <Button icon={X} loading={cancelRevert.isPending} onClick={() => cancelRevert.mutate()}>
                 {t.revertCancel}
@@ -124,8 +182,8 @@ export function VolumeDetail() {
             <Button
               variant="danger"
               icon={Trash2}
-              disabled={Boolean(volume.vmId) || isVolumeBusy(volume.status) || snapshots.isLoading}
-              title={volume.vmId ? t.volDeleteAttachedHint : undefined}
+              disabled={Boolean(volume.vmId) || heldInUse || isVolumeBusy(volume.status) || snapshots.isLoading}
+              title={volume.vmId ? t.volDeleteAttachedHint : heldInUse ? t.volDiskInUse : undefined}
               loading={remove.isPending}
               onClick={onDelete}
             >
@@ -150,6 +208,13 @@ export function VolumeDetail() {
       {volume.stateUnread && <Alert tone="warning" title={t.loadStale} />}
       {remove.isError && <Alert tone="error">{errorText(remove.error)}</Alert>}
       {cancelRevert.isError && <Alert tone="error">{errorText(cancelRevert.error)}</Alert>}
+      {cancelRestore.isError && <Alert tone="error">{errorText(cancelRestore.error)}</Alert>}
+      {acceptRestore.isError && <Alert tone="error">{errorText(acceptRestore.error)}</Alert>}
+      {held && (
+        <Alert tone="warning" title={t.volHeldTitle}>
+          {volume.restoreError || volume.statusMessage}
+        </Alert>
+      )}
       {volume.revertError && !reverting && (
         <Alert tone="warning" title={t.revertFailedTitle}>
           {volume.revertError}
@@ -165,6 +230,9 @@ export function VolumeDetail() {
             items={[
               { label: t.volSize, value: formatBytes(volume.sizeBytes) },
               { label: t.status, value: volumeStatusText(t, volume.status) },
+              ...(volume.sourceBackupId
+                ? [{ label: t.volFromBackup, value: <Link to={projectPath(projectId, `backups/${volume.sourceBackupId}`)}>{volume.sourceBackupId}</Link> }]
+                : []),
               { label: t.created, value: formatDateTime(volume.createdAt, language) },
               { label: "ID", value: <span className="mono">{volume.id}</span> },
             ]}
@@ -232,6 +300,46 @@ export function VolumeDetail() {
         </Card>
       )}
 
+      {backupsOn && (
+        <Card title={backups.data ? `${t.navBackups} (${ownBackups.length})` : t.navBackups} actions={<Link to={projectPath(projectId, "backups")}>{t.backupAll}</Link>} flush>
+          {ownBackups.length === 0 ? (
+            <p className="muted" style={{ margin: 0, padding: 16 }}>
+              {backups.data ? t.backupNone : unknown(backups)}
+            </p>
+          ) : (
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>{t.name}</th>
+                    <th>{t.status}</th>
+                    <th className="num">{t.snapStored}</th>
+                    <th>{t.created}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {ownBackups.map((b) => (
+                    <tr key={b.id}>
+                      <td>
+                        <Link to={projectPath(projectId, `backups/${b.id}`)}>{b.name}</Link>
+                      </td>
+                      <td>
+                        <BackupStatus backup={b} />
+                      </td>
+                      <td className="num">{backupStoredText(b)}</td>
+                      <td className="muted">{formatDateTime(b.createdAt, language)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+      )}
+
+      {dialog === "backup" && (
+        <CreateBackupDialog projectId={projectId} volumes={[volume]} volume={volume} backups={backups.data?.data ?? []} onClose={() => setDialog("")} />
+      )}
       {dialog === "revert" && <RevertDialog projectId={projectId} volume={volume} snapshots={own} onClose={() => setDialog("")} />}
       {dialog === "snapshot" && <TakeSnapshotDialog projectId={projectId} volume={volume} onClose={() => setDialog("")} />}
       {dialog === "attach" && (

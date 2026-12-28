@@ -40,10 +40,12 @@ export function volumeTone(status: string): Tone {
     case "Attaching":
     case "Detaching":
     case "Reverting":
+    case "Restoring":
       return "info";
     case "Failed":
       return "error";
     case "Missing":
+    case "Held":
       return "warning";
     default:
       return "neutral";

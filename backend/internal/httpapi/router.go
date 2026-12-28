@@ -68,6 +68,8 @@ type Store interface {
 	projectUsageStore
 	CreateVolume(ctx context.Context, projectID string, in domain.CreateVolumeInput) (domain.Volume, error)
 	ListVolumes(ctx context.Context, projectID string) ([]domain.Volume, error)
+	// CheckVolumeFree says whether a volume may be changed in the cluster: not while a backup of it waits or runs.
+	CheckVolumeFree(ctx context.Context, projectID string, volumeID string) error
 	GetVolume(ctx context.Context, projectID string, id string) (domain.Volume, error)
 	DeleteVolume(ctx context.Context, projectID string, id string, clusterDelete func(domain.Volume) error) error
 	// ListVolumesGoingWithVM lists the volumes a VM's delete under way takes with it, DeleteVolumeWithVM deletes one
@@ -553,7 +555,9 @@ func publicSubnetsOf(ctx context.Context, store Store, subnet domain.Subnet, exc
 }
 
 type Dependencies struct {
-	Version            string
+	Version string
+	// Backups are volume backups; nil when there is no backup store.
+	Backups            *Backups
 	Store              Store
 	Provisioner        Provisioner
 	StatusReader       StatusReader
@@ -720,6 +724,8 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			// Those of the above that the cluster did not tell of and never did before. They are true, so that nothing is
 			// hidden that may be there.
 			"unread": unread,
+			// The console hides backups when this is false: there is no backup store.
+			"backups": deps.Backups != nil,
 		})
 	})
 
@@ -1477,6 +1483,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 
 	registerVolumeRoutes(router, store, provisioner, deps.VolumeStateReader, deps.SnapshotStateReader, deps.VMMoves, vmLocks)
 	registerSnapshotRoutes(router, store, provisioner, deps.SnapshotStateReader, deps.VolumeStateReader, vmLocks)
+	registerBackupRoutes(router, deps.Backups, store, provisioner, deps.VolumeStateReader, deps.SnapshotStateReader, vmLocks)
 	registerRevertRoutes(router, store, provisioner, deps.VolumeStateReader, deps.SnapshotStateReader, vmLocks)
 	registerVMRevertRoutes(router, store, provisioner, deps.SnapshotStateReader, vmLocks)
 	registerCDROMRoutes(router, store, provisioner, deps.SnapshotStateReader, vmLocks)

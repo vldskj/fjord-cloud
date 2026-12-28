@@ -34,7 +34,7 @@ const imageVolumeBytes = `COALESCE(ceil(COALESCE(i.min_root_disk_bytes, floor(i.
 // A Kubernetes cluster counts with the workers it is to have, which come some time after they were asked for, or with
 // those that stay when they are more, and with those that are leaving, as new ones do not wait for them. An upgrade
 // has one more for a while, but adds it only when none is leaving. A snapshot
-// counts with the size of its disk, and an image with the volume it is kept in (domain.ImageCacheBytes), which is deleted when
+// and a backup count with the size of their disk, and an image with the volume it is kept in (domain.ImageCacheBytes), which is deleted when
 // the image fails. A VM also has a copy of each ISO in its CD-ROMs, which counts as disk until it is taken out. id is an
 // SQL expression.
 func projectAmounts(id string) string {
@@ -63,6 +63,8 @@ func projectAmounts(id string) string {
 		domain.QuotaSnapshotBytes:      sum("size_bytes", of("snapshots")),
 		domain.QuotaImageBytes:         sum(imageVolumeBytes, `images i WHERE i.project_id = `+id+` AND i.cache_volume <> '' AND i.cache_status <> 'Failed'`),
 		domain.QuotaFloatingIPs:        sum("1", of("floating_ips")),
+		domain.QuotaBackups:            sum("1", of("backups")),
+		domain.QuotaBackupBytes:        sum("size_bytes", of("backups")),
 	}
 	columns := make([]string, len(domain.QuotaResources))
 	for i, r := range domain.QuotaResources {

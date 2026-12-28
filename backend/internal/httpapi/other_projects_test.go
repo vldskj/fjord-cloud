@@ -124,30 +124,38 @@ var projectCalls = map[string][]projectCall{
 	"POST /vms": {
 		{path: "/vms", body: newVM + `"imageId":"<image>","securityGroupIds":["<group>"]}`},
 		{path: "/vms", body: newVM + `"boot":{"iso":"<iso>","driverIso":"<driverISO>","osType":"windows"}}`}},
-	"GET /vms/{vmID}":                   {{path: "/vms/<vm>"}},
-	"DELETE /vms/{vmID}":                {{path: "/vms/<vm>"}},
-	"DELETE /vms/{vmID}/cdroms/{index}": {{path: "/vms/<isoVM>/cdroms/0"}},
-	"PUT /vms/{vmID}/cdrom":             {{path: "/vms/<vm>/cdrom", body: `{"imageId":"<iso>"}`}},
-	"DELETE /vms/{vmID}/cdrom":          {{path: "/vms/<vm>/cdrom"}},
-	"GET /vms/{vmID}/console":           {{path: "/vms/<vm>/console"}},
-	"GET /vms/{vmID}/console/log":       {{path: "/vms/<vm>/console/log"}},
-	"GET /vms/{vmID}/usage":             {{path: "/vms/<vm>/usage?range=1h"}, {path: "/vms/<vm>/usage?range=24h"}},
-	"GET /vms/{vmID}/console/stream":    {{path: "/vms/<vm>/console/stream"}},
-	"POST /vms/{vmID}/force-stop":       {{path: "/vms/<vm>/force-stop"}},
-	"POST /vms/{vmID}/restart":          {{path: "/vms/<vm>/restart"}},
-	"POST /vms/{vmID}/revert":           {{path: "/vms/<vm>/revert", body: `{"snapshotId":"<rootSnapshot>"}`}},
-	"DELETE /vms/{vmID}/revert":         {{path: "/vms/<vm>/revert", own: http.StatusConflict}},
-	"PUT /vms/{vmID}/security-groups":   {{path: "/vms/<vm>/security-groups", body: `{"securityGroupIds":["<freeGroup>"]}`}},
-	"POST /vms/{vmID}/start":            {{path: "/vms/<vm>/start"}},
-	"POST /vms/{vmID}/stop":             {{path: "/vms/<vm>/stop"}},
-	"GET /vms/{vmID}/vnc":               {{path: "/vms/<vm>/vnc"}},
-	"GET /volumes":                      {{path: "/volumes"}},
-	"GET /volumes/{volumeID}":           {{path: "/volumes/<volume>"}},
-	"DELETE /volumes/{volumeID}":        {{path: "/volumes/<volume>"}},
-	"POST /volumes/{volumeID}/attach":   {{path: "/volumes/<volume>/attach", body: `{"vmId":"<vm>"}`}},
-	"POST /volumes/{volumeID}/detach":   {{path: "/volumes/<usedVolume>/detach"}},
-	"POST /volumes/{volumeID}/revert":   {{path: "/volumes/<volume>/revert", body: `{"snapshotId":"<snapshot>"}`}},
-	"DELETE /volumes/{volumeID}/revert": {{path: "/volumes/<volume>/revert", own: http.StatusConflict}},
+	"GET /vms/{vmID}":                         {{path: "/vms/<vm>"}},
+	"DELETE /vms/{vmID}":                      {{path: "/vms/<vm>"}},
+	"DELETE /vms/{vmID}/cdroms/{index}":       {{path: "/vms/<isoVM>/cdroms/0"}},
+	"PUT /vms/{vmID}/cdrom":                   {{path: "/vms/<vm>/cdrom", body: `{"imageId":"<iso>"}`}},
+	"DELETE /vms/{vmID}/cdrom":                {{path: "/vms/<vm>/cdrom"}},
+	"GET /vms/{vmID}/console":                 {{path: "/vms/<vm>/console"}},
+	"GET /vms/{vmID}/console/log":             {{path: "/vms/<vm>/console/log"}},
+	"GET /vms/{vmID}/usage":                   {{path: "/vms/<vm>/usage?range=1h"}, {path: "/vms/<vm>/usage?range=24h"}},
+	"GET /vms/{vmID}/console/stream":          {{path: "/vms/<vm>/console/stream"}},
+	"POST /vms/{vmID}/force-stop":             {{path: "/vms/<vm>/force-stop"}},
+	"POST /vms/{vmID}/restart":                {{path: "/vms/<vm>/restart"}},
+	"POST /vms/{vmID}/revert":                 {{path: "/vms/<vm>/revert", body: `{"snapshotId":"<rootSnapshot>"}`}},
+	"DELETE /vms/{vmID}/revert":               {{path: "/vms/<vm>/revert", own: http.StatusConflict}},
+	"PUT /vms/{vmID}/security-groups":         {{path: "/vms/<vm>/security-groups", body: `{"securityGroupIds":["<freeGroup>"]}`}},
+	"POST /vms/{vmID}/start":                  {{path: "/vms/<vm>/start"}},
+	"POST /vms/{vmID}/stop":                   {{path: "/vms/<vm>/stop"}},
+	"GET /vms/{vmID}/vnc":                     {{path: "/vms/<vm>/vnc"}},
+	"GET /volumes":                            {{path: "/volumes"}},
+	"GET /volumes/{volumeID}":                 {{path: "/volumes/<volume>"}},
+	"DELETE /volumes/{volumeID}":              {{path: "/volumes/<volume>"}},
+	"POST /volumes/{volumeID}/attach":         {{path: "/volumes/<volume>/attach", body: `{"vmId":"<vm>"}`}},
+	"POST /volumes/{volumeID}/detach":         {{path: "/volumes/<usedVolume>/detach"}},
+	"POST /volumes/{volumeID}/revert":         {{path: "/volumes/<volume>/revert", body: `{"snapshotId":"<snapshot>"}`}},
+	"DELETE /volumes/{volumeID}/revert":       {{path: "/volumes/<volume>/revert", own: http.StatusConflict}},
+	"GET /volumes/{volumeID}/backup-estimate": {{path: "/volumes/<volume>/backup-estimate"}},
+	"POST /volumes/{volumeID}/restore/accept": {{path: "/volumes/<heldVolume>/restore/accept"}},
+	"POST /volumes/{volumeID}/restore/cancel": {{path: "/volumes/<restoringVolume>/restore/cancel"}},
+	"GET /backups":                            {{path: "/backups"}},
+	"POST /backups":                           {{path: "/backups", body: `{"name":"new","volumeId":"<volume>"}`}},
+	"GET /backups/{backupID}":                 {{path: "/backups/<backup>"}},
+	"DELETE /backups/{backupID}":              {{path: "/backups/<freeBackup>"}},
+	"POST /backups/{backupID}/volumes":        {{path: "/backups/<backup>/volumes", body: `{"name":"new"}`}},
 	"POST /volumes": {
 		{path: "/volumes", body: `{"name":"new","sizeGiB":1,"vmId":"<vm>"}`},
 		{path: "/volumes", body: `{"name":"new","snapshotId":"<snapshot>"}`}},
@@ -210,6 +218,7 @@ func newTwoProjects(t *testing.T, database string, before *twoProjects) *twoProj
 		VolumeStateReader: w.volumes, SnapshotStateReader: w.halted, Containers: w.pods, VMUsage: store,
 		Kubernetes: &Kubernetes{Store: store, ControlPlanes: w.k8s, Tenants: w.k8s, Workers: fakeWorkers{w.k8s}, Links: w.k8s,
 			Versions: []string{"v1.37.0", "v1.36.0"}, MaxClusters: 9}}
+	w.deps.Backups = &Backups{Store: store, Line: NewBackupLine(store, newFakeMover(), w.volumes, w.vms, 0), ReadMiBps: 40}
 	w.router = NewRouterWithDependencies(w.deps)
 	return w
 }
@@ -310,6 +319,7 @@ func (w *twoProjects) fill(project, prefix, net string) things {
 	w.sql(`UPDATE virtual_machines SET reverting_to = $2 WHERE id = $1`, made["usedVM"], made["vmRevertSnapshot"])
 	w.sql(`UPDATE images SET source_snapshot_id = $2, cache_status = 'Pending' WHERE id = $1`, made["filling"], made["imageSnapshot"])
 	w.sql(`UPDATE snapshots SET ready_at = now()`) // or it is written down when somebody looks at them
+	w.backups(project, add)
 	add("container", "/containers", `{"name":"NAME","image":"nginx:1.27","cpuMillis":500,"memoryBytes":536870912,"subnetId":"<subnet>","securityGroupIds":["<group>"]}`)
 	add("loadBalancer", "/load-balancers", `{"name":"NAME","subnetId":"<subnet>","listeners":[{"port":80,"targetPort":80,"vmIds":["<usedVM>"]}]}`)
 	add("floatingIP", "/floating-ips", "")
@@ -752,5 +762,37 @@ func TestLocksGoByProject(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// backups gives a project two ready backups, of a volume of their own, and a volume being made from one and one held.
+func (w *twoProjects) backups(project string, add func(kind, path, body string) string) {
+	w.t.Helper()
+	ctx := context.Background()
+	if _, err := w.store.AdoptStoreID(ctx, "store-a"); err != nil {
+		w.t.Fatal(err)
+	}
+	if err := w.store.RecordStoreCheck(ctx, storepkg.StoreCheck{StoreID: "store-a", FreeBytes: 1 << 40, TotalBytes: 1 << 41}, ""); err != nil {
+		w.t.Fatal(err)
+	}
+	w.volumes[add("backedVolume", "/volumes", `{"name":"NAME","sizeGiB":1}`)] = kubevirt.VolumeState{Status: kubevirt.VolumeAvailable}
+	for _, kind := range []string{"backup", "freeBackup"} {
+		id := add(kind, "/backups", `{"name":"NAME","volumeId":"<backedVolume>"}`)
+		b, err := w.store.GetBackup(ctx, project, id)
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		if err := w.store.StartBackupWork(ctx, domain.BackupWork{Kind: storepkg.BackupWorkBackup, Backup: b}); err != nil {
+			w.t.Fatal(err)
+		}
+		if err := w.store.FinishBackup(ctx, id, []domain.BackupDisk{{File: "disk-0.img.gz", SizeBytes: b.SizeBytes}}, ""); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+	w.volumes[add("restoringVolume", "/backups/<backup>/volumes", `{"name":"NAME"}`)] = kubevirt.VolumeState{Status: kubevirt.VolumeAvailable}
+	held := add("heldVolume", "/backups/<backup>/volumes", `{"name":"NAME"}`)
+	w.volumes[held] = kubevirt.VolumeState{Status: kubevirt.VolumeAvailable}
+	if err := w.store.HoldQueuedRestore(ctx, held, "found attached"); err != nil {
+		w.t.Fatal(err)
 	}
 }

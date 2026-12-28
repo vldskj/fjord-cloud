@@ -3,10 +3,10 @@ import { RefreshCw } from "lucide-react";
 import { Link } from "react-router";
 import { api } from "../../api";
 import type { Host, StorageUsage } from "../../api";
-import { keys, LIST_REFRESH_MS } from "../../app/queries";
-import { fill, formatBytes, formatTime } from "../../format";
+import { keys, LIST_REFRESH_MS, useBackupsOn } from "../../app/queries";
+import { fill, formatBytes, formatDateTime, formatTime } from "../../format";
 import { statusTone, useI18n } from "../../i18n";
-import { Alert, Badge, Button, Card, Empty, PageHeader, Spinner } from "../../ui";
+import { Alert, Badge, Button, Card, DescriptionList, Empty, PageHeader, Spinner } from "../../ui";
 import { StaleAlert } from "../listParts";
 import { HostBadges, HostDown, hostPath, Share, since, whyNoVms } from "./hostParts";
 
@@ -15,6 +15,7 @@ export function Cluster() {
   const preflight = useQuery({ queryKey: keys.preflight, queryFn: ({ signal }) => api.preflight(signal), refetchInterval: LIST_REFRESH_MS });
   const hosts = useQuery({ queryKey: keys.adminHosts, queryFn: ({ signal }) => api.admin.hosts(signal), refetchInterval: LIST_REFRESH_MS });
   const storage = useQuery({ queryKey: keys.adminStorage, queryFn: ({ signal }) => api.admin.storage(signal), refetchInterval: 60000 });
+  const backupsOn = useBackupsOn();
 
   return (
     <>
@@ -98,6 +99,8 @@ export function Cluster() {
           </div>
         )}
       </Card>
+
+      {backupsOn && <BackupStoreCard />}
     </>
   );
 }
@@ -222,5 +225,54 @@ function HostTable({ hosts }: { hosts: Host[] }) {
         </tbody>
       </table>
     </div>
+  );
+}
+
+// BackupStoreCard shows the backup store: where it is, how full, when it was last checked, and whether its work is stuck.
+function BackupStoreCard() {
+  const { t, language, errorText } = useI18n();
+  const store = useQuery({ queryKey: keys.backupStore, queryFn: ({ signal }) => api.admin.backupStore(signal), refetchInterval: 30000 });
+  const view = store.data;
+  const storage = { same: t.backupStorageSame, other: t.backupStorageOther, unknown: t.backupStorageUnknown };
+  return (
+    <Card title={t.backupStoreCard}>
+      {store.isLoading ? (
+        <Spinner label={t.loading} />
+      ) : !view ? (
+        <Alert tone="error">{errorText(store.error)}</Alert>
+      ) : (
+        <DescriptionList
+          items={[
+            { label: t.backupStoreKind, value: storage[view.storage] ?? view.storage },
+            {
+              label: t.backupStoreState,
+              value: (
+                <Badge tone={view.known ? "success" : "warning"} dot>
+                  {view.known ? t.backupStoreReady : t.backupStoreNotChecked}
+                </Badge>
+              ),
+            },
+            ...(view.checkError ? [{ label: t.backupStoreError, value: <span style={{ overflowWrap: "anywhere" }}>{view.checkError}</span> }] : []),
+            {
+              label: t.backupStoreSpace,
+              value: view.totalBytes ? fill(t.backupStoreSpaceOf, { free: formatBytes(view.freeBytes ?? 0), total: formatBytes(view.totalBytes) }) : "—",
+            },
+            { label: t.backupStoreReadLimit, value: view.readMiBps ? `${view.readMiBps} MiB/s` : "—" },
+            { label: t.backupStoreWaiting, value: view.waiting === undefined ? "—" : fill(t.backupStoreWaitingCount, { n: view.waiting }) },
+            { label: t.backupStoreChecked, value: view.checkedAt ? formatDateTime(view.checkedAt, language) : "—" },
+            {
+              label: t.backupStoreLine,
+              value: view.stuck ? (
+                <Badge tone="error" dot>
+                  {fill(t.backupStoreStuckSince, { since: view.stuckSince ? formatDateTime(view.stuckSince, language) : "—" })}
+                </Badge>
+              ) : (
+                t.backupStoreFlowing
+              ),
+            },
+          ]}
+        />
+      )}
+    </Card>
   );
 }

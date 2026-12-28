@@ -295,3 +295,39 @@ func TestMoveVMs(t *testing.T) {
 		t.Error("true is neither on nor off")
 	}
 }
+
+func TestBackups(t *testing.T) {
+	for _, k := range []string{"FJORD_BACKUP_PVC", "FJORD_MOVER_IMAGE", "FJORD_BACKUP_READ_MIBPS", "FJORD_BACKUP_RESERVE_PERCENT", "FJORD_BACKUP_AVOID_CONTROL_PLANE"} {
+		t.Setenv(k, "")
+	}
+	if b, err := Load().Backups(); err != nil || b.StoreClaim != "" {
+		t.Fatalf("off by default: %+v %v", b, err)
+	}
+	t.Setenv("FJORD_BACKUP_PVC", "fjord-backups")
+	if _, err := Load().Backups(); err == nil {
+		t.Fatal("a store without a mover image was accepted")
+	}
+	t.Setenv("FJORD_MOVER_IMAGE", "ghcr.io/x/fjord-api:abc")
+	b, err := Load().Backups()
+	if err != nil || b.StoreClaim != "fjord-backups" || b.Image != "ghcr.io/x/fjord-api:abc" || b.ReadMiBps != 40 || b.ReservePercent != 0 || !b.AvoidControlPlane {
+		t.Fatalf("defaults: %+v %v", b, err)
+	}
+	t.Setenv("FJORD_BACKUP_READ_MIBPS", "100")
+	t.Setenv("FJORD_BACKUP_RESERVE_PERCENT", "10")
+	t.Setenv("FJORD_BACKUP_AVOID_CONTROL_PLANE", "false")
+	if b, err := Load().Backups(); err != nil || b.ReadMiBps != 100 || b.ReservePercent != 10 || b.AvoidControlPlane {
+		t.Fatalf("set: %+v %v", b, err)
+	}
+	for k, bad := range map[string]string{"FJORD_BACKUP_READ_MIBPS": "0", "FJORD_BACKUP_RESERVE_PERCENT": "95", "FJORD_BACKUP_AVOID_CONTROL_PLANE": "yes"} {
+		t.Run(k, func(t *testing.T) {
+			t.Setenv(k, bad)
+			if _, err := Load().Backups(); err == nil {
+				t.Errorf("%s=%s was accepted", k, bad)
+			}
+		})
+	}
+	t.Setenv("FJORD_BACKUP_PVC", "Not_A_Name")
+	if _, err := Load().Backups(); err == nil {
+		t.Fatal("a bad claim name was accepted")
+	}
+}
