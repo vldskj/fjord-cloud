@@ -83,7 +83,7 @@ func TestVMDeleteTakesTheVolumesAskedFor(t *testing.T) {
 	mark := prefix + "-mark"
 	c := e.openConsole(t, project, a)
 	c.login()
-	if rc, out := c.run(fmt.Sprintf("printf %s | sudo dd of=%s bs=512 count=1 conv=fsync", mark, kept.DevicePath), time.Minute); rc != 0 {
+	if rc, out := c.run(fmt.Sprintf("printf %s | sudo dd of=%s bs=512 count=1 conv=fsync", mark, c.guestDisk(kept.DevicePath)), time.Minute); rc != 0 {
 		t.Fatalf("write the mark: %d %s", rc, out)
 	}
 	// And one on the root disk, to read back from a volume made of its snapshot once the VM is gone.
@@ -178,7 +178,7 @@ func TestVMDeleteTakesTheVolumesAskedFor(t *testing.T) {
 	})
 	c = e.openConsole(t, project, d)
 	c.login()
-	if rc, out := c.run(fmt.Sprintf("sudo dd if=%s bs=%d count=1 2>/dev/null", kept.DevicePath, len(mark)), time.Minute); rc != 0 || !strings.Contains(out, mark) {
+	if rc, out := c.value(fmt.Sprintf("sudo dd if=%s bs=%d count=1 2>/dev/null", c.guestDisk(kept.DevicePath), len(mark)), time.Minute); rc != 0 || out != mark {
 		t.Fatalf("the mark on the kept volume: %d %q", rc, out)
 	}
 	restoredID := ours()[restored].ID
@@ -188,7 +188,8 @@ func TestVMDeleteTakesTheVolumesAskedFor(t *testing.T) {
 		copied = ours()[restored]
 		return copied.Status == "InUse" && copied.DevicePath != "", copied.Status
 	})
-	if rc, out := c.run(fmt.Sprintf("sudo grep -a -c %s %s", rootMark, copied.DevicePath), 5*time.Minute); rc != 0 || strings.TrimSpace(out) == "0" {
+	// CirrOS keeps its root file system on the disk's first partition.
+	if rc, out := c.fileOn(c.guestDisk(copied.DevicePath)+"1", "/fjord-root-mark"); rc != 0 || out != rootMark {
 		t.Fatalf("the root mark in a volume made of the snapshot of a deleted VM's root disk: %d %q", rc, out)
 	}
 	e.mustCall(t, http.MethodDelete, base+"/vms/"+d, nil, http.StatusAccepted, nil)
