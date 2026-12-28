@@ -202,7 +202,7 @@ type Provisioner interface {
 	MediaDrive(ctx context.Context, vm domain.VirtualMachine) (drive bool, holds int, err error)
 	InsertMedia(ctx context.Context, vm domain.VirtualMachine, iso domain.Image, generation int) error
 	EjectMedia(ctx context.Context, vm domain.VirtualMachine) error
-	DeleteMedia(ctx context.Context, vm domain.VirtualMachine, generation int) error
+	DeleteMedia(ctx context.Context, vm domain.VirtualMachine, generations []int) error
 }
 
 // ImageCache keeps registered images imported in the cluster so VMs clone them instead of downloading.
@@ -313,8 +313,8 @@ func (noopProvisioner) MediaDrive(context.Context, domain.VirtualMachine) (bool,
 func (noopProvisioner) InsertMedia(context.Context, domain.VirtualMachine, domain.Image, int) error {
 	return nil
 }
-func (noopProvisioner) EjectMedia(context.Context, domain.VirtualMachine) error       { return nil }
-func (noopProvisioner) DeleteMedia(context.Context, domain.VirtualMachine, int) error { return nil }
+func (noopProvisioner) EjectMedia(context.Context, domain.VirtualMachine) error         { return nil }
+func (noopProvisioner) DeleteMedia(context.Context, domain.VirtualMachine, []int) error { return nil }
 
 type noopStatusReader struct{}
 
