@@ -310,6 +310,22 @@ func TestImageCacheIsRequestedAndCleanedUp(t *testing.T) {
 	}
 }
 
+// What an answer leaves out of why an image cannot be fetched is in the API's log, without what a signed URL opens with.
+func TestWhyAnImageCannotBeFetchedIsLogged(t *testing.T) {
+	logged := collectLog(t)
+	err := fmt.Errorf(`%w: Get "https://nowhere.example/a.img?X-Signature=opensesame&n=1": dial tcp: lookup nowhere.example on 10.96.0.10:53: no such host`, imageprobe.ErrUnreachable)
+	router := NewRouterWithDependencies(Dependencies{Version: "test", Store: &fakeCatalogStore{}, ImageProber: fakeImageProber{err: err}})
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/projects/platform/images",
+		strings.NewReader(`{"name":"new","osType":"linux","sourceUrl":"https://nowhere.example/a.img?X-Signature=opensesame&n=1"}`)))
+	if errorCode(t, rec) != "IMAGE_SOURCE_UNREACHABLE" {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if text := logged.String(); !strings.Contains(text, `"new"`) || !strings.Contains(text, `a.img?…": dial tcp: lookup nowhere.example on 10.96.0.10:53`) || strings.Contains(text, "opensesame") {
+		t.Errorf("logged %q", text)
+	}
+}
+
 // A mistyped name is answered with the name, not with which server was asked for it.
 func TestUnreachableImageURLHidesServers(t *testing.T) {
 	err := fmt.Errorf(`%w: Get "https://nowhere.example/a.img": dial tcp: lookup nowhere.example on 10.96.0.10:53: no such host`, imageprobe.ErrUnreachable)
