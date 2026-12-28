@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"strings"
@@ -90,6 +91,20 @@ func (b *Backups) estimate(ctx context.Context, bytes int64) (int64, error) {
 
 // backupRecord is the admin route that deletes a backup's record only.
 const backupRecord = "/api/v1/admin/backup-records/{projectID}/{backupID}"
+
+// storeLostAfter is how long after a check last read the store it counts as lost, for its records alone to go. A
+// failed check or a hung line says nothing on its own: a mover pod that did not start, or a server that is down for an
+// hour, is not a store lost.
+const storeLostAfter = 24 * time.Hour
+
+// storeLostFrom says whether the store may still be there, read by a check less than storeLostAfter ago, and from when
+// it counts as lost. A store found to be another one is lost at once.
+func storeLostFrom(st domain.BackupStoreState) (time.Time, bool) {
+	if st.CheckError == storepkg.StoreNotThisOne || st.ReadAt == nil || st.ReadAge >= storeLostAfter {
+		return time.Time{}, false
+	}
+	return st.ReadAt.Add(storeLostAfter), true
+}
 
 // backupStoreView is what the console is told of the store. Known is false until a check has found the mark this
 // database keeps, and whenever the last one did not.
@@ -529,13 +544,15 @@ func registerBackupRoutes(router chi.Router, backups *Backups, store Store, prov
 		// Named now: once the record is gone nothing else tells which backup it was.
 		auditName(w, b.Name)
 		auditDetail(w, "record-only", "files-left-on-store")
-		view, err := backups.view(r.Context(), false)
+		st, err := backups.Store.GetBackupStore(r.Context())
 		if err != nil {
 			writeBackupError(w, err)
 			return
 		}
-		if view.Known {
-			writeError(w, http.StatusConflict, "BACKUP_STORE_READABLE", "the backup store can be read; delete the backup from its project so its files go too")
+		if from, readable := storeLostFrom(st); readable {
+			writeError(w, http.StatusConflict, "BACKUP_STORE_READABLE", fmt.Sprintf("the backup store was read at %s; unless a check reads it again, "+
+				"a backup's record alone can be deleted 24 hours after that, from %s. Until then delete the backup from its project so its files go too",
+				st.ReadAt.UTC().Format(time.RFC3339), from.UTC().Format(time.RFC3339)))
 			return
 		}
 		gone, err := backups.Store.ForgetBackup(r.Context(), projectID, id)

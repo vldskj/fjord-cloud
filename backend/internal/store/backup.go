@@ -75,6 +75,10 @@ ALTER TABLE backup_store
   ADD COLUMN IF NOT EXISTS work_failure text NOT NULL DEFAULT '',
   ADD COLUMN IF NOT EXISTS work_result text NOT NULL DEFAULT '';
 ALTER TABLE backups ADD COLUMN IF NOT EXISTS retry_at timestamptz;
+
+-- store_read_at is when a check last read this store, mark and all. A version before it kept only the last check, so a
+-- last check that went well counts too (GetBackupStore).
+ALTER TABLE backup_store ADD COLUMN IF NOT EXISTS store_read_at timestamptz;
 `
 
 var (
@@ -729,10 +733,13 @@ RETURNING `+volumeSelectColumns, projectID, volumeID))
 func (p *Postgres) GetBackupStore(ctx context.Context) (domain.BackupStoreState, error) {
 	var s domain.BackupStoreState
 	var age *float64
-	err := p.pool.QueryRow(ctx, `SELECT store_id, last_project, checked_at, extract(epoch FROM now() - checked_at)::float8, check_error,
-  free_bytes, total_bytes FROM backup_store`).
-		Scan(&s.StoreID, &s.LastProject, &s.CheckedAt, &age, &s.CheckError, &s.FreeBytes, &s.TotalBytes)
-	s.CheckAge = seconds(age)
+	var readAge *float64
+	err := p.pool.QueryRow(ctx, `
+SELECT store_id, last_project, checked_at, extract(epoch FROM now() - checked_at)::float8, check_error, free_bytes, total_bytes,
+  read_at, extract(epoch FROM now() - read_at)::float8
+FROM (SELECT *, GREATEST(store_read_at, CASE WHEN check_error = '' THEN checked_at END) AS read_at FROM backup_store) s`).
+		Scan(&s.StoreID, &s.LastProject, &s.CheckedAt, &age, &s.CheckError, &s.FreeBytes, &s.TotalBytes, &s.ReadAt, &readAge)
+	s.CheckAge, s.ReadAge = seconds(age), seconds(readAge)
 	return s, err
 }
 
@@ -744,6 +751,9 @@ func (p *Postgres) AdoptStoreID(ctx context.Context, id string) (string, error) 
 UPDATE backup_store SET store_id = CASE WHEN store_id = '' THEN $1 ELSE store_id END RETURNING store_id`, id).Scan(&kept)
 	return kept, err
 }
+
+// StoreNotThisOne is the error of a check that read a store whose mark is not the one this database keeps.
+const StoreNotThisOne = "the backup store is not the one this database knows"
 
 // StoreCheck is what a check of the store found: the mark, the space, and the backups whose files are there.
 type StoreCheck struct {
@@ -764,10 +774,10 @@ func (p *Postgres) RecordStoreCheck(ctx context.Context, c StoreCheck, why strin
 			return err
 		}
 		if why == "" && (kept == "" || c.StoreID != kept) {
-			why = "the backup store is not the one this database knows"
+			why = StoreNotThisOne
 		}
 		if _, err := tx.Exec(ctx, `
-UPDATE backup_store SET checked_at = now(), check_error = $1,
+UPDATE backup_store SET checked_at = now(), check_error = $1, store_read_at = CASE WHEN $1 = '' THEN now() ELSE store_read_at END,
   free_bytes = CASE WHEN $1 = '' THEN $2 ELSE free_bytes END, total_bytes = CASE WHEN $1 = '' THEN $3 ELSE total_bytes END`,
 			why, c.FreeBytes, c.TotalBytes); err != nil {
 			return err

@@ -18,7 +18,7 @@ func backupTestDB(t *testing.T) (*Postgres, context.Context, string) {
 	exec(t, db, `DELETE FROM backups`)
 	exec(t, db, `UPDATE volumes SET restore_state = '' WHERE restore_state <> ''`)
 	exec(t, db, `UPDATE virtual_machines SET restore_state = '' WHERE restore_state <> ''`)
-	exec(t, db, `UPDATE backup_store SET work_kind = '', work_id = '', last_project = '', store_id = '', check_error = ''`)
+	exec(t, db, `UPDATE backup_store SET work_kind = '', work_id = '', last_project = '', store_id = '', check_error = '', store_read_at = NULL`)
 	t.Cleanup(func() {
 		exec(t, db, `DELETE FROM backups`)
 		exec(t, db, `UPDATE volumes SET restore_state = '' WHERE restore_state <> ''`)
@@ -431,6 +431,51 @@ func TestStoreCheck(t *testing.T) {
 	}
 	if state(here) != "" {
 		t.Fatalf("failed check: %q", state(here))
+	}
+}
+
+// The store keeps when a check last read it, mark and all: a failed check or another store leaves that as it was. A
+// check that went well under a version that did not keep it counts too.
+func TestTheStoreKeepsWhenItWasLastRead(t *testing.T) {
+	db, ctx, _ := backupTestDB(t)
+	if _, err := db.AdoptStoreID(ctx, "store-a"); err != nil {
+		t.Fatal(err)
+	}
+	readAt := func() *time.Time {
+		t.Helper()
+		s, err := db.GetBackupStore(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.ReadAt
+	}
+	exec(t, db, `UPDATE backup_store SET checked_at = NULL`)
+	if at := readAt(); at != nil {
+		t.Fatalf("never read: %v", at)
+	}
+	if err := db.RecordStoreCheck(ctx, StoreCheck{StoreID: "store-a"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	read := readAt()
+	if read == nil {
+		t.Fatal("a check that read the store is not kept")
+	}
+	exec(t, db, `UPDATE backup_store SET store_read_at = store_read_at - interval '2 days', checked_at = checked_at - interval '2 days'`)
+	for why, check := range map[string]StoreCheck{"the pod did not start": {}, "": {StoreID: "store-b"}} {
+		if err := db.RecordStoreCheck(ctx, check, why); err != nil {
+			t.Fatal(err)
+		}
+		if s, _ := db.GetBackupStore(ctx); s.ReadAt == nil || s.ReadAge < 47*time.Hour {
+			t.Fatalf("after a check %q of %q: read %v, %v ago", why, check.StoreID, s.ReadAt, s.ReadAge)
+		}
+	}
+	if s, _ := db.GetBackupStore(ctx); s.CheckError != StoreNotThisOne {
+		t.Fatalf("another store: %q", s.CheckError)
+	}
+	// As a version before it left the row: the last check went well, and when the store was read is not kept.
+	exec(t, db, `UPDATE backup_store SET store_read_at = NULL, check_error = '', checked_at = now() - interval '1 hour'`)
+	if s, _ := db.GetBackupStore(ctx); s.ReadAt == nil || s.ReadAge < 59*time.Minute || s.ReadAge > 61*time.Minute {
+		t.Fatalf("a check that went well before: read %v, %v ago", s.ReadAt, s.ReadAge)
 	}
 }
 

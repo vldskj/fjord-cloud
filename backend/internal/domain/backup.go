@@ -144,6 +144,9 @@ type BackupStoreState struct {
 	CheckError string
 	FreeBytes  int64
 	TotalBytes int64
+	// ReadAt is when a check last read this store, and ReadAge how long ago, by the database's clock; nil when none has.
+	ReadAt  *time.Time
+	ReadAge time.Duration
 }
 
 // GuestName is the name a VM's guest has: the one it kept from a backup, or what KubeVirt makes of the VM's ID, the

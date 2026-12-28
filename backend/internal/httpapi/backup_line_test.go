@@ -176,7 +176,8 @@ func newLineTest(t *testing.T) *lineTest {
 func (lt *lineTest) later(d time.Duration) {
 	lt.t.Helper()
 	if _, err := lt.sql.Exec(lt.ctx, `UPDATE backup_store SET work_progress_at = work_progress_at - $1::interval,
-  work_outcome_at = work_outcome_at - $1::interval, checked_at = checked_at - $1::interval`, fmt.Sprintf("%d seconds", int(d.Seconds()))); err != nil {
+  work_outcome_at = work_outcome_at - $1::interval, checked_at = checked_at - $1::interval,
+  store_read_at = store_read_at - $1::interval`, fmt.Sprintf("%d seconds", int(d.Seconds()))); err != nil {
 		lt.t.Fatal(err)
 	}
 }
