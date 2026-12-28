@@ -1,18 +1,31 @@
 import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
 import { Link, useParams } from "react-router";
 import { api } from "../../api";
 import { projectPath } from "../../app/Layout";
-import { keys, LIST_REFRESH_MS } from "../../app/queries";
+import { BUSY_REFRESH_MS, keys, LIST_REFRESH_MS } from "../../app/queries";
 import { fill, formatBytes, formatDateTime } from "../../format";
 import { statusTone, useI18n } from "../../i18n";
-import { Alert, Badge, Card, DescriptionList, Empty, PageHeader, Spinner } from "../../ui";
+import { Alert, Badge, Button, Card, DescriptionList, Empty, PageHeader, Spinner, useSelection } from "../../ui";
 import { StaleAlert } from "../listParts";
 import { HostBadges, HostDown, whyNoVms } from "./hostParts";
+import { MoveDialog, MovesNotLoaded, MoveState, RecentMoves, useMoves } from "./moves";
 
 export function HostDetail() {
   const { t, language, statusText, errorText } = useI18n();
   const { hostName = "" } = useParams();
-  const query = useQuery({ queryKey: keys.adminHost(hostName), queryFn: ({ signal }) => api.admin.host(hostName, signal), refetchInterval: LIST_REFRESH_MS });
+  const moves = useMoves(hostName);
+  const query = useQuery({
+    queryKey: keys.adminHost(hostName),
+    queryFn: ({ signal }) => api.admin.host(hostName, signal),
+    refetchInterval: moves.busy ? BUSY_REFRESH_MS : LIST_REFRESH_MS,
+  });
+  const [moving, setMoving] = useState(false);
+  // What can be checked: a VM that runs, that the database knows, and that is not on its way already.
+  const choosable = (query.data?.virtualMachines ?? []).filter(
+    (vm) => moves.on && vm.status === "Running" && vm.projectName && !vm.clusterId && !moves.under(vm.id),
+  );
+  const selection = useSelection(choosable, (vm) => vm.id);
   const crumbs = [{ label: t.adminClusterTitle, to: "/admin/cluster" }, { label: hostName }];
   if (query.isLoading) {
     return <Empty title={<Spinner label={t.loading} />} />;
@@ -32,11 +45,22 @@ export function HostDetail() {
       <PageHeader title={host.name} crumbs={crumbs} badge={<HostBadges host={host} />} />
       <StaleAlert query={query} />
       <HostDown host={host} />
+      <MovesNotLoaded moves={moves} />
       <Card
         title={
           <>
             {t.navVMs} {!host.virtualMachinesUnread && <span className="list-card-count">({vms.length})</span>}
           </>
+        }
+        actions={
+          moves.on && (
+            <>
+              {selection.picked.length > 0 && <span className="muted small">{fill(t.selectedCount, { n: selection.picked.length })}</span>}
+              <Button disabled={selection.picked.length === 0} onClick={() => setMoving(true)}>
+                {t.move}
+              </Button>
+            </>
+          )
         }
         flush
       >
@@ -49,16 +73,33 @@ export function HostDetail() {
             <table className="table">
               <thead>
                 <tr>
+                  {moves.on && (
+                    <th className="col-check">
+                      <input type="checkbox" aria-label={t.vmSelectAll} checked={selection.allPicked} disabled={choosable.length === 0} onChange={selection.toggleAll} />
+                    </th>
+                  )}
                   <th>{t.name}</th>
                   <th>{t.detailProject}</th>
                   <th>{t.status}</th>
                   <th>{t.vcpu}</th>
                   <th>{t.memory}</th>
+                  {moves.on && <th>{t.move}</th>}
                 </tr>
               </thead>
               <tbody>
                 {vms.map((vm) => (
-                  <tr key={vm.id}>
+                  <tr key={vm.id} className={selection.isPicked(vm) && choosable.includes(vm) ? "is-selected" : undefined}>
+                    {moves.on && (
+                      <td className="col-check">
+                        <input
+                          type="checkbox"
+                          aria-label={fill(t.vmSelect, { name: vm.name })}
+                          checked={selection.isPicked(vm) && choosable.includes(vm)}
+                          disabled={!choosable.includes(vm)}
+                          onChange={() => selection.toggle(vm)}
+                        />
+                      </td>
+                    )}
                     <td>
                       <div className="cell-main">
                         <span className="row">
@@ -81,6 +122,11 @@ export function HostDetail() {
                     </td>
                     <td>{vm.vcpus}</td>
                     <td>{formatBytes(vm.memoryBytes)}</td>
+                    {moves.on && (
+                      <td>
+                        <MoveState moves={moves} vmId={vm.id} />
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -88,6 +134,7 @@ export function HostDetail() {
           </div>
         )}
       </Card>
+      <RecentMoves moves={moves} host={host.name} />
       <Card title={t.detailEssentials}>
         <DescriptionList
           items={[
@@ -101,6 +148,18 @@ export function HostDetail() {
           ]}
         />
       </Card>
+      {moving && (
+        <MoveDialog
+          host={host.name}
+          vms={selection.picked}
+          onClose={(moved) => {
+            setMoving(false);
+            if (moved) {
+              selection.clear();
+            }
+          }}
+        />
+      )}
     </>
   );
 }

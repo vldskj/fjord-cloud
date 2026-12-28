@@ -99,6 +99,7 @@ func nameHostVMs(ctx context.Context, store Store, host domain.Host, vms []domai
 	for i := range vms {
 		if named, ok := names[vms[i].ID]; ok {
 			vms[i].Name, vms[i].ProjectID, vms[i].ProjectName, vms[i].ClusterID = named.Name, named.ProjectID, named.ProjectName, named.ClusterID
+			vms[i].CreatedAt = named.CreatedAt
 		}
 		if host.Status == domain.HostNoAnswer {
 			vms[i].Status = statusUnknown

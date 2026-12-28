@@ -20,6 +20,8 @@ export type HealthResponse = {
   // True when the cluster can run Kubernetes clusters, of these versions, newest first. Absent from older APIs.
   kubernetes?: boolean;
   kubernetesVersions?: string[];
+  // True when admins can move running VMs to other hosts. Absent from older APIs, which means false.
+  vmMoves?: boolean;
 };
 
 // KeyPair is the public half of an SSH key that a user keeps. Each user has their own, in every project the same.
@@ -488,6 +490,26 @@ export type HostVirtualMachine = {
   status: string;
   vcpus: number;
   memoryBytes: number;
+  // Whether it can be moved to another host while it runs.
+  movable: boolean;
+  createdAt?: string;
+};
+
+// A move of a running VM to another host.
+export type VMMove = {
+  id: string;
+  projectId: string;
+  vmId: string;
+  vmName: string;
+  fromHost: string;
+  chosenHost: string; // empty for any
+  toHost: string; // where it went
+  state: "Waiting" | "Moving" | "Done" | "Failed" | "Canceled";
+  reason: string;
+  detail: string; // in the cluster's words
+  createdAt: string;
+  endedAt: string | null; // null while it goes on
+  stopping: string; // why it is being given up, while it still goes on
 };
 
 export type HostDetail = Host & { virtualMachines: HostVirtualMachine[]; virtualMachinesUnread?: boolean };
@@ -840,6 +862,11 @@ export const api = {
   admin: {
     hosts: (signal?: AbortSignal) => readData<Host[]>("/admin/hosts", signal),
     host: (name: string, signal?: AbortSignal) => readData<HostDetail>(`/admin/hosts/${encodeURIComponent(name)}`, signal),
+    moves: (signal?: AbortSignal) => readData<VMMove[]>("/admin/moves", signal),
+    // To any host that can take it when host is empty.
+    moveVM: (vm: { projectId: string; id: string; createdAt?: string }, host: string) =>
+      request<void>("POST", `/admin/moves/${vm.projectId}/${vm.id}${vm.createdAt ? only(vm.createdAt) : ""}`, { host }),
+    cancelMove: (projectId: string, vmId: string) => request<void>("DELETE", `/admin/moves/${projectId}/${vmId}`),
     machineTypes: (signal?: AbortSignal) => readData<MachineType[]>("/admin/machine-types", signal),
     createMachineType: (machineType: MachineTypeInput) => data<MachineType>("POST", "/admin/machine-types", machineType),
     updateMachineType: (id: string, update: Partial<MachineTypeInput> & { enabled?: boolean }) =>

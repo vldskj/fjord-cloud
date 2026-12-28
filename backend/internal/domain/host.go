@@ -75,4 +75,8 @@ type HostVM struct {
 	Status      string `json:"status"`
 	VCPUs       int64  `json:"vcpus"`
 	MemoryBytes int64  `json:"memoryBytes"`
+	// Movable says whether the cluster can move it to another host while it runs.
+	Movable bool `json:"movable"`
+	// CreatedAt is when a VM was made, to tell it from a later one with its ID; nil for a worker.
+	CreatedAt *time.Time `json:"createdAt,omitempty"`
 }

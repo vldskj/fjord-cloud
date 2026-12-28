@@ -329,6 +329,7 @@ func (r *StatusReader) HostVMs(ctx context.Context, host string) ([]domain.HostV
 			ID: vmi.GetName(), Name: vmi.GetName(), ProjectID: labels["fjord-cloud.io/project"],
 			ClusterID: labels[kubernetesClusterIDLabel], Status: runtimeStatus(machine, vmi, nil),
 			VCPUs: int64(vcpus(vmi)), MemoryBytes: guestMemory(vmi),
+			Movable: conditionOf(vmi, "LiveMigratable")["status"] == "True",
 		})
 	}
 	slices.SortFunc(vms, func(a, b domain.HostVM) int { return cmp.Compare(a.ID, b.ID) })
