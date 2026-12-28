@@ -35,6 +35,7 @@ type StatusReader struct {
 	podNamespaces []string // see UsePodsIn
 	leases        leaseWatch
 	names         hostNames
+	shares        storageShares
 	// shared are the listings that requests of the same moment share.
 	shared sharedLists
 

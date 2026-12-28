@@ -4,6 +4,8 @@ import (
 	"net/netip"
 	"regexp"
 	"strings"
+
+	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
 
 // What is read in place of where the servers behind the cloud are.
@@ -22,6 +24,64 @@ var (
 
 	sharedAddresses = netip.MustParsePrefix("100.64.0.0/10")
 )
+
+// hideShares replaces the servers and paths of the shares that are known, with what follows them, such as a disk's name.
+func hideShares(text string, shares []domain.StorageShare) string {
+	for _, share := range shares {
+		text = hideShare(text, share.Server)
+		if path := strings.TrimRight(share.Share, "/"); path != "" {
+			text = hideShare(text, path)
+		}
+	}
+	return text
+}
+
+// restOfShare is what belongs to a share after its server or path.
+var restOfShare = regexp.MustCompile(`^[:#/][^\s"',;)]*`)
+
+func hideShare(text, what string) string {
+	if what == "" {
+		return text
+	}
+	var out strings.Builder
+	small, what := lowerASCII(text), lowerASCII(what)
+	done, from := 0, 0
+	for {
+		at := strings.Index(small[from:], what)
+		if at < 0 {
+			break
+		}
+		start, end := from+at, from+at+len(what)
+		from = start + 1
+		if start > 0 && (inName(text[start-1]) || text[start-1] == '.') {
+			continue // the end of another name
+		}
+		if start > done && text[start-1] == '[' && end < len(text) && text[end] == ']' {
+			start, end = start-1, end+1
+		}
+		rest := text[end:]
+		if rest != "" && inName(rest[0]) || len(rest) > 1 && rest[0] == '.' && inName(rest[1]) {
+			continue // the beginning of another name
+		}
+		end += len(strings.TrimRight(restOfShare.FindString(rest), ":."))
+		out.WriteString(text[done:start])
+		out.WriteString(someStorage)
+		done, from = end, end
+	}
+	out.WriteString(text[done:])
+	return out.String()
+}
+
+// lowerASCII keeps every byte where it is, which strings.ToLower does not.
+func lowerASCII(text string) string {
+	small := []byte(text)
+	for i, c := range small {
+		if 'A' <= c && c <= 'Z' {
+			small[i] = c + 'a' - 'A'
+		}
+	}
+	return string(small)
+}
 
 // hideStorage replaces the shares of file servers.
 func hideStorage(text string) string {

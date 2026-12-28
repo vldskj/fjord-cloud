@@ -253,6 +253,34 @@ func TestPodRequest(t *testing.T) {
 	}
 }
 
+func TestStorageSharesAreRemembered(t *testing.T) {
+	class := func(server string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass",
+			"metadata": map[string]any{"name": "fast"}, "parameters": map[string]any{"server": server, "share": "/disks"}}}
+	}
+	classes := schema.GroupVersionResource{Group: "storage.k8s.io", Version: "v1", Resource: "storageclasses"}
+	client := hostsClient(class("nas-1"))
+	r := NewStatusReader("fjord-vms", "fast", client)
+	if shares := r.StorageShares(); len(shares) != 0 {
+		t.Errorf("before a look: %v", shares)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	r.WatchHosts(ctx) // looks once
+	r.WatchHosts(ctx)
+	if err := client.Tracker().Update(classes, class("nas-2"), ""); err != nil {
+		t.Fatal(err)
+	}
+	r.WatchHosts(ctx)
+	if err := client.Tracker().Delete(classes, "", "fast"); err != nil {
+		t.Fatal(err)
+	}
+	r.WatchHosts(ctx) // cannot read it any more
+	if shares := r.StorageShares(); !slices.Equal(shares, []domain.StorageShare{{Server: "nas-1", Share: "/disks"}, {Server: "nas-2", Share: "/disks"}}) {
+		t.Errorf("%v", shares)
+	}
+}
+
 func TestHostNamesAreRemembered(t *testing.T) {
 	client := hostsClient(testNode{name: "a"}.object(t), testNode{name: "b"}.object(t))
 	r := NewStatusReader("fjord-vms", "fast", client)
