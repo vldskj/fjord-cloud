@@ -930,9 +930,11 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			detail.RuntimeStatus, detail.VirtualMachine.Status = vm.Status, vm.Status
 		}
 		if deps.VMMoves != nil {
-			if _, detail.Moving, err = deps.VMMoves.Store.VMMoving(r.Context(), vm.ID); err != nil {
+			moving, restarts, err := deps.VMMoves.Store.VMMoving(r.Context(), vm.ID)
+			if err != nil {
 				log.Printf("vm %s: read whether it is being moved: %v", vm.ID, err)
 			}
+			detail.Moving, detail.MovingRunning = restarts, moving && !restarts
 		}
 		nameFailedDisk(r.Context(), store, vm, detail.FailedDisk)
 		attachVirtualMachineNetwork(r.Context(), store, dns, vm, &detail)
