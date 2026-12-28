@@ -77,6 +77,11 @@ func TestVMLogsInWithKeyPair(t *testing.T) {
 	e.mustCall(t, http.MethodPost, base+"/security-groups/"+group.Data.ID+"/rules", newRule(map[string]any{
 		"direction": "inbound", "protocol": "tcp", "portMin": 22, "portMax": 22, "remoteCidr": "0.0.0.0/0"}), http.StatusCreated, nil)
 	t.Cleanup(func() { e.deleteVM(t, project, id) })
+	t.Cleanup(func() { // before it is deleted
+		if t.Failed() {
+			e.logFirstBoot(t, base+"/vms/"+id)
+		}
+	})
 	e.mustCall(t, http.MethodPost, base+"/vms", map[string]any{
 		"name": name, "imageId": image, "machineTypeId": machineType, "subnetId": subnet, "securityGroupIds": []string{group.Data.ID},
 		"cloudInit": map[string]string{"username": keyUser, "keyPairId": keyPairID},
@@ -155,4 +160,21 @@ func (e *env) cloudInitImage(t *testing.T) (project, image, machineType string) 
 	}
 	t.Skip("there is no ready Linux image with cloud-init")
 	return "", "", ""
+}
+
+// logFirstBoot logs what cloud-init said on a VM's serial console: how far it came, and which users got keys, by
+// fingerprint.
+func (e *env) logFirstBoot(t *testing.T, vm string) {
+	t.Helper()
+	var log struct {
+		Data struct{ Log string }
+	}
+	code := e.call(t, http.MethodGet, vm+"/console/log", nil, &log)
+	lines := strings.Split(log.Data.Log, "\n")
+	t.Logf("boot log: %d, %d lines; what cloud-init said:", code, len(lines))
+	for _, line := range lines {
+		if said := strings.ToLower(line); strings.Contains(said, "cloud-init") || strings.Contains(said, "authorized") || strings.Contains(said, "login:") {
+			t.Log(strings.TrimSpace(line))
+		}
+	}
 }
