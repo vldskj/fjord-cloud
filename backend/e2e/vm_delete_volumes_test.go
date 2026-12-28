@@ -15,7 +15,7 @@ import (
 
 // TestVMDeleteTakesTheVolumesAskedFor deletes two VMs at once, each asked to take some of its volumes, while the API
 // restarts. The volumes asked for go, one with a snapshot too (the snapshot stays); the one not asked for stays with
-// what was written on it. Only small blank volumes, and everything made here is named with one prefix and is gone at
+// what was written on it. A snapshot of the root disk stays too, no longer tied to the VM. Only small blank volumes, and everything made here is named with one prefix and is gone at
 // the end.
 func TestVMDeleteTakesTheVolumesAskedFor(t *testing.T) {
 	e := newEnv(t)
@@ -100,6 +100,16 @@ func TestVMDeleteTakesTheVolumesAskedFor(t *testing.T) {
 		e.call(t, http.MethodGet, base+"/snapshots/"+snap.Data.ID, nil, &snap)
 		return snap.Data.Status == "Ready", snap.Data.Status
 	})
+	// And one of its root disk, which stays when the VM goes.
+	var root struct {
+		Data struct{ ID, Status string } `json:"data"`
+	}
+	e.mustCall(t, http.MethodPost, base+"/snapshots", map[string]string{"name": prefix + "-root", "vmId": a}, http.StatusCreated, &root)
+	snapshots = append(snapshots, root.Data.ID)
+	eventually(t, 10*time.Minute, "the root disk snapshot to be ready", func() (bool, string) {
+		e.call(t, http.MethodGet, base+"/snapshots/"+root.Data.ID, nil, &root)
+		return root.Data.Status == "Ready", root.Data.Status
+	})
 
 	// Both at once, then the API restarts while the cluster lets them go.
 	e.mustCall(t, http.MethodDelete, base+"/vms/"+a+"?volumes="+snapped.ID, nil, http.StatusAccepted, nil)
@@ -132,6 +142,15 @@ func TestVMDeleteTakesTheVolumesAskedFor(t *testing.T) {
 	e.call(t, http.MethodGet, base+"/snapshots/"+snap.Data.ID, nil, &snap)
 	if snap.Data.Status != "Ready" {
 		t.Errorf("the snapshot of a volume deleted with its VM: %q", snap.Data.Status)
+	}
+	var rootKept struct {
+		Data struct {
+			Status, VMID, VMName string
+		} `json:"data"`
+	}
+	e.call(t, http.MethodGet, base+"/snapshots/"+root.Data.ID, nil, &rootKept)
+	if rootKept.Data.Status != "Ready" || rootKept.Data.VMID != "" || rootKept.Data.VMName != prefix+"-a" {
+		t.Errorf("the root disk snapshot of a deleted VM: %+v", rootKept.Data)
 	}
 
 	// The volume not asked for keeps what was written on it.

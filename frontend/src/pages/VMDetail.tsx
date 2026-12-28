@@ -18,7 +18,7 @@ import { SnapshotsTab } from "./vmSnapshotsTab";
 import { VolumesTab } from "./vmVolumesTab";
 import { MakeImageDialog } from "./makeImageDialog";
 import { StaleAlert } from "./listParts";
-import { GoingVolumes } from "./vmDeleteParts";
+import { GoingVolumes, KeptSnapshots } from "./vmDeleteParts";
 
 const tabValues = ["overview", "network", "volumes", "snapshots", "console", "events"] as const;
 type ConsoleView = "screen" | "serial";
@@ -156,6 +156,7 @@ export function VMDetail() {
             <div className="stack">
               <p style={{ margin: 0 }}>{text}</p>
               <GoingVolumes projectId={projectId} vms={[vm]} onChange={(next) => (going = next)} />
+              <KeptSnapshots projectId={projectId} vms={[vm]} />
             </div>
           ) : (
             text

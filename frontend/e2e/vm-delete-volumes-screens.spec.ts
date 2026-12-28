@@ -16,7 +16,8 @@ function vm(id: string, name: string) {
 async function serve(page: Page, options: { free?: boolean; web2Waits?: boolean } = {}) {
   let release = () => {};
   const held = new Promise<void>((resolve) => (release = resolve));
-  const state = { calls: [] as string[], volumeReads: 0, volumesFail: false, volumes: [] as Array<Record<string, unknown>>, release, web2Held: false };
+  const state = { calls: [] as string[], volumeReads: 0, volumesFail: false, volumes: [] as Array<Record<string, unknown>>, release, web2Held: false,
+    snapshots: [] as Array<Record<string, unknown>>, snapshotsFail: false };
   state.volumes = [
     { id: "p-data", projectId: "p", name: "web-1-data", sizeBytes: 50 * GiB, vmId: "p-web-1", status: "InUse", devicePath: "/dev/sdb", createdAt },
     { id: "p-logs", projectId: "p", name: "web-1-logs", sizeBytes: 10 * GiB, vmId: "p-web-1", status: "InUse", devicePath: "/dev/sdc", createdAt },
@@ -40,7 +41,10 @@ async function serve(page: Page, options: { free?: boolean; web2Waits?: boolean 
       return route.fulfill({ status: 202 });
     }
     if (path === "/health") {
-      return route.fulfill({ json: { status: "ok", vpcNetworking: true } });
+      return route.fulfill({ json: { status: "ok", vpcNetworking: true, snapshots: true } });
+    }
+    if (path === "snapshots") {
+      return state.snapshotsFail ? route.fulfill({ status: 503, json: { error: { code: "SNAPSHOTS_UNAVAILABLE", message: "no" } } }) : reply(state.snapshots);
     }
     if (path === "/auth/me") {
       return reply({ id: "minji", displayName: "김민지", role: "user", mustChangePassword: false });
@@ -254,4 +258,38 @@ test("a volume attached while the delete runs changes nothing of what was presse
   state.release();
   await expect.poll(() => state.calls.length).toBe(3);
   expect(state.calls.sort()).toEqual(["DELETE vms/p-web-1 volumes=p-data,p-logs", "DELETE vms/p-web-2 volumes=p-shared", "DELETE vms/p-web-2 volumes=p-shared"]);
+});
+
+function rootSnapshot(id: string, vmId: string) {
+  return { id, projectId: "p", name: id, source: "rootdisk", volumeId: "", volumeName: "", vmId, vmName: vmId.replace("p-", ""), sizeBytes: 20 * GiB,
+    status: "Ready", createdAt };
+}
+
+test("deleting VMs says how many of their root disk snapshots stay", async ({ page }) => {
+  const state = await serve(page);
+  state.snapshots = [rootSnapshot("s1", "p-web-1"), rootSnapshot("s2", "p-web-1"), rootSnapshot("s3", "p-web-2"), rootSnapshot("s4", "p-web-3"),
+    { ...rootSnapshot("s5", "p-web-1"), source: "volume", vmId: undefined, volumeId: "p-data" }];
+  const dialog = await openListDelete(page, ["web-1", "web-2"]);
+  await expect(dialog.getByText("루트 디스크 스냅샷 3개는 남습니다.")).toBeVisible();
+});
+
+test("without root disk snapshots, or when they cannot be read, nothing is said of them", async ({ page }) => {
+  const state = await serve(page);
+  state.snapshots = [rootSnapshot("s4", "p-web-3")];
+  let dialog = await openListDelete(page, ["web-1"]);
+  await expect(dialog.getByText("붙은 볼륨 2개는 남습니다.")).toBeVisible();
+  await expect(dialog.getByText(/스냅샷 \d+개는 남습니다/)).toHaveCount(0);
+  state.snapshotsFail = true;
+  await page.reload();
+  dialog = await openListDelete(page, ["web-1"]);
+  await expect(dialog.getByText("붙은 볼륨 2개는 남습니다.")).toBeVisible();
+  await expect(dialog.getByText(/스냅샷 \d+개는 남습니다/)).toHaveCount(0);
+});
+
+test("the detail screen's delete says it too", async ({ page }) => {
+  const state = await serve(page);
+  state.snapshots = [rootSnapshot("s1", "p-web-1")];
+  await page.goto("/projects/p/vms/p-web-1");
+  await page.getByRole("button", { name: "삭제", exact: true }).click();
+  await expect(page.getByRole("dialog").getByText("루트 디스크 스냅샷 1개는 남습니다.")).toBeVisible();
 });
