@@ -183,6 +183,7 @@ for (const [name, growth, growMessage, blocked] of [
 
 for (const [reason, text] of [
   ["BACKUP_IN_PROGRESS", "볼륨은 만들었지만 가상 머신에 붙이지 못했습니다: 백업이 기다리거나 진행 중입니다. 끝나거나 취소한 뒤에 하세요. 볼륨은 볼륨 목록에 있습니다"],
+  ["VOLUME_ATTACH_FAILED", "볼륨은 만들었지만 가상 머신에 붙이지 못했습니다: 클러스터에서 오류가 났습니다. 볼륨은 볼륨 목록에 있습니다"],
   ["SOMETHING_NEW", "볼륨은 만들었지만 가상 머신에 붙이지 못했습니다. 볼륨은 볼륨 목록에 있습니다"],
   [undefined, "볼륨은 만들었지만 가상 머신에 붙이지 못했습니다. 볼륨은 볼륨 목록에 있습니다"],
 ] as const) {

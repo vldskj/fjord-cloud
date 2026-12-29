@@ -15,7 +15,22 @@ import (
 )
 
 type restoredVMView struct {
-	ID, RestoreState, RestoreError, PrivateIP string
+	ID, RestoreState, RestoreError string
+}
+
+// listedIP is the private IP the VM list tells: a VM's own page does not carry it.
+func listedIP(t *testing.T, e *env, project, id string) string {
+	t.Helper()
+	var list struct {
+		Data []struct{ ID, PrivateIP string }
+	}
+	e.mustCall(t, http.MethodGet, "/projects/"+project+"/vms", nil, http.StatusOK, &list)
+	for _, vm := range list.Data {
+		if vm.ID == id {
+			return vm.PrivateIP
+		}
+	}
+	return ""
 }
 
 // TestVMBackups backs up a stopped Ubuntu VM (BIOS) with one volume, deletes the VM, and makes a VM from the backup:
@@ -222,11 +237,10 @@ func TestVMBackups(t *testing.T) {
 		t.Fatalf("cloud-init in the VM made from the backup: exit %d\n%s", code, out)
 	}
 	// Its network card is new: it gets the address it was given, and reaches out.
-	var made2 struct{ Data restoredVMView }
-	e.mustCall(t, http.MethodGet, base+"/vms/"+rid, nil, http.StatusOK, &made2)
 	eventually(t, 3*time.Minute, "the VM made from the backup to have its address", func() (bool, string) {
 		_, out := rc.run("ip -4 -o addr show scope global | awk '{print $4}'", 20*time.Second)
-		return made2.Data.PrivateIP != "" && strings.Contains(out, made2.Data.PrivateIP+"/"), out
+		ip := listedIP(t, e, project, rid)
+		return ip != "" && strings.Contains(out, ip+"/"), fmt.Sprintf("listed %q, in the guest %s", ip, out)
 	})
 	if code, out := rc.run("curl -sS -m 10 -o /dev/null https://www.cloudflare.com", 20*time.Second); code != 0 {
 		t.Fatalf("the VM made from the backup does not reach out: exit %d\n%s", code, out)

@@ -468,10 +468,9 @@ func (l *BackupLine) follow(ctx context.Context, cur storepkg.LineWork) error {
 			return err
 		}
 	}
-	gone, err := l.jobs.Remove(ctx, name)
-	if err != nil {
-		return err
-	}
+	// A Job that cannot even be asked to go holds the line as one whose pod does not go: it is told as stuck in time.
+	gone, removeErr := l.jobs.Remove(ctx, name)
+	gone = gone && removeErr == nil
 	l.mu.Lock()
 	if !gone && cur.OutcomeAge >= backupStuckAfter {
 		if !l.status.Stuck {
@@ -485,7 +484,7 @@ func (l *BackupLine) follow(ctx context.Context, cur storepkg.LineWork) error {
 	}
 	l.mu.Unlock()
 	if !gone {
-		return nil
+		return removeErr
 	}
 	return l.end(ctx, cur)
 }
@@ -603,7 +602,7 @@ func (l *BackupLine) watchRestore(ctx context.Context, cur storepkg.LineWork) (f
 	case s.Failed:
 		return hold(cmp.Or(s.Message, "the mover failed"))
 	case stalled && s.Progress <= cur.Progress && !s.Blank:
-		return hold(fmt.Sprintf("its copy made no progress for %s before it found the disk blank", backupStallAfter))
+		return hold(fmt.Sprintf("its copy made no progress for %s before it found the disk blank", backupStallAfter) + waited(s))
 	}
 	return l.progress(ctx, cur, s, stalled)
 }
@@ -621,9 +620,17 @@ func (l *BackupLine) progress(ctx context.Context, cur storepkg.LineWork, s kube
 		return "", "", false, l.store.RecordWorkProgress(ctx, cur.ID, s.Progress)
 	}
 	if stalled {
-		return fmt.Sprintf("no progress for %s", backupStallAfter), "", true, nil
+		return fmt.Sprintf("no progress for %s", backupStallAfter) + waited(s), "", true, nil
 	}
 	return "", "", false, nil
+}
+
+// waited says why a Job's pod did not start, when it said.
+func waited(s kubevirt.MoverState) string {
+	if s.Waiting == "" {
+		return ""
+	}
+	return "; its pod did not start (" + s.Waiting + ")"
 }
 
 func (l *BackupLine) start(ctx context.Context, cur storepkg.LineWork) error {
