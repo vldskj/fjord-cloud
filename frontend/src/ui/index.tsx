@@ -2,7 +2,7 @@
 import { AlertCircle, CheckCircle2, Info, Loader2, TriangleAlert, X } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
-import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Breadcrumbs, useOverflow } from "./list";
 import "./ui.css";
 
@@ -349,19 +349,25 @@ export function Modal({
   // Esc calls the latest onClose, which may refuse to close (while saving, say).
   const closeRef = useRef(onClose);
   closeRef.current = persistent ? () => {} : onClose;
-  useEffect(() => {
+  // A layout effect ends with the dialog. An effect may end later, and Esc would still reach a dialog that is gone, and
+  // close the one that came in its place.
+  useLayoutEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     const first = ref.current?.querySelector<HTMLElement>("input, select, textarea, button:not(.modal-close)");
     (first ?? ref.current)?.focus();
     const onKey = (event: globalThis.KeyboardEvent) => {
+      // Of dialogs over each other the last is on top, and the keys are for that one.
+      const dialog = ref.current;
+      if (!dialog || [...document.querySelectorAll('[aria-modal="true"]')].pop() !== dialog) {
+        return;
+      }
       if (event.key === "Escape") {
         closeRef.current();
       }
-      // What uses Tab itself, as a console does, has taken the event by now. Of dialogs over each other the last is on top.
-      const dialog = ref.current;
+      // What uses Tab itself, as a console does, has taken the event by now.
       // While Hangul and the like is being put together, Tab is the input method's.
       const tab = event.key === "Tab" && !event.isComposing && !event.ctrlKey && !event.metaKey && !event.defaultPrevented;
-      if (tab && dialog && [...document.querySelectorAll('[aria-modal="true"]')].pop() === dialog) {
+      if (tab) {
         event.preventDefault();
         tabInside(dialog, event.shiftKey);
       }

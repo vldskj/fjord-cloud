@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { escapeWith, slowRendering } from "./escape";
 import { shot } from "./shot";
 
 // Key pairs, with the API answered here. ssh-keygen checks the keys the browser makes.
@@ -152,6 +153,21 @@ test("keys of every length of name are ones ssh reads", async ({ page }) => {
     chmodSync(file, 0o600);
     expect(execFileSync("ssh-keygen", ["-y", "-f", file]).toString()).toContain(` ${name}`);
   }
+});
+
+test("Esc as the private key comes does not lose it", async ({ page }) => {
+  await slowRendering(page);
+  await serve(page);
+  await startNew(page, "macbook");
+  const escaped = await escapeWith(page, "[role=dialog] .alert-warning");
+  await button(page, "만들기").click();
+  await expect.poll(escaped).toBe(true);
+  await page.waitForTimeout(300); // time for it to go
+  await expect(dialog(page)).toHaveCount(1); // the key, or the question whether to close without saving it
+  if (await button(page, "돌아가기").isVisible()) {
+    await button(page, "돌아가기").click();
+  }
+  await expect(button(page, "개인 키 저장 (macbook.pem)")).toBeVisible();
 });
 
 test("closing without saving asks first", async ({ page }) => {

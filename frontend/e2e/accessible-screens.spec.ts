@@ -130,6 +130,20 @@ test("Tab goes round inside a dialog, both ways, and leaves it with the dialog",
   await expect(opener).toBeFocused();
 });
 
+test("Esc is for the dialog on top only", async ({ page }) => {
+  await open(page, "/projects/p/volumes", "user");
+  await page.getByRole("button", { name: "볼륨 만들기" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("이름").fill("data-2");
+  await page.evaluate(() => document.body.insertAdjacentHTML("beforeend", '<div id="over" role="dialog" aria-modal="true" aria-label="over"></div>'));
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(200); // time for it to go
+  await expect(dialog).toHaveCount(2);
+  await page.evaluate(() => document.getElementById("over")!.remove());
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+});
+
 test("in a dialog Tab stops once at radio buttons, and passes what takes no focus", async ({ page }) => {
   await open(page, "/projects/p/volumes", "user");
   await page.getByRole("button", { name: "볼륨 만들기" }).click();
