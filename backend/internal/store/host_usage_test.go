@@ -11,11 +11,11 @@ import (
 func TestHostUsage(t *testing.T) {
 	db, ctx := accountDB(t), context.Background()
 	at := time.Now().Truncate(time.Microsecond).Add(-time.Hour)
-	if s, err := db.LastStorageUsage(ctx); err != nil || s != nil {
+	if s, err := db.LastStorageUsage(ctx); err != nil || len(s) != 0 {
 		t.Errorf("at first: %+v %v", s, err)
 	}
 	whole := domain.HostUsageSample{Host: "a", Answered: true, Cores: 4, CountedAt: &at, CPUNanos: count(1), MemoryUsed: count(2), MemoryTotal: count(3), DiskUsed: count(4), DiskTotal: count(5)}
-	for i, storage := range []*domain.StorageUsage{{UsedBytes: 1, TotalBytes: 10}, {UsedBytes: 2, TotalBytes: 10}, nil} {
+	for i, storage := range [][]domain.StorageUsage{{{Storage: "nfs", UsedBytes: 1, TotalBytes: 10}, {Storage: "ssd", UsedBytes: 5, TotalBytes: 6}}, {{Storage: "nfs", UsedBytes: 2, TotalBytes: 10}}, nil} {
 		if err := db.SaveHostUsage(ctx, at.Add(time.Duration(i)*time.Minute), []domain.HostUsageSample{whole, {Host: "b", Cores: 8}}, storage); err != nil {
 			t.Fatal(err)
 		}
@@ -33,10 +33,10 @@ func TestHostUsage(t *testing.T) {
 	if one, err := db.ListHostUsage(ctx, "b", at.Add(time.Minute)); err != nil || len(one) != 2 || one[0].Host != "b" {
 		t.Errorf("%+v %v", one, err)
 	}
-	if s, err := db.LastStorageUsage(ctx); err != nil || s == nil || s.UsedBytes != 2 || s.TotalBytes != 10 || !s.At.Equal(at.Add(time.Minute)) {
+	if s, err := db.LastStorageUsage(ctx); err != nil || len(s) != 2 || s["nfs"].UsedBytes != 2 || s["nfs"].TotalBytes != 10 || !s["nfs"].At.Equal(at.Add(time.Minute)) || s["ssd"].UsedBytes != 5 || !s["ssd"].At.Equal(at) {
 		t.Errorf("%+v %v", s, err)
 	}
-	if err := db.DeleteOldHostUsage(ctx, at.Add(2*time.Minute)); err != nil || rowsIn(t, db, "host_usage") != 2 || rowsIn(t, db, "storage_usage") != 0 {
+	if err := db.DeleteOldHostUsage(ctx, at.Add(2*time.Minute)); err != nil || rowsIn(t, db, "host_usage") != 2 || rowsIn(t, db, "storage_readings") != 3 {
 		t.Errorf("after deleting: %v", err)
 	}
 }

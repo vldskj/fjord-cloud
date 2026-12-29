@@ -320,6 +320,18 @@
   background: var(--c-primary);
 }
 
+.share-low .share-bar > div {
+  background: var(--c-warning);
+}
+
+.share-veryLow .share-bar > div {
+  background: var(--c-error);
+}
+
+.share-old .share-bar > div {
+  background: var(--c-text-3);
+}
+
 /* How much is given out, which can be more than is used or less. */
 .share-bar > i,
 .share-key i {
@@ -343,6 +355,12 @@
   font-size: 12.5px;
 }
 
+.card-header .share-key {
+  align-self: center;
+  padding: 0;
+  border: 0;
+}
+
 .share-key span {
   display: inline-flex;
   align-items: center;
@@ -354,12 +372,51 @@
   height: 8px;
 }
 
+.share-text {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  white-space: nowrap;
+}
+
+/* What of a storage was given, by what it is for */
+.storage-kinds {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.storage-kinds > div {
+  display: grid;
+  grid-template-columns: 96px minmax(40px, 1fr) 92px 40px;
+  gap: 14px;
+  align-items: center;
+}
+
+.storage-kinds dd {
+  margin: 0;
+  text-align: right;
+}
+
+.storage-kinds .share {
+  min-width: 0;
+}
+
+.storage-kinds .share-bar {
+  margin: 0;
+}
+
 .stat-note {
   color: var(--c-text-2);
   font-size: 12.5px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.stat-note.is-over {
+  color: var(--c-warning);
 }
 
 .usage-grid {

@@ -84,7 +84,7 @@ function GroupPage({ groupId }: { groupId: string }) {
         badge={group.isDefault ? <Badge>{t.sgDefault}</Badge> : undefined}
         subtitle={
           <>
-            {group.description && `${group.description} · `}VPC <Link to={projectPath(projectId, `vpcs/${group.networkId}`)}>{group.networkName}</Link> ·{" "}
+            {group.description && `${group.description} · `}VPC <Link className="in-text" to={projectPath(projectId, `vpcs/${group.networkId}`)}>{group.networkName}</Link> ·{" "}
             {fill(t.sgUsedBy, { what: users })}
           </>
         }

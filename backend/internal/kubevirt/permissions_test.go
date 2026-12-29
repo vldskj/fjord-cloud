@@ -56,6 +56,7 @@ var apiNeeds = map[string][]string{
 	"fjord-system": {
 		"/serviceaccounts/token fjord-host-stats: create",
 		"batch/cronjobs fjord-postgres-backup: get",
+		"/persistentvolumeclaims fjord-postgres-backup: get",
 	},
 	"": {
 		"kubeovn.io/vpcs: get list create update patch delete",

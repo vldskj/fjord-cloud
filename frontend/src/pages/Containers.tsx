@@ -179,7 +179,7 @@ export function Containers() {
                       <td className="mono cell-wrap">{c.image}</td>
                       <td className="cell-nowrap">{sizeText(c)}</td>
                       <td>
-                        <Link to={projectPath(projectId, `vpcs/${c.networkId}`)}>{c.networkName}</Link> / {c.subnetName}
+                        <Link className="in-text" to={projectPath(projectId, `vpcs/${c.networkId}`)}>{c.networkName}</Link> / {c.subnetName}
                       </td>
                       <td className="mono">{c.privateIp}</td>
                       <td className="mono">{c.floatingIp?.address ?? "—"}</td>

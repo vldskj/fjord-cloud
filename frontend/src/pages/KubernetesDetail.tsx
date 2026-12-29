@@ -138,7 +138,7 @@ function ClusterPage({ id }: { id: string }) {
               label: t.detailSubnet,
               value: (
                 <>
-                  <Link to={projectPath(projectId, `vpcs/${k.networkId}`)}>{k.networkName}</Link> / {k.subnetName}
+                  <Link className="in-text" to={projectPath(projectId, `vpcs/${k.networkId}`)}>{k.networkName}</Link> / {k.subnetName}
                 </>
               ),
             },

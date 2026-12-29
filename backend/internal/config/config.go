@@ -84,6 +84,9 @@ type Config struct {
 	// BackupCronJob is the CronJob that backs up the database, as "namespace/name", whose last success the cluster page
 	// shows. Empty shows none.
 	BackupCronJob string
+	// StorageClaims are the volume claims of Fjord Cloud itself, as "namespace/name,...", those that a pod always mounts
+	// first. Admins see the storages they are in, and how full those are also while no VM is on. Empty: only that of VMs.
+	StorageClaims string
 	// KubeletInsecureTLS reads the hosts' use from kubelets whose certificate is not the cluster CA's, without checking
 	// it. Off, such hosts are not read.
 	KubeletInsecureTLS bool
@@ -141,6 +144,7 @@ func Load() Config {
 		BackupCronJob:           env("FJORD_BACKUP_CRONJOB", ""),
 		KubeletInsecureTLS:      env("FJORD_KUBELET_INSECURE_TLS", "false") == "true",
 		VMMoves:                 env("FJORD_VM_MOVES", "off"),
+		StorageClaims:           env("FJORD_STORAGE_CLAIMS", ""),
 		BackupPVC:               env("FJORD_BACKUP_PVC", ""),
 		MoverImage:              env("FJORD_MOVER_IMAGE", ""),
 		BackupReadMiBps:         env("FJORD_BACKUP_READ_MIBPS", "40"),
