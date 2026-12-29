@@ -1111,6 +1111,10 @@ code,
   }
 }
 
+.vm-usage-grid > :only-child {
+  grid-column: 1 / -1;
+}
+
 .vm-usage-legend {
   gap: 4px 20px;
 }
@@ -1133,6 +1137,15 @@ code,
   position: relative;
   margin-top: 8px;
   height: 190px;
+}
+
+.vm-usage-mark {
+  stroke: var(--c-warning);
+  stroke-dasharray: 3 4;
+}
+
+.vm-usage-mark.is-error {
+  stroke: var(--c-error);
 }
 
 /* Out of the flow, so that a chart does not keep its card from getting narrower. */

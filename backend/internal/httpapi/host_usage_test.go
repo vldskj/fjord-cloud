@@ -15,17 +15,17 @@ import (
 
 type fakeHostUsage struct {
 	readings []domain.HostUsageReading
-	storage  *domain.StorageUsage
+	storages []domain.StorageUsage
 	err      error
 
 	saved   []domain.HostUsageSample
-	stored  *domain.StorageUsage
+	stored  []domain.StorageUsage
 	deleted int
 	rounds  atomic.Int32
 }
 
-func (u *fakeHostUsage) SaveHostUsage(_ context.Context, _ time.Time, samples []domain.HostUsageSample, storage *domain.StorageUsage) error {
-	u.saved, u.stored = samples, storage
+func (u *fakeHostUsage) SaveHostUsage(_ context.Context, _ time.Time, samples []domain.HostUsageSample, storages []domain.StorageUsage) error {
+	u.saved, u.stored = samples, storages
 	u.rounds.Add(1)
 	return u.err
 }
@@ -40,22 +40,19 @@ func (u *fakeHostUsage) ListHostUsage(_ context.Context, host string, since time
 	return found, u.err
 }
 
-func (u *fakeHostUsage) LastStorageUsage(context.Context) (*domain.StorageUsage, error) {
-	return u.storage, u.err
-}
 func (u *fakeHostUsage) DeleteOldHostUsage(context.Context, time.Time) error { u.deleted++; return nil }
 
 type fakeHostUsageReader struct{ usage *fakeHostUsage }
 
-func (r fakeHostUsageReader) HostUsage(context.Context) ([]domain.HostUsageSample, *domain.StorageUsage, map[string]error, error) {
-	return []domain.HostUsageSample{{Host: "kvm1"}}, r.usage.storage, map[string]error{"kvm1": errors.New("no")}, nil
+func (r fakeHostUsageReader) HostUsage(context.Context) ([]domain.HostUsageSample, []domain.StorageUsage, map[string]error, error) {
+	return []domain.HostUsageSample{{Host: "kvm1"}}, r.usage.storages, map[string]error{"kvm1": errors.New("no")}, nil
 }
 
 func TestHostUsageRound(t *testing.T) {
-	usage := &fakeHostUsage{storage: &domain.StorageUsage{TotalBytes: 5}}
+	usage := &fakeHostUsage{storages: []domain.StorageUsage{{TotalBytes: 5}}}
 	sync := NewHostUsageSync(fakeHostUsageReader{usage}, usage)
 	sync.round(context.Background())
-	if len(usage.saved) != 1 || usage.stored == nil || usage.deleted != 1 || len(sync.failures.logged) != 1 {
+	if len(usage.saved) != 1 || len(usage.stored) != 1 || usage.deleted != 1 || len(sync.failures.logged) != 1 {
 		t.Errorf("%+v, failures %v", usage, sync.failures.logged)
 	}
 }
@@ -83,7 +80,7 @@ func TestHostUsageWaitsAtFirst(t *testing.T) {
 func TestHostUsageRoutes(t *testing.T) {
 	// At full minutes, as an average over parts of two is 49.99999999999999.
 	now, n := time.Now().Truncate(time.Minute), func(v int64) *int64 { return &v }
-	usage := &fakeHostUsage{storage: &domain.StorageUsage{At: now, UsedBytes: 7, TotalBytes: 70}}
+	usage := &fakeHostUsage{}
 	for i := range 10 {
 		at := now.Add(time.Duration(i-9) * time.Minute)
 		usage.readings = append(usage.readings, domain.HostUsageReading{At: at, HostUsageSample: domain.HostUsageSample{
@@ -99,7 +96,6 @@ func TestHostUsageRoutes(t *testing.T) {
 		"hosts/kvm1":                {`"cpuPercent":50`},
 		"hosts/kvm1/usage?range=1h": {`"stepSeconds":60`, `"state":"ok","cpuPercent":50,"memoryBytes":40,"diskBytes":5`, `"memoryTotalBytes":80,"diskTotalBytes":50`},
 		"hosts/kvm2/usage?range=1h": {`"points":[]`},
-		"storage":                   {`"usedBytes":7,"totalBytes":70`},
 	} {
 		w := a.send("root", "GET", "/api/v1/admin/"+path, "")
 		for _, part := range parts {
@@ -116,10 +112,7 @@ func TestHostUsageRoutes(t *testing.T) {
 
 	usage.err = errors.New("no")
 	a.want(a.send("root", "GET", "/api/v1/admin/hosts/kvm1/usage?range=24h", ""), http.StatusInternalServerError, "HOST_USAGE_UNAVAILABLE")
-	a.want(a.send("root", "GET", "/api/v1/admin/storage", ""), http.StatusInternalServerError, "STORAGE_USAGE_UNAVAILABLE")
 	if w := a.send("root", "GET", "/api/v1/admin/hosts", ""); w.Code != http.StatusOK {
 		t.Errorf("the hosts without what they use: %d", w.Code)
 	}
-	b := api(nil)
-	b.want(b.send("root", "GET", "/api/v1/admin/storage", ""), http.StatusNotImplemented, "MONITORING_NOT_CONFIGURED")
 }

@@ -635,6 +635,10 @@ type Dependencies struct {
 	Hosts HostReader
 	// HostUsage has what the hosts used, which the sync of NewHostUsageSync writes; nil turns it off.
 	HostUsage HostUsageStore
+	// Storage has how full the storages were and what was given, and Storages says which there are; without both they
+	// are not shown.
+	Storage  StorageStore
+	Storages StorageReader
 }
 
 func NewRouter(version string, store Store) http.Handler {
@@ -849,6 +853,7 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 	registerMachineTypeRoutes(router, store)
 	registerHostRoutes(router, store, deps.Hosts, deps.HostUsage)
 	registerHostUsageRoutes(router, deps.HostUsage)
+	registerStorageRoutes(router, deps.Storage, deps.Storages)
 	registerVMMoveRoutes(router, vmMoveRoutes{store, statusReader, deps.SnapshotStateReader, deps.VolumeStateReader, deps.VolumeGrowth, deps.Hosts, deps.VMMoves, vmLocks})
 
 	router.Get("/api/v1/admin/images", func(w http.ResponseWriter, r *http.Request) {

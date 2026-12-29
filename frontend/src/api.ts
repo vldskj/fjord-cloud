@@ -523,8 +523,35 @@ export type HostUsage = Omit<VMUsage, "points"> & { points: HostUsagePoint[]; me
 // In a point of a host, off is that it did not answer.
 export type HostUsagePoint = Pick<UsagePoint, "at" | "state" | "cpuPercent" | "memoryBytes"> & { diskBytes: number | null };
 
-// How full the storage under the VMs' disks is.
-export type StorageUsage = { at: string; usedBytes: number; totalBytes: number };
+// Somewhere volumes are made. Only admins see storages.
+export type Storage = {
+  name: string;
+  kind: "nfs" | "other" | "unread"; // unread: the cluster did not say
+  vmDisks: boolean;
+  system: boolean; // has volumes of Fjord Cloud itself
+  // Empty when it has none.
+  driver: string;
+  server: string;
+  path: string;
+  state: "ok" | "low" | "veryLow" | "noAnswer" | "unknown";
+  since: string | null; // of noAnswer
+  usage: { at: string; usedBytes: number; totalBytes: number } | null; // the last there is, however old
+  allocatedBytes: number | null; // null where no VMs' disks are
+};
+
+// StorageAmounts is what was given, by what it is for.
+export type StorageAmounts = { rootDiskBytes: number; volumeBytes: number; imageBytes: number; snapshotBytes: number };
+export type StorageDetail = Storage & {
+  projects: Array<StorageAmounts & { projectId: string; projectName: string }>; // most first
+  publicImageBytes: number;
+};
+
+export type StorageRange = UsageRange | "7d";
+// In a point of a storage, off is that it did not answer. The total is 0 while it is not known.
+export type StorageUsage = Omit<VMUsage, "points"> & {
+  points: Array<Pick<UsagePoint, "at" | "state"> & { usedBytes: number | null }>;
+  totalBytes: number;
+};
 
 export type HostVirtualMachine = {
   id: string;
@@ -1019,8 +1046,10 @@ export const api = {
     host: (name: string, signal?: AbortSignal) => readData<HostDetail>(`/admin/hosts/${encodeURIComponent(name)}`, signal),
     hostUsage: (name: string, range: UsageRange, signal?: AbortSignal) =>
       readData<HostUsage>(`/admin/hosts/${encodeURIComponent(name)}/usage?range=${range}`, signal),
-    // null while nothing told of it.
-    storage: (signal?: AbortSignal) => readData<StorageUsage | null>("/admin/storage", signal),
+    storages: (signal?: AbortSignal) => readData<Storage[]>("/admin/storages", signal),
+    storage: (name: string, signal?: AbortSignal) => readData<StorageDetail>(`/admin/storages/${encodeURIComponent(name)}`, signal),
+    storageUsage: (name: string, range: StorageRange, signal?: AbortSignal) =>
+      readData<StorageUsage>(`/admin/storages/${encodeURIComponent(name)}/usage?range=${range}`, signal),
     moves: (signal?: AbortSignal) => readData<VMMove[]>("/admin/moves", signal),
     // To any host that can take it when host is empty.
     moveVM: (vm: { projectId: string; id: string; createdAt?: string }, host: string, restart: boolean) =>

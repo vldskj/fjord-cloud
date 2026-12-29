@@ -38,30 +38,18 @@ const imageVolumeBytes = `COALESCE(ceil(COALESCE(i.min_root_disk_bytes, floor(i.
 // the image fails. A VM also has a copy of each ISO in its CD-ROMs, which counts as disk until it is taken out. id is an
 // SQL expression.
 func projectAmounts(id string) string {
-	workers := `(SELECT k.cpu, k.memory_bytes, k.root_disk_bytes, w.leaving + GREATEST(w.staying,
-      CASE WHEN k.deleting OR k.worker_count = 0 THEN 0 ELSE k.worker_count + (w.old AND w.leaving = 0)::int END) AS n
-    FROM kubernetes_clusters k CROSS JOIN LATERAL (
-      SELECT count(*) FILTER (WHERE w.deleting_at IS NOT NULL) AS leaving, count(*) FILTER (WHERE w.deleting_at IS NULL) AS staying,
-        COALESCE(bool_or(w.deleting_at IS NULL AND w.version <> k.version), false) AS old
-      FROM kubernetes_workers w WHERE w.cluster_id = k.id) w
-    WHERE k.project_id = ` + id + `) k`
-	sum := func(what, from string) string { return `(SELECT COALESCE(sum(` + what + `), 0) FROM ` + from + `)` }
-	of := func(table string) string { return table + ` WHERE project_id = ` + id }
-	// One row a CD-ROM: the same ISO in two of a VM's CD-ROMs is copied twice.
-	cdroms := `(SELECT CASE WHEN v.install_iso_attached THEN v.image_id END AS iso FROM virtual_machines v WHERE v.project_id = ` + id + `
-    UNION ALL SELECT v.driver_iso_image_id FROM virtual_machines v WHERE v.project_id = ` + id + `
-    UNION ALL SELECT v.media_image_id FROM virtual_machines v WHERE v.project_id = ` + id + `) c JOIN images i ON i.id = c.iso`
+	workers, sum, of, storage := quotaWorkers(id), sumOf, ofProject(id), storageAmounts(id)
 	amounts := map[domain.QuotaResource]string{
 		domain.QuotaCPUMillis:          sum("cpu", of("virtual_machines")) + ` * 1000 + ` + sum("cpu_millis", of("containers")) + ` + ` + sum("k.cpu * k.n", workers) + ` * 1000`,
 		domain.QuotaMemoryBytes:        sum("memory_bytes", of("virtual_machines")) + ` + ` + sum("memory_bytes", of("containers")) + ` + ` + sum("k.memory_bytes * k.n", workers),
-		domain.QuotaDiskBytes:          sum("root_disk_bytes", of("virtual_machines")) + ` + ` + sum(imageVolumeBytes, cdroms) + ` + ` + sum("size_bytes", of("volumes")) + ` + ` + sum("k.root_disk_bytes * k.n", workers),
+		domain.QuotaDiskBytes:          storage.rootDisks + ` + ` + storage.volumes,
 		domain.QuotaVMs:                sum("1", of("virtual_machines")),
 		domain.QuotaContainers:         sum("1", of("containers")),
 		domain.QuotaKubernetesClusters: sum("1", of("kubernetes_clusters")),
 		domain.QuotaKubernetesWorkers:  sum("k.n", workers),
 		domain.QuotaSnapshots:          sum("1", of("snapshots")),
-		domain.QuotaSnapshotBytes:      sum("size_bytes", of("snapshots")),
-		domain.QuotaImageBytes:         sum(imageVolumeBytes, `images i WHERE i.project_id = `+id+` AND i.cache_volume <> '' AND i.cache_status <> 'Failed'`),
+		domain.QuotaSnapshotBytes:      storage.snapshots,
+		domain.QuotaImageBytes:         storage.images,
 		domain.QuotaFloatingIPs:        sum("1", of("floating_ips")),
 		domain.QuotaBackups:            sum("1", of("backups")),
 		domain.QuotaBackupBytes:        sum("size_bytes", of("backups")),
@@ -71,6 +59,45 @@ func projectAmounts(id string) string {
 		columns[i] = `(` + amounts[r] + `)::bigint`
 	}
 	return strings.Join(columns, ",\n  ")
+}
+
+func sumOf(what, from string) string {
+	return `(SELECT COALESCE(sum(` + what + `), 0) FROM ` + from + `)`
+}
+
+func ofProject(id string) func(table string) string {
+	return func(table string) string { return table + ` WHERE project_id = ` + id }
+}
+
+// quotaWorkers is a table k of a project's clusters with n, how many workers each counts with.
+func quotaWorkers(id string) string {
+	return `(SELECT k.cpu, k.memory_bytes, k.root_disk_bytes, w.leaving + GREATEST(w.staying,
+      CASE WHEN k.deleting OR k.worker_count = 0 THEN 0 ELSE k.worker_count + (w.old AND w.leaving = 0)::int END) AS n
+    FROM kubernetes_clusters k CROSS JOIN LATERAL (
+      SELECT count(*) FILTER (WHERE w.deleting_at IS NOT NULL) AS leaving, count(*) FILTER (WHERE w.deleting_at IS NULL) AS staying,
+        COALESCE(bool_or(w.deleting_at IS NULL AND w.version <> k.version), false) AS old
+      FROM kubernetes_workers w WHERE w.cluster_id = k.id) w
+    WHERE k.project_id = ` + id + `) k`
+}
+
+// imagesKept are the images i that have a volume.
+const imagesKept = `images i WHERE i.cache_volume <> '' AND i.cache_status <> 'Failed' AND `
+
+// storageSQL has the sums that are domain.StorageAmounts, each an SQL expression.
+type storageSQL struct{ rootDisks, volumes, images, snapshots string }
+
+func storageAmounts(id string) storageSQL {
+	of := ofProject(id)
+	// One row a CD-ROM: the same ISO in two of a VM's CD-ROMs is copied twice.
+	cdroms := `(SELECT CASE WHEN v.install_iso_attached THEN v.image_id END AS iso FROM virtual_machines v WHERE v.project_id = ` + id + `
+    UNION ALL SELECT v.driver_iso_image_id FROM virtual_machines v WHERE v.project_id = ` + id + `
+    UNION ALL SELECT v.media_image_id FROM virtual_machines v WHERE v.project_id = ` + id + `) c JOIN images i ON i.id = c.iso`
+	return storageSQL{
+		rootDisks: sumOf("root_disk_bytes", of("virtual_machines")) + ` + ` + sumOf(imageVolumeBytes, cdroms) + ` + ` + sumOf("k.root_disk_bytes * k.n", quotaWorkers(id)),
+		volumes:   sumOf("size_bytes", of("volumes")),
+		images:    sumOf(imageVolumeBytes, imagesKept+`i.project_id = `+id),
+		snapshots: sumOf("size_bytes", of("snapshots")),
+	}
 }
 
 // amountScan has a place for each column of projectAmounts.

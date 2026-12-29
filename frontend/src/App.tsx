@@ -8,6 +8,7 @@ import { HostDetail } from "./pages/admin/HostDetail";
 import { MachineTypes } from "./pages/admin/MachineTypes";
 import { ProjectDetail } from "./pages/admin/ProjectDetail";
 import { Projects } from "./pages/admin/Projects";
+import { StorageDetail } from "./pages/admin/StorageDetail";
 import { PublicImages } from "./pages/admin/PublicImages";
 import { Users } from "./pages/admin/Users";
 import { AuditLog } from "./pages/admin/AuditLog";
@@ -96,6 +97,7 @@ export function App() {
           <Route index element={<Navigate to="cluster" replace />} />
           <Route path="cluster" element={<Cluster />} />
           <Route path="cluster/hosts/:hostName" element={<HostDetail />} />
+          <Route path="cluster/storages/:storageName" element={<StorageDetail />} />
           <Route path="machine-types" element={<MachineTypes />} />
           <Route path="images" element={<PublicImages />} />
           <Route path="projects" element={<Projects />} />

@@ -1,6 +1,7 @@
 package kubevirt
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -11,10 +12,10 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -40,10 +41,11 @@ var serviceAccounts = schema.GroupVersionResource{Version: "v1", Resource: "serv
 
 // HostUsageReader reads what the hosts use from the kubelet of each.
 type HostUsageReader struct {
-	status *StatusReader
-	client dynamic.Interface
-	http   *http.Client
-	port   string // kubeletPort, but in tests
+	status   *StatusReader
+	storages *Storages
+	client   dynamic.Interface
+	http     *http.Client
+	port     string // kubeletPort, but in tests
 
 	mu         sync.Mutex
 	token      string
@@ -51,7 +53,7 @@ type HostUsageReader struct {
 }
 
 // NewDynamicHostUsageReader builds a HostUsageReader that trusts the cluster's CA. insecure takes any certificate.
-func NewDynamicHostUsageReader(status *StatusReader, kubeconfigPath string, insecure bool) (*HostUsageReader, error) {
+func NewDynamicHostUsageReader(status *StatusReader, storages *Storages, kubeconfigPath string, insecure bool) (*HostUsageReader, error) {
 	cfg, err := buildRESTConfig(kubeconfigPath)
 	if err != nil {
 		return nil, err
@@ -66,14 +68,14 @@ func NewDynamicHostUsageReader(status *StatusReader, kubeconfigPath string, inse
 	if err != nil {
 		return nil, err
 	}
-	return newHostUsageReader(status, client, ca, insecure), nil
+	return newHostUsageReader(status, storages, client, ca, insecure), nil
 }
 
 // newHostUsageReader makes the client for kubelets from nothing: one made from the API's own would send its token.
-func newHostUsageReader(status *StatusReader, client dynamic.Interface, ca []byte, insecure bool) *HostUsageReader {
+func newHostUsageReader(status *StatusReader, storages *Storages, client dynamic.Interface, ca []byte, insecure bool) *HostUsageReader {
 	pool := x509.NewCertPool() // without a certificate in it, it trusts nobody
 	pool.AppendCertsFromPEM(ca)
-	return &HostUsageReader{status: status, client: client, port: kubeletPort, http: &http.Client{
+	return &HostUsageReader{status: status, storages: storages, client: client, port: kubeletPort, http: &http.Client{
 		Transport: &http.Transport{
 			Proxy:             nil,
 			DisableKeepAlives: true, // a round is a minute, and a node's address may be another's by then
@@ -84,9 +86,9 @@ func newHostUsageReader(status *StatusReader, client dynamic.Interface, ca []byt
 }
 
 // HostUsage returns what each host uses. When it cannot tell which there are, it returns none and an error. Otherwise
-// all are there: those that could not be read have no values, and unread says why, by host. storage is nil when no host
-// told of it.
-func (r *HostUsageReader) HostUsage(ctx context.Context) (samples []domain.HostUsageSample, storage *domain.StorageUsage, unread map[string]error, err error) {
+// all are there: those that could not be read have no values, and unread says why, by host. storages has how full those are
+// that some host told of.
+func (r *HostUsageReader) HostUsage(ctx context.Context) (samples []domain.HostUsageSample, storages []domain.StorageUsage, unread map[string]error, err error) {
 	hosts, err := r.status.hosts(ctx)
 	if err != nil {
 		return nil, nil, nil, err
@@ -97,20 +99,20 @@ func (r *HostUsageReader) HostUsage(ctx context.Context) (samples []domain.HostU
 	}
 	unread = map[string]error{}
 	var token string
-	var disks map[string]int64
-	var tokenErr, disksErr error
+	var volumes map[claimKey]sharedVolume
+	var tokenErr, volumesErr error
 	together(
 		func() { token, tokenErr = r.hostStatsToken(ctx) },
-		func() { disks, disksErr = r.sharedDisks(ctx) },
+		func() { volumes, volumesErr = r.sharedVolumes(ctx) },
 	)
-	if disksErr != nil {
-		unread["storage"] = disksErr
+	if volumesErr != nil {
+		unread["storage"] = volumesErr
 	}
 	if tokenErr != nil {
 		unread["all hosts"] = tokenErr
 		return samples, nil, unread, nil
 	}
-	errs, stores := make([]error, len(hosts)), make([]*domain.StorageUsage, len(hosts))
+	errs, told := make([]error, len(hosts)), make([][]toldStorage, len(hosts))
 	var reads []func()
 	for i, host := range hosts {
 		if !samples[i].Answered {
@@ -121,7 +123,7 @@ func (r *HostUsageReader) HostUsage(ctx context.Context) (samples []domain.HostU
 			var summary kubeletSummary
 			if summary, errs[i] = r.summary(ctx, host.Address, token); errs[i] == nil {
 				summary.into(&samples[i], host.MemoryCapacity)
-				stores[i] = summary.storage(r.status.namespace, disks)
+				told[i] = summary.storages(volumes)
 				if samples[i].CPUNanos == nil && samples[i].MemoryUsed == nil && samples[i].DiskUsed == nil {
 					errs[i] = errors.New("its kubelet told nothing of what it uses")
 				}
@@ -133,11 +135,28 @@ func (r *HostUsageReader) HostUsage(ctx context.Context) (samples []domain.HostU
 		if err != nil {
 			unread[hosts[i].Name] = err
 		}
-		if s := stores[i]; s != nil && (storage == nil || s.TotalBytes > storage.TotalBytes) {
-			storage = s
+	}
+	return samples, fullness(slices.Concat(told...)), unread, nil
+}
+
+// toldStorage is how full a storage is as one volume in it tells.
+type toldStorage struct {
+	domain.StorageUsage
+	rank int
+}
+
+// fullness takes for each storage the same volume each time, the one of the lowest rank: a driver may tell of each as
+// it was at another moment.
+func fullness(told []toldStorage) (storages []domain.StorageUsage) {
+	slices.SortStableFunc(told, func(a, b toldStorage) int {
+		return cmp.Or(cmp.Compare(a.Storage, b.Storage), cmp.Compare(a.rank, b.rank), cmp.Compare(b.TotalBytes, a.TotalBytes))
+	})
+	for i, t := range told {
+		if i == 0 || told[i-1].Storage != t.Storage {
+			storages = append(storages, t.StorageUsage)
 		}
 	}
-	return samples, storage, unread, nil
+	return storages
 }
 
 // hostStatsToken returns a token of hostStatsAccount, the last one while it holds.
@@ -164,21 +183,22 @@ func (r *HostUsageReader) hostStatsToken(ctx context.Context) (string, error) {
 	return token, nil
 }
 
-// sharedDisks returns how much was asked for by each volume claim of the VMs in the storage class VMs' disks are made in.
-func (r *HostUsageReader) sharedDisks(ctx context.Context) (map[string]int64, error) {
-	claims, err := r.client.Resource(pvcGVR).Namespace(r.status.namespace).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("list volume claims: %w", err)
+// sharedVolumes returns the volumes that may tell of a storage: Fjord Cloud's own, and those of VMs in the class their
+// disks are made in. With an error it has those that could be read.
+func (r *HostUsageReader) sharedVolumes(ctx context.Context) (map[claimKey]sharedVolume, error) {
+	volumes, err := r.storages.ownVolumes(ctx)
+	list, listErr := r.client.Resource(pvcGVR).Namespace(r.status.namespace).List(ctx, metav1.ListOptions{})
+	if listErr != nil {
+		return volumes, errors.Join(fmt.Errorf("list volume claims: %w", listErr), err)
 	}
-	asked := map[string]int64{}
-	for i := range claims.Items {
-		class, _, _ := unstructured.NestedString(claims.Items[i].Object, "spec", "storageClassName")
-		size, _, _ := unstructured.NestedString(claims.Items[i].Object, "spec", "resources", "requests", "storage")
-		if quantity, err := resource.ParseQuantity(size); err == nil && class == r.status.storageClassName {
-			asked[claims.Items[i].GetName()] = quantity.Value()
+	for _, claim := range list.Items {
+		key := claimKey{claim.GetNamespace(), claim.GetName()}
+		volume, ok := volumeOf(&claim, len(r.storages.claims))
+		if _, own := volumes[key]; ok && !own && volume.class == r.status.storageClassName {
+			volumes[key] = volume
 		}
 	}
-	return asked, nil
+	return volumes, err
 }
 
 // kubeletSummary is the part of a kubelet's /stats/summary that is of use here. The rest names every pod of the node.
@@ -243,24 +263,21 @@ func (s kubeletSummary) into(sample *domain.HostUsageSample, memory int64) {
 	sample.DiskUsed, sample.DiskTotal = s.Node.FS.usage()
 }
 
-// storage finds how full the storage under the VMs' disks is. On a file server every volume is as big as the whole; on
-// others a volume is only itself, which says nothing of the rest, so only one far bigger than was asked for counts.
-func (s kubeletSummary) storage(namespace string, asked map[string]int64) *domain.StorageUsage {
-	var found *domain.StorageUsage
+// storages finds how full the storages under the volumes of shared are. On a file server every volume is as big as the
+// whole; on others a volume is only itself, which says nothing of the rest, so only one far bigger than was asked for and given counts.
+func (s kubeletSummary) storages(shared map[claimKey]sharedVolume) (told []toldStorage) {
 	for _, pod := range s.Pods {
 		for _, volume := range pod.Volumes {
-			if volume.Claim == nil || volume.Claim.Namespace != namespace {
+			if volume.Claim == nil {
 				continue
 			}
-			size, ours := asked[volume.Claim.Name]
-			used, total := volume.usage()
-			if !ours || used == nil || *total/2 <= size || (found != nil && found.TotalBytes >= *total) {
-				continue
+			ours, ok := shared[claimKey{volume.Claim.Namespace, volume.Claim.Name}]
+			if used, total := volume.usage(); ok && used != nil && *total/2 > ours.size {
+				told = append(told, toldStorage{domain.StorageUsage{Storage: ours.class, UsedBytes: *used, TotalBytes: *total}, ours.rank})
 			}
-			found = &domain.StorageUsage{UsedBytes: *used, TotalBytes: *total}
 		}
 	}
-	return found
+	return told
 }
 
 // summary asks the kubelet at an address what its node uses. Errors have nothing of the answer, nor the token.
