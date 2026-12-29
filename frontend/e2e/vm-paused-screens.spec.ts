@@ -46,7 +46,8 @@ async function serve(page: Page, pauseReason: string, status = "Paused", lag = 0
     if (path === "vms/p-web-01") {
       return reply({ virtualMachine: vm(), runtimeStatus: state.status, pauseReason: state.status === "Paused" ? pauseReason : undefined,
         failureReason: "", failureMessage: "", vmiPhase: "Running", vmiIp: "", nodeName: "", dataVolumePhase: "", dataVolumeStatus: "",
-        pvcPhase: "", pvcCapacity: "", consoleAvailable: false, events: [], volumes: [], securityGroups: [] });
+        // As the API: a console opens on a running instance that is not paused (backend/internal/kubevirt/paused.go).
+        pvcPhase: "", pvcCapacity: "", consoleAvailable: state.status === "Stopping", events: [], volumes: [], securityGroups: [] });
     }
     return reply([]);
   });

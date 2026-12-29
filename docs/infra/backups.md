@@ -89,6 +89,16 @@ NFS 서버가 답하지 않거나 파드가 있던 노드가 죽으면 복사 �
 2. 서버가 돌아오면 파드는 스스로 끝납니다.
 3. 노드를 되살릴 수 없을 때만, 노드가 꺼진 것을 확인하고 `kubectl -n fjord-vms delete pod <파드> --grace-period=0 --force`.
 
+## 가상 머신이 "중지 중"에 오래 머물 때
+
+사용자가 끈 가상 머신은 그 인스턴스(VMI)가 없어질 때까지 "중지 중"으로 보입니다. 그동안 백업과 스냅샷은 거절됩니다.
+보통은 금방 끝납니다. 오래 머물면 VMI는 끝났는데 그 virt-launcher 파드가 Terminating에 걸린 경우가 많습니다(노드가 죽었거나
+저장소가 답하지 않을 때). 끝난 VMI에는 강제 중지가 듣지 않아 화면은 그 단추를 보이지 않습니다.
+
+1. `kubectl -n fjord-vms get vmi <가상 머신 ID>`로 단계를 봅니다. Succeeded나 Failed면 끝난 것입니다.
+2. `kubectl -n fjord-vms get pod -o wide | grep virt-launcher-<가상 머신 ID>-`로 파드와 노드를 봅니다.
+3. 그 노드에서 위 "파드가 끝나지 않을 때"와 같이 합니다. 강제로 지우는 것은 노드가 꺼진 것을 확인한 뒤에만 합니다.
+
 ## 파드가 뜨지 않을 때
 
 복사 파드가 10분 동안 뜨지 못하면 그 일은 실패로 끝나고, 문구 끝에 까닭이 붙습니다. 예: `its pod did not start (CreateContainerConfigError)`.

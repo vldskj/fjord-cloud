@@ -131,8 +131,8 @@ export function VMDetail() {
   const reverting = status === "Reverting";
   const deleting = status === "Deleting";
   const paused = status === "Paused";
-  // A stopping guest still runs, and one that does not shut down is watched from its console.
-  const consoleOpen = running || status === "Stopping";
+  // A stopping guest still runs, and one that does not shut down is watched from its console, while the API says so.
+  const consoleOpen = data.consoleAvailable;
   // A VM made from a backup cannot start until its disks are filled and, if held, kept; while it is being filled it
   // cannot be deleted either, only cancelled.
   const restoreState = vm.restoreState ?? "";
@@ -157,8 +157,10 @@ export function VMDetail() {
         ? fill(t.vmBackupWaiting, { name: backup.name })
         : (vmBackupBlockReason(t, vm, status) ?? going ?? diskHold ?? growthHold(t, growthOn, data.rootDiskGrowing, data.rootDiskGrowMessage) ?? attached.map((v) => growthHold(t, growthOn, v.growing, v.growMessage)).find(Boolean));
   // Off at once, for a guest that does not shut down when asked or holds up its deletion. A VM being deleted whose
-  // guest is gone already waits only for its disks, which a force stop does nothing for.
-  const forceStoppable = status === "Stopping" || (deleting && data.vmiPhase !== "");
+  // guest is gone already waits only for its disks, which a force stop does nothing for; nor does it for an instance
+  // that has ended and is about to go, which KubeVirt refuses to stop.
+  const ended = data.vmiPhase === "Succeeded" || data.vmiPhase === "Failed";
+  const forceStoppable = !ended && (status === "Stopping" || (deleting && data.vmiPhase !== ""));
   const machineTypeLabel = machineTypeName(vm, machineTypes, t);
   const image = images.data?.find((item) => item.id === vm.imageId);
   const fromIso = image?.format === "iso";
@@ -274,7 +276,7 @@ export function VMDetail() {
               >
                 {t.vmStart}
               </Button>
-            ) : forceStoppable ? (
+            ) : status === "Stopping" && ended ? null : forceStoppable ? (
               <Button variant="danger" icon={Power} loading={action.isPending && action.variables?.kind === "forceStop"} onClick={() => run("forceStop")}>
                 {t.vmForceStop}
               </Button>

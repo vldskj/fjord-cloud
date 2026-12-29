@@ -318,7 +318,7 @@ export function ConsoleWindow() {
   if (detail.isLoading) {
     return <Empty title={<Spinner label={t.loading} />} />;
   }
-  const consoleOpen = detail.data?.runtimeStatus === "Running" || detail.data?.runtimeStatus === "Stopping";
+  const consoleOpen = detail.data?.consoleAvailable === true;
   return (
     <div className="console-window">
       {screen ? (

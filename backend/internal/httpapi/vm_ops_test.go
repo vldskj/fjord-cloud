@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -222,5 +223,23 @@ func TestStopsDoNotWaitLong(t *testing.T) {
 	<-started
 	if len(provisioner.stoppedVMs) != 0 || len(provisioner.restartedVMs) != 0 || len(provisioner.forceStoppedVMs) != 1 {
 		t.Errorf("what was refused happened later: %+v", provisioner.recordingProvisioner)
+	}
+}
+
+// A VM whose instance has ended has nothing to pull the power of: KubeVirt refuses the stop. A force stop of it answers
+// as one of a VM already off, and a move restarting the VM is not told that its user stopped it.
+func TestAForceStopOfAnEndedInstanceLeavesAMoveAlone(t *testing.T) {
+	for _, ended := range []bool{true, false} {
+		vm := domain.VirtualMachine{ID: "platform-web-01", ProjectID: "platform", Name: "web-01", Status: "Running"}
+		provisioner, moves := &recordingProvisioner{}, &fakeMoves{}
+		router := NewRouterWithDependencies(Dependencies{Version: "test", Store: &fakeCatalogStore{vms: []domain.VirtualMachine{vm}},
+			Provisioner: provisioner, VMMoves: &VMMoves{Store: moves},
+			StatusReader: fakeStatusReader{statuses: map[string]string{vm.ID: "Stopping"}, ended: map[string]bool{vm.ID: ended}}})
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/projects/platform/vms/platform-web-01/force-stop", nil))
+		told := slices.Contains(moves.did, "user stops")
+		if rec.Code != http.StatusAccepted || told == ended || (len(provisioner.forceStoppedVMs) == 1) == ended {
+			t.Fatalf("ended %v: %d, move told %v, force stops %d", ended, rec.Code, told, len(provisioner.forceStoppedVMs))
+		}
 	}
 }

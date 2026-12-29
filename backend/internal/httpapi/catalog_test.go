@@ -77,8 +77,13 @@ type fakeStatusReader struct {
 	statuses   map[string]string
 	details    map[string]domain.VirtualMachineDetail
 	held       map[string]bool // deleted VMs the cluster still holds
+	ended      map[string]bool // VMs whose instance is there and has ended
 	failedDisk *domain.FailedDisk
 	diskErr    error
+}
+
+func (r fakeStatusReader) VirtualMachineInstanceEnded(_ context.Context, vm domain.VirtualMachine) (bool, error) {
+	return r.ended[vm.ID], nil
 }
 
 func (r fakeStatusReader) VirtualMachineLeft(_ context.Context, vm domain.VirtualMachine) ([]string, error) {

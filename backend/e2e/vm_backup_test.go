@@ -3,7 +3,6 @@
 package e2e
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -263,23 +262,9 @@ func TestVMBackups(t *testing.T) {
 
 	// A running backup of it, cancelled, lets it start again once its pod is gone.
 	stop(rid)
-	// The status says Stopped a little before the VM's instance is gone, and a backup is refused until it is.
-	stopped := time.Now()
-	eventually(t, 2*time.Minute, "the stopped VM to be free for a backup", func() (bool, string) {
-		var raw json.RawMessage
-		code := e.call(t, http.MethodPost, base+"/backups", map[string]any{"name": name + "-c", "vmId": rid}, &raw)
-		if code == http.StatusConflict && strings.Contains(string(raw), "VM_RUNNING") {
-			return false, string(raw)
-		}
-		if code != http.StatusCreated {
-			t.Fatalf("back up the stopped VM: %d %s", code, raw)
-		}
-		if err := json.Unmarshal(raw, &created); err != nil {
-			t.Fatal(err)
-		}
-		return true, ""
-	})
-	t.Logf("a backup was taken %s after the status said Stopped", time.Since(stopped).Round(100*time.Millisecond))
+	// The status says Stopped only once the VM's instance is gone, so a backup is taken at once: one refused here
+	// (409 VM_RUNNING) means the status told the VM stopped while its instance was still there.
+	e.mustCall(t, http.MethodPost, base+"/backups", map[string]any{"name": name + "-c", "vmId": rid}, http.StatusCreated, &created)
 	cb := created.Data.ID
 	made = append(made, cb)
 	eventually(t, 10*time.Minute, "the second backup to start", func() (bool, string) {
