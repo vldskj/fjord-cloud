@@ -249,8 +249,6 @@ type StatusReader interface {
 	GetPreflight(ctx context.Context) (domain.PreflightResult, error)
 	// VirtualMachineLeft tells what the cluster still holds of a deleted VM, as "kind name": nothing once it has let it go.
 	VirtualMachineLeft(ctx context.Context, vm domain.VirtualMachine) ([]string, error)
-	// VirtualMachineInstanceEnded says whether the VM's instance is there and has ended, which no stop changes.
-	VirtualMachineInstanceEnded(ctx context.Context, vm domain.VirtualMachine) (bool, error)
 }
 
 // NetworkStatusReader reads how far the cluster has got with a VPC or subnet: Ready, Provisioning, Failed
@@ -366,10 +364,6 @@ func (noopStatusReader) GetVirtualMachineDetail(_ context.Context, vm domain.Vir
 
 func (noopStatusReader) FailedDisk(context.Context, string) (*domain.FailedDisk, error) {
 	return nil, nil
-}
-
-func (noopStatusReader) VirtualMachineInstanceEnded(context.Context, domain.VirtualMachine) (bool, error) {
-	return false, nil
 }
 
 func (noopStatusReader) VirtualMachineLeft(context.Context, domain.VirtualMachine) ([]string, error) {
@@ -1354,12 +1348,6 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 			return
 		}
 		if refuseRecreated(w, createdAt, vm.CreatedAt) {
-			return
-		}
-		// An instance that has ended takes no stop, so this does what one of a VM already off does. A move restarting the
-		// VM is not told that its user stopped it. When this cannot be read, the force stop goes on as usual.
-		if ended, err := statusReader.VirtualMachineInstanceEnded(r.Context(), vm); err == nil && ended {
-			w.WriteHeader(http.StatusAccepted)
 			return
 		}
 		if !deps.VMMoves.userStops(w, r, vm.ID) {

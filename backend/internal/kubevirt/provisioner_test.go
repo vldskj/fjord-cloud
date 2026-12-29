@@ -474,10 +474,15 @@ func TestProvisionerForceStopsVirtualMachine(t *testing.T) {
 		t.Fatalf("expected Halted then a stop with no grace, got %v", applier.calls)
 	}
 
-	// An instance already gone is what a force stop wants.
+	// An instance already gone, or ended, which KubeVirt refuses to stop, is what a force stop wants. Halted is
+	// written still: under another run strategy KubeVirt would start a new instance in place of an ended one.
+	applier.calls = nil
 	applier.stopNowErr = fmt.Errorf("stop: %w", ErrVirtualMachineNotRunning)
 	if err := provisioner.ForceStopVirtualMachine(context.Background(), vm); err != nil {
 		t.Fatalf("a VM already off should not fail, got %v", err)
+	}
+	if want := []string{"run strategy Halted", "stop now platform-win-01"}; fmt.Sprint(applier.calls) != fmt.Sprint(want) {
+		t.Fatalf("a VM already off: %v, want %v", applier.calls, want)
 	}
 	// A VM being deleted may have gone from the cluster meanwhile.
 	gone := apierrors.NewNotFound(schema.GroupResource{Group: "kubevirt.io", Resource: "virtualmachines"}, vm.ID)

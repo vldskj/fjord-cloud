@@ -193,27 +193,3 @@ func TestSnapshotsSupported(t *testing.T) {
 		t.Fatalf("not installed: %v %v", ok, err)
 	}
 }
-
-// An instance that has ended (Succeeded or Failed) takes no stop: KubeVirt refuses one. One not there has not ended.
-func TestVirtualMachineInstanceEnded(t *testing.T) {
-	withPhase := func(phase string) runtime.Object {
-		vmi := vmiObject("vm-a", nil)
-		_ = unstructured.SetNestedField(vmi.Object, phase, "status", "phase")
-		return vmi
-	}
-	for name, tc := range map[string]struct {
-		objects []runtime.Object
-		want    bool
-	}{
-		"running":   {[]runtime.Object{withPhase("Running")}, false},
-		"succeeded": {[]runtime.Object{withPhase("Succeeded")}, true},
-		"failed":    {[]runtime.Object{withPhase("Failed")}, true},
-		"none":      {nil, false},
-	} {
-		client := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), tc.objects...)
-		got, err := NewStatusReader("fjord-vms", "kvirt", client).VirtualMachineInstanceEnded(context.Background(), domain.VirtualMachine{ID: "vm-a"})
-		if err != nil || got != tc.want {
-			t.Errorf("%s: %v %v, want %v", name, got, err, tc.want)
-		}
-	}
-}

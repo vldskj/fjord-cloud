@@ -619,23 +619,6 @@ func stringField(obj *unstructured.Unstructured, field string) string {
 
 // VirtualMachineLeft tells what the cluster still holds of a deleted VM, as "kind name": the VirtualMachine, its
 // instance, and its disks, as DataVolumes or claims. Nothing means it has let the VM go. Until then the VM may still be running, and can be forced
-// VirtualMachineInstanceEnded says whether the VM's instance is there and has ended (Succeeded or Failed). KubeVirt
-// refuses to stop it, and it goes once the VM no longer wants it. One that is not there has not ended.
-func (r *StatusReader) VirtualMachineInstanceEnded(ctx context.Context, vm domain.VirtualMachine) (bool, error) {
-	if r == nil || r.client == nil {
-		return false, nil
-	}
-	vmi, err := r.get(ctx, schema.GroupVersionResource{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachineinstances"}, vm.ID)
-	if apierrors.IsNotFound(err) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	phase := statusField(vmi, "phase")
-	return phase == "Succeeded" || phase == "Failed", nil
-}
-
 // off, and its disks still take their room, which its project's quota counts until the row goes.
 func (r *StatusReader) VirtualMachineLeft(ctx context.Context, vm domain.VirtualMachine) ([]string, error) {
 	if r == nil || r.client == nil {
