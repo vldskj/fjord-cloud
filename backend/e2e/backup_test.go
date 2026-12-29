@@ -172,6 +172,12 @@ func TestVolumeBackups(t *testing.T) {
 
 	e.grownVolumeBackup(t, core, src, srcSum, n)
 
+	// A volume whose restore is held still needs its backup, so the backup stays until that volume is deleted.
+	if e.volume(t, dirty).RestoreState == "Held" {
+		e.mustCall(t, http.MethodDelete, base+"/backups/"+b, nil, http.StatusConflict, nil)
+	}
+	e.deleteUntilGone(t, base+"/volumes/"+dirty)
+
 	// Deleted, a backup's files go.
 	for _, id := range []string{busy, b} {
 		e.mustCall(t, http.MethodDelete, base+"/backups/"+id, nil, http.StatusAccepted, nil)
