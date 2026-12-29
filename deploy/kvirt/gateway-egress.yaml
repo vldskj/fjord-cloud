@@ -1,0 +1,102 @@
+# Where the pods between a VPC and the cluster's network may connect to.
+#
+# The DNS server is the one in FJORD_VM_DNS_SERVERS (api.yaml): change both together, also when the variable is set on
+# the Deployment by hand. If it is a node or a pod of this cluster, an ipBlock may not open the way to it; that has not
+# been tried. On the kvirt cluster the policies close the nodes' kubelet port, too, also that of the pod's own node
+# (2026-12-29); no other port of a node was tried.
+#
+# This is for kube-ovn with ENABLE_NP off, as in deploy/dev/kube-ovn/values.yaml. With it on, kube-ovn may hold the pods
+# to these policies in the VPC as well, where they have to answer; that has not been tried either.
+#
+# To turn this off, take this file out of kustomization.yaml, or Flux brings the policies back, and then
+#
+#   kubectl -n fjord-vms delete networkpolicy -l fjord-cloud.io/policy=gateway-egress
+#
+# Nothing deletes them by itself, also not going back to a version without them.
+#
+# A policy also stops the connections that are open when it comes, if it does not allow them. Those that are still there
+# when it is deleted go on.
+#
+# What public subnets send out goes through this one, with the pod's address: public addresses and DNS.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: egress-gateway
+  namespace: fjord-vms
+  labels:
+    fjord-cloud.io/policy: gateway-egress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: egress-gateway
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 172.31.0.2/32
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 0.0.0.0/8
+              - 10.0.0.0/8
+              - 100.64.0.0/10
+              - 127.0.0.0/8
+              - 169.254.0.0/16
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 198.18.0.0/15
+              - 224.0.0.0/4
+              - 240.0.0.0/4
+---
+# A VPC's DNS server asks the DNS server for VMs what it does not know.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: vpc-dns
+  namespace: fjord-vms
+  labels:
+    fjord-cloud.io/policy: gateway-egress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: vpc-dns
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 172.31.0.2/32
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+# What leads from a VPC to the control plane of a user's Kubernetes cluster: its API and the workers' tunnel.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kubernetes-link
+  namespace: fjord-vms
+  labels:
+    fjord-cloud.io/policy: gateway-egress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: kubernetes-link
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: fjord-kubernetes
+      ports:
+        - protocol: TCP
+          port: 6443
+        - protocol: TCP
+          port: 8132
