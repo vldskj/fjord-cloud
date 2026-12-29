@@ -399,6 +399,8 @@ type MoverState struct {
 	Refused string
 	// Blank says a restore found its disk blank, and may have written to it since: what is on it is then ours.
 	Blank bool
+	// Waiting is why a pod that has not started waits, a word Kubernetes picks such as CreateContainerConfigError.
+	Waiting string
 }
 
 // The refusals the mover tells apart, on a "refused <reason>" line.
@@ -453,6 +455,12 @@ func (m *MoverJobs) State(ctx context.Context, name string) (MoverState, error) 
 	var present []string
 	for _, p := range pods {
 		if p.Status.Phase == corev1.PodPending {
+			// Its message may name a node or a path, and is not kept.
+			for _, c := range p.Status.ContainerStatuses {
+				if w := c.State.Waiting; w != nil && jobReason.MatchString(w.Reason) {
+					s.Waiting = w.Reason
+				}
+			}
 			continue
 		}
 		text, err := m.logs(ctx, p.Name)

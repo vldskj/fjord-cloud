@@ -316,6 +316,16 @@ func TestLineFailures(t *testing.T) {
 	if got := lt.status(stalled); got.Status != domain.BackupFailed || !strings.Contains(got.StatusMessage, "no progress") {
 		t.Fatalf("stalled %+v", got)
 	}
+	// One whose pod never started says why it waited.
+	waiting := lt.backup("w", lt.volume("w"))
+	lt.round()
+	lt.mover.set("backup", waiting.ID, func(s *kubevirt.MoverState) { s.Waiting = "CreateContainerConfigError" })
+	lt.round()
+	lt.later(11 * time.Minute)
+	lt.round()
+	if got := lt.status(waiting); got.Status != domain.BackupFailed || !strings.Contains(got.StatusMessage, "its pod did not start (CreateContainerConfigError)") {
+		t.Fatalf("waiting %+v", got)
+	}
 	vanished := lt.backup("g", lt.volume("g"))
 	lt.round()
 	lt.mover.Remove(lt.ctx, kubevirt.MoverJobName("backup", vanished.ID))

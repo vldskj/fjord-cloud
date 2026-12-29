@@ -690,3 +690,19 @@ func TestAMoverPodTakesEachClaimOnce(t *testing.T) {
 		}
 	}
 }
+
+// A pod that never starts says why it waits, a word Kubernetes picks; its message, which may name a node or a path,
+// stays out.
+func TestJobStateTellsWhyItsPodWaits(t *testing.T) {
+	m, client := testMover()
+	ctx := context.Background()
+	name, _ := m.StartBackup(ctx, testBackup, 20, "store-a")
+	pod := moverPod(name, corev1.PodPending)
+	pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "mover", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{
+		Reason: "CreateContainerConfigError", Message: `failed to create subPath directory for volumeMount "store" on 10.9.8.7`}}}}
+	client.CoreV1().Pods("fjord-vms").Create(ctx, pod, metav1.CreateOptions{})
+	s, err := m.State(ctx, name)
+	if err != nil || s.Failed || s.Waiting != "CreateContainerConfigError" {
+		t.Fatalf("%+v %v", s, err)
+	}
+}
