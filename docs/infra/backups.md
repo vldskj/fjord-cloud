@@ -96,7 +96,11 @@ NFS 서버가 답하지 않거나 파드가 있던 노드가 죽으면 복사 �
 
 - `CreateContainerConfigError`: 파드가 저장소의 하위 폴더를 붙이지 못했습니다. 되살리기는 저장소를 읽기 전용으로 붙이므로, 그 백업의 폴더(`<프로젝트 ID>/<백업 ID>`)나 `.fjord-store`가 저장소에 없으면 이렇게 되고 볼륨은 Held가 됩니다. 저장소가 바뀌었거나 파일을 손으로 지운 경우입니다.
 - `Unschedulable`: 파드를 받을 노드가 없습니다. 복사 파드는 컨트롤 플레인 노드를 피하므로 워커 노드의 자원과 테인트를 봅니다.
+- `ContainerCreating`에서 멈춤: 저장소가 답하지 않아 볼륨을 붙이지 못하는 경우로 보입니다. 리뷰에서 나온 추정이고 재현하지는 않았습니다.
 - 자세한 까닭은 `kubectl -n fjord-vms describe pod <파드>`의 Events에 있습니다. API는 노드나 경로가 나올 수 있는 그 문장을 화면에 보이지 않습니다.
+  describe는 10분이 지나기 전까지만 됩니다. 실패로 끝나면 API가 Job과 파드를 지우기 때문입니다. 그 뒤에는
+  `kubectl -n fjord-vms get events --field-selector involvedObject.name=<파드>`로 보는데, 이벤트도 얼마 뒤 없어집니다.
+  지우기는 10분 뒤 다시 하므로 그때 새로 뜬 파드를 describe로 볼 수 있습니다.
 
 ## 저장소를 영영 잃었을 때
 
