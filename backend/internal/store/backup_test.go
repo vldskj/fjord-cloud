@@ -461,12 +461,16 @@ func TestTheStoreKeepsWhenItWasLastRead(t *testing.T) {
 		t.Fatal("a check that read the store is not kept")
 	}
 	exec(t, db, `UPDATE backup_store SET store_read_at = store_read_at - interval '2 days', checked_at = checked_at - interval '2 days'`)
-	for why, check := range map[string]StoreCheck{"the pod did not start": {}, "": {StoreID: "store-b"}} {
-		if err := db.RecordStoreCheck(ctx, check, why); err != nil {
+	// The other store last: what that check says is looked at below.
+	for _, c := range []struct {
+		why   string
+		check StoreCheck
+	}{{"the pod did not start", StoreCheck{}}, {"", StoreCheck{StoreID: "store-b"}}} {
+		if err := db.RecordStoreCheck(ctx, c.check, c.why); err != nil {
 			t.Fatal(err)
 		}
 		if s, _ := db.GetBackupStore(ctx); s.ReadAt == nil || s.ReadAge < 47*time.Hour {
-			t.Fatalf("after a check %q of %q: read %v, %v ago", why, check.StoreID, s.ReadAt, s.ReadAge)
+			t.Fatalf("after a check %q of %q: read %v, %v ago", c.why, c.check.StoreID, s.ReadAt, s.ReadAge)
 		}
 	}
 	if s, _ := db.GetBackupStore(ctx); s.CheckError != StoreNotThisOne {
