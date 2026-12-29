@@ -275,6 +275,14 @@ rules:
   - secrets
   verbs:
   - create
+- apiGroups:
+  - batch
+  resources:
+  - jobs
+  verbs:
+  - get
+  - create
+  - delete
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -409,6 +417,12 @@ rules:
   - nodes
   verbs:
   - list
+- apiGroups:
+  - ""
+  resources:
+  - persistentvolumes
+  verbs:
+  - get
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -629,6 +643,21 @@ spec:
       storage: 5Gi
   storageClassName: kvirt
 ---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  labels:
+    app.kubernetes.io/name: fjord-backups
+  name: fjord-backups
+  namespace: fjord-vms
+spec:
+  accessModes:
+  - ReadWriteMany
+  resources:
+    requests:
+      storage: 500Gi
+  storageClassName: kvirt
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -672,6 +701,10 @@ spec:
           value: "21474836480"
         - name: FJORD_KUBELET_INSECURE_TLS
           value: "true"
+        - name: FJORD_BACKUP_PVC
+          value: fjord-backups
+        - name: FJORD_MOVER_IMAGE
+          value: ghcr.io/vldskj/fjord-api:c9dcd69dde61d2c30d8ef15d215a0e438cf57132
         - name: POSTGRES_PASSWORD
           valueFrom:
             secretKeyRef:
@@ -703,7 +736,7 @@ spec:
           value: "true"
         - name: FJORD_OVN_EXTERNAL_NETWORK
           value: ovn-vpc-external-network
-        image: ghcr.io/vldskj/fjord-api:2f9c82b6ca1f2105e22d17db1e935f979d4114d7
+        image: ghcr.io/vldskj/fjord-api:c9dcd69dde61d2c30d8ef15d215a0e438cf57132
         imagePullPolicy: IfNotPresent
         name: api
         ports:
@@ -777,7 +810,7 @@ spec:
                 operator: DoesNotExist
             weight: 100
       containers:
-      - image: ghcr.io/vldskj/fjord-web:2f9c82b6ca1f2105e22d17db1e935f979d4114d7
+      - image: ghcr.io/vldskj/fjord-web:c9dcd69dde61d2c30d8ef15d215a0e438cf57132
         imagePullPolicy: IfNotPresent
         name: web
         ports:
@@ -937,6 +970,19 @@ spec:
       app.kubernetes.io/name: fjord-postgres
   policyTypes:
   - Ingress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: fjord-mover
+  namespace: fjord-vms
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: fjord-mover
+  policyTypes:
+  - Ingress
+  - Egress
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
