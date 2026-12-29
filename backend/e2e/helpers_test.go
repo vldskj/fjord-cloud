@@ -16,6 +16,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -431,20 +433,33 @@ func (c *console) waitForDefaultRoute() {
 	c.t.Fatalf("the guest never got a default route:\n%s", out)
 }
 
-// run executes cmd and returns its exit status and output.
+var statusMarker = regexp.MustCompile(`__RC=(\d+)__`)
+
+// run executes cmd and returns its exit status and output. A status that does not come whole fails the test.
 func (c *console) run(cmd string, timeout time.Duration) (int, string) {
+	c.t.Helper()
 	c.buf.Reset()
 	// The quotes split the marker in the echoed command line, so only the real output matches it.
 	c.send(cmd + `; echo "__RC""=$?__"` + "\n")
-	if c.waitFor(timeout, "__RC=") == "" {
-		c.t.Fatalf("command %q did not finish: %q", cmd, c.buf.String())
+	for deadline := time.After(timeout); ; {
+		text := strings.ReplaceAll(c.buf.String(), "\r", "")
+		if at := statusMarker.FindStringSubmatchIndex(text); at != nil {
+			rc, err := strconv.Atoi(text[at[2]:at[3]])
+			if err != nil {
+				c.t.Fatalf("command %q: %v", cmd, err)
+			}
+			return rc, text[:at[0]]
+		}
+		select {
+		case m, ok := <-c.out:
+			if !ok {
+				c.t.Fatalf("the console closed before command %q finished: %q", cmd, c.buf.String())
+			}
+			c.buf.WriteString(m)
+		case <-deadline:
+			c.t.Fatalf("command %q did not finish: %q", cmd, c.buf.String())
+		}
 	}
-	c.waitFor(2*time.Second, "__\r", "__\n")
-	text := strings.ReplaceAll(c.buf.String(), "\r", "")
-	i := strings.Index(text, "__RC=")
-	var rc int
-	fmt.Sscanf(text[i:], "__RC=%d__", &rc)
-	return rc, text[:i]
 }
 
 // requireVPCNetworking skips a test that needs VPC networking on a cluster installed without it.

@@ -47,6 +47,7 @@ jobs:
       - run: go vet ./...
       # The e2e tests need a real cluster, so CI only checks that they compile.
       - run: go vet -tags e2e ./e2e
+      - run: go test -tags e2e ./e2e -run TestConsoleReadsTheWholeStatus # needs no cluster
       # Some tests read the manifests, whose changes the test cache does not see.
       - run: go test -count=1 ./...
       # Store tests skip themselves without a database, which would look like a pass.
