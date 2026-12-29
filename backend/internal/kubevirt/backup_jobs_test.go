@@ -77,7 +77,7 @@ func TestBackupJobIsConfined(t *testing.T) {
 	}
 	mounts := map[string]corev1.VolumeMount{}
 	for _, vm := range c.VolumeMounts {
-		mounts[vm.Name] = vm
+		mounts[strings.TrimPrefix(vm.MountPath, "/")] = vm
 	}
 	// The store's mark, read-only, to check it is the store this database knows.
 	if !mounts["mark"].ReadOnly || mounts["mark"].SubPath != ".fjord-store" || mounts["mark"].MountPath != "/mark" {
@@ -113,7 +113,7 @@ func TestOtherJobsMountWhatTheyNeed(t *testing.T) {
 		c := job.Spec.Template.Spec.Containers[0]
 		mounts := map[string]corev1.VolumeMount{}
 		for _, vm := range c.VolumeMounts {
-			mounts[vm.Name] = vm
+			mounts[strings.TrimPrefix(vm.MountPath, "/")] = vm
 		}
 		claims := map[string]string{}
 		for _, v := range job.Spec.Template.Spec.Volumes {
@@ -404,7 +404,7 @@ func TestVMBackupJobReadsEveryDisk(t *testing.T) {
 	}
 	mounts := map[string]corev1.VolumeMount{}
 	for _, mt := range c.VolumeMounts {
-		mounts[mt.Name] = mt
+		mounts[strings.TrimPrefix(mt.MountPath, "/")] = mt
 	}
 	for i, want := range []string{"platform-web-rootdisk-r1", "platform-data-9f8e7d-volume"} {
 		source := fmt.Sprintf("source-%d", i)
@@ -450,7 +450,7 @@ func TestVMRestoreJobWritesEveryDisk(t *testing.T) {
 	}
 	mounts := map[string]corev1.VolumeMount{}
 	for _, mt := range c.VolumeMounts {
-		mounts[mt.Name] = mt
+		mounts[strings.TrimPrefix(mt.MountPath, "/")] = mt
 	}
 	for i, want := range []string{"platform-web2-rootdisk", "platform-data-web2-1a2b3c-volume"} {
 		target := fmt.Sprintf("target-%d", i)
@@ -628,5 +628,65 @@ func TestRemoveTakesAJobOfAnyBackup(t *testing.T) {
 	}
 	if _, err := client.BatchV1().Jobs("fjord-vms").Get(ctx, name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("the Job is still there: %v", err)
+	}
+}
+
+// A pod of the mover takes each claim as one volume. A node mounts a claim once for a pod, so a claim taken as two
+// volumes, one writable and one read-only, is mounted as one of them, which one not being sure, and a copy that is to
+// write the store may find it read-only. Read-only parts of a claim are read-only mounts of its one volume, and the
+// volume is read-only only when every mount of it is.
+func TestAMoverPodTakesEachClaimOnce(t *testing.T) {
+	m, client := testMover(targetClaim("platform-new-112233-volume", "uid-1"), targetClaim("platform-web2-rootdisk", "uid-2"),
+		targetClaim("platform-data-web2-1a2b3c-volume", "uid-3"))
+	ctx := context.Background()
+	vmBackup := domain.Backup{ID: "platform-vbk-1a2b3c", ProjectID: "platform", Kind: domain.BackupKindVM, SourceID: "platform-web",
+		SizeBytes: 12 << 30, Parts: []domain.BackupPart{
+			{Kind: domain.BackupPartRootDisk, Name: "web", SizeBytes: 10 << 30, DiskGeneration: 1},
+			{Kind: domain.BackupPartVolume, VolumeID: "platform-data-9f8e7d", Name: "data", SizeBytes: 2 << 30}}}
+	start := map[string]func() (string, error){
+		"volume backup": func() (string, error) { return m.StartBackup(ctx, testBackup, 20, "store-a") },
+		"VM backup":     func() (string, error) { return m.StartBackup(ctx, vmBackup, 20, "store-a") },
+		"restore": func() (string, error) {
+			return m.StartRestore(ctx, testBackup, domain.Volume{ID: "platform-new-112233", ProjectID: "platform", SizeBytes: 10 << 30}, "store-a")
+		},
+		"VM restore": func() (string, error) {
+			return m.StartVMRestore(ctx, vmBackup, domain.VirtualMachine{ID: "platform-web2", RootDiskBytes: 10 << 30},
+				[]domain.Volume{{ID: "platform-data-web2-1a2b3c", SizeBytes: 2 << 30}}, "store-a")
+		},
+		"delete": func() (string, error) { return m.StartDelete(ctx, testBackup, "store-a") },
+		"check":  func() (string, error) { return m.StartCheck(ctx, false) },
+		"mark":   func() (string, error) { return m.StartCheck(ctx, true) },
+	}
+	for what, run := range start {
+		name, err := run()
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		job, err := client.BatchV1().Jobs("fjord-vms").Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pod := job.Spec.Template.Spec
+		volumes := map[string]*corev1.PersistentVolumeClaimVolumeSource{}
+		taken := map[string]string{}
+		for _, v := range pod.Volumes {
+			c := v.PersistentVolumeClaim
+			if other, twice := taken[c.ClaimName]; twice {
+				t.Errorf("%s: claim %s is both volume %s and %s", what, c.ClaimName, other, v.Name)
+			}
+			taken[c.ClaimName], volumes[v.Name] = v.Name, c
+		}
+		writes := map[string]bool{}
+		for _, mt := range pod.Containers[0].VolumeMounts {
+			if volumes[mt.Name] == nil {
+				t.Fatalf("%s: mount %s of no volume", what, mt.MountPath)
+			}
+			writes[mt.Name] = writes[mt.Name] || !mt.ReadOnly
+		}
+		for name, c := range volumes {
+			if c.ReadOnly == writes[name] {
+				t.Errorf("%s: volume %s read-only %t, written through a mount %t", what, name, c.ReadOnly, writes[name])
+			}
+		}
 	}
 }

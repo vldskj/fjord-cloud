@@ -98,12 +98,23 @@ func (m *MoverJobs) job(name string, kind string, b domain.Backup, deadline int6
 	labels := map[string]string{"app.kubernetes.io/name": "fjord-mover", "app.kubernetes.io/managed-by": "fjord", "fjord-cloud.io/mover": kind}
 	no, yes, never := false, true, int32(0)
 	uid := int64(moverUID)
+	// Each claim is one volume, named after its first mount. A node mounts a claim once for a pod, so a claim taken as
+	// a writable volume and a read-only one is mounted as only one of them, read-only maybe, and a copy that is to write
+	// the store cannot. A part only read is a read-only mount; the volume is read-only when every mount of it is.
 	var volumes []corev1.Volume
 	var volumeMounts []corev1.VolumeMount
+	of := map[string]int{}
 	for _, mt := range mounts {
-		volumes = append(volumes, corev1.Volume{Name: mt.name, VolumeSource: corev1.VolumeSource{
-			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: mt.claim, ReadOnly: mt.readOnly}}})
-		volumeMounts = append(volumeMounts, corev1.VolumeMount{Name: mt.name, MountPath: mt.path, SubPath: mt.subPath, ReadOnly: mt.readOnly})
+		i, ok := of[mt.claim]
+		if !ok {
+			i, of[mt.claim] = len(volumes), len(volumes)
+			volumes = append(volumes, corev1.Volume{Name: mt.name, VolumeSource: corev1.VolumeSource{
+				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: mt.claim, ReadOnly: true}}})
+		}
+		if !mt.readOnly {
+			volumes[i].PersistentVolumeClaim.ReadOnly = false
+		}
+		volumeMounts = append(volumeMounts, corev1.VolumeMount{Name: volumes[i].Name, MountPath: mt.path, SubPath: mt.subPath, ReadOnly: mt.readOnly})
 	}
 	pod := corev1.PodSpec{
 		RestartPolicy:                corev1.RestartPolicyNever,
