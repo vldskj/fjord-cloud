@@ -24,6 +24,8 @@ export type HealthResponse = {
   kubernetesVersions?: string[];
   // True when admins can move running VMs to other hosts. Absent from older APIs, which means false.
   vmMoves?: boolean;
+  // True when the cloud has a backup store. Absent from older APIs, which means false.
+  backups?: boolean;
 };
 
 // KeyPair is the public half of an SSH key that a user keeps. Each user has their own, in every project the same.
@@ -84,7 +86,9 @@ export type QuotaResource =
   | "snapshots"
   | "snapshotBytes"
   | "imageBytes"
-  | "floatingIps";
+  | "floatingIps"
+  | "backups"
+  | "backupBytes";
 
 // ProjectAmounts is how much a project has, or in a quota may have. A quota has no limit for what it leaves out.
 export type ProjectAmounts = Partial<Record<QuotaResource, number>>;
@@ -105,6 +109,7 @@ export type ProjectContents = {
   networks: number;
   loadBalancers: number;
   floatingIps: number;
+  backups: number;
 };
 
 export type ProjectMember = { id: string; displayName: string; disabled: boolean; addedAt: string };
@@ -190,6 +195,7 @@ export type Image = {
   noCloudInit?: boolean; // makes no users, and takes no passwords or keys
   minRootDiskBytes?: number; // smallest machine type root disk that holds the image
   vmCount?: number; // admin listing only
+  vmBackups?: number; // VM backups made with it, which it is needed to restore: own images, and public ones in the admin listing
   cacheStatus?: string;
   statusMessage?: string; // why the import failed
   sourceKind: "url" | "upload" | "snapshot";
@@ -225,6 +231,11 @@ export type VirtualMachine = {
   // The key pair it was created with, as it was then.
   keyPairName?: string;
   keyPairFingerprint?: string;
+  // A VM made from a backup: the backup, and until its disks are filled, where that is (Queued, Running, Cancelling,
+  // Held, Failed) and why it failed or is held.
+  sourceBackupId?: string;
+  restoreState?: string;
+  restoreError?: string;
 };
 
 export type MachineSize = {
@@ -512,8 +523,35 @@ export type HostUsage = Omit<VMUsage, "points"> & { points: HostUsagePoint[]; me
 // In a point of a host, off is that it did not answer.
 export type HostUsagePoint = Pick<UsagePoint, "at" | "state" | "cpuPercent" | "memoryBytes"> & { diskBytes: number | null };
 
-// How full the storage under the VMs' disks is.
-export type StorageUsage = { at: string; usedBytes: number; totalBytes: number };
+// Somewhere volumes are made. Only admins see storages.
+export type Storage = {
+  name: string;
+  kind: "nfs" | "other" | "unread"; // unread: the cluster did not say
+  vmDisks: boolean;
+  system: boolean; // has volumes of Fjord Cloud itself
+  // Empty when it has none.
+  driver: string;
+  server: string;
+  path: string;
+  state: "ok" | "low" | "veryLow" | "noAnswer" | "unknown";
+  since: string | null; // of noAnswer
+  usage: { at: string; usedBytes: number; totalBytes: number } | null; // the last there is, however old
+  allocatedBytes: number | null; // null where no VMs' disks are
+};
+
+// StorageAmounts is what was given, by what it is for.
+export type StorageAmounts = { rootDiskBytes: number; volumeBytes: number; imageBytes: number; snapshotBytes: number };
+export type StorageDetail = Storage & {
+  projects: Array<StorageAmounts & { projectId: string; projectName: string }>; // most first
+  publicImageBytes: number;
+};
+
+export type StorageRange = UsageRange | "7d";
+// In a point of a storage, off is that it did not answer. The total is 0 while it is not known.
+export type StorageUsage = Omit<VMUsage, "points"> & {
+  points: Array<Pick<UsagePoint, "at" | "state"> & { usedBytes: number | null }>;
+  totalBytes: number;
+};
 
 export type HostVirtualMachine = {
   id: string;
@@ -591,7 +629,68 @@ export type Volume = {
   growing?: boolean; // the cluster has not given the disk sizeBytes yet
   growMessage?: string; // what the cluster says against growing it
   stateUnread?: boolean; // the cluster did not answer in time: status is what the database alone implies
+  sourceBackupId?: string; // the backup it was made from
+  // Queued | Running | Cancelling while it is filled from its backup (status is then Restoring); Failed if that failed;
+  // Held when it may hold data it was not filled with (status is then Held), until its owner keeps it or deletes it.
+  restoreState?: string;
+  restoreError?: string;
   createdAt: string;
+};
+
+export type Backup = {
+  id: string;
+  projectId: string;
+  name: string;
+  kind: "volume" | "vm";
+  sourceId: string;
+  sourceName: string; // kept after the volume or VM is deleted
+  // For a VM's backup: its disks in order, the root disk first, and what it keeps of the VM.
+  parts?: BackupPart[];
+  vm?: BackupVM;
+  sizeBytes: number;
+  storedBytes?: number; // the size of its files, once copied
+  // Queued | Running | Ready | Failed | Cancelling | Deleting
+  status: string;
+  statusMessage?: string;
+  progressBytes?: number;
+  storeState?: "present" | "missing"; // what the last store check found, for a ready one
+  createdBy?: string;
+  createdAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+};
+
+export type BackupPart = {
+  kind: "rootdisk" | "volume";
+  volumeId?: string;
+  name: string;
+  sizeBytes: number;
+};
+
+export type BackupVM = {
+  imageId: string;
+  machineTypeId?: string;
+  cpu: number;
+  memoryBytes: number;
+  rootDiskBytes: number;
+  subnetId?: string;
+  osType: string;
+  firmware: string;
+};
+
+// BackupStoreView is the backup store as the console sees it. known is false until a check found this cloud's mark.
+export type BackupStoreView = {
+  known: boolean;
+  storage: "same" | "other" | "unknown"; // whether it sits on the storage of the disks
+  stuck: boolean; // the line waits on a pod that will not end
+  stuckSince?: string;
+  checkedAt?: string;
+  // Admins only.
+  checkError?: string;
+  freeBytes?: number;
+  totalBytes?: number;
+  readMiBps?: number;
+  waiting?: number; // copies waiting or running
 };
 
 export type Snapshot = {
@@ -607,6 +706,7 @@ export type Snapshot = {
   vmName?: string;
   sizeBytes: number; // the volume's size, which a volume made from it gets
   storedBytes?: number; // compressed size it takes, once ready
+  holdsDisk?: boolean; // its disk cannot start to be used, change or go: it was never ready, and is being taken or failed
   // Creating | Ready | Failed | Missing | Unknown
   status: string;
   statusMessage?: string;
@@ -649,6 +749,7 @@ export class ApiError extends Error {
     readonly line = 0, // of a field with several lines, counted from 1, when that one is refused
     readonly existing = "", // the name of what there is already
     readonly diskBytes = 0, // how large a disk is already, when a grow is refused for it
+    readonly reason = "", // the code of what kept a volume that was made from being attached
   ) {
     super(message);
   }
@@ -677,10 +778,11 @@ async function send(method: string, path: string, body?: unknown, signal?: Abort
     let line: number | undefined;
     let existing: string | undefined;
     let diskBytes = 0;
+    let reason: string | undefined;
     let message = `${method} ${path}: ${response.status}`;
     try {
       const payload = (await response.json()) as {
-        error?: { code?: string; message?: string; leftovers?: string[]; exceeded?: QuotaExcess[]; line?: number; name?: string; diskBytes?: number };
+        error?: { code?: string; message?: string; leftovers?: string[]; exceeded?: QuotaExcess[]; line?: number; name?: string; diskBytes?: number; reason?: string };
       };
       code = payload.error?.code ?? "";
       message = payload.error?.message ?? message;
@@ -689,10 +791,11 @@ async function send(method: string, path: string, body?: unknown, signal?: Abort
       line = payload.error?.line;
       existing = payload.error?.name;
       diskBytes = payload.error?.diskBytes ?? 0;
+      reason = payload.error?.reason;
     } catch {
       // Not a JSON error body (e.g. a proxy error page).
     }
-    throw new ApiError(code, response.status, message, leftovers, Number(response.headers.get("Retry-After")) || 0, exceeded, line, existing, diskBytes);
+    throw new ApiError(code, response.status, message, leftovers, Number(response.headers.get("Retry-After")) || 0, exceeded, line, existing, diskBytes, reason);
   }
   return response;
 }
@@ -904,6 +1007,30 @@ export const api = {
   createSnapshot: (projectId: string, input: { name: string; volumeId: string }) =>
     data<Snapshot>("POST", `/projects/${projectId}/snapshots`, input),
   deleteSnapshot: (projectId: string, snapshotId: string) => request<void>("DELETE", `/projects/${projectId}/snapshots/${snapshotId}`),
+  backups: (projectId: string, signal?: AbortSignal) => read<{ data: Backup[]; store: BackupStoreView }>(`/projects/${projectId}/backups`, signal),
+  backup: (projectId: string, backupId: string, signal?: AbortSignal) =>
+    read<{ data: Backup; volumes: Volume[] }>(`/projects/${projectId}/backups/${backupId}`, signal),
+  // Backs up a volume, or a stopped VM with its attached volumes: give one of volumeId and vmId.
+  createBackup: (projectId: string, input: { name: string; volumeId?: string; vmId?: string }) =>
+    data<Backup>("POST", `/projects/${projectId}/backups`, input),
+  // Makes a VM from a VM's backup, stopped, with blank disks the backup line fills.
+  createVMFromBackup: (projectId: string, backupId: string, input: { name: string; subnetId?: string }) =>
+    data<VirtualMachine>("POST", `/projects/${projectId}/backups/${backupId}/vms`, input),
+  vmBackupEstimate: (projectId: string, vmId: string, signal?: AbortSignal) =>
+    readData<{ seconds: number }>(`/projects/${projectId}/vms/${vmId}/backup-estimate`, signal),
+  cancelVMRestore: (projectId: string, vmId: string) => request<void>("POST", `/projects/${projectId}/vms/${vmId}/restore/cancel`),
+  acceptVMRestore: (projectId: string, vmId: string) =>
+    request<{ data: VirtualMachine }>("POST", `/projects/${projectId}/vms/${vmId}/restore/accept`).then((r) => r.data),
+  // Cancels a backup that waits or is being made; deletes the files of a ready or failed one.
+  deleteBackup: (projectId: string, backupId: string) => request<void>("DELETE", `/projects/${projectId}/backups/${backupId}`),
+  createVolumeFromBackup: (projectId: string, backupId: string, input: { name: string }) =>
+    data<Volume>("POST", `/projects/${projectId}/backups/${backupId}/volumes`, input),
+  // About how long a backup of the volume, asked for now, would hold it; 0 when it cannot be told.
+  backupEstimate: (projectId: string, volumeId: string, signal?: AbortSignal) =>
+    readData<{ seconds: number }>(`/projects/${projectId}/volumes/${volumeId}/backup-estimate`, signal),
+  cancelRestore: (projectId: string, volumeId: string) => request<void>("POST", `/projects/${projectId}/volumes/${volumeId}/restore/cancel`),
+  acceptRestore: (projectId: string, volumeId: string) =>
+    request<{ data: Volume }>("POST", `/projects/${projectId}/volumes/${volumeId}/restore/accept`).then((r) => r.data),
   revertVolume: (projectId: string, volumeId: string, snapshotId: string) =>
     request<Volume>("POST", `/projects/${projectId}/volumes/${volumeId}/revert`, { snapshotId }),
   cancelRevert: (projectId: string, volumeId: string) => request<void>("DELETE", `/projects/${projectId}/volumes/${volumeId}/revert`),
@@ -919,13 +1046,16 @@ export const api = {
     host: (name: string, signal?: AbortSignal) => readData<HostDetail>(`/admin/hosts/${encodeURIComponent(name)}`, signal),
     hostUsage: (name: string, range: UsageRange, signal?: AbortSignal) =>
       readData<HostUsage>(`/admin/hosts/${encodeURIComponent(name)}/usage?range=${range}`, signal),
-    // null while nothing told of it.
-    storage: (signal?: AbortSignal) => readData<StorageUsage | null>("/admin/storage", signal),
+    storages: (signal?: AbortSignal) => readData<Storage[]>("/admin/storages", signal),
+    storage: (name: string, signal?: AbortSignal) => readData<StorageDetail>(`/admin/storages/${encodeURIComponent(name)}`, signal),
+    storageUsage: (name: string, range: StorageRange, signal?: AbortSignal) =>
+      readData<StorageUsage>(`/admin/storages/${encodeURIComponent(name)}/usage?range=${range}`, signal),
     moves: (signal?: AbortSignal) => readData<VMMove[]>("/admin/moves", signal),
     // To any host that can take it when host is empty.
     moveVM: (vm: { projectId: string; id: string; createdAt?: string }, host: string, restart: boolean) =>
       request<void>("POST", `/admin/moves/${vm.projectId}/${vm.id}${vm.createdAt ? only(vm.createdAt) : ""}`, { host, restart }),
     cancelMove: (move: VMMove) => request<void>("DELETE", `/admin/moves/${move.projectId}/${move.vmId}${only(move.vmCreatedAt)}`),
+    backupStore: (signal?: AbortSignal) => readData<BackupStoreView>("/admin/backup-store", signal),
     machineTypes: (signal?: AbortSignal) => readData<MachineType[]>("/admin/machine-types", signal),
     createMachineType: (machineType: MachineTypeInput) => data<MachineType>("POST", "/admin/machine-types", machineType),
     updateMachineType: (id: string, update: Partial<MachineTypeInput> & { enabled?: boolean }) =>

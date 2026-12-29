@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -95,13 +96,26 @@ func applyVolumeStates(volumes []domain.Volume, states map[string]kubevirt.Volum
 		v := &volumes[i]
 		if st, ok := states[v.ID]; ok {
 			v.Status, v.StatusMessage = st.Status, st.Message
-			v.Growing, v.GrowMessage = st.Growing, st.GrowMessage
+			v.Growing, v.GrowMessage, v.GrowthUnread = st.Growing, st.GrowMessage, st.GrowthUnread
 		} else if v.RevertingTo != "" {
 			v.Status = kubevirt.VolumeReverting
 		} else if v.VMID != "" {
 			v.Status = kubevirt.VolumeInUse
 		} else {
 			v.Status = kubevirt.VolumeAvailable
+		}
+		switch v.RestoreState {
+		case "":
+		case domain.RestoreFailed:
+			v.Status, v.StatusMessage = kubevirt.VolumeFailed, "could not be made from its backup: "+hideServers(v.RestoreError)
+		case domain.RestoreHeld:
+			// One whose disk the cluster has in use says so, and is not deleted; restoreState still tells it is held.
+			if deletable(v.Status) {
+				v.Status, v.StatusMessage = volumeHeld, hideServers(v.RestoreError)
+			}
+		default:
+			// The disk is there, blank or half written, and is not to be used until the line has filled it.
+			v.Status, v.StatusMessage = volumeRestoring, ""
 		}
 		if v.VMID != "" {
 			v.DevicePath = kubevirt.VolumeDevicePath(v.ID)
@@ -252,6 +266,17 @@ func writeVolumeError(w http.ResponseWriter, code int, err error) {
 		writeError(w, http.StatusConflict, "VOLUME_ATTACHED", "detach the volume before deleting it")
 	case errors.Is(err, storepkg.ErrVolumeReverting):
 		writeError(w, http.StatusConflict, "VOLUME_REVERTING", "the volume is being reverted to a snapshot")
+	case errors.Is(err, storepkg.ErrBackupInProgress) && err != storepkg.ErrBackupInProgress:
+		// One of a VM, which names the backup.
+		writeError(w, http.StatusConflict, "BACKUP_IN_PROGRESS", err.Error())
+	case errors.Is(err, storepkg.ErrBackupInProgress):
+		writeError(w, http.StatusConflict, "BACKUP_IN_PROGRESS", "a backup of the volume waits or is being made; wait for it, or cancel it")
+	case errors.Is(err, storepkg.ErrVMReverting):
+		writeError(w, http.StatusConflict, "VM_REVERTING", err.Error())
+	case errors.Is(err, storepkg.ErrVMRestoring):
+		writeError(w, http.StatusConflict, "VM_RESTORING", err.Error())
+	case errors.Is(err, storepkg.ErrVolumeRestoring):
+		writeError(w, http.StatusConflict, "VOLUME_RESTORING", "the volume is still being made from its backup")
 	case errors.Is(err, storepkg.ErrVolumeOtherVM):
 		writeError(w, http.StatusConflict, "VOLUME_ATTACHED_ELSEWHERE", err.Error())
 	case errors.Is(err, storepkg.ErrVolumeLimitReached):
@@ -414,6 +439,17 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 				return
 			}
 			auditDetail(w, "vm:"+detailName(vm.Name))
+			// Not made when the VM would not take it, by the attach's own rules; they are asked again below.
+			if !refuseWhileVMDeleting(w, vm) || !refuseWhileVMBackedUp(w, r, store, vm) {
+				return
+			}
+			if attached, err := store.ListVolumesOfVM(r.Context(), projectID, vm.ID); err != nil {
+				writeVolumeError(w, 0, err)
+				return
+			} else if len(attached) >= domain.MaxVolumesPerVM {
+				writeVolumeError(w, 0, storepkg.ErrVolumeLimitReached)
+				return
+			}
 		}
 		var v domain.Volume
 		if request.SnapshotID != "" {
@@ -434,32 +470,43 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 		auditName(w, v.Name)
 		// A new volume is still being created, so it is attached without waiting for it to be available.
 		if request.VMID != "" {
-			unlock, ok := lockVM(w, r, vmLocks, projectID, request.VMID)
-			if !ok {
+			// Refused from here on, as when the VM was backed up while the volume was made, the volume stays,
+			// detached: it is not deleted, as it may be in use by now. The answer says so, with what refused it.
+			var unlock func()
+			if reason, why, refused := refusedWith(func(w http.ResponseWriter) (ok bool) {
+				unlock, ok = lockVM(w, r, vmLocks, projectID, request.VMID)
+				return ok
+			}); refused {
+				notAttached(w, v, reason, why)
 				return
 			}
 			defer unlock()
 			// Read it again under the lock: it may have been made again while the volume was made.
 			vm, err := store.GetVirtualMachine(r.Context(), projectID, request.VMID)
 			if err != nil {
-				writeError(w, http.StatusNotFound, "VM_NOT_FOUND", "virtual machine was not found")
+				notAttached(w, v, "VM_NOT_FOUND", "the virtual machine is gone")
 				return
 			}
 			if meant, _ := timeParam(w, r, "vmCreatedAt"); !meant.IsZero() && !meant.Equal(vm.CreatedAt) {
 				writeError(w, http.StatusConflict, "VOLUME_VM_RECREATED", "the volume was created but not attached: "+storepkg.ErrRecreated.Error())
 				return
 			}
-			if !moves.refuse(w, r, vm.ID) {
+			if reason, why, refused := refusedWith(func(w http.ResponseWriter) bool {
+				return refuseWhileVMDeleting(w, vm) && moves.refuse(w, r, vm.ID)
+			}); refused {
+				notAttached(w, v, reason, why)
 				return
 			}
 			if err := store.AttachVolume(r.Context(), projectID, v.ID, request.VMID); err != nil {
-				writeVolumeError(w, 0, err)
+				log.Printf("attach new volume %s to %s: %v", v.ID, request.VMID, err)
+				reason, why := attachRefusal(err)
+				notAttached(w, v, reason, why)
 				return
 			}
 			if err := provisioner.AttachVolume(r.Context(), request.VMID, v); err != nil {
 				log.Printf("attach new volume %s to %s: %v", v.ID, request.VMID, err)
 				undoAttach(r.Context(), store, provisioner, v, request.VMID)
-				writeError(w, http.StatusBadGateway, "VOLUME_ATTACH_FAILED", "the volume was created but could not be attached")
+				notAttachedAs(w, http.StatusBadGateway, v, "VOLUME_ATTACH_FAILED", "the cluster could not attach it")
 				return
 			}
 			v.VMID = request.VMID
@@ -601,7 +648,7 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 		// A VM being deleted may still run on it; the volume comes free with the VM's record.
 		if vm, err := store.GetVirtualMachine(r.Context(), projectID, v.VMID); err == nil {
 			auditDetail(w, "vm:"+detailName(vm.Name))
-			if !refuseWhileVMDeleting(w, vm) {
+			if !refuseWhileVMDeleting(w, vm) || !refuseWhileVMBackedUp(w, r, store, vm) {
 				return
 			}
 		}
@@ -624,16 +671,78 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 // deletable says whether a detached volume in this state can be deleted: not while a VM still holds it. One being
 // created can be, because the cluster may never finish it.
 func deletable(status string) bool {
-	return status == kubevirt.VolumeAvailable || status == kubevirt.VolumeCreating || status == kubevirt.VolumeFailed || status == kubevirt.VolumeMissing
+	return status == kubevirt.VolumeAvailable || status == kubevirt.VolumeCreating || status == kubevirt.VolumeFailed || status == kubevirt.VolumeMissing ||
+		status == volumeHeld
 }
 
 // isStoreVolumeError says whether err is one of the store's own refusals rather than a cluster failure
 // passed back from the delete callback.
 func isStoreVolumeError(err error) bool {
-	for _, known := range []error{storepkg.ErrVolumeNotFound, storepkg.ErrVolumeAttached, storepkg.ErrVolumeReverting} {
+	for _, known := range []error{storepkg.ErrVolumeNotFound, storepkg.ErrVolumeAttached, storepkg.ErrVolumeReverting,
+		storepkg.ErrBackupInProgress, storepkg.ErrVolumeRestoring} {
 		if errors.Is(err, known) {
 			return true
 		}
 	}
 	return false
 }
+
+// attachRefusal says why the store refused an attach, in words fit for the person: its own words for what it knows,
+// a plain one for the rest.
+func attachRefusal(err error) (reason, why string) {
+	switch {
+	case errors.Is(err, storepkg.ErrBackupInProgress):
+		return "BACKUP_IN_PROGRESS", err.Error()
+	case errors.Is(err, storepkg.ErrVMRestoring):
+		return "VM_RESTORING", err.Error()
+	case errors.Is(err, storepkg.ErrVolumeLimitReached):
+		return "VOLUME_LIMIT_REACHED", err.Error()
+	case errors.Is(err, storepkg.ErrNotFound):
+		return "VM_NOT_FOUND", "the virtual machine is being deleted or is gone"
+	}
+	return "", "it could not be recorded; attach it from the volume"
+}
+
+// notAttached answers that volume v was created but not attached, saying why, with reason the code the refusal has on
+// its own when it is known: the console shows what that code says.
+func notAttached(w http.ResponseWriter, v domain.Volume, reason, why string) {
+	notAttachedAs(w, http.StatusConflict, v, reason, why)
+}
+
+// notAttachedAs is notAttached with its own status: a failure of the cluster is not a conflict.
+func notAttachedAs(w http.ResponseWriter, status int, v domain.Volume, reason, why string) {
+	failure := map[string]string{"code": "VOLUME_CREATED_NOT_ATTACHED", "message": "volume " + v.Name + " was created but not attached: " + why}
+	if reason != "" {
+		failure["reason"] = reason
+	}
+	writeJSON(w, status, map[string]any{"error": failure})
+}
+
+// refusedWith runs a check that answers the request itself when it refuses, keeps that answer instead, and returns its
+// code and message.
+func refusedWith(check func(http.ResponseWriter) bool) (code, message string, refused bool) {
+	var kept keptAnswer
+	if check(&kept) {
+		return "", "", false
+	}
+	var answer struct {
+		Error struct{ Code, Message string }
+	}
+	_ = json.Unmarshal(kept.body.Bytes(), &answer)
+	return answer.Error.Code, answer.Error.Message, true
+}
+
+// keptAnswer is a response kept rather than sent.
+type keptAnswer struct {
+	header http.Header
+	body   bytes.Buffer
+}
+
+func (k *keptAnswer) Header() http.Header {
+	if k.header == nil {
+		k.header = http.Header{}
+	}
+	return k.header
+}
+func (k *keptAnswer) Write(b []byte) (int, error) { return k.body.Write(b) }
+func (k *keptAnswer) WriteHeader(int)             {}

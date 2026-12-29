@@ -27,8 +27,11 @@ import (
 )
 
 // readOnlyLoops is what the list of what would be done waits for: everything that says how its round went.
-func readOnlyLoops(networks bool) []string {
+func readOnlyLoops(networks bool, backups bool) []string {
 	loops := []string{"image cache", "disks", "vm delete sync", "floating ip sync", "disk grow sync"}
+	if backups {
+		loops = append(loops, "backup line")
+	}
 	if networks {
 		loops = append(loops, "security groups", "network guards", "floating ips", "leftover floating ips", "container sync",
 			"kubernetes sync", "load balancer sync", "dns sync", "subnet guard sync", "security group sync")
@@ -43,7 +46,7 @@ func main() {
 		log.Fatalf("config: %v", err)
 	}
 	if readOnly {
-		readonly.Enable(readOnlyLoops(cfg.NetworkProvisioningEnabled)...)
+		readonly.Enable(readOnlyLoops(cfg.NetworkProvisioningEnabled, cfg.BackupPVC != "")...)
 		log.Printf("read only: nothing is changed in the cluster; what would be is only logged")
 		copyCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		cfg.DatabaseURL, err = store.CopyForLooking(copyCtx, cfg.DatabaseURL)
@@ -124,7 +127,11 @@ func main() {
 		if err != nil {
 			log.Fatalf("vm usage reader setup failed: %v", err)
 		}
-		hostUsageReader, err := kubevirt.NewDynamicHostUsageReader(statusReader, cfg.KubeconfigPath, cfg.KubeletInsecureTLS)
+		storages, err := kubevirt.NewStorages(statusReader, cfg.StorageClaims)
+		if err != nil {
+			log.Fatalf("config: FJORD_STORAGE_CLAIMS: %v", err)
+		}
+		hostUsageReader, err := kubevirt.NewDynamicHostUsageReader(statusReader, storages, cfg.KubeconfigPath, cfg.KubeletInsecureTLS)
 		if err != nil {
 			log.Fatalf("host usage reader setup failed: %v", err)
 		}
@@ -172,6 +179,25 @@ func main() {
 			VMUsage:             db,
 			Hosts:               statusReader,
 			HostUsage:           db,
+			Storage:             db,
+			Storages:            storages,
+		}
+		backupSettings, err := cfg.Backups()
+		if err != nil {
+			log.Fatalf("config: %v", err)
+		}
+		var backupLine *httpapi.BackupLine
+		if backupSettings.StoreClaim != "" {
+			movers, err := kubevirt.NewKubernetesMoverJobs(cfg.KubeVirtNamespace, cfg.KubeconfigPath, kubevirt.MoverSettings{
+				Image: backupSettings.Image, StoreClaim: backupSettings.StoreClaim, ReadMiBps: backupSettings.ReadMiBps,
+				AvoidControlPlane: backupSettings.AvoidControlPlane})
+			if err != nil {
+				log.Fatalf("backup setup failed: %v", err)
+			}
+			backupLine = httpapi.NewBackupLine(db, movers, statusReader, provisioner, backupSettings.ReservePercent)
+			backupLine.WatchVMs(statusReader)
+			deps.Backups = &httpapi.Backups{Store: db, Line: backupLine, ReadMiBps: backupSettings.ReadMiBps}
+			log.Printf("volume backups: store=%s read=%d MiB/s", backupSettings.StoreClaim, backupSettings.ReadMiBps)
 		}
 		accountOptions.ProjectLeftovers = func(ctx context.Context, projectID string) ([]string, error) {
 			return statusReader.ProjectLeftovers(ctx, cfg.KubernetesNamespace, projectID)
@@ -311,12 +337,16 @@ func main() {
 		}
 		go vmDeletes.Run(context.Background(), 5*time.Second)
 		go fipSync.Run(context.Background(), time.Minute, 3*time.Second)
+		if backupLine != nil {
+			go backupLine.Run(context.Background(), 10*time.Second)
+		}
 		if readOnly {
 			go lookAtEverything(db, statusReader, handler)
 		} else {
 			// It changes nothing in the cluster, and what it writes to a copy of the database is lost.
 			go httpapi.NewVMUsageSync(usageReader, db).Run(context.Background(), domain.VMUsageEvery)
 			go httpapi.NewHostUsageSync(hostUsageReader, db).Run(context.Background(), domain.VMUsageEvery)
+			go httpapi.NewStorageAnswerSync(storages, db).Run(context.Background(), domain.VMUsageEvery)
 			// Nor here: a copy of the database may have moves going on that ended since.
 			if deps.VMMoves != nil {
 				go httpapi.NewVMMoveSync(deps.VMMoves, db).Run(context.Background(), 5*time.Second)
@@ -543,7 +573,7 @@ func backfillImageSize(ctx context.Context, db imageSizes, prober httpapi.ImageP
 	defer crash.Log("image size backfill of " + image.ID)
 	size, err := prober.VirtualSize(ctx, image.SourceURL)
 	if err != nil {
-		log.Printf("image size backfill: %s: %v", image.ID, err)
+		log.Printf("image size backfill: %s: %s", image.ID, imageprobe.Why(image.SourceURL, err))
 		if errors.Is(err, imageprobe.ErrUploadFormat) || errors.Is(err, imageprobe.ErrOtherFiles) {
 			state := domain.ImageCacheState{CacheVolume: image.CacheVolume, CacheStatus: domain.ImageCacheFailed, Status: "Failed", StatusMessage: "쓸 수 없는 형식입니다. qcow2, raw, iso 파일 하나로 다시 등록하세요"}
 			if _, err := db.SetImageCacheState(ctx, image.ID, image.CacheStatus, state); err != nil {

@@ -63,6 +63,9 @@ type Image struct {
 	Scope string `json:"scope"`
 	// VMCount is the number of VMs using the image across all projects; only the admin image list sets it.
 	VMCount *int `json:"vmCount,omitempty"`
+	// VMBackups is the number of VM backups that make VMs from the image, which could not once it is deleted: the
+	// project list sets it for the project's own images, the admin list for public images.
+	VMBackups *int `json:"vmBackups,omitempty"`
 	// CacheVolume is the DataVolume holding a copy of the image in the cluster, and CacheStatus its state:
 	// "" (no cache: VMs download the URL), Pending, Importing, Ready or Failed. VMs clone a Ready cache.
 	CacheVolume string `json:"cacheVolume,omitempty"`
@@ -247,6 +250,22 @@ type VirtualMachine struct {
 	// The key pair the VM was created with, as it was then; empty without one.
 	KeyPairName        string `json:"keyPairName,omitempty"`
 	KeyPairFingerprint string `json:"keyPairFingerprint,omitempty"`
+	// SourceBackupID is the backup a VM was made from. Until the line has filled its disks from it, RestoreState says
+	// where that is (the values of a volume's), and RestoreError why it failed or is held; both are empty after.
+	SourceBackupID string `json:"sourceBackupId,omitempty"`
+	RestoreState   string `json:"restoreState,omitempty"`
+	RestoreError   string `json:"restoreError,omitempty"`
+	// GuestHostname is, for a VM made from a backup, the name its guest had; empty for any other, whose guest is
+	// named after its ID.
+	GuestHostname string `json:"-"`
+}
+
+// RestoreVMInput is what a VM made from a backup takes of its own: its name and network. The rest is the backup's.
+type RestoreVMInput struct {
+	Name             string
+	SubnetID         string
+	PrivateIP        string
+	SecurityGroupIDs []string
 }
 
 type CreateVirtualMachineInput struct {
@@ -320,6 +339,9 @@ type VirtualMachineProvisioningPlan struct {
 	// InstallISO and DriverISO are set for an ISO install: the root disk is blank and they go in CD-ROMs.
 	InstallISO *Image
 	DriverISO  *Image
+	// FromBackup is set for a VM made from a backup: its disks are blank, to be filled by the backup line, and it
+	// stays stopped meanwhile.
+	FromBackup bool
 }
 
 // MediaDrive is a VM's own CD-ROM drive: whether the VM has it, the ISO in it, and how putting it in or taking it out

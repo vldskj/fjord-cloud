@@ -2,41 +2,46 @@ import { useQuery } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
 import { Link } from "react-router";
 import { api } from "../../api";
-import type { Host, StorageUsage } from "../../api";
-import { keys, LIST_REFRESH_MS } from "../../app/queries";
-import { fill, formatBytes, formatTime } from "../../format";
+import type { Host, Storage } from "../../api";
+import { keys, LIST_REFRESH_MS, useBackupsOn } from "../../app/queries";
+import { fill, formatBytes, formatDateTime } from "../../format";
 import { statusTone, useI18n } from "../../i18n";
-import { Alert, Badge, Button, Card, Empty, PageHeader, Spinner, TableWrap } from "../../ui";
+import { Alert, Badge, Button, Card, DescriptionList, Empty, PageHeader, Spinner, TableWrap } from "../../ui";
 import { StaleAlert } from "../listParts";
 import { HostBadges, HostDown, hostPath, Share, since, whyNoVms } from "./hostParts";
+import { StorageAlert, StorageStat, StorageTable } from "./storageParts";
 
 export function Cluster() {
   const { t, statusText, errorText } = useI18n();
   const preflight = useQuery({ queryKey: keys.preflight, queryFn: ({ signal }) => api.preflight(signal), refetchInterval: LIST_REFRESH_MS });
   const hosts = useQuery({ queryKey: keys.adminHosts, queryFn: ({ signal }) => api.admin.hosts(signal), refetchInterval: LIST_REFRESH_MS });
-  const storage = useQuery({ queryKey: keys.adminStorage, queryFn: ({ signal }) => api.admin.storage(signal), refetchInterval: 60000 });
+  const storages = useQuery({ queryKey: keys.adminStorages, queryFn: ({ signal }) => api.admin.storages(signal), refetchInterval: 60000 });
+  // The checks do not look at how the storages are.
+  const status = preflight.data && (storages.data?.some((storage) => storage.state === "veryLow" || storage.state === "noAnswer") ? "Error" : preflight.data.status);
+  const backupsOn = useBackupsOn();
 
   return (
     <>
       <PageHeader
         title={t.adminClusterTitle}
         badge={
-          preflight.data && (
-            <Badge tone={statusTone(preflight.data.status)} dot>
-              {statusText(preflight.data.status)}
+          status && (
+            <Badge tone={statusTone(status)} dot>
+              {statusText(status)}
             </Badge>
           )
         }
         actions={
-          <Button icon={RefreshCw} loading={preflight.isFetching || hosts.isFetching} onClick={() => void Promise.all([preflight.refetch(), hosts.refetch(), storage.refetch()])}>
+          <Button icon={RefreshCw} loading={preflight.isFetching || hosts.isFetching || storages.isFetching} onClick={() => void Promise.all([preflight.refetch(), hosts.refetch(), storages.refetch()])}>
             {t.adminRecheck}
           </Button>
         }
       />
 
-      <StaleAlert query={hosts} />
+      <StaleAlert query={hosts.isError && hosts.data ? hosts : storages} />
       {hosts.data?.map((host) => <HostDown key={host.name} host={host} />)}
-      {hosts.data && <Totals hosts={hosts.data} storage={storage.isLoading ? undefined : storage.data ?? null} />}
+      {storages.data?.map((storage) => <StorageAlert key={storage.name} storage={storage} />)}
+      {hosts.data && <Totals hosts={hosts.data} storages={storages.data} />}
       <Card
         title={
           <>
@@ -58,6 +63,31 @@ export function Cluster() {
         ) : (
           <div style={{ padding: 16 }}>
             <Alert tone="error">{errorText(hosts.error)}</Alert>
+          </div>
+        )}
+      </Card>
+
+      <Card
+        title={
+          <>
+            {t.storage} {storages.data && <span className="list-card-count">({storages.data.length})</span>}
+          </>
+        }
+        actions={
+          <div className="share-key">
+            <span><b />{t.hostUsed}</span>
+            <span><i />{t.hostGiven}</span>
+          </div>
+        }
+        flush
+      >
+        {storages.isLoading ? (
+          <Empty title={<Spinner label={t.loading} />} />
+        ) : storages.data ? (
+          <StorageTable storages={storages.data} />
+        ) : (
+          <div style={{ padding: 16 }}>
+            <Alert tone="error">{errorText(storages.error)}</Alert>
           </div>
         )}
       </Card>
@@ -98,13 +128,15 @@ export function Cluster() {
           </TableWrap>
         )}
       </Card>
+
+      {backupsOn && <BackupStoreCard />}
     </>
   );
 }
 
 // Totals counts only hosts that VMs can start on: what is left on the others is of no use.
-function Totals({ hosts, storage }: { hosts: Host[]; storage?: StorageUsage | null }) {
-  const { t, language } = useI18n();
+function Totals({ hosts, storages }: { hosts: Host[]; storages?: Storage[] }) {
+  const { t } = useI18n();
   const able = hosts.filter((host) => !host.whyNoVms);
   const known = able.every((host) => host.load);
   const sum = (of: (host: Host) => number) => able.reduce((total, host) => total + of(host), 0);
@@ -140,21 +172,7 @@ function Totals({ hosts, storage }: { hosts: Host[]; storage?: StorageUsage | nu
           </>
         )}
       </div>
-      {storage !== undefined && (
-        <div className="stat">
-          <span className="stat-label">{t.hostStorageFree}</span>
-          <span className="stat-value">
-            {storage ? formatBytes(storage.totalBytes - storage.usedBytes) : "—"} {!storage && <small>{t.statusUnknown}</small>}
-          </span>
-          {storage && (
-            <>
-              <Share used={storage.usedBytes} all={storage.totalBytes} />
-              <span className="stat-note">{`${t.hostUsed} ${formatBytes(storage.usedBytes)} / ${formatBytes(storage.totalBytes)}`}</span>
-              {Date.now() - Date.parse(storage.at) > 5 * 60000 && <span className="stat-note">{fill(t.hostAsOf, { time: formatTime(storage.at, language) })}</span>}
-            </>
-          )}
-        </div>
-      )}
+      {storages && storages.length > 0 && <StorageStat storages={storages} />}
     </div>
   );
 }
@@ -222,5 +240,54 @@ function HostTable({ hosts }: { hosts: Host[] }) {
         </tbody>
       </table>
     </TableWrap>
+  );
+}
+
+// BackupStoreCard shows the backup store: where it is, how full, when it was last checked, and whether its work is stuck.
+function BackupStoreCard() {
+  const { t, language, errorText } = useI18n();
+  const store = useQuery({ queryKey: keys.backupStore, queryFn: ({ signal }) => api.admin.backupStore(signal), refetchInterval: 30000 });
+  const view = store.data;
+  const storage = { same: t.backupStorageSame, other: t.backupStorageOther, unknown: t.backupStorageUnknown };
+  return (
+    <Card title={t.backupStoreCard}>
+      {store.isLoading ? (
+        <Spinner label={t.loading} />
+      ) : !view ? (
+        <Alert tone="error">{errorText(store.error)}</Alert>
+      ) : (
+        <DescriptionList
+          items={[
+            { label: t.backupStoreKind, value: storage[view.storage] ?? view.storage },
+            {
+              label: t.backupStoreState,
+              value: (
+                <Badge tone={view.known ? "success" : "warning"} dot>
+                  {view.known ? t.backupStoreReady : t.backupStoreNotChecked}
+                </Badge>
+              ),
+            },
+            ...(view.checkError ? [{ label: t.backupStoreError, value: <span style={{ overflowWrap: "anywhere" }}>{view.checkError}</span> }] : []),
+            {
+              label: t.backupStoreSpace,
+              value: view.totalBytes ? fill(t.backupStoreSpaceOf, { free: formatBytes(view.freeBytes ?? 0), total: formatBytes(view.totalBytes) }) : "—",
+            },
+            { label: t.backupStoreReadLimit, value: view.readMiBps ? `${view.readMiBps} MiB/s` : "—" },
+            { label: t.backupStoreWaiting, value: view.waiting === undefined ? "—" : fill(t.backupStoreWaitingCount, { n: view.waiting }) },
+            { label: t.backupStoreChecked, value: view.checkedAt ? formatDateTime(view.checkedAt, language) : "—" },
+            {
+              label: t.backupStoreLine,
+              value: view.stuck ? (
+                <Badge tone="error" dot>
+                  {fill(t.backupStoreStuckSince, { since: view.stuckSince ? formatDateTime(view.stuckSince, language) : "—" })}
+                </Badge>
+              ) : (
+                t.backupStoreFlowing
+              ),
+            },
+          ]}
+        />
+      )}
+    </Card>
   );
 }

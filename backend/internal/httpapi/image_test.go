@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -307,6 +308,29 @@ func TestImageCacheIsRequestedAndCleanedUp(t *testing.T) {
 	router.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/v1/admin/images/public-noble", nil))
 	if rec.Code != http.StatusNotFound || len(cache.deleted) != 1 {
 		t.Fatalf("expected 404 and no cache delete, got %d %#v", rec.Code, cache.deleted)
+	}
+}
+
+// What an answer leaves out of why an image cannot be fetched is in the API's log, without what a signed URL opens with.
+func TestWhyAnImageCannotBeFetchedIsLogged(t *testing.T) {
+	const source = "https://opensesame@nowhere.example/a.img?X-Signature=opensesame"
+	failed := &url.Error{Op: "Get", URL: source, Err: errors.New("dial tcp: lookup nowhere.example on 10.96.0.10:53: no such host")}
+	for code, err := range map[string]error{
+		"IMAGE_SOURCE_UNREACHABLE": fmt.Errorf("%w: %w", imageprobe.ErrUnreachable, failed),
+		"IMAGE_SOURCE_BLOCKED":     &url.Error{Op: "Get", URL: source, Err: fmt.Errorf("lookup nowhere.example on 10.96.0.10:53: %w", imageprobe.ErrBlocked)},
+		"":                         failed, // registered all the same
+	} {
+		logged := collectLog(t)
+		router := NewRouterWithDependencies(Dependencies{Version: "test", Store: &fakeCatalogStore{}, ImageProber: fakeImageProber{err: err}})
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/projects/platform/images",
+			strings.NewReader(`{"name":"new","osType":"linux","sourceUrl":"`+source+`"}`)))
+		if code != "" && errorCode(t, rec) != code || code == "" && rec.Code != http.StatusCreated {
+			t.Errorf("%q: %d %s", code, rec.Code, rec.Body)
+		}
+		if text := logged.String(); !strings.Contains(text, `"new"`) || !strings.Contains(text, `"nowhere.example"`) || !strings.Contains(text, "on 10.96.0.10:53") || strings.Contains(text, "opensesame") {
+			t.Errorf("%q: logged %q", code, text)
+		}
 	}
 }
 

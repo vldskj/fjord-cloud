@@ -37,11 +37,11 @@ var (
 
 var volumeName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
-const volumeSelectColumns = `id, project_id, name, size_bytes, COALESCE(vm_id, ''), COALESCE(source_snapshot_id, ''), disk_generation, revert_disk, COALESCE(reverting_to, ''), COALESCE(revert_error, ''), created_at`
+const volumeSelectColumns = `id, project_id, name, size_bytes, COALESCE(vm_id, ''), COALESCE(source_snapshot_id, ''), disk_generation, revert_disk, COALESCE(reverting_to, ''), COALESCE(revert_error, ''), COALESCE(source_backup_id, ''), restore_state, restore_error, created_at`
 
 func scanVolume(row pgx.Row) (domain.Volume, error) {
 	var v domain.Volume
-	err := row.Scan(&v.ID, &v.ProjectID, &v.Name, &v.SizeBytes, &v.VMID, &v.SourceSnapshotID, &v.DiskGeneration, &v.RevertDisk, &v.RevertingTo, &v.RevertError, &v.CreatedAt)
+	err := row.Scan(&v.ID, &v.ProjectID, &v.Name, &v.SizeBytes, &v.VMID, &v.SourceSnapshotID, &v.DiskGeneration, &v.RevertDisk, &v.RevertingTo, &v.RevertError, &v.SourceBackupID, &v.RestoreState, &v.RestoreError, &v.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Volume{}, ErrVolumeNotFound
 	}
@@ -151,6 +151,23 @@ func (p *Postgres) deleteVolume(ctx context.Context, projectID, id, withVM strin
 	if v.RevertingTo != "" {
 		return ErrVolumeReverting
 	}
+	if withVM != "" && v.VMID == withVM {
+		// It goes with its VM, by the VM's own rule: not while a backup of it waits or is copied; one made from a backup
+		// once its filling has ended, held or failed, as its volumes' has.
+		alone := v
+		alone.VMID = ""
+		if err := volumeBackedUp(ctx, tx, alone); err != nil {
+			return err
+		}
+		if err := vmBackupWaiting(ctx, tx, v.VMID); err != nil {
+			return err
+		}
+		if err := vmRestoring(ctx, tx, v.VMID, true); err != nil {
+			return err
+		}
+	} else if err := volumeBackedUp(ctx, tx, v); err != nil {
+		return err
+	}
 	if err := clusterDelete(v); err != nil {
 		return err
 	}
@@ -178,12 +195,21 @@ func (p *Postgres) AttachVolume(ctx context.Context, projectID string, volumeID 
 		}
 		return err
 	}
+	if err := vmBackedUp(ctx, tx, vmID); err != nil {
+		return err
+	}
 	v, err := scanVolume(tx.QueryRow(ctx, `SELECT `+volumeSelectColumns+` FROM volumes WHERE project_id = $1 AND id = $2 FOR UPDATE`, projectID, volumeID))
 	if err != nil {
 		return err
 	}
 	if v.RevertingTo != "" {
 		return ErrVolumeReverting
+	}
+	if v.RestoreState != "" {
+		return ErrVolumeRestoring
+	}
+	if err := volumeBackedUp(ctx, tx, v); err != nil {
+		return err
 	}
 	if v.VMID == vmID {
 		return nil
@@ -205,15 +231,25 @@ func (p *Postgres) AttachVolume(ctx context.Context, projectID string, volumeID 
 }
 
 // DetachVolume records a volume as detached. Detaching a detached volume succeeds.
+// Not while a backup of its VM waits or is copied: the volume is in it.
 func (p *Postgres) DetachVolume(ctx context.Context, projectID string, volumeID string) error {
-	result, err := p.pool.Exec(ctx, `UPDATE volumes SET vm_id = NULL, going_with_vm = NULL WHERE project_id = $1 AND id = $2`, projectID, volumeID)
-	if err != nil {
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		var vmID *string
+		if err := tx.QueryRow(ctx, `SELECT vm_id FROM volumes WHERE project_id = $1 AND id = $2 FOR UPDATE`, projectID, volumeID).Scan(&vmID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrVolumeNotFound
+			}
+			return err
+		}
+		if vmID == nil {
+			return nil
+		}
+		if err := vmBackedUp(ctx, tx, *vmID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE volumes SET vm_id = NULL, going_with_vm = NULL WHERE id = $1`, volumeID)
 		return err
-	}
-	if result.RowsAffected() == 0 {
-		return ErrVolumeNotFound
-	}
-	return nil
+	})
 }
 
 // goingWithItsVM holds for a volume whose VM is being deleted by the delete that marked the volume to go with it.

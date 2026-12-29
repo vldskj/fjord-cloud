@@ -103,7 +103,7 @@ func createImage(w http.ResponseWriter, r *http.Request, prober ImageProber, cac
 			input.VirtualSizeBytes = &size
 		case errors.Is(err, imageprobe.ErrBlocked):
 			// Without the address, which would tell what a name inside resolves to.
-			log.Printf("image %q: %v", input.Name, err)
+			log.Printf("image %q: %s", input.Name, imageprobe.Why(input.SourceURL, err))
 			writeError(w, http.StatusBadRequest, "IMAGE_SOURCE_BLOCKED", "the image url leads to an internal address")
 			return
 		case errors.Is(err, imageprobe.ErrOtherFiles):
@@ -113,10 +113,11 @@ func createImage(w http.ResponseWriter, r *http.Request, prober ImageProber, cac
 			writeError(w, http.StatusBadRequest, "IMAGE_FORMAT_UNSUPPORTED", err.Error())
 			return
 		case errors.Is(err, imageprobe.ErrUnreachable):
+			log.Printf("image %q: %s", input.Name, imageprobe.Why(input.SourceURL, err))
 			writeError(w, http.StatusBadRequest, "IMAGE_SOURCE_UNREACHABLE", "the image url cannot be fetched: "+hideServers(err.Error()))
 			return
 		default:
-			log.Printf("image %q: virtual size unknown: %v", input.Name, err)
+			log.Printf("image %q: virtual size unknown: %s", input.Name, imageprobe.Why(input.SourceURL, err))
 		}
 	}
 	image, err := create(r.Context(), input)

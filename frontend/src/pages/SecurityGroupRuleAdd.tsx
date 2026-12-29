@@ -184,7 +184,7 @@ function RuleForm({ group }: { group: SecurityGroupDetail }) {
         title={inbound ? t.sgInboundAdd : t.sgOutboundAdd}
         subtitle={
           <>
-            {t.kindSecurityGroup} <Link to={detailPath}>{group.name}</Link> · {fill(t.sgUsedBy, { what: usedBy(t, (group.vms ?? []).length, (group.containers ?? []).length) })}
+            {t.kindSecurityGroup} <Link className="in-text" to={detailPath}>{group.name}</Link> · {fill(t.sgUsedBy, { what: usedBy(t, (group.vms ?? []).length, (group.containers ?? []).length) })}
           </>
         }
       />

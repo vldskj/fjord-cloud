@@ -24,6 +24,8 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/yaml"
+
+	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
 
 const gib = int64(1) << 30
@@ -79,7 +81,12 @@ func hostUsageReader(t *testing.T, server *httptest.Server, trusted, insecure bo
 	if trusted {
 		ca = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
 	}
-	reader := newHostUsageReader(NewStatusReader("fjord-vms", "fast", client), client, ca, insecure)
+	status := NewStatusReader("fjord-vms", "fast", client)
+	storages, err := NewStorages(status, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := newHostUsageReader(status, storages, client, ca, insecure)
 	_, reader.port, _ = net.SplitHostPort(server.Listener.Addr().String())
 	return reader
 }
@@ -97,7 +104,7 @@ func TestHostUsage(t *testing.T) {
 	reader := hostUsageReader(t, server, true, false, &tokens, usedNode("n1", "127.0.0.1"), usedNode("n2", "not an address"), usedNode("off", "127.0.0.1"),
 		leaseOf(t, "off", time.Hour), claim("web", "fast"), claim("small", "fast"), claim("slow", "slow"))
 	for range 2 { // the token is used again
-		samples, storage, unread, err := reader.HostUsage(context.Background())
+		samples, storages, unread, err := reader.HostUsage(context.Background())
 		if err != nil || len(samples) != 3 {
 			t.Fatalf("%v %v", samples, err)
 		}
@@ -112,8 +119,8 @@ func TestHostUsage(t *testing.T) {
 			t.Errorf("off: %+v %v", off, unread)
 		}
 		// Of all the volumes only one is ours, in the class of VMs' disks and as big as a server.
-		if storage == nil || storage.TotalBytes != 1e12 || storage.UsedBytes != 1e11 {
-			t.Errorf("storage: %+v", storage)
+		if len(storages) != 1 || storages[0] != (domain.StorageUsage{Storage: "fast", TotalBytes: 1e12, UsedBytes: 1e11}) {
+			t.Errorf("storages: %+v", storages)
 		}
 	}
 	if asked.Load() != 2 || tokens.Load() != 1 {
@@ -263,5 +270,63 @@ func TestHostStatsAccount(t *testing.T) {
 	}
 	if strings.Contains(string(raw), "serviceAccountName: "+hostStatsAccount) {
 		t.Error("something runs as it")
+	}
+}
+
+// Fjord Cloud's own volumes tell of the storages they are in, also while no VM is on.
+func TestHostUsageOfStorages(t *testing.T) {
+	volume := func(namespace, name string, free, all int64) string {
+		return fmt.Sprintf(`{"podRef":{"name":"p","namespace":"x"},"volume":[{"name":"v","availableBytes":%d,"capacityBytes":%d,"pvcRef":{"name":%q,"namespace":%q}}]}`, free, all, name, namespace)
+	}
+	var pods string
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"node":{"memory":{"workingSetBytes":1}},"pods":[%s]}`, pods)
+	}))
+	defer server.Close()
+	own := func(name, class string) *unstructured.Unstructured {
+		c := claim(name, class)
+		c.SetNamespace("fjord-system")
+		return c
+	}
+	given := own("given", "fast") // 2 GiB were asked for
+	_ = unstructured.SetNestedField(given.Object, "1000G", "status", "capacity", "storage")
+	vm := volume("fjord-vms", "web", 300e9, 1000e9)
+	backup, small := volume("fjord-system", "backup", 400e9, 1000e9), volume("fjord-system", "backup", gib, 2*gib)
+	db := volume("fjord-system", "db", 100e9, 900e9)
+	for _, test := range []struct {
+		name, pods, claims      string
+		backupClass, databaseIn string
+		want                    string
+		unread                  bool
+	}{
+		{"no vm", backup, "fjord-system/backup", "fast", "fast", "fast=600", false},
+		{"our own before a vm's disk", vm + "," + backup, "fjord-system/backup", "fast", "fast", "fast=600", false},
+		{"the first before the second", db + "," + backup, "fjord-system/backup,fjord-system/db", "fast", "fast", "fast=600", false},
+		{"the second alone", db, "fjord-system/backup, fjord-system/db", "fast", "fast", "fast=800", false},
+		{"not mounted", vm, "fjord-system/backup", "fast", "fast", "fast=700", false},
+		{"three storages", vm + "," + backup + "," + db, "fjord-system/backup,fjord-system/db", "slow", "ssd", "fast=700 slow=600 ssd=800", false},
+		{"a volume of its own", small, "fjord-system/backup", "fast", "fast", "", false},
+		{"given more than asked for", volume("fjord-system", "given", 300e9, 1000e9), "fjord-system/given", "fast", "fast", "", false},
+		{"one is not there", backup + "," + vm, "fjord-system/other,fjord-system/db", "fast", "fast", "fast=700", true},
+		{"none is named", backup, "", "fast", "fast", "", false},
+	} {
+		var tokens atomic.Int32
+		pods = test.pods
+		reader := hostUsageReader(t, server, true, false, &tokens, usedNode("n1", "127.0.0.1"), claim("web", "fast"), own("backup", test.backupClass), own("db", test.databaseIn), given)
+		var err error
+		if reader.storages, err = NewStorages(reader.status, test.claims); err != nil {
+			t.Fatal(err)
+		}
+		_, storages, unread, err := reader.HostUsage(context.Background())
+		if err != nil || (unread["storage"] != nil) != test.unread {
+			t.Errorf("%s: %v %v", test.name, unread, err)
+		}
+		var got []string
+		for _, s := range storages {
+			got = append(got, fmt.Sprintf("%s=%d", s.Storage, s.UsedBytes/1e9))
+		}
+		if strings.Join(got, " ") != test.want {
+			t.Errorf("%s: %v, want %s", test.name, got, test.want)
+		}
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +20,8 @@ func openVolumeTestDB(t *testing.T) (*Postgres, context.Context, string) {
 	if err := db.ApplySchema(ctx); err != nil {
 		t.Fatalf("apply schema: %v", err)
 	}
-	return db, ctx, fmt.Sprintf("%d", time.Now().UnixNano()%1_000_000_000)
+	// Random, not the clock: the test database keeps what earlier runs made, and the clock's last digits repeat.
+	return db, ctx, fmt.Sprintf("%09d", rand.IntN(1_000_000_000))
 }
 
 func createTestVM(t *testing.T, db *Postgres, ctx context.Context, projectID, name string) domain.VirtualMachine {

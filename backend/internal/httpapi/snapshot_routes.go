@@ -66,6 +66,8 @@ func withSnapshotState(ctx, read context.Context, store Store, reader SnapshotSt
 		switch {
 		case ok:
 			s.Status, s.StatusMessage, s.StoredBytes = st.Status, st.Message, st.StoredBytes
+			// As pendingSnapshotHold has it.
+			s.HoldsDisk = s.ReadyAt == nil && (st.Status == kubevirt.SnapshotCreating || st.Status == kubevirt.SnapshotFailed)
 			if st.Status == kubevirt.SnapshotReady && s.ReadyAt == nil {
 				if err := store.MarkSnapshotReady(ctx, s.ID); err != nil {
 					log.Printf("mark snapshot %s ready: %v", s.ID, err)
@@ -167,6 +169,10 @@ func writeSnapshotError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusNotFound, "SNAPSHOT_NOT_FOUND", "snapshot was not found")
 	case errors.Is(err, storepkg.ErrVolumeNotFound):
 		writeError(w, http.StatusNotFound, "VOLUME_NOT_FOUND", "volume was not found")
+	case errors.Is(err, storepkg.ErrBackupInProgress):
+		writeError(w, http.StatusConflict, "BACKUP_IN_PROGRESS", err.Error())
+	case errors.Is(err, storepkg.ErrVMRestoring):
+		writeError(w, http.StatusConflict, "VM_RESTORING", err.Error())
 	default:
 		log.Printf("snapshot request: %v", err)
 		writeError(w, http.StatusInternalServerError, "SNAPSHOT_REQUEST_FAILED", "failed to handle the snapshot request")
@@ -333,6 +339,10 @@ func registerSnapshotRoutes(router chi.Router, store Store, provisioner Provisio
 		}
 		if v.VMID != lockedVM {
 			writeError(w, http.StatusConflict, "VOLUME_BUSY", "the volume changed while the request waited; try again")
+			return
+		}
+		if err := store.CheckVolumeFree(r.Context(), projectID, v.ID); err != nil {
+			writeVolumeError(w, 0, err)
 			return
 		}
 		read, ok := volumeStateToChange(r.Context(), w, volumes, v)

@@ -64,6 +64,7 @@ type ProjectContents struct {
 	Containers         int `json:"containers"`
 	Volumes            int `json:"volumes"`
 	Snapshots          int `json:"snapshots"`
+	Backups            int `json:"backups"`
 	Images             int `json:"images"`
 	Networks           int `json:"networks"`
 	LoadBalancers      int `json:"loadBalancers"`

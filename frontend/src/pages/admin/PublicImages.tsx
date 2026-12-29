@@ -131,6 +131,10 @@ export function PublicImages() {
           })}
           skipTitle={t.imgSkipTitle}
           skipBody={t.imgSkipBody}
+          notice={(() => {
+            const n = selection.picked.filter((image) => !(image.vmCount ?? 0)).reduce((sum, image) => sum + (image.vmBackups ?? 0), 0);
+            return n > 0 ? fill(t.imgDeleteVMBackups, { n }) : undefined;
+          })()}
           remove={(pick) => api.admin.deleteImage(pick.id, pick.createdAt!)}
           onClose={() => setDeleting(false)}
           onDone={(failures) => {

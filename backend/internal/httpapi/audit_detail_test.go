@@ -18,6 +18,17 @@ func (failingAttach) AttachVolume(context.Context, string, domain.Volume) error 
 	return errors.New("no")
 }
 
+// failingVM is a cluster that makes no VM.
+type failingVM struct{ *recordingProvisioner }
+
+func (failingVM) CreateVirtualMachine(context.Context, domain.VirtualMachineProvisioningPlan) error {
+	return errors.New("no")
+}
+
+func named(name, want string) bool {
+	return name == want || strings.HasPrefix(want, "/") && strings.HasSuffix(name, want)
+}
+
 // The log says what a member changed, by name, and nothing of what they keep secret. Members' answers go through a
 // writer of their own, which must not lose any of it.
 func TestAuditSaysWhatAMemberChanged(t *testing.T) {
@@ -38,7 +49,7 @@ func TestAuditSaysWhatAMemberChanged(t *testing.T) {
 	for name, c := range map[string]struct {
 		method, path, body string
 		status             int
-		detail, target     string // target is the name
+		detail, target     string // target is the name, or how it ends when it begins with a slash
 		change             func(*twoProjects)
 	}{
 		"a volume put on a VM":      {method: "POST", path: "/volumes/<volume>/attach", body: `{"vmId":"<vm>"}`, status: 204, detail: "vm:own-vm"},
@@ -62,7 +73,16 @@ func TestAuditSaysWhatAMemberChanged(t *testing.T) {
 		"an ISO of another":      {method: "PUT", path: "/vms/<vm>/cdrom", body: `{"imageId":"<theirISO>"}`, status: 404},
 		"listeners": {method: "PUT", path: "/load-balancers/<loadBalancer>/listeners", status: 200, detail: "ports:81>80,443>8443 targets:own-vm,own-container",
 			body: `{"listeners":[{"port":81,"targetPort":80,"vmIds":["<vm>"],"containerIds":["<container>"]},{"port":443,"targetPort":8443,"vmIds":["<vm>"]}]}`},
-		"a load balancer": {method: "POST", path: "/load-balancers", body: `{"name":"new","subnetId":"<subnet>",` + newListener + `}`, status: 201, detail: "ports:81>80 targets:own-vm,own-container", target: "new"},
+		"a load balancer":          {method: "POST", path: "/load-balancers", body: `{"name":"new","subnetId":"<subnet>",` + newListener + `}`, status: 201, detail: "ports:81>80 targets:own-vm,own-container", target: "new"},
+		"a backup of a volume":     {method: "POST", path: "/backups", body: `{"name":"new","volumeId":"<volume>"}`, status: 201, detail: "volumes:own-volume", target: "new"},
+		"a backup of a VM":         {method: "POST", path: "/backups", body: `{"name":"new","vmId":"<vm>"}`, status: 201, detail: "vm:own-vm", target: "new"},
+		"a backup of another's VM": {method: "POST", path: "/backups", body: `{"name":"new","vmId":"<theirVM>"}`, status: 404},
+		"a volume from a backup":   {method: "POST", path: "/backups/<backup>/volumes", body: `{"name":"new"}`, status: 201, target: "/new"},
+		"a VM from a backup":       {method: "POST", path: "/backups/<vmBackup>/vms", body: `{"name":"new","subnetId":"<subnet>"}`, status: 201, target: "/new"},
+		"a VM left unmade":         {method: "POST", path: "/backups/<vmBackup>/vms", body: `{"name":"new","subnetId":"<subnet>"}`, status: 502, detail: "vm:new", change: func(w *twoProjects) { w.deps.Provisioner = failingVM{w.vms} }},
+		"a backup deleted":         {method: "DELETE", path: "/backups/<freeBackup>", status: 202},
+		"a restore stopped":        {method: "POST", path: "/volumes/<restoringVolume>/restore/cancel", status: 204},
+		"a held volume kept":       {method: "POST", path: "/volumes/<heldVolume>/restore/accept", status: 200},
 		"a VM with a password": {method: "POST", path: "/vms", status: 201, target: "new",
 			body: newVM + `"imageId":"<image>","cloudInit":{"username":"ops","password":"` + hidden + `"}}`},
 		"a container with a secret": {method: "POST", path: "/containers", status: 201, target: "new",
@@ -87,7 +107,7 @@ func TestAuditSaysWhatAMemberChanged(t *testing.T) {
 				t.Fatalf("%d %s", answer.Code, answer.Body)
 			}
 			got := audit.take()
-			if len(got) != 1 || got[0].Detail != c.detail || got[0].TargetName != c.target || got[0].TargetID == "" || got[0].Status != c.status {
+			if len(got) != 1 || got[0].Detail != c.detail || !named(got[0].TargetName, c.target) || got[0].TargetID == "" && c.status != http.StatusNotFound || got[0].Status != c.status {
 				t.Errorf("%+v, want %q of %q", got, c.detail, c.target)
 			}
 			if text, _ := json.Marshal(got); strings.Contains(string(text), hidden) || strings.Contains(string(text), secret) && c.status != http.StatusNotFound {

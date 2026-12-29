@@ -254,6 +254,40 @@ func conditionMessage(obj *unstructured.Unstructured) string {
 	return ""
 }
 
+// VMDiskStates tells the disks of a VM made from a backup, in the backup's order: its root disk, then each of
+// volumes. Each is Available once made, Creating while being made, Failed, or Missing; whether the VM uses them is
+// for VirtualMachineHalted to tell.
+func (r *StatusReader) VMDiskStates(ctx context.Context, vm domain.VirtualMachine, volumes []domain.Volume) ([]VolumeState, error) {
+	dvs, err := r.client.Resource(schema.GroupVersionResource{Group: "cdi.kubevirt.io", Version: "v1beta1", Resource: "datavolumes"}).
+		Namespace(r.namespace).List(ctx, v1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	byName := map[string]*unstructured.Unstructured{}
+	for i := range dvs.Items {
+		byName[dvs.Items[i].GetName()] = &dvs.Items[i]
+	}
+	names := []string{RootDiskName(vm.ID, vm.RootDiskGeneration)}
+	for _, v := range volumes {
+		names = append(names, VolumeClaimName(v.ID, v.DiskGeneration))
+	}
+	states := make([]VolumeState, len(names))
+	for i, name := range names {
+		dv := byName[name]
+		switch {
+		case dv == nil:
+			states[i] = VolumeState{Status: VolumeMissing}
+		case statusField(dv, "phase") == "Succeeded":
+			states[i] = VolumeState{Status: VolumeAvailable}
+		case statusField(dv, "phase") == "Failed":
+			states[i] = VolumeState{Status: VolumeFailed, Message: conditionMessage(dv)}
+		default:
+			states[i] = VolumeState{Status: VolumeCreating}
+		}
+	}
+	return states, nil
+}
+
 // volumeGrowthReads reads what tells how volumes' disks grow, within a short time of its own: their claims, whether
 // disks can grow and the room CDI leaves for the file system. When the claims cannot be read none is returned, and
 // the volumes show as they would without growing.

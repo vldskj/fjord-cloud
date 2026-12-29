@@ -7,12 +7,12 @@
   --c-border-strong: #c3ccd6;
   --c-text: #17202b;
   --c-text-2: #586474;
-  --c-text-3: #7d8896;
+  --c-text-3: #6e7784;
   --c-primary: #2457d6;
   --c-primary-hover: #1b46b3;
   --c-primary-soft: #e8eefc;
   --c-on-primary: #ffffff;
-  --c-success: #17804a;
+  --c-success: #177d49;
   --c-success-soft: #e3f4ea;
   --c-warning: #a35c00;
   --c-warning-soft: #fdf1dc;
@@ -57,6 +57,9 @@ a {
   text-decoration: none;
 }
 
+/* A link among other words is not told from them by its colour alone. */
+.in-text,
+.alert a,
 a:hover {
   text-decoration: underline;
 }
@@ -1111,6 +1114,10 @@ code,
   }
 }
 
+.vm-usage-grid > :only-child {
+  grid-column: 1 / -1;
+}
+
 .vm-usage-legend {
   gap: 4px 20px;
 }
@@ -1133,6 +1140,15 @@ code,
   position: relative;
   margin-top: 8px;
   height: 190px;
+}
+
+.vm-usage-mark {
+  stroke: var(--c-warning);
+  stroke-dasharray: 3 4;
+}
+
+.vm-usage-mark.is-error {
+  stroke: var(--c-error);
 }
 
 /* Out of the flow, so that a chart does not keep its card from getting narrower. */

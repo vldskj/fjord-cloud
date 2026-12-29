@@ -381,7 +381,7 @@ SELECT * FROM (VALUES
 ) AS defaults (id, project_id, name, os_type, source_url, status, scope)
 WHERE EXISTS (SELECT 1 FROM first)
 ON CONFLICT (id) DO NOTHING;
-`+securityGroupSchema+seedDefaultSecurityGroups+floatingIPSchema+loadBalancerSchema+vpcDNSSchema+vmAddressSchema+containerSchema+accountSchema+projectQuotaSchema+kubernetesClusterSchema+kubernetesWorkerSchema+auditSchema+keyPairSchema+vmUsageSchema+hostUsageSchema+vmMoveSchema)
+`+securityGroupSchema+seedDefaultSecurityGroups+floatingIPSchema+loadBalancerSchema+vpcDNSSchema+vmAddressSchema+containerSchema+accountSchema+projectQuotaSchema+kubernetesClusterSchema+kubernetesWorkerSchema+auditSchema+keyPairSchema+vmUsageSchema+hostUsageSchema+vmMoveSchema+backupSchema+vmBackupSchema+vmRestoreSchema)
 	return err
 }
 
@@ -430,7 +430,7 @@ ORDER BY cpu, memory_bytes, root_disk_bytes`)
 
 func (p *Postgres) ListImages(ctx context.Context, projectID string) ([]domain.Image, error) {
 	rows, err := p.pool.Query(ctx, `
-SELECT `+imageSelectColumns+`
+SELECT `+imageSelectColumns+`, CASE WHEN scope = 'public' THEN NULL ELSE `+imageVMBackups+` END
 FROM images
 WHERE project_id = $1 OR scope = 'public'
 ORDER BY scope = 'public', created_at DESC, name`, projectID)
@@ -442,7 +442,7 @@ ORDER BY scope = 'public', created_at DESC, name`, projectID)
 	var images []domain.Image
 	for rows.Next() {
 		var image domain.Image
-		if err := scanImage(rows, &image); err != nil {
+		if err := scanImage(withColumns{rows, []any{&image.VMBackups}}, &image); err != nil {
 			return nil, err
 		}
 		images = append(images, image)
@@ -474,7 +474,7 @@ ORDER BY created_at DESC, name`, projectID)
 
 const vmSelectColumns = "id, project_id, name, image_id, machine_type_id, subnet_id, status, created_at, cpu, memory_bytes, root_disk_bytes, " +
 	"root_disk_generation, revert_disk, COALESCE(reverting_to, ''), COALESCE(revert_error, ''), os_type, firmware, install_iso_attached, " +
-	"COALESCE(driver_iso_image_id, ''), key_pair_name, key_pair_fingerprint, COALESCE(media_image_id, ''), media_generation, media_newest, media_cleared, media_left"
+	"COALESCE(driver_iso_image_id, ''), key_pair_name, key_pair_fingerprint, COALESCE(media_image_id, ''), media_generation, media_newest, media_cleared, media_left, COALESCE(source_backup_id, ''), restore_state, restore_error, guest_hostname"
 
 // scanVirtualMachine reads a row selected with vmSelectColumns.
 func scanVirtualMachine(row pgx.Row) (domain.VirtualMachine, error) {
@@ -483,7 +483,8 @@ func scanVirtualMachine(row pgx.Row) (domain.VirtualMachine, error) {
 	if err := row.Scan(&vm.ID, &vm.ProjectID, &vm.Name, &vm.ImageID, &machineTypeID, &subnetID, &vm.Status, &vm.CreatedAt,
 		&vm.CPU, &vm.MemoryBytes, &vm.RootDiskBytes, &vm.RootDiskGeneration, &vm.RevertDisk, &vm.RevertingTo, &vm.RevertError,
 		&vm.OSType, &vm.Firmware, &vm.InstallISOAttached, &vm.DriverISOImageID, &vm.KeyPairName, &vm.KeyPairFingerprint,
-		&vm.MediaImageID, &vm.MediaGeneration, &vm.MediaNewest, &vm.MediaCleared, &vm.MediaLeft); err != nil {
+		&vm.MediaImageID, &vm.MediaGeneration, &vm.MediaNewest, &vm.MediaCleared, &vm.MediaLeft,
+		&vm.SourceBackupID, &vm.RestoreState, &vm.RestoreError, &vm.GuestHostname); err != nil {
 		return domain.VirtualMachine{}, err
 	}
 	if machineTypeID != nil {
@@ -505,27 +506,32 @@ WHERE project_id = $1 AND id = $2`, projectID, vmID))
 }
 
 // MarkVirtualMachineDeleting records that a VM's deletion was asked for. Its row goes when the cluster has let it go.
+// Not while a backup of it waits or is copied; one made from a backup can go once its filling has ended, held or failed.
 func (p *Postgres) MarkVirtualMachineDeleting(ctx context.Context, projectID string, vmID string, volumeIDs []string) error {
-	tx, err := p.pool.Begin(ctx)
-	if err != nil {
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		var id string
+		if err := tx.QueryRow(ctx, `SELECT id FROM virtual_machines WHERE project_id = $1 AND id = $2 FOR UPDATE`, projectID, vmID).Scan(&id); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNotFound
+			}
+			return err
+		}
+		if err := vmBackupWaiting(ctx, tx, vmID); err != nil {
+			return err
+		}
+		if err := vmRestoring(ctx, tx, vmID, true); err != nil {
+			return err
+		}
+		// The token ties the marks to this delete: a mark another delete left does not match it.
+		token := rand.Text()
+		if _, err := tx.Exec(ctx, `UPDATE virtual_machines SET status = $2, delete_token = $3 WHERE id = $1`,
+			vmID, domain.VirtualMachineDeleting, token); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE volumes SET going_with_vm = CASE WHEN id = ANY($3) THEN $4 END WHERE project_id = $1 AND vm_id = $2`,
+			projectID, vmID, volumeIDs, token)
 		return err
-	}
-	defer tx.Rollback(ctx)
-	// The token ties the marks to this delete: a mark another delete left does not match it.
-	token := rand.Text()
-	tag, err := tx.Exec(ctx, `UPDATE virtual_machines SET status = $3, delete_token = $4 WHERE project_id = $1 AND id = $2`,
-		projectID, vmID, domain.VirtualMachineDeleting, token)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	if _, err := tx.Exec(ctx, `UPDATE volumes SET going_with_vm = CASE WHEN id = ANY($3) THEN $4 END WHERE project_id = $1 AND vm_id = $2`,
-		projectID, vmID, volumeIDs, token); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	})
 }
 
 // ListDeletingVirtualMachines lists the VMs of every project whose deletion was asked for.
@@ -691,20 +697,9 @@ func (p *Postgres) CreateVirtualMachine(ctx context.Context, projectID string, i
 	}
 
 	subnetID := strings.TrimSpace(input.SubnetID)
-	var subnet *domain.Subnet
-	if subnetID != "" {
-		var s domain.Subnet
-		if err := tx.QueryRow(ctx, `
-SELECT id, network_id, project_id, name, cidr, gateway, type, ovn_subnet_name, nad_name, status, created_at
-FROM subnets
-WHERE id = $1 AND project_id = $2`, subnetID, projectID).
-			Scan(&s.ID, &s.NetworkID, &s.ProjectID, &s.Name, &s.CIDR, &s.Gateway, &s.Type, &s.OVNSubnetName, &s.NADName, &s.Status, &s.CreatedAt); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return domain.VirtualMachineProvisioningPlan{}, ErrNotFound
-			}
-			return domain.VirtualMachineProvisioningPlan{}, err
-		}
-		subnet = &s
+	subnet, err := readVMSubnet(ctx, tx, projectID, subnetID)
+	if err != nil {
+		return domain.VirtualMachineProvisioningPlan{}, err
 	}
 
 	vmID := makeVirtualMachineID(projectID, name)
@@ -724,27 +719,7 @@ RETURNING `+vmSelectColumns, vmID, projectID, name, imageID, nullableString(mach
 	if err != nil {
 		return domain.VirtualMachineProvisioningPlan{}, err
 	}
-	if input.PrivateIP != "" {
-		if subnet == nil {
-			return domain.VirtualMachineProvisioningPlan{}, errors.New("a private IP needs a subnet")
-		}
-		if err := saveChosenIP(ctx, tx, vm.ID, subnet.ID, input.PrivateIP); err != nil {
-			return domain.VirtualMachineProvisioningPlan{}, err
-		}
-	}
-	var networkID string
-	groupIDs := input.SecurityGroupIDs
-	if subnet != nil {
-		networkID = subnet.NetworkID
-		if len(groupIDs) == 0 {
-			id, err := defaultSecurityGroupID(ctx, tx, networkID)
-			if err != nil {
-				return domain.VirtualMachineProvisioningPlan{}, err
-			}
-			groupIDs = []string{id}
-		}
-	}
-	groups, err := replaceAttachedGroups(ctx, tx, vmGroups, projectID, vm.ID, networkID, groupIDs)
+	groups, err := attachVMNetwork(ctx, tx, projectID, vm.ID, subnet, input.PrivateIP, input.SecurityGroupIDs)
 	if err != nil {
 		return domain.VirtualMachineProvisioningPlan{}, err
 	}
@@ -768,6 +743,49 @@ RETURNING `+vmSelectColumns, vmID, projectID, name, imageID, nullableString(mach
 		plan.CloudInit = normalizeCloudInit(input.CloudInit, osType)
 	}
 	return plan, nil
+}
+
+// readVMSubnet reads the subnet a VM is made in; nil for none, the default network.
+func readVMSubnet(ctx context.Context, tx pgx.Tx, projectID, subnetID string) (*domain.Subnet, error) {
+	if subnetID == "" {
+		return nil, nil
+	}
+	var s domain.Subnet
+	if err := tx.QueryRow(ctx, `
+SELECT id, network_id, project_id, name, cidr, gateway, type, ovn_subnet_name, nad_name, status, created_at
+FROM subnets
+WHERE id = $1 AND project_id = $2`, subnetID, projectID).
+		Scan(&s.ID, &s.NetworkID, &s.ProjectID, &s.Name, &s.CIDR, &s.Gateway, &s.Type, &s.OVNSubnetName, &s.NADName, &s.Status, &s.CreatedAt); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return &s, nil
+}
+
+// attachVMNetwork keeps a new VM's chosen address and its security groups: the VPC's default group when none is given.
+func attachVMNetwork(ctx context.Context, tx pgx.Tx, projectID, vmID string, subnet *domain.Subnet, privateIP string, groupIDs []string) ([]domain.SecurityGroupRef, error) {
+	if privateIP != "" {
+		if subnet == nil {
+			return nil, errors.New("a private IP needs a subnet")
+		}
+		if err := saveChosenIP(ctx, tx, vmID, subnet.ID, privateIP); err != nil {
+			return nil, err
+		}
+	}
+	var networkID string
+	if subnet != nil {
+		networkID = subnet.NetworkID
+		if len(groupIDs) == 0 {
+			id, err := defaultSecurityGroupID(ctx, tx, networkID)
+			if err != nil {
+				return nil, err
+			}
+			groupIDs = []string{id}
+		}
+	}
+	return replaceAttachedGroups(ctx, tx, vmGroups, projectID, vmID, networkID, groupIDs)
 }
 
 // imageForVM reads an image the project may make VMs from: its own, or a public one. It is not deleted before the VM is

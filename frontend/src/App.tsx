@@ -8,6 +8,7 @@ import { HostDetail } from "./pages/admin/HostDetail";
 import { MachineTypes } from "./pages/admin/MachineTypes";
 import { ProjectDetail } from "./pages/admin/ProjectDetail";
 import { Projects } from "./pages/admin/Projects";
+import { StorageDetail } from "./pages/admin/StorageDetail";
 import { PublicImages } from "./pages/admin/PublicImages";
 import { Users } from "./pages/admin/Users";
 import { AuditLog } from "./pages/admin/AuditLog";
@@ -39,6 +40,8 @@ import { VMDetail } from "./pages/VMDetail";
 import { VMList } from "./pages/VMList";
 import { VPCDetail } from "./pages/VPCDetail";
 import { VPCList } from "./pages/VPCList";
+import { BackupDetail } from "./pages/BackupDetail";
+import { BackupList } from "./pages/BackupList";
 import { SnapshotDetail } from "./pages/SnapshotDetail";
 import { SnapshotList } from "./pages/SnapshotList";
 import { VolumeDetail } from "./pages/VolumeDetail";
@@ -86,12 +89,15 @@ export function App() {
           <Route path="volumes/:volumeId" element={<VolumeDetail />} />
           <Route path="snapshots" element={<SnapshotList />} />
           <Route path="snapshots/:snapshotId" element={<SnapshotDetail />} />
+          <Route path="backups" element={<BackupList />} />
+          <Route path="backups/:backupId" element={<BackupDetail />} />
           <Route path="*" element={<NotFound />} />
         </Route>
         <Route path="/admin" element={<Layout />}>
           <Route index element={<Navigate to="cluster" replace />} />
           <Route path="cluster" element={<Cluster />} />
           <Route path="cluster/hosts/:hostName" element={<HostDetail />} />
+          <Route path="cluster/storages/:storageName" element={<StorageDetail />} />
           <Route path="machine-types" element={<MachineTypes />} />
           <Route path="images" element={<PublicImages />} />
           <Route path="projects" element={<Projects />} />

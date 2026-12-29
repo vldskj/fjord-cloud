@@ -135,7 +135,7 @@ export function KubernetesClusters() {
                       <td className="cell-nowrap">{workersText(t, k)}</td>
                       <td>{machineTypeName(k, machineTypes, t)}</td>
                       <td>
-                        <Link to={projectPath(projectId, `vpcs/${k.networkId}`)}>{k.networkName}</Link> / {k.subnetName}
+                        <Link className="in-text" to={projectPath(projectId, `vpcs/${k.networkId}`)}>{k.networkName}</Link> / {k.subnetName}
                       </td>
                       <td className="mono">{k.privateIp}</td>
                     </tr>

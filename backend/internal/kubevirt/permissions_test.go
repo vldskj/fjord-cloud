@@ -38,6 +38,7 @@ var apiNeeds = map[string][]string{
 		"/configmaps: get create update delete",
 		"/secrets: create",
 		"apps/deployments: get list create update patch delete",
+		"batch/jobs: get create delete",
 	},
 	"fjord-containers": {
 		"/pods: get list create patch delete",
@@ -55,6 +56,7 @@ var apiNeeds = map[string][]string{
 	"fjord-system": {
 		"/serviceaccounts/token fjord-host-stats: create",
 		"batch/cronjobs fjord-postgres-backup: get",
+		"/persistentvolumeclaims fjord-postgres-backup: get",
 	},
 	"": {
 		"kubeovn.io/vpcs: get list create update patch delete",
@@ -71,6 +73,7 @@ var apiNeeds = map[string][]string{
 		"apiextensions.k8s.io/customresourcedefinitions: get",
 		"/namespaces: get",
 		"/nodes: list",
+		"/persistentvolumes: get",
 	},
 }
 

@@ -98,7 +98,7 @@ function ListenerForm({ lb, listener }: { lb: LoadBalancer; listener?: LoadBalan
         title={title}
         subtitle={
           <>
-            {t.kindLoadBalancer} <Link to={detailPath}>{lb.name}</Link>
+            {t.kindLoadBalancer} <Link className="in-text" to={detailPath}>{lb.name}</Link>
           </>
         }
       />
