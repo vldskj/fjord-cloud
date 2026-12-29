@@ -1,7 +1,7 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
 import { api, ApiError } from "../api";
-import type { Container, MachineType, Image, KubernetesCluster, LoadBalancer, Network, Subnet, Snapshot, VirtualMachine, VirtualMachineDetail, Volume } from "../api";
+import type { Backup, Container, MachineType, Image, KubernetesCluster, LoadBalancer, Network, Subnet, Snapshot, VirtualMachine, VirtualMachineDetail, Volume } from "../api";
 import type { Messages } from "../i18n";
 
 // How often lists that reflect cluster state are refreshed.
@@ -34,6 +34,8 @@ export const keys = {
   kubernetesCluster: (projectId: string, id: string) => ["kubernetes-clusters", projectId, id] as const,
   volumes: (projectId: string) => ["volumes", projectId] as const,
   snapshots: (projectId: string) => ["snapshots", projectId] as const,
+  backups: (projectId: string) => ["backups", projectId] as const,
+  backupStore: ["admin", "backup-store"] as const,
   adminMachineTypes: ["admin", "machine-types"] as const,
   adminImages: ["admin", "images"] as const,
   me: ["me"] as const,
@@ -130,7 +132,7 @@ export function useVMs(projectId: string) {
   });
 }
 
-const busyVolumeStatuses = new Set(["Creating", "Attaching", "Detaching", "Reverting"]);
+const busyVolumeStatuses = new Set(["Creating", "Attaching", "Detaching", "Reverting", "Restoring"]);
 
 export function isVolumeBusy(status: string) {
   return busyVolumeStatuses.has(status);
@@ -399,6 +401,26 @@ export function useSnapshots(projectId: string, enabled: boolean | undefined) {
     enabled: projectId !== "" && enabled === true,
     refetchInterval: (query) =>
       (query.state.data ?? []).some((s: Snapshot) => s.status === "Creating") ? BUSY_REFRESH_MS : LIST_REFRESH_MS,
+  });
+}
+
+// useBackupsOn says whether this cloud has a backup store; off until the API says so.
+export function useBackupsOn() {
+  return useHealth().data?.backups === true;
+}
+
+const busyBackupStatuses = new Set(["Queued", "Running", "Cancelling", "Deleting"]);
+
+export function isBackupBusy(status: string) {
+  return busyBackupStatuses.has(status);
+}
+
+export function useBackups(projectId: string, enabled = true) {
+  return useQuery({
+    queryKey: keys.backups(projectId),
+    queryFn: ({ signal }) => api.backups(projectId, signal),
+    enabled: projectId !== "" && enabled,
+    refetchInterval: (query) => (query.state.data?.data ?? []).some((b: Backup) => isBackupBusy(b.status)) ? BUSY_REFRESH_MS : LIST_REFRESH_MS,
   });
 }
 

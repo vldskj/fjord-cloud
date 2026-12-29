@@ -1,9 +1,11 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -88,6 +90,15 @@ type Config struct {
 	// VMMoves is "on" to let admins move running VMs to other hosts, or "off". Before turning it off see that no move
 	// goes on (SELECT id, vm_id FROM vm_moves WHERE ended_at IS NULL): nothing would carry it through or give it up.
 	VMMoves string
+	// BackupPVC is the PVC of the volume backup store, in the VM namespace; empty turns backups off. MoverImage holds
+	// /fjord-mover, the API's own image. BackupReadMiBps limits how fast a copy reads. BackupReservePercent of the store
+	// is kept free; empty is 20 on the disks' own storage, or when that is not known, and 5 on another.
+	// BackupAvoidControlPlane keeps copies off control-plane nodes.
+	BackupPVC               string
+	MoverImage              string
+	BackupReadMiBps         string
+	BackupReservePercent    string
+	BackupAvoidControlPlane string
 }
 
 func Load() Config {
@@ -120,16 +131,21 @@ func Load() Config {
 		FloatingIPRange:            env("FJORD_FLOATING_IP_RANGE", ""),
 		ImageAllowedCIDRs:          env("FJORD_IMAGE_ALLOWED_CIDRS", ""),
 		// Defaults: Cilium pod CIDR, Kubernetes service CIDR, kube-ovn default and join subnets.
-		VMDNSServers:           env("FJORD_VM_DNS_SERVERS", ""),
-		KubeVirtDiskAccessMode: env("FJORD_KUBEVIRT_DISK_ACCESS_MODE", "ReadWriteOnce"),
-		SnapshotClass:          env("FJORD_SNAPSHOT_CLASS", ""),
-		ImageUploadMax:         env("FJORD_IMAGE_UPLOAD_MAX_BYTES", "1099511627776"),
-		CDIUploadProxyURL:      env("FJORD_CDI_UPLOAD_PROXY_URL", "https://cdi-uploadproxy.cdi.svc"),
-		ReservedCIDRs:          env("FJORD_RESERVED_CIDRS", "10.244.0.0/16,10.96.0.0/12,10.16.0.0/16,100.64.0.0/16"),
-		ReadOnlyMode:           env("FJORD_READ_ONLY", "off"),
-		BackupCronJob:          env("FJORD_BACKUP_CRONJOB", ""),
-		KubeletInsecureTLS:     env("FJORD_KUBELET_INSECURE_TLS", "false") == "true",
-		VMMoves:                env("FJORD_VM_MOVES", "off"),
+		VMDNSServers:            env("FJORD_VM_DNS_SERVERS", ""),
+		KubeVirtDiskAccessMode:  env("FJORD_KUBEVIRT_DISK_ACCESS_MODE", "ReadWriteOnce"),
+		SnapshotClass:           env("FJORD_SNAPSHOT_CLASS", ""),
+		ImageUploadMax:          env("FJORD_IMAGE_UPLOAD_MAX_BYTES", "1099511627776"),
+		CDIUploadProxyURL:       env("FJORD_CDI_UPLOAD_PROXY_URL", "https://cdi-uploadproxy.cdi.svc"),
+		ReservedCIDRs:           env("FJORD_RESERVED_CIDRS", "10.244.0.0/16,10.96.0.0/12,10.16.0.0/16,100.64.0.0/16"),
+		ReadOnlyMode:            env("FJORD_READ_ONLY", "off"),
+		BackupCronJob:           env("FJORD_BACKUP_CRONJOB", ""),
+		KubeletInsecureTLS:      env("FJORD_KUBELET_INSECURE_TLS", "false") == "true",
+		VMMoves:                 env("FJORD_VM_MOVES", "off"),
+		BackupPVC:               env("FJORD_BACKUP_PVC", ""),
+		MoverImage:              env("FJORD_MOVER_IMAGE", ""),
+		BackupReadMiBps:         env("FJORD_BACKUP_READ_MIBPS", "40"),
+		BackupReservePercent:    env("FJORD_BACKUP_RESERVE_PERCENT", ""),
+		BackupAvoidControlPlane: env("FJORD_BACKUP_AVOID_CONTROL_PLANE", "true"),
 	}
 }
 
@@ -297,4 +313,58 @@ func (c Config) ImageUploadMaxBytes() (int64, error) {
 		return 0, fmt.Errorf("FJORD_IMAGE_UPLOAD_MAX_BYTES: a positive number of bytes, got %q", c.ImageUploadMax)
 	}
 	return n, nil
+}
+
+// BackupSettings are how volume backups run. StoreClaim is empty when they are off. ReservePercent is 0 when it
+// follows the storage of the store.
+type BackupSettings struct {
+	StoreClaim        string
+	Image             string
+	ReadMiBps         int64
+	ReservePercent    int64
+	AvoidControlPlane bool
+}
+
+var claimName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
+
+// Backups checks the settings of volume backups.
+func (c Config) Backups() (BackupSettings, error) {
+	if c.BackupPVC == "" {
+		return BackupSettings{}, nil
+	}
+	b := BackupSettings{StoreClaim: c.BackupPVC, Image: c.MoverImage}
+	if !claimName.MatchString(c.BackupPVC) {
+		return b, fmt.Errorf("FJORD_BACKUP_PVC: %q is not a claim name", c.BackupPVC)
+	}
+	if c.MoverImage == "" {
+		return b, errors.New("FJORD_MOVER_IMAGE: the image with /fjord-mover is needed when FJORD_BACKUP_PVC is set")
+	}
+	n, err := strconv.ParseInt(env0(c.BackupReadMiBps, "40"), 10, 64)
+	if err != nil || n < 1 || n > 10000 {
+		return b, fmt.Errorf("FJORD_BACKUP_READ_MIBPS: %q is not a number from 1 to 10000", c.BackupReadMiBps)
+	}
+	b.ReadMiBps = n
+	if c.BackupReservePercent != "" {
+		n, err := strconv.ParseInt(c.BackupReservePercent, 10, 64)
+		if err != nil || n < 1 || n > 90 {
+			return b, fmt.Errorf("FJORD_BACKUP_RESERVE_PERCENT: %q is not a number from 1 to 90", c.BackupReservePercent)
+		}
+		b.ReservePercent = n
+	}
+	switch env0(c.BackupAvoidControlPlane, "true") {
+	case "true":
+		b.AvoidControlPlane = true
+	case "false":
+	default:
+		return b, fmt.Errorf("FJORD_BACKUP_AVOID_CONTROL_PLANE: %q is neither true nor false", c.BackupAvoidControlPlane)
+	}
+	return b, nil
+}
+
+// env0 is value, or fallback when it is empty.
+func env0(value, fallback string) string {
+	if value == "" {
+		return fallback
+	}
+	return value
 }

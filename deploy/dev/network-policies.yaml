@@ -83,3 +83,16 @@ spec:
               - 198.18.0.0/15
               - 224.0.0.0/4
               - 240.0.0.0/4
+---
+# The backup line's mover reads and writes files on its volumes and nothing else: NFS is mounted by the node, so the
+# pod needs no connection either way.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: fjord-mover
+  namespace: fjord-vms
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: fjord-mover
+  policyTypes: ["Ingress", "Egress"]

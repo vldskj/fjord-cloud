@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/GehirnInc/crypt/sha512_crypt"
+	"k8s.io/apimachinery/pkg/util/validation"
+
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 )
 
@@ -66,7 +68,7 @@ func BuildResources(namespace string, storageClassName string, plan domain.Virtu
 			"labels":    labels(plan),
 		},
 		"spec": map[string]any{
-			"runStrategy": "Always",
+			"runStrategy": runStrategy(plan),
 			"template": map[string]any{
 				"metadata": map[string]any{
 					"labels": labels(plan),
@@ -101,6 +103,11 @@ func BuildResources(namespace string, storageClassName string, plan domain.Virtu
 		},
 	}
 
+	if name := plan.VirtualMachine.GuestHostname; name != "" && len(validation.IsDNS1123Label(name)) == 0 {
+		// cloud-init names the guest after the VM's host name at every boot, and leaves it alone when it is the one
+		// it set last: the restored guest keeps its name, and one its user gave it.
+		vm["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["hostname"] = name
+	}
 	if plan.Subnet != nil {
 		applyMultusNetwork(vm, namespace, *plan.Subnet)
 		annotations := map[string]any{}
@@ -115,8 +122,15 @@ func BuildResources(namespace string, storageClassName string, plan domain.Virtu
 			vm["spec"].(map[string]any)["template"].(map[string]any)["metadata"].(map[string]any)["annotations"] = annotations
 		}
 	}
+	userData := ""
+	switch {
+	case plan.FromBackup && plan.VirtualMachine.OSType == "linux":
+		userData = newInstanceUserData
+	case plan.CloudInit != nil && plan.InstallISO == nil && !plan.FromBackup:
+		userData = buildCloudInitUserData(*plan.CloudInit, firstBootVolumeCommands(plan))
+	}
 	var firstBoot map[string]any
-	if plan.CloudInit != nil && plan.InstallISO == nil {
+	if userData != "" {
 		firstBoot = map[string]any{
 			"apiVersion": "v1",
 			"kind":       "Secret",
@@ -127,7 +141,7 @@ func BuildResources(namespace string, storageClassName string, plan domain.Virtu
 				"labels":    labels(plan),
 			},
 			"immutable":  true,
-			"stringData": map[string]any{"userdata": buildCloudInitUserData(*plan.CloudInit, firstBootVolumeCommands(plan))},
+			"stringData": map[string]any{"userdata": userData},
 		}
 		applyCloudInit(vm, firstBoot)
 	}
@@ -234,6 +248,19 @@ func imageCacheBytes(image domain.Image) int64 {
 	}
 	return int64(1) << 30
 }
+
+// newInstanceUserData is the user data of a Linux VM made from a backup. Its new disk makes cloud-init take it for a new
+// instance, which writes the network again for the VM's new network card. Of the modules, only those that run at every
+// boot of the VM backed up and change nothing of it are kept, at this boot and the next ones: the root partition and its
+// file system grow with the disk, and the user's own scripts for each boot run. Those set up for a new instance are left
+// out, so that accounts, passwords, SSH keys, the host's keys and its volumes stay as backed up; its name stays through
+// the VM's host name. bootcmd is left out too, though it runs at every boot: what it runs once for each instance would
+// run again on the restored disk. User data comes before /etc/cloud/cloud.cfg, and the module lists are read after it.
+const newInstanceUserData = `#cloud-config
+cloud_init_modules: [growpart, resizefs]
+cloud_config_modules: []
+cloud_final_modules: [scripts_per_boot]
+`
 
 // applyCloudInit gives the VM a disk with the user data of a Secret. In the VM itself everybody who may read VMs
 // would see the password.
@@ -392,9 +419,18 @@ func applyDNSServers(vm map[string]any, servers []string, search ...string) {
 	templateSpec["dnsConfig"] = config
 }
 
-// rootDiskSource clones the image's cache when it is ready and downloads the image URL otherwise.
+// runStrategy starts a new VM at once, but for one made from a backup: its disks are filled before it may start.
+func runStrategy(plan domain.VirtualMachineProvisioningPlan) string {
+	if plan.FromBackup {
+		return "Halted"
+	}
+	return "Always"
+}
+
+// rootDiskSource clones the image's cache when it is ready and downloads the image URL otherwise, and leaves blank
+// a disk an ISO installs onto or a backup fills.
 func rootDiskSource(namespace string, plan domain.VirtualMachineProvisioningPlan) map[string]any {
-	if plan.InstallISO != nil {
+	if plan.InstallISO != nil || plan.FromBackup {
 		return map[string]any{"blank": map[string]any{}}
 	}
 	image := plan.Image

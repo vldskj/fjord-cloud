@@ -25,6 +25,7 @@ export function useContentsText() {
     networks: t.navVPCs,
     loadBalancers: t.navLoadBalancers,
     floatingIps: t.navFloatingIps,
+    backups: t.navBackups,
   };
   return (contents: ProjectContents) =>
     (Object.keys(labels) as Array<keyof ProjectContents>)

@@ -11,18 +11,20 @@ import { formatBytes, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
 import { noReadySnapshot, RevertDialog, rootSnapshotBlockReason, SnapshotStatus, storedText, TakeSnapshotDialog, useSnapshotRefresh } from "./snapshotParts";
 import { Alert, Button, Card, Spinner, TableWrap } from "../ui";
+import { snapshotHold } from "./holdParts";
 
 // SnapshotsTab lists the snapshots of a VM's root disk, and takes them and reverts to them while the VM is
-// stopped. status is the VM's status as its page shows it.
-export function SnapshotsTab({ projectId, vm, status }: { projectId: string; vm: VirtualMachine; status: string }) {
+// stopped. status is the VM's status as its page shows it, and hold what else keeps it from both.
+export function SnapshotsTab({ projectId, vm, status, hold }: { projectId: string; vm: VirtualMachine; status: string; hold?: string }) {
   const { t, language, statusText, errorText } = useI18n();
   const snapshots = useSnapshots(projectId, true);
   const refresh = useSnapshotRefresh(projectId);
   const [dialog, setDialog] = useState<"" | "snapshot" | "revert">("");
   const own = (snapshots.data ?? []).filter((s) => s.source === "rootdisk" && s.vmId === vm.id);
   const reverting = Boolean(vm.revertingTo);
-  const blocked = rootSnapshotBlockReason(t, statusText, status);
-  const revertBlocked = blocked ?? noReadySnapshot(t, own);
+  const blocked = rootSnapshotBlockReason(t, statusText, status) ?? hold;
+  const ownHold = snapshotHold(t, own);
+  const revertBlocked = blocked ?? ownHold ?? noReadySnapshot(t, own);
   const { orTell } = useTellElsewhere();
   const cancel = useMutation({
     mutationFn: () => orTell({ noun: t.nounVm, verb: t.revertCancel, name: vm.name }, api.cancelVMRevert(projectId, vm.id, vm.createdAt)),
@@ -53,9 +55,9 @@ export function SnapshotsTab({ projectId, vm, status }: { projectId: string; vm:
         }
         flush
       >
-        {blocked && !reverting && (
+        {(blocked ?? ownHold) && !reverting && (
           <p className="muted small" style={{ margin: 0, padding: "8px 16px 0", textAlign: "right" }}>
-            {blocked}
+            {blocked ?? `${t.revertAction}: ${ownHold}`}
           </p>
         )}
         {snapshots.isLoading ? (

@@ -138,10 +138,16 @@ func insertImage(ctx context.Context, p *Postgres, projectID *string, sql string
 	})
 }
 
-// ListPublicImages returns the public images with how many VMs use each, across all projects.
+// imageVMBackups counts the VM backups that make VMs from the image of the row: those being made or ready.
+const imageVMBackups = `(SELECT count(*) FROM backups b WHERE b.kind = 'vm' AND b.vm_settings->>'imageId' = images.id
+    AND b.status IN ('` + domain.BackupQueued + `', '` + domain.BackupRunning + `', '` + domain.BackupReady + `'))`
+
+// ListPublicImages returns the public images with how many VMs use each and how many VM backups need each, across all
+// projects.
 func (p *Postgres) ListPublicImages(ctx context.Context) ([]domain.Image, error) {
 	rows, err := p.pool.Query(ctx, `
-SELECT `+imageSelectColumns+`, (SELECT count(*) FROM virtual_machines v WHERE v.image_id = images.id OR v.driver_iso_image_id = images.id OR v.media_image_id = images.id)
+SELECT `+imageSelectColumns+`, (SELECT count(*) FROM virtual_machines v WHERE v.image_id = images.id OR v.driver_iso_image_id = images.id OR v.media_image_id = images.id),
+  `+imageVMBackups+`
 FROM images
 WHERE scope = 'public'
 ORDER BY created_at DESC, name`)
@@ -152,11 +158,11 @@ ORDER BY created_at DESC, name`)
 	var images []domain.Image
 	for rows.Next() {
 		var image domain.Image
-		var vmCount int
-		if err := rows.Scan(append(imageColumns(&image), &vmCount)...); err != nil {
+		var vmCount, vmBackups int
+		if err := scanImage(withColumns{rows, []any{&vmCount, &vmBackups}}, &image); err != nil {
 			return nil, err
 		}
-		setMinRootDisk(&image)
+		image.VMBackups = &vmBackups
 		image.VMCount = &vmCount
 		images = append(images, image)
 	}
@@ -233,6 +239,14 @@ func imageColumns(image *domain.Image) []any {
 	return []any{&image.ID, &image.ProjectID, &image.Name, &image.OSType, &image.SourceURL, &image.Status, &image.CreatedAt, &image.VirtualSizeBytes, &image.Scope, &image.CacheVolume, &image.CacheStatus, &image.StatusMessage,
 		&image.SourceKind, &image.SourceSnapshotID, &image.SourceName, &image.Format, &image.Firmware, &image.Progress, &image.MinRootDiskBytes}
 }
+
+// withColumns reads the columns a query selects after an image's own into more.
+type withColumns struct {
+	pgx.Row
+	more []any
+}
+
+func (r withColumns) Scan(dest ...any) error { return r.Row.Scan(append(dest, r.more...)...) }
 
 func scanImage(row pgx.Row, image *domain.Image) error {
 	if err := row.Scan(imageColumns(image)...); err != nil {

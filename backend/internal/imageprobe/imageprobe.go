@@ -98,7 +98,7 @@ func (p *Prober) VirtualSize(ctx context.Context, url string) (int64, error) {
 		return 0, err
 	}
 	if err != nil {
-		return 0, fmt.Errorf("%w: %v", ErrUnreachable, err)
+		return 0, fmt.Errorf("%w: %w", ErrUnreachable, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {

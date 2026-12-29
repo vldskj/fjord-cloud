@@ -33,6 +33,9 @@ func (p *Postgres) StartVMRevert(ctx context.Context, projectID string, vmID str
 	if vm.RevertingTo != "" {
 		return domain.VirtualMachine{}, ErrVMReverting
 	}
+	if err := vmBackedUp(ctx, tx, vm.ID); err != nil {
+		return domain.VirtualMachine{}, err
+	}
 	if err := tx.QueryRow(ctx, `UPDATE virtual_machines SET reverting_to = $2, revert_error = NULL,
   revert_disk = GREATEST(revert_disk, root_disk_generation) + 1
 WHERE id = $1 RETURNING revert_disk`, vmID, snapshotID).Scan(&vm.RevertDisk); err != nil {

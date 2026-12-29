@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"log"
@@ -15,6 +16,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/readonly"
+	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
 )
 
 // brokenStore panics at what every loop reads first.
@@ -667,5 +669,36 @@ func TestAPanicInReadsTogetherIsTheCallers(t *testing.T) {
 			}()
 			read()
 		}()
+	}
+}
+
+// panickingLineStore panics where the backup line reads first.
+type panickingLineStore struct {
+	BackupLineStore
+	reads *atomic.Int32
+}
+
+func (s panickingLineStore) CurrentBackupWork(context.Context) (storepkg.LineWork, error) {
+	s.reads.Add(1)
+	panic("broken store")
+}
+
+// A panic in a round of the backup line is logged and ends the round; the line goes on.
+func TestTheBackupLineOutlivesAPanic(t *testing.T) {
+	var out bytes.Buffer
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+	reads := &atomic.Int32{}
+	line := NewBackupLine(panickingLineStore{reads: reads}, newFakeMover(), fakeVolumeStates{}, &recordingProvisioner{}, 0)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { line.Run(ctx, 5*time.Millisecond); close(done) }()
+	for reads.Load() < 2 {
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	<-done
+	if !strings.Contains(out.String(), "broken store") {
+		t.Fatalf("not logged: %q", out.String())
 	}
 }

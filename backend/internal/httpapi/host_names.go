@@ -21,7 +21,7 @@ const (
 
 // clusterWords are the fields that may have the cluster's own words. None has something that a user wrote.
 var clusterWords = map[string]bool{"message": true, "statusMessage": true, "failureMessage": true, "revertError": true, "restoreError": true,
-	"growMessage": true, "rootDiskGrowMessage": true, "reason": true}
+	"growMessage": true, "rootDiskGrowMessage": true, "reason": true, "checkError": true}
 
 // memberWriter answers somebody who is no admin: which hosts there are is only for admins to know. The answers of all
 // routes go through writeJSON, so a route that is added is covered too.

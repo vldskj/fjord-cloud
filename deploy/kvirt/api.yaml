@@ -68,3 +68,9 @@ spec:
             # read what nodes use.
             - name: FJORD_KUBELET_INSECURE_TLS
               value: "true"
+            # Backups of volumes, on the disks' own NFS server (deploy/kvirt/backup-store.yaml). The image is the
+            # API's, set by the replacement in kustomization.yaml.
+            - name: FJORD_BACKUP_PVC
+              value: fjord-backups
+            - name: FJORD_MOVER_IMAGE
+              value: set-by-kustomization
