@@ -61,6 +61,8 @@ type MoverJobs interface {
 	State(ctx context.Context, name string) (kubevirt.MoverState, error)
 	Remove(ctx context.Context, name string) (bool, error)
 	StoreStorage(ctx context.Context, diskClaim string) string
+	// DisksStorage is StoreStorage for the disks VMs are given, without one of them.
+	DisksStorage(ctx context.Context) string
 }
 
 // volumeDeleter deletes a volume's disks in the cluster.
@@ -90,7 +92,7 @@ const (
 
 // BackupLineStatus is what the console tells of the line.
 type BackupLineStatus struct {
-	// Storage says whether the store is on the disks' storage, as last seen when a backup started.
+	// Storage says whether the store is on the disks' storage, as last told by their storage class or a backup's disk.
 	Storage string `json:"storage"`
 	// Stuck is true when a Job that was asked to go has stayed for a while: its pod does not stop, as on an NFS server
 	// that does not answer. Nothing else goes until it does.
@@ -112,6 +114,8 @@ type BackupLine struct {
 
 	mu     sync.Mutex
 	status BackupLineStatus
+	// storageReadAt is when the disks' storage was last read for status.Storage.
+	storageReadAt time.Time
 }
 
 func NewBackupLine(store BackupLineStore, jobs MoverJobs, volumes VolumeStateReader, disks volumeDeleter, reservePercent int64) *BackupLine {
@@ -179,6 +183,7 @@ func (l *BackupLine) Run(ctx context.Context, every time.Duration) {
 }
 
 func (l *BackupLine) round(ctx context.Context) error {
+	l.readStorage(ctx)
 	cur, err := l.store.CurrentBackupWork(ctx)
 	if err != nil {
 		return err
@@ -195,6 +200,40 @@ func (l *BackupLine) round(ctx context.Context) error {
 		}
 	}
 	return l.follow(ctx, cur)
+}
+
+const (
+	// storageRetry is how soon the disks' storage is read again while it cannot be told; storageRefresh, once it can.
+	storageRetry   = time.Minute
+	storageRefresh = 10 * time.Minute
+)
+
+// readStorage reads whether the store is on the disks' storage when that is due, so a line that has started no
+// backup, as after the API started again, tells it as well.
+func (l *BackupLine) readStorage(ctx context.Context) {
+	l.mu.Lock()
+	every := storageRefresh
+	if l.status.Storage == kubevirt.StoreStorageUnknown {
+		every = storageRetry
+	}
+	due := l.storageReadAt.IsZero() || time.Since(l.storageReadAt) >= every
+	l.mu.Unlock()
+	if !due {
+		return
+	}
+	storage := l.jobs.DisksStorage(ctx)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.storageReadAt = time.Now()
+	l.keepStorage(storage)
+}
+
+// keepStorage keeps what is now known of the store's storage: one that cannot be told does not hide what was. The
+// caller holds mu.
+func (l *BackupLine) keepStorage(storage string) {
+	if storage != kubevirt.StoreStorageUnknown {
+		l.status.Storage = storage
+	}
 }
 
 // startNext takes the slot for what is to be done next, and says whether it did: a check of the store when one is due,
@@ -651,7 +690,7 @@ func (l *BackupLine) start(ctx context.Context, cur storepkg.LineWork) error {
 		}
 		storage := l.jobs.StoreStorage(ctx, claims[0])
 		l.mu.Lock()
-		l.status.Storage = storage
+		l.keepStorage(storage)
 		l.mu.Unlock()
 		_, err = l.jobs.StartBackup(ctx, cur.Backup, l.reserve(storage), storeID)
 	case storepkg.BackupWorkRestore:

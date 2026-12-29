@@ -184,7 +184,7 @@ func main() {
 		if backupSettings.StoreClaim != "" {
 			movers, err := kubevirt.NewKubernetesMoverJobs(cfg.KubeVirtNamespace, cfg.KubeconfigPath, kubevirt.MoverSettings{
 				Image: backupSettings.Image, StoreClaim: backupSettings.StoreClaim, ReadMiBps: backupSettings.ReadMiBps,
-				AvoidControlPlane: backupSettings.AvoidControlPlane})
+				AvoidControlPlane: backupSettings.AvoidControlPlane, DiskStorageClass: cfg.KubeVirtStorageClassName})
 			if err != nil {
 				log.Fatalf("backup setup failed: %v", err)
 			}

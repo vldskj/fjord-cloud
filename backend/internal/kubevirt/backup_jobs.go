@@ -43,6 +43,8 @@ type MoverSettings struct {
 	ReadMiBps int64
 	// AvoidControlPlane keeps the pods off control-plane nodes, whose etcd shares their disk.
 	AvoidControlPlane bool
+	// DiskStorageClass is the storage class of the disks, by which the store is compared without a disk.
+	DiskStorageClass string
 }
 
 // MoverJobs starts the mover's Jobs, one for each piece of work, and reads them.
@@ -610,6 +612,25 @@ func (m *MoverJobs) StoreStorage(ctx context.Context, diskClaim string) string {
 		return StoreStorageUnknown
 	}
 	if store == disk {
+		return StoreSameStorage
+	}
+	return StoreOtherStorage
+}
+
+// DisksStorage is StoreStorage for the disks VMs are given: the store compared with their storage class's NFS server.
+func (m *MoverJobs) DisksStorage(ctx context.Context) string {
+	if m.settings.DiskStorageClass == "" {
+		return StoreStorageUnknown
+	}
+	class, err := m.client.StorageV1().StorageClasses().Get(ctx, m.settings.DiskStorageClass, metav1.GetOptions{})
+	if err != nil || class.Provisioner != "nfs.csi.k8s.io" || class.Parameters["server"] == "" {
+		return StoreStorageUnknown
+	}
+	store, err := m.nfsServer(ctx, m.settings.StoreClaim)
+	if err != nil {
+		return StoreStorageUnknown
+	}
+	if store == class.Parameters["server"] {
 		return StoreSameStorage
 	}
 	return StoreOtherStorage

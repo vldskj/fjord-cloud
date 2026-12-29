@@ -72,10 +72,14 @@ type fakeMover struct {
 	stateErr error
 	// removeErr makes Remove fail, as when the cluster does not answer.
 	removeErr error
+	// disksStorage is what DisksStorage tells, read diskReads times.
+	disksStorage string
+	diskReads    int
 }
 
 func newFakeMover() *fakeMover {
-	return &fakeMover{jobs: map[string]*kubevirt.MoverState{}, stuck: map[string]bool{}, storage: kubevirt.StoreSameStorage}
+	return &fakeMover{jobs: map[string]*kubevirt.MoverState{}, stuck: map[string]bool{}, storage: kubevirt.StoreSameStorage,
+		disksStorage: kubevirt.StoreStorageUnknown}
 }
 
 func (f *fakeMover) add(kind, id string) (string, error) {
@@ -139,6 +143,13 @@ func (f *fakeMover) Remove(_ context.Context, name string) (bool, error) {
 	return true, nil
 }
 func (f *fakeMover) StoreStorage(context.Context, string) string { return f.storage }
+
+func (f *fakeMover) DisksStorage(context.Context) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.diskReads++
+	return f.disksStorage
+}
 
 // set changes what a Job says.
 func (f *fakeMover) set(kind, id string, change func(*kubevirt.MoverState)) {
@@ -1122,5 +1133,59 @@ func TestALineWhoseJobCannotBeDeletedSaysItIsStuck(t *testing.T) {
 	lt.round()
 	if lt.line.Status().Stuck {
 		t.Fatal("still stuck once the Job went")
+	}
+}
+
+// A line that has started no backup, as after the API started again, tells whether the store is on the disks'
+// storage, read-only replicas too: it reads it from the disks' storage class, again a minute later while it cannot,
+// and every ten minutes once it can. What it could not read does not hide what it knew.
+func TestALineThatStartedNoBackupTellsTheStorage(t *testing.T) {
+	for _, replica := range []bool{false, true} {
+		lt := newLineTest(t)
+		if replica {
+			readonly.Enable("backup line")
+		}
+		lt.round()
+		if got := lt.line.Status().Storage; got != kubevirt.StoreStorageUnknown || lt.mover.diskReads != 1 {
+			t.Fatalf("replica %v, unreadable: %s after %d reads", replica, got, lt.mover.diskReads)
+		}
+		lt.round()
+		if lt.mover.diskReads != 1 {
+			t.Fatalf("replica %v: read again at once", replica)
+		}
+		lt.mover.disksStorage = kubevirt.StoreSameStorage
+		lt.line.storageReadAt = lt.line.storageReadAt.Add(-time.Minute)
+		lt.round()
+		if got := lt.line.Status().Storage; got != kubevirt.StoreSameStorage {
+			t.Fatalf("replica %v: %s, want same", replica, got)
+		}
+		lt.mover.disksStorage = kubevirt.StoreStorageUnknown
+		lt.line.storageReadAt = lt.line.storageReadAt.Add(-time.Minute)
+		lt.round()
+		if lt.mover.diskReads != 2 {
+			t.Fatalf("replica %v: read again within ten minutes of a read that told it", replica)
+		}
+		lt.line.storageReadAt = lt.line.storageReadAt.Add(-10 * time.Minute)
+		lt.round()
+		if got := lt.line.Status().Storage; got != kubevirt.StoreSameStorage || lt.mover.diskReads != 3 {
+			t.Fatalf("replica %v: %s after %d reads, want same kept", replica, got, lt.mover.diskReads)
+		}
+		readonly.Disable()
+	}
+}
+
+// A backup whose disks' storage cannot be read keeps what the line knew of the store.
+func TestABackupThatCannotTellTheStorageKeepsWhatWasKnown(t *testing.T) {
+	lt := newLineTest(t)
+	lt.mover.disksStorage = kubevirt.StoreOtherStorage
+	lt.round()
+	lt.mover.storage = kubevirt.StoreStorageUnknown
+	lt.backup("keep", lt.volume("keep"))
+	lt.round()
+	if len(lt.mover.started) == 0 {
+		t.Fatal("the backup did not start")
+	}
+	if got := lt.line.Status().Storage; got != kubevirt.StoreOtherStorage {
+		t.Fatalf("%s, want other kept", got)
 	}
 }

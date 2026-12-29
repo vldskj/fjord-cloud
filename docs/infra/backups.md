@@ -16,6 +16,10 @@
 
 저장소 PVC는 설치할 때 만듭니다(kvirt는 `deploy/kvirt/backup-store.yaml`). API는 PVC를 만들 수 없습니다.
 
+저장소가 디스크와 같은 저장소인지는 API가 뜨면 알아봅니다. 디스크의 StorageClass(`FJORD_KUBEVIRT_STORAGE_CLASS`)가
+NFS CSI이면 그 `server`를 저장소 PV의 서버와 견줍니다. 알 수 없으면 1분 뒤 다시, 알면 10분마다 다시 봅니다. 백업을 시작할
+때도 그 디스크로 다시 봅니다. 알 수 없게 되어도 앞서 안 값은 그대로 둡니다. NFS가 아닌 저장소에서는 "확인 안 됨"으로 남습니다.
+
 **저장소 PV는 Retain으로 둡니다:** 저장소 PVC가 동적으로 만들어지면 PV는 StorageClass의 회수 정책을 따릅니다.
 그것이 `Delete`이면 PVC를 지우는 순간(잘못된 `kubectl delete`, 매니페스트에서 빠진 PVC를 지우는 배포 도구) 모든
 백업이 함께 지워집니다. PVC가 묶인 뒤 그 PV를 `Retain`으로 바꾸고, 확인합니다.

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	storagev1 "k8s.io/api/storage/v1"
 	"strings"
 	"testing"
 
@@ -718,5 +719,35 @@ func TestJobStateTellsAPodNoNodeTakes(t *testing.T) {
 	client.CoreV1().Pods("fjord-vms").Create(ctx, pod, metav1.CreateOptions{})
 	if s, err := m.State(ctx, name); err != nil || s.Waiting != "Unschedulable" {
 		t.Fatalf("%+v %v", s, err)
+	}
+}
+
+// Whether the store is on the disks' storage is told without a disk: from the NFS server of their storage class.
+func TestDisksStorage(t *testing.T) {
+	ctx := context.Background()
+	class := func(provisioner, server string) runtime.Object {
+		return &storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: "disks"}, Provisioner: provisioner,
+			Parameters: map[string]string{"server": server, "share": "/export"}}
+	}
+	store := []runtime.Object{nfsPV("pv-s", "10.0.0.5", "/backup"), boundClaim("fjord-backups", "pv-s")}
+	for name, c := range map[string]struct {
+		objects []runtime.Object
+		want    string
+	}{
+		"same":         {append([]runtime.Object{class("nfs.csi.k8s.io", "10.0.0.5")}, store...), StoreSameStorage},
+		"other server": {append([]runtime.Object{class("nfs.csi.k8s.io", "10.0.0.6")}, store...), StoreOtherStorage},
+		"not nfs":      {append([]runtime.Object{class("rbd.csi.ceph.com", "")}, store...), StoreStorageUnknown},
+		"no class":     {store, StoreStorageUnknown},
+		"no store":     {[]runtime.Object{class("nfs.csi.k8s.io", "10.0.0.5")}, StoreStorageUnknown},
+	} {
+		m, _ := testMover(c.objects...)
+		m.settings.DiskStorageClass = "disks"
+		if got := m.DisksStorage(ctx); got != c.want {
+			t.Errorf("%s: %s, want %s", name, got, c.want)
+		}
+	}
+	m, _ := testMover(append([]runtime.Object{class("nfs.csi.k8s.io", "10.0.0.5")}, store...)...)
+	if got := m.DisksStorage(ctx); got != StoreStorageUnknown {
+		t.Errorf("no class named: %s", got)
 	}
 }
