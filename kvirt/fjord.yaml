@@ -112,6 +112,14 @@ rules:
   - cronjobs
   verbs:
   - get
+- apiGroups:
+  - ""
+  resourceNames:
+  - fjord-postgres-backup
+  resources:
+  - persistentvolumeclaims
+  verbs:
+  - get
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -587,6 +595,7 @@ data:
     # What VMs and hosts used is of no use a day later. The tables are there all the same, empty.
     without='--exclude-table-data=vm_usage --exclude-table-data=vm_usage_rounds'
     without="$without --exclude-table-data=host_usage --exclude-table-data=storage_usage"
+    without="$without --exclude-table-data=storage_readings --exclude-table-data=storage_answers"
     # The audit log grows without end and an API start does not change what is in it. The scheduled backups have it.
     [ "$1" != before-start ] || without="$without --exclude-table-data=audit_logs"
     pg_dump --no-password $without > /tmp/dump.sql
@@ -699,12 +708,14 @@ spec:
           value: 172.31.0.2
         - name: FJORD_IMAGE_UPLOAD_MAX_BYTES
           value: "21474836480"
+        - name: FJORD_STORAGE_CLAIMS
+          value: fjord-system/fjord-postgres-backup
         - name: FJORD_KUBELET_INSECURE_TLS
           value: "true"
         - name: FJORD_BACKUP_PVC
           value: fjord-backups
         - name: FJORD_MOVER_IMAGE
-          value: ghcr.io/vldskj/fjord-api:c9dcd69dde61d2c30d8ef15d215a0e438cf57132
+          value: ghcr.io/vldskj/fjord-api:b59c18bd2d1e941c2921474640de25dacdc3e43b
         - name: POSTGRES_PASSWORD
           valueFrom:
             secretKeyRef:
@@ -736,7 +747,7 @@ spec:
           value: "true"
         - name: FJORD_OVN_EXTERNAL_NETWORK
           value: ovn-vpc-external-network
-        image: ghcr.io/vldskj/fjord-api:c9dcd69dde61d2c30d8ef15d215a0e438cf57132
+        image: ghcr.io/vldskj/fjord-api:b59c18bd2d1e941c2921474640de25dacdc3e43b
         imagePullPolicy: IfNotPresent
         name: api
         ports:
@@ -810,7 +821,7 @@ spec:
                 operator: DoesNotExist
             weight: 100
       containers:
-      - image: ghcr.io/vldskj/fjord-web:c9dcd69dde61d2c30d8ef15d215a0e438cf57132
+      - image: ghcr.io/vldskj/fjord-web:b59c18bd2d1e941c2921474640de25dacdc3e43b
         imagePullPolicy: IfNotPresent
         name: web
         ports:
