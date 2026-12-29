@@ -70,6 +70,8 @@ type fakeMover struct {
 	storeIDs []string
 	// stateErr makes State fail, as for a pod whose log cannot be read.
 	stateErr error
+	// removeErr makes Remove fail, as when the cluster does not answer.
+	removeErr error
 }
 
 func newFakeMover() *fakeMover {
@@ -127,6 +129,9 @@ func (f *fakeMover) State(_ context.Context, name string) (kubevirt.MoverState, 
 func (f *fakeMover) Remove(_ context.Context, name string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.removeErr != nil {
+		return false, f.removeErr
+	}
 	if f.stuck[name] {
 		return false, nil
 	}
@@ -1090,5 +1095,32 @@ func TestLineInReadOnlyModeTellsVMs(t *testing.T) {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("%q not listed in %q", want, out.String())
 		}
+	}
+}
+
+// A Job the cluster will not even be asked to delete holds the line as one whose pod does not go: ten minutes after
+// its work ended the line says it is stuck, though each round ends in that error.
+func TestALineWhoseJobCannotBeDeletedSaysItIsStuck(t *testing.T) {
+	lt := newLineTest(t)
+	lt.marked()
+	b := lt.backup("rm", lt.volume("rm"))
+	lt.round()
+	lt.mover.removeErr = errors.New("the cluster does not answer")
+	lt.mover.set("backup", b.ID, func(s *kubevirt.MoverState) { s.Done, s.Result = true, manifest })
+	if err := lt.line.round(lt.ctx); err == nil {
+		t.Fatal("no error from a Job that cannot be deleted")
+	}
+	if lt.line.Status().Stuck {
+		t.Fatal("stuck at once")
+	}
+	lt.later(11 * time.Minute)
+	_ = lt.line.round(lt.ctx)
+	if !lt.line.Status().Stuck {
+		t.Fatal("not told as stuck ten minutes on")
+	}
+	lt.mover.removeErr = nil
+	lt.round()
+	if lt.line.Status().Stuck {
+		t.Fatal("still stuck once the Job went")
 	}
 }

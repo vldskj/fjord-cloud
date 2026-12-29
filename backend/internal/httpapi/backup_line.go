@@ -468,10 +468,9 @@ func (l *BackupLine) follow(ctx context.Context, cur storepkg.LineWork) error {
 			return err
 		}
 	}
-	gone, err := l.jobs.Remove(ctx, name)
-	if err != nil {
-		return err
-	}
+	// A Job that cannot even be asked to go holds the line as one whose pod does not go: it is told as stuck in time.
+	gone, removeErr := l.jobs.Remove(ctx, name)
+	gone = gone && removeErr == nil
 	l.mu.Lock()
 	if !gone && cur.OutcomeAge >= backupStuckAfter {
 		if !l.status.Stuck {
@@ -485,7 +484,7 @@ func (l *BackupLine) follow(ctx context.Context, cur storepkg.LineWork) error {
 	}
 	l.mu.Unlock()
 	if !gone {
-		return nil
+		return removeErr
 	}
 	return l.end(ctx, cur)
 }
