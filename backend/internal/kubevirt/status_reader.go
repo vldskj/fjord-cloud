@@ -492,6 +492,12 @@ func runtimeStatus(vm *unstructured.Unstructured, vmi *unstructured.Unstructured
 		return "Running"
 	}
 	if vmStatus == "Stopped" {
+		// KubeVirt says Stopped once the VMI has ended, while it is still there (kubevirt v1.9.1
+		// pkg/virt-controller/watch/vm/vm.go:2605-2610). A VM turned off by its user loses its VMI soon after: until
+		// then it is stopping, and a backup or a snapshot refuses it. Under another strategy an ended VMI may stay.
+		if strategy, _, _ := unstructured.NestedString(objectOf(vm), "spec", "runStrategy"); strategy == "Halted" && vmi != nil {
+			return "Stopping"
+		}
 		return "Stopped"
 	}
 	return "Provisioning"

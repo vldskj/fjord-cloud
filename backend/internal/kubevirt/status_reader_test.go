@@ -302,3 +302,21 @@ func TestDetailReportsCDROMCopy(t *testing.T) {
 		t.Fatalf("copied: %q %q", detail.RuntimeStatus, detail.FailureReason)
 	}
 }
+
+// KubeVirt says Stopped as soon as a VM's VMI has ended, while the VMI is still there (kubevirt v1.9.1
+// pkg/virt-controller/watch/vm/vm.go:2605-2610). A VM turned off by its user (run strategy Halted) is told as stopping
+// until its VMI is gone: until then a backup or a snapshot refuses it. One whose VMI ended by itself under another
+// strategy keeps that VMI, and is stopped.
+func TestAVMWhoseEndedVMIIsStillThereIsStopping(t *testing.T) {
+	ended := objectWithStatus("VirtualMachineInstance", "Succeeded", "")
+	for strategy, want := range map[string]string{"Halted": "Stopping", "RerunOnFailure": "Stopped", "Manual": "Stopped"} {
+		vm := objectWithStatus("VirtualMachine", "Stopped", "")
+		_ = unstructured.SetNestedField(vm.Object, strategy, "spec", "runStrategy")
+		if got := runtimeStatus(vm, ended, objectWithStatus("DataVolume", "Succeeded", "")); got != want {
+			t.Errorf("%s with its ended VMI there: %s, want %s", strategy, got, want)
+		}
+		if got := runtimeStatus(vm, nil, objectWithStatus("DataVolume", "Succeeded", "")); got != "Stopped" {
+			t.Errorf("%s with no VMI: %s", strategy, got)
+		}
+	}
+}
