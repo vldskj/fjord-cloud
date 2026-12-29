@@ -247,7 +247,7 @@ function Overview({ projectId, c }: { projectId: string; c: Container }) {
               label: t.detailSubnet,
               value: (
                 <>
-                  <Link to={projectPath(projectId, `vpcs/${c.networkId}`)}>{c.networkName}</Link> / {c.subnetName} ·{" "}
+                  <Link className="in-text" to={projectPath(projectId, `vpcs/${c.networkId}`)}>{c.networkName}</Link> / {c.subnetName} ·{" "}
                   {c.subnetType === "public" ? t.subnetPublic : t.subnetPrivate}
                 </>
               ),
