@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { escapeWith, slowRendering } from "./escape";
 import { shot } from "./shot";
 
 // Login, admin mode and the account screens with the API answered here: what they send and where they lead. What the
@@ -295,6 +296,33 @@ test("users: list, create, reset and disable", async ({ page }) => {
   await dialog.getByRole("button", { name: "비활성화" }).click();
   await expect(dialog).toHaveCount(0);
   expect(state.calls.at(-1)).toEqual({ call: "PATCH /admin/users/minji", body: { disabled: true } });
+});
+
+test("Esc does not take the temporary password away, not even as it comes", async ({ page }) => {
+  await slowRendering(page);
+  await serve(page, admin, {
+    "POST /admin/users": (body) => ({ status: 201, data: { user: user(String(body.id), String(body.displayName)), temporaryPassword: "kT7m-Rq2x-Vb9d" } }),
+    "POST /admin/users/minji/reset-password": () => ({ status: 200, data: { temporaryPassword: "Aa2b-Cc3d-Ee4f" } }),
+  });
+  await page.goto("/admin/users");
+  const dialog = page.getByRole("dialog");
+  await page.getByRole("button", { name: "사용자 만들기" }).click();
+  await dialog.getByLabel("아이디").fill("hana");
+  await dialog.getByLabel("이름").fill("정하나");
+  let escaped = await escapeWith(page, "[data-testid=temporary-password]");
+  await dialog.getByRole("button", { name: "만들기" }).click();
+  await expect.poll(escaped).toBe(true);
+  await page.waitForTimeout(300); // time for it to go
+  await expect(dialog).toContainText("kT7m-Rq2x-Vb9d");
+  await dialog.getByRole("button", { name: "닫기" }).click();
+
+  await page.getByRole("button", { name: "김민지 작업" }).click();
+  await page.getByRole("menuitem", { name: "비밀번호 초기화" }).click();
+  escaped = await escapeWith(page, "[data-testid=temporary-password]");
+  await dialog.getByRole("button", { name: "초기화" }).click();
+  await expect.poll(escaped).toBe(true);
+  await page.waitForTimeout(300);
+  await expect(dialog).toContainText("Aa2b-Cc3d-Ee4f");
 });
 
 test("projects: create, and members of one", async ({ page }) => {
