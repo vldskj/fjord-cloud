@@ -706,3 +706,17 @@ func TestJobStateTellsWhyItsPodWaits(t *testing.T) {
 		t.Fatalf("%+v %v", s, err)
 	}
 }
+
+// A pod no node takes says so: it has no container to wait, only its scheduling condition.
+func TestJobStateTellsAPodNoNodeTakes(t *testing.T) {
+	m, client := testMover()
+	ctx := context.Background()
+	name, _ := m.StartBackup(ctx, testBackup, 20, "store-a")
+	pod := moverPod(name, corev1.PodPending)
+	pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: "Unschedulable",
+		Message: "0/3 nodes are available: 1 node(s) had untolerated taint {node-role.kubernetes.io/control-plane: }"}}
+	client.CoreV1().Pods("fjord-vms").Create(ctx, pod, metav1.CreateOptions{})
+	if s, err := m.State(ctx, name); err != nil || s.Waiting != "Unschedulable" {
+		t.Fatalf("%+v %v", s, err)
+	}
+}

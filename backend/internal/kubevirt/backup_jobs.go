@@ -455,7 +455,13 @@ func (m *MoverJobs) State(ctx context.Context, name string) (MoverState, error) 
 	var present []string
 	for _, p := range pods {
 		if p.Status.Phase == corev1.PodPending {
-			// Its message may name a node or a path, and is not kept.
+			// Its message may name a node or a path, and is not kept. One no node takes has no container yet: its
+			// scheduling condition says why.
+			for _, c := range p.Status.Conditions {
+				if c.Type == corev1.PodScheduled && c.Status == corev1.ConditionFalse && jobReason.MatchString(c.Reason) {
+					s.Waiting = c.Reason
+				}
+			}
 			for _, c := range p.Status.ContainerStatuses {
 				if w := c.State.Waiting; w != nil && jobReason.MatchString(w.Reason) {
 					s.Waiting = w.Reason
