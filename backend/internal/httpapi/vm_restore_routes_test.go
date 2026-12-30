@@ -126,7 +126,7 @@ func TestVMRestoreRoutes(t *testing.T) {
 	}
 	vms, _ := e.db.ListVirtualMachines(context.Background(), "platform")
 	for _, vm := range vms {
-		if vm.Name == "vrr-failed" && vm.RestoreState != domain.RestoreFailed {
+		if vm.Name == "vrr-failed" && (vm.RestoreState != domain.RestoreFailed || vm.RestoreReason != "VM_NOT_MADE") {
 			t.Fatalf("not made, not failed: %+v", vm)
 		}
 	}

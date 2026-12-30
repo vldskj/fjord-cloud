@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/mover"
 )
 
@@ -26,6 +27,9 @@ func TestBackupReason(t *testing.T) {
 		"the mover copied 1 disks of 2":                                      "RESULT_UNREADABLE",
 		"the volume's disk is Missing":                                       "DISK_NOT_AVAILABLE",
 		"the mover failed":                                                   "MOVER_FAILED",
+		domain.FailMoverJob:                                                  "MOVER_FAILED",
+		domain.FailMoverJob + " (DeadlineExceeded)":                          "MOVER_FAILED",
+		domain.FailMoverPod:                                                  "MOVER_FAILED",
 		"":                                                                   "",
 		"open /store/x: permission denied":                                   "",
 	} {
@@ -59,8 +63,11 @@ func TestRestoreReason(t *testing.T) {
 		"its root disk (disk 0) is Failed":                        "DISK_NOT_READY",
 		"its volume data (disk 1) is Missing":                     "DISK_NOT_READY",
 		"the mover failed; it may hold data it was not made from": "MOVER_FAILED",
-		"":               "",
-		"something else": "",
+		domain.FailMoverJob + " (BackoffLimitExceeded)" + held:    "MOVER_FAILED",
+		domain.FailMoverPod + held:                                "MOVER_FAILED",
+		domain.FailVMNotMade:                                      "VM_NOT_MADE",
+		"":                                                        "",
+		"something else":                                          "",
 	} {
 		if got := RestoreReason(message); got != want {
 			t.Errorf("%q: %q, want %q", message, got, want)

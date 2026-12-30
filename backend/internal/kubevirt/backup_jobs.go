@@ -440,7 +440,7 @@ func (m *MoverJobs) State(ctx context.Context, name string) (MoverState, error) 
 	for _, c := range job.Status.Conditions {
 		if c.Type == batchv1.JobFailed && c.Status == corev1.ConditionTrue {
 			// Its reason is a word Kubernetes picks; its message may name a node, and stays in the server's log.
-			s.Failed, s.Message = true, "the mover's Job failed"
+			s.Failed, s.Message = true, domain.FailMoverJob
 			if jobReason.MatchString(c.Reason) {
 				s.Message += " (" + c.Reason + ")"
 			}
@@ -448,7 +448,7 @@ func (m *MoverJobs) State(ctx context.Context, name string) (MoverState, error) 
 		}
 	}
 	if job.Status.Failed > 0 && !s.Failed {
-		s.Failed, s.Message = true, "the mover's pod failed"
+		s.Failed, s.Message = true, domain.FailMoverPod
 	}
 	pods, err := m.pods(ctx, name)
 	if err != nil {
@@ -476,7 +476,7 @@ func (m *MoverJobs) State(ctx context.Context, name string) (MoverState, error) 
 			// A log that cannot be read does not hold the line: a Job that ended is told without it, and one that runs
 			// shows no progress, which the line gives up on in time.
 			if s.Failed {
-				s.Message += "; its log could not be read"
+				s.Message += domain.FailLogUnreadable
 			}
 			log.Printf("read the log of mover pod %s: %v", p.Name, err)
 			continue

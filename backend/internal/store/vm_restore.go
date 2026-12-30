@@ -38,15 +38,16 @@ var (
 	ErrBackupImageGone = errors.New("the image the virtual machine was made from was deleted")
 )
 
-// vmRestoreRefused names how a VM's restore keeps it from changing.
-type vmRestoreRefused struct{ state, why string }
+// vmRestoreRefused names how a VM's restore keeps it from changing. Why it is held or failed is left out: those are the
+// line's words, for admins, and the VM's restoreReason says why.
+type vmRestoreRefused struct{ state string }
 
 func (e vmRestoreRefused) Error() string {
 	switch e.state {
 	case domain.RestoreHeld:
-		return "the virtual machine is held after it was made from its backup (" + e.why + "); keep it as it is, or delete it"
+		return "the virtual machine is held after it was made from its backup; keep it as it is, or delete it"
 	case domain.RestoreFailed:
-		return "the virtual machine could not be made from its backup (" + e.why + "); delete it"
+		return "the virtual machine could not be made from its backup; delete it"
 	}
 	return "the virtual machine is being made from its backup; wait for it, or cancel it"
 }
@@ -56,8 +57,8 @@ func (e vmRestoreRefused) Is(target error) bool { return target == ErrVMRestorin
 // vmRestoring says whether a VM made from a backup cannot change yet. With ended, one whose filling ended held or
 // failed may (to be deleted).
 func vmRestoring(ctx context.Context, q queryer, vmID string, ended bool) error {
-	var state, why string
-	err := q.QueryRow(ctx, `SELECT restore_state, restore_error FROM virtual_machines WHERE id = $1`, vmID).Scan(&state, &why)
+	var state string
+	err := q.QueryRow(ctx, `SELECT restore_state FROM virtual_machines WHERE id = $1`, vmID).Scan(&state)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && state == "" {
 		return nil
 	}
@@ -67,7 +68,7 @@ func vmRestoring(ctx context.Context, q queryer, vmID string, ended bool) error 
 	if ended && (state == domain.RestoreHeld || state == domain.RestoreFailed) {
 		return nil
 	}
-	return vmRestoreRefused{state, why}
+	return vmRestoreRefused{state}
 }
 
 // CreateVMFromBackup records a VM to be made from a ready backup of a VM, with blank disks the line fills in its turn:
