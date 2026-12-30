@@ -10,6 +10,7 @@ import { useI18n } from "../i18n";
 import type { Messages } from "../i18n";
 import { Alert, Badge, Button, Field, Input, Modal, Segmented, Select, Spinner } from "../ui";
 import type { Tone } from "../ui";
+import { whyText } from "./failureParts";
 import { NotLoaded, useFirstSeen } from "./listParts";
 import { quotaExcess, QuotaNote, useProjectUsage } from "./quotaParts";
 
@@ -54,6 +55,9 @@ export function volumeTone(status: string): Tone {
 
 // volumeMessage is why a volume has its status. The API names the VM that still has a detached one by its ID.
 export function volumeMessage(t: Messages, volume: Volume, vms?: VirtualMachine[]) {
+  if (volume.restoreState === "Held" || volume.restoreState === "Failed") {
+    return whyText(t, volume.restoreReason);
+  }
   const vmId = volume.status === "Detaching" && /^virtual machine (\S+) still /.exec(volume.statusMessage ?? "")?.[1];
   return vmId ? fill(t.volStillOn, { vm: vms?.find((vm) => vm.id === vmId)?.name ?? vmId }) : volume.statusMessage;
 }

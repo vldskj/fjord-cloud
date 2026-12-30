@@ -200,10 +200,10 @@ test("a held VM is kept as it is, or deleted", async ({ page }) => {
   const state = await serve(page, {
     vms: [{ id: "p-held", projectId: "p", name: "db-held", imageId: "p-ubuntu", machineTypeId: "medium", status: "Stopped", createdAt: at, cpu: 2,
       memoryBytes: 4 * GiB, rootDiskBytes: 20 * GiB, osType: "linux", firmware: "bios", installIsoAttached: false, sourceBackupId: "b-vm", restoreState: "Held",
-      restoreError: "the virtual machine was found running before its disks were filled" }],
+      restoreError: "the virtual machine was found running before its disks were filled", restoreReason: "VM_RUNNING" }],
   });
   await page.goto("/projects/p/vms/p-held");
-  await expect(page.getByText("the virtual machine was found running before its disks were filled")).toBeVisible();
+  await expect(page.getByText("작업이 끝나기 전에 가상 머신이 켜졌습니다")).toBeVisible();
   await expect(page.getByRole("button", { name: "삭제", exact: true })).toBeEnabled();
   await page.getByRole("button", { name: "그대로 쓰기" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "그대로 쓰기" }).click();

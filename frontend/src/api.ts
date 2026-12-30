@@ -236,6 +236,7 @@ export type VirtualMachine = {
   sourceBackupId?: string;
   restoreState?: string;
   restoreError?: string;
+  restoreReason?: string; // a code for restoreError, when it has one
 };
 
 export type MachineSize = {
@@ -634,6 +635,7 @@ export type Volume = {
   // Held when it may hold data it was not filled with (status is then Held), until its owner keeps it or deletes it.
   restoreState?: string;
   restoreError?: string;
+  restoreReason?: string; // a code for restoreError, when it has one
   createdAt: string;
 };
 
@@ -652,6 +654,7 @@ export type Backup = {
   // Queued | Running | Ready | Failed | Cancelling | Deleting
   status: string;
   statusMessage?: string;
+  statusReason?: string; // a code for statusMessage, when it has one
   progressBytes?: number;
   storeState?: "present" | "missing"; // what the last store check found, for a ready one
   createdBy?: string;

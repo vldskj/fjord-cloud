@@ -1,5 +1,8 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { readFileSync } from "node:fs";
+import { messages } from "../src/i18n";
+import { shot } from "./shot";
 
 // The backup screens with the API answered here: the list and its warnings, taking a backup, cancelling one, what
 // cannot be deleted while the store is unknown, a volume being filled from a backup, and the admins' store card.
@@ -29,9 +32,9 @@ async function serve(page: Page, options: { store?: Store; backups?: boolean; ro
     { id: "p-web", projectId: "p", name: "web", sizeBytes: 30 * GiB, status: "InUse", vmId: "p-vm", createdAt: at },
     { id: "p-restored", projectId: "p", name: "db-restore", sizeBytes: 50 * GiB, status: "Restoring", sourceBackupId: "b-ready", restoreState: "Queued", createdAt: at },
     { id: "p-held", projectId: "p", name: "db-held", sizeBytes: 50 * GiB, status: "Held", sourceBackupId: "b-ready", restoreState: "Held",
-      statusMessage: "the volume already holds data, so nothing was written", createdAt: at },
+      statusMessage: "the volume already holds data, so nothing was written", restoreReason: "DISK_HAS_DATA", createdAt: at },
     { id: "p-held-used", projectId: "p", name: "db-held-used", sizeBytes: 50 * GiB, status: "InUse", sourceBackupId: "b-ready", restoreState: "Held",
-      restoreError: "its disk was found attached before it was filled", createdAt: at },
+      restoreError: "its disk was found attached before it was filled", restoreReason: "DISK_ATTACHED", createdAt: at },
   ];
   await page.addInitScript(() => window.localStorage.setItem("fjord-language", "ko"));
   await page.route("**/api/v1/**", async (route) => {
@@ -228,7 +231,8 @@ test("a volume that may hold other data is kept until its owner keeps it as it i
   const state = await serve(page);
   await page.goto("/projects/p/volumes/p-held");
   await expect(page.getByText("확인 필요").first()).toBeVisible();
-  await expect(page.getByRole("status").filter({ hasText: "백업과 다른 데이터가 있거나 일부만 채워졌을 수 있습니다" })).toContainText("nothing was written");
+  await expect(page.getByRole("status").filter({ hasText: "백업과 다른 데이터가 있거나 일부만 채워졌을 수 있습니다" })).toContainText("디스크에 이미 데이터가 있어 아무것도 쓰지 않았습니다");
+  await expect(page.getByText("nothing was written")).toHaveCount(0); // the API's own sentence is for admins
   await expect(page.getByRole("button", { name: "가상 머신에 붙이기" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "복원 취소" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "삭제", exact: true })).toBeEnabled();
@@ -255,7 +259,45 @@ test("a failed backup cannot be deleted while the store is unknown", async ({ pa
 test("a held volume whose disk is in use still says it needs a look, and is not deleted", async ({ page }) => {
   await serve(page);
   await page.goto("/projects/p/volumes/p-held-used");
-  await expect(page.getByRole("status").filter({ hasText: "백업과 다른 데이터가 있거나 일부만 채워졌을 수 있습니다" })).toContainText("found attached");
+  await expect(page.getByRole("status").filter({ hasText: "백업과 다른 데이터가 있거나 일부만 채워졌을 수 있습니다" })).toContainText("채우기 전에 볼륨이 이미 붙어 있었습니다");
   await expect(page.getByRole("button", { name: "그대로 쓰기" })).toBeVisible();
   await expect(page.getByRole("button", { name: "삭제", exact: true })).toBeDisabled();
+});
+
+test("a failed backup says why in a phrase, and in the API's own words to admins only", async ({ page }) => {
+  const failed = { id: "b-failed", projectId: "p", name: "web-0501", kind: "volume", sourceId: "p-web", sourceName: "web", sizeBytes: 30 * GiB, status: "Failed", createdAt: at };
+  const own = "no progress for 10m0s; its pod did not start (CreateContainerConfigError)";
+  for (const role of ["user", "admin"] as const) {
+    await page.unrouteAll();
+    const state = await serve(page, { role });
+    state.backups.push({ ...failed, statusMessage: own, statusReason: "POD_NOT_STARTED" }, { ...failed, id: "b-odd", name: "web-0502", statusMessage: "odd words", statusReason: "NEW_CODE" });
+    await page.goto("/projects/p/backups/b-failed");
+    const alert = page.getByRole("alert").filter({ hasText: "백업 작업에 실패했습니다" });
+    await expect(alert).toContainText("작업을 시작하지 못했습니다");
+    await expect(page.getByText(own)).toHaveCount(role === "admin" ? 1 : 0);
+    await shot(page, `backup-failed-${role}`);
+    // One without a phrase says only that it failed.
+    await page.goto("/projects/p/backups/b-odd");
+    await expect(alert).toBeVisible();
+    await expect(page.getByText("odd words")).toHaveCount(role === "admin" ? 1 : 0);
+    await expect(page.getByText("NEW_CODE")).toHaveCount(0);
+  }
+});
+
+test("a volume whose restore failed says why once", async ({ page }) => {
+  await serve(page);
+  await page.route("**/api/v1/projects/p/volumes/p-free", (route) => route.fulfill({ json: { data: { id: "p-free", projectId: "p", name: "logs", sizeBytes: 20 * GiB, status: "Failed",
+    statusMessage: "could not be made from its backup: x", restoreError: "x", restoreState: "Failed", restoreReason: "CHECKSUM", sourceBackupId: "b-ready", createdAt: at } } }));
+  await page.goto("/projects/p/volumes/p-free");
+  await expect(page.getByRole("alert")).toHaveText("백업으로 채우지 못했습니다백업 파일이 저장한 것과 다릅니다");
+  await expect(page.getByText(/could not be made/)).toHaveCount(0);
+});
+
+test("every code the API gives for a failure has a phrase", () => {
+  const source = readFileSync(new URL("../../backend/internal/store/reason.go", import.meta.url), "utf8");
+  const codes = [...source.matchAll(/\{"([A-Z_]+)", \[\]string|return "([A-Z_]+)"/g)].map((m) => m[1] ?? m[2]);
+  expect(codes.length).toBeGreaterThan(20);
+  for (const language of ["ko", "en"] as const) {
+    expect(codes.filter((code) => !(`why${code}` in messages[language]))).toEqual([]);
+  }
 });

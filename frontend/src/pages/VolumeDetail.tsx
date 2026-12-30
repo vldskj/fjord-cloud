@@ -11,6 +11,7 @@ import { fill, formatBytes, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
 import { revertBlockReason, RevertDialog, snapshotBlockReason, SnapshotStatus, storedText, TakeSnapshotDialog, useSnapshotRefresh } from "./snapshotParts";
 import { backupBlockReason, BackupStatus, backupStoredText, CreateBackupDialog, useBackupRefresh, volumeBackupWaiting } from "./backupParts";
+import { FailureAlert } from "./failureParts";
 import { AttachToVMDialog, DetachDialog, useVolumeRefresh, volumeMessage, VolumeStatus, volumeStatusText } from "./volumeParts";
 import { Alert, Badge, Button, Card, DescriptionList, Empty, PageHeader, Spinner, TableWrap, useConfirm } from "../ui";
 import { GrowDiskDialog } from "./growParts";
@@ -242,16 +243,17 @@ export function VolumeDetail() {
       {cancelRestore.isError && <Alert tone="error">{errorText(cancelRestore.error)}</Alert>}
       {acceptRestore.isError && <Alert tone="error">{errorText(acceptRestore.error)}</Alert>}
       {held && (
-        <Alert tone="warning" title={t.volHeldTitle}>
-          {volume.restoreError || volume.statusMessage}
-        </Alert>
+        <FailureAlert tone="warning" title={t.volHeldTitle} reason={volume.restoreReason} message={volume.restoreError || volume.statusMessage} />
       )}
       {volume.revertError && !reverting && (
         <Alert tone="warning" title={t.revertFailedTitle}>
           {volume.revertError}
         </Alert>
       )}
-      {volume.statusMessage &&
+      {volume.restoreState === "Failed" && (
+        <FailureAlert tone="error" title={t.vmRestoreFailedTitle} reason={volume.restoreReason} message={volume.restoreError || volume.statusMessage} />
+      )}
+      {volume.statusMessage && volume.restoreState !== "Failed" &&
         (volume.status === "Failed" || volume.status === "Attaching" || volume.status === "Detaching" || volume.status === "Reverting") && (
         <Alert tone={volume.status === "Failed" ? "error" : "info"}>{volumeMessage(t, volume, vms.data)}</Alert>
       )}

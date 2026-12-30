@@ -21,6 +21,7 @@ import {
   useBackupRefresh,
   VMRestoreStatus,
 } from "./backupParts";
+import { FailureAlert } from "./failureParts";
 import { VolumeStatus } from "./volumeParts";
 import { Alert, Button, Card, DescriptionList, Empty, PageHeader, Spinner, useConfirm } from "../ui";
 import { StaleAlert } from "./listParts";
@@ -148,7 +149,7 @@ export function BackupDetail() {
         </p>
       )}
       {remove.isError && <Alert tone="error">{errorText(remove.error)}</Alert>}
-      {backup.status === "Failed" && backup.statusMessage && <Alert tone="error">{backup.statusMessage}</Alert>}
+      {backup.status === "Failed" && <FailureAlert tone="error" title={t.backupFailedTitle} reason={backup.statusReason} message={backup.statusMessage} />}
       <Card title={t.backupInfo}>
         <DescriptionList
           items={[

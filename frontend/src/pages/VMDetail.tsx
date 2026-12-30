@@ -19,6 +19,7 @@ import { SnapshotsTab } from "./vmSnapshotsTab";
 import { MonitoringTab } from "./vmMonitoringTab";
 import { isMediaBusy, VolumesTab } from "./vmVolumesTab";
 import { MakeImageDialog } from "./makeImageDialog";
+import { FailureAlert } from "./failureParts";
 import { CreateBackupDialog, useBackupRefresh, vmBackupBlockReason, vmBackupWaiting } from "./backupParts";
 import { StaleAlert } from "./listParts";
 import { GoingVolumes, KeptSnapshots } from "./vmDeleteParts";
@@ -364,22 +365,20 @@ export function VMDetail() {
         </Alert>
       )}
       {restoreState === "Held" && (
-        <Alert
+        <FailureAlert
           tone="warning"
           title={t.volHeldTitle}
+          reason={vm.restoreReason}
+          message={vm.restoreError}
           action={
             <Button size="sm" loading={restore.isPending} onClick={() => void onRestore("accept")}>
               {t.volRestoreKeep}
             </Button>
           }
-        >
-          {vm.restoreError}
-        </Alert>
+        />
       )}
       {restoreState === "Failed" && (
-        <Alert tone="error" title={t.vmRestoreFailedTitle}>
-          {vm.restoreError}
-        </Alert>
+        <FailureAlert tone="error" title={t.vmRestoreFailedTitle} reason={vm.restoreReason} message={vm.restoreError} />
       )}
       {restore.isError && <Alert tone="error">{errorText(restore.error)}</Alert>}
       {makingImage && <MakeImageDialog projectId={projectId} vm={{ ...vm, status }} onClose={() => setMakingImage(false)} />}

@@ -10,6 +10,7 @@ import { statusTone, useI18n } from "../i18n";
 import type { Language, Messages } from "../i18n";
 import { Alert, Badge, Button, Field, Input, Modal, Segmented, Select } from "../ui";
 import type { Tone } from "../ui";
+import { whyText } from "./failureParts";
 import { defaultSnapshotName } from "./snapshotParts";
 import { volumeNameError, volumeStatusText } from "./volumeParts";
 
@@ -49,7 +50,7 @@ export function BackupStatus({ backup }: { backup: Backup }) {
       ? fill(t.backupProgress, { pct: Math.min(99, Math.floor((backup.progressBytes / backup.sizeBytes) * 100)) })
       : backupStatusText(t, status);
   return (
-    <Badge tone={backupTone(status)} dot title={backup.statusMessage}>
+    <Badge tone={backupTone(status)} dot title={whyText(t, backup.statusReason)}>
       {text}
     </Badge>
   );
@@ -129,7 +130,7 @@ export function VMRestoreStatus({ vm }: { vm: VirtualMachine }) {
     return <Badge tone={statusTone(vm.status)} dot>{statusText(vm.status)}</Badge>;
   }
   return (
-    <Badge tone={restoreTone(vm.restoreState)} dot title={vm.restoreError}>
+    <Badge tone={restoreTone(vm.restoreState)} dot title={whyText(t, vm.restoreReason)}>
       {vmRestoreText(t, vm.restoreState)}
     </Badge>
   );
