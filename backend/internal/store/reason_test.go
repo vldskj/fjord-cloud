@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 
@@ -30,8 +31,9 @@ func TestBackupReason(t *testing.T) {
 		domain.FailMoverJob:                                                  "MOVER_FAILED",
 		domain.FailMoverJob + " (DeadlineExceeded)":                          "MOVER_FAILED",
 		domain.FailMoverPod:                                                  "MOVER_FAILED",
-		"":                                                                   "",
-		"open /store/x: permission denied":                                   "",
+		fmt.Errorf("%w: %w", mover.ErrStoreRead, errors.New("read x: stale NFS file handle")).Error(): "STORE_UNREADABLE",
+		"":                                 "",
+		"open /store/x: permission denied": "",
 	} {
 		if got := BackupReason(message); got != want {
 			t.Errorf("%q: %q, want %q", message, got, want)
@@ -66,8 +68,10 @@ func TestRestoreReason(t *testing.T) {
 		domain.FailMoverJob + " (BackoffLimitExceeded)" + held:    "MOVER_FAILED",
 		domain.FailMoverPod + held:                                "MOVER_FAILED",
 		domain.FailVMNotMade:                                      "VM_NOT_MADE",
-		"":                                                        "",
-		"something else":                                          "",
+		fmt.Errorf("%w: %w", mover.ErrStoreRead, errors.New("read x: input/output error")).Error() + " (root disk (disk 0))": "STORE_UNREADABLE",
+		fmt.Errorf("%w: disk 1", mover.ErrReadBack).Error() + " (volume data (disk 1))":                                      "READ_BACK_DIFFERS",
+		"":               "",
+		"something else": "",
 	} {
 		if got := RestoreReason(message); got != want {
 			t.Errorf("%q: %q, want %q", message, got, want)
