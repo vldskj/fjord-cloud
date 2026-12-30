@@ -88,6 +88,7 @@ function LoadBalancerPage({ id }: { id: string }) {
       />
       <StaleAlert query={detail} />
       {(lb.status === "Unknown" || lb.addressesUnread) && <Alert tone="warning" title={t.loadStale} />}
+      {lb.configNotApplied && <Alert tone="warning" title={t.lbNotAppliedTitle} />}
       {deleteError && <Alert tone="error">{deleteError}</Alert>}
       {attachError && !ip && (
         <Alert tone="warning" title={t.lbFipFailed}>

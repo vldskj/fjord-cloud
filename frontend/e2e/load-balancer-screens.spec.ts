@@ -1,6 +1,8 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 
+import { shot } from "./shot";
+
 // What the load balancer pages send to the API, with the API answered here: that saving one listener keeps the
 // targets of all, and what happens when things change under an open page.
 type Listener = { port: number; targetPort: number; algorithm: string; allowedCidrs: string[]; vmIds: string[]; containerIds: string[]; vmCreatedAt?: Record<string, string> };
@@ -29,13 +31,14 @@ async function serve(page: Page) {
     ipStatus: "Ready",
     attachFails: false,
     gone: false,
+    notApplied: undefined as boolean | undefined,
     slowReads: 0, // how long a read of the load balancer takes
     puts: [] as Listener[][],
     creates: [] as { listeners: Listener[] }[],
   };
   const loadBalancer = () => ({
     id: "lb-1", projectId: "p", networkId: "net-1", networkName: "net-1", subnetId: "s1", subnetName: "s1", name: "web",
-    privateIp: "10.0.1.250", status: "Ready", createdAt,
+    privateIp: "10.0.1.250", status: "Ready", createdAt, configNotApplied: state.notApplied,
     floatingIp: state.attached ? { id: state.attached, address: "203.0.113.9" } : null,
     listeners: state.listeners.map(({ vmIds, containerIds, ...rest }) => ({
       ...rest,
@@ -54,6 +57,9 @@ async function serve(page: Page) {
     const refuse = (status: number, code: string) => route.fulfill({ status, json: { error: { code, message: code } } });
     if (path === "/health") {
       return route.fulfill({ json: { status: "ok", vpcNetworking: true, publicSubnets: true, floatingIps: true, containers: true } });
+    }
+    if (path === "/auth/me") {
+      return reply({ id: "me", displayName: "나", role: "user", mustChangePassword: false });
     }
     if (path === "/projects") {
       return reply([{ id: "p", name: "p" }]);
@@ -87,6 +93,9 @@ async function serve(page: Page) {
       state.creates.push(request.postDataJSON());
       state.listeners = request.postDataJSON().listeners;
       return reply(loadBalancer(), 201);
+    }
+    if (path === "load-balancers") {
+      return reply([loadBalancer()]);
     }
     if (path === "load-balancers/lb-1/listeners") {
       state.puts.push(request.postDataJSON().listeners);
@@ -148,6 +157,26 @@ test("saving a listener that changed or went away meanwhile is refused", async (
   await save(page).click();
   await expect(page.getByText("페이지를 연 뒤 이 리스너가 삭제되었습니다")).toBeVisible();
   expect(state.puts).toEqual([]);
+});
+
+test("a load balancer that could not take its last change says so, in the list and on its page", async ({ page }) => {
+  const state = await serve(page);
+  await page.goto("/projects/p/load-balancers");
+  const row = page.getByRole("row", { name: /10\.0\.1\.250/ });
+  const told = page.getByText("바꾼 설정이 적용되지 않아 이전 설정으로 동작합니다");
+  await expect(row).toContainText("사용 가능");
+  await expect(row).not.toContainText("적용 안 됨");
+  state.notApplied = true;
+  await page.reload();
+  await expect(row).toContainText("적용 안 됨");
+  await shot(page, "load-balancers-not-applied");
+  await row.getByRole("link", { name: "web" }).click();
+  await expect(told).toBeVisible();
+  await shot(page, "load-balancer-not-applied");
+  state.notApplied = undefined;
+  await page.reload();
+  await expect(page.getByText("사용 가능")).toBeVisible();
+  await expect(told).toHaveCount(0);
 });
 
 test("a load balancer deleted under its page is said to be gone", async ({ page }) => {

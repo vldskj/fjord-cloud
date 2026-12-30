@@ -135,9 +135,22 @@ func (l haproxyLab) waitLogged(text string, n int) {
 	}
 }
 
+// waitTold waits until the last line about the config says this.
+func (l haproxyLab) waitTold(when, want string) {
+	l.Helper()
+	told := ""
+	for deadline := time.Now().Add(25 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+		told = parseLoadBalancerLog(l.must("", "logs", "--tail", "40", l.lb)).config
+		if told == want {
+			return
+		}
+	}
+	l.Fatalf("%s: the config is told as %q, want %q", when, told, want)
+}
+
 // neverRuns makes a config that HAProxy finds valid and cannot start with: it has an address that the pod does not have.
 func neverRuns(config string) string {
-	return strings.Replace(config, "  bind 10.0.0.252:80\n", "  bind 10.0.0.252:80\n  bind 10.0.0.9:80\n", 1)
+	return strings.Replace(config, "\n  bind 10.0.0.252:", "\n  bind 10.0.0.9:79\n  bind 10.0.0.252:", 1)
 }
 
 func labConfig(b string) domain.LoadBalancer {
@@ -184,6 +197,10 @@ func TestTargetsChangeWithoutAReloadInHAProxy(t *testing.T) {
 	}
 	if n := l.logged("reload requested"); n != 0 {
 		t.Errorf("%d reloads", n)
+	}
+	l.waitTold("after the changes", "applied")
+	if n := l.logged("KLB config stale"); n != 0 {
+		t.Errorf("told as not applied %d times while targets changed", n)
 	}
 
 	// Taken out of the listener, and put in again.
@@ -305,12 +322,14 @@ func TestTargetsAreRepairedInHAProxy(t *testing.T) {
 	for deadline := time.Now().Add(60 * time.Second); time.Now().Before(deadline) && l.logged(helpless) == 0; time.Sleep(100 * time.Millisecond) {
 		l.query("set server l80-8080/ctr-b state maint; del server l80-8080/ctr-b")
 	}
+	l.waitTold("lost again and again", "stale")
 	time.Sleep(11 * time.Second)
 	if n, lines := l.logged("reload requested")-before, l.logged(helpless); n != 1 || lines != 1 {
 		t.Errorf("a target that is lost again and again: %d reloads, said %d times", n, lines)
 	}
 	l.write(otherSetting(all))
 	l.waitOn("whole again", targetsOn("10.0.0.6"))
+	l.waitTold("whole again", "applied")
 	l.write(all)
 	l.waitOn("as before", targetsOn("10.0.0.6"))
 
@@ -338,6 +357,7 @@ func TestAFailedReloadIsTriedAgainInHAProxy(t *testing.T) {
 
 	l.write(config("10.0.0.6", more))
 	l.waitLogged("reload failed", 1)
+	l.waitTold("the reload failed", "stale")
 	l.write(config("", more)) // a target goes off meanwhile
 	l.waitOn("off though the config cannot be read", targetsOn(""))
 	l.waitLogged("reload failed", 3)
@@ -354,6 +374,7 @@ func TestAFailedReloadIsTriedAgainInHAProxy(t *testing.T) {
 		t.Errorf("%d of 1 connections are open after the tries", n)
 	}
 	l.waitOn("after the tries", targetsOn(""))
+	l.waitTold("after the tries", "applied")
 	reloads := l.logged("reload requested")
 	l.write(config("10.0.0.6", more))
 	l.waitOn("on again", targetsOn("10.0.0.6"))
@@ -379,10 +400,16 @@ func TestAConfigThatNeverRunsIsGivenUpInHAProxy(t *testing.T) {
 		t.Errorf("%d tries, given up %d times", tries, given)
 	}
 	l.waitAnswers("after giving up", "10.0.0.5", "10.0.0.6", "10.0.0.7")
+	l.waitTold("after giving up", "stale")
 	l.write(otherSetting(BuildLoadBalancerConfig(labConfig(""))))
 	l.waitOn("the next config", targetsOn(""))
 	l.waitAnswers("the next config", "10.0.0.5", "10.0.0.7")
-	if n := l.logged("reload requested"); n != 5 {
+	l.waitTold("the next config", "applied")
+	l.write("no config")
+	l.waitTold("one that HAProxy refuses", "stale")
+	l.write(BuildLoadBalancerConfig(labConfig("10.0.0.6")))
+	l.waitTold("after the refused one", "applied")
+	if n := l.logged("reload requested"); n != 6 {
 		t.Errorf("%d reloads", n)
 	}
 }
@@ -400,6 +427,28 @@ func TestAFailedChangeOfTheTargetPortKeepsTheTargetsInHAProxy(t *testing.T) {
 	time.Sleep(12 * time.Second) // until it has looked twice
 	l.waitOn("the reload failed", targetsOn("10.0.0.6"))
 	l.waitAnswers("the reload failed", "10.0.0.5", "10.0.0.6", "10.0.0.7")
+
+	// Under the old name the targets still follow the config: with their new address, but with the port that runs.
+	other.Listeners[0].Targets[1].PrivateIP = "10.0.0.8"
+	l.write(neverRuns(BuildLoadBalancerConfig(other)))
+	l.waitOn("at another address", targetsOn("10.0.0.8"))
+	l.waitAnswers("at another address", "10.0.0.5", "10.0.0.7", "10.0.0.8")
+	other.Listeners[0].Targets[1].PrivateIP = ""
+	l.write(neverRuns(BuildLoadBalancerConfig(other)))
+	l.waitOn("off", targetsOn(""))
+	other.Listeners[0].Targets = other.Listeners[0].Targets[2:]
+	l.write(neverRuns(BuildLoadBalancerConfig(other)))
+	l.waitOn("taken out", map[string]string{"data-vm-c": "10.0.0.7"})
+	l.waitAnswers("taken out", "10.0.0.7")
+	if n := l.logged("reload requested"); n != 1 {
+		t.Errorf("%d reloads", n)
+	}
+	// A listener on another port has nothing to do with it, and one that the config has no more goes on.
+	other.Listeners[0].Port = 81
+	l.write(neverRuns(BuildLoadBalancerConfig(other)))
+	l.waitLogged("reload failed", 2)
+	time.Sleep(6 * time.Second)
+	l.waitOn("no listener on the port any more", map[string]string{"data-vm-c": "10.0.0.7"})
 }
 
 // Changes of targets are no reason to try a config again that could not be read.

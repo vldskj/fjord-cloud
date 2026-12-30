@@ -50,8 +50,19 @@ type LoadBalancer struct {
 	CreatedAt  time.Time      `json:"createdAt"`
 	// AddressesUnread says that a VM's address among the targets may be missing because it could not be read.
 	AddressesUnread bool `json:"addressesUnread,omitempty"`
+	// ConfigNotApplied says that it still runs with settings from before the last change, which its pod could not take.
+	ConfigNotApplied bool `json:"configNotApplied,omitempty"`
 	// OVNName names the load balancer's security group and pod in the cluster.
 	OVNName string `json:"-"`
+}
+
+// LoadBalancerState is what a load balancer's pod tells about itself.
+type LoadBalancerState struct {
+	Ready bool
+	// ConfigStale says that the pod could not take its last config. Not knowing counts as false.
+	ConfigStale bool
+	// Targets has healthy, unhealthy or unknown by "<listener port>/<target ID>".
+	Targets map[string]string
 }
 
 type LoadBalancerListener struct {

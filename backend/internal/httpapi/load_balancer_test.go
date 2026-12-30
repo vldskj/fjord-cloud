@@ -261,8 +261,8 @@ func (fakeNetworkStatusReader) SubnetAddresses(context.Context, domain.Subnet) (
 	return nil, nil
 }
 
-func (fakeNetworkStatusReader) LoadBalancerState(context.Context, domain.LoadBalancer) (bool, map[string]string, error) {
-	return false, nil, nil
+func (fakeNetworkStatusReader) LoadBalancerState(context.Context, domain.LoadBalancer) (domain.LoadBalancerState, error) {
+	return domain.LoadBalancerState{}, nil
 }
 
 type lbReader struct {
@@ -272,6 +272,7 @@ type lbReader struct {
 	used                       map[string]string
 	states                     map[string]string
 	ipsErr, usedErr, statesErr error
+	stale                      bool
 	subnetStatus               string // Ready when empty
 }
 
@@ -293,8 +294,8 @@ func (r *lbReader) SubnetAddresses(context.Context, domain.Subnet) (map[string]s
 	return r.used, r.usedErr
 }
 
-func (r *lbReader) LoadBalancerState(context.Context, domain.LoadBalancer) (bool, map[string]string, error) {
-	return r.statesErr == nil, r.states, r.statesErr
+func (r *lbReader) LoadBalancerState(context.Context, domain.LoadBalancer) (domain.LoadBalancerState, error) {
+	return domain.LoadBalancerState{Ready: r.statesErr == nil, ConfigStale: r.stale, Targets: r.states}, r.statesErr
 }
 
 type lbFixture struct {
@@ -387,6 +388,16 @@ func TestLoadBalancerRoutes(t *testing.T) {
 	if len(list) != 2 || !reflect.DeepEqual(list[0], one) || one.(map[string]any)["status"] != "Ready" {
 		t.Errorf("list %v\none %v", list, one)
 	}
+	if told := one.(map[string]any)["configNotApplied"]; told != nil {
+		t.Errorf("settings that are applied are told as %v", told)
+	}
+	f.reader.stale = true
+	for _, lb := range []any{f.expect("GET", "/load-balancers/lb-web", "", 200, ""), f.expect("GET", "/load-balancers?networkId=platform-app", "", 200, "").([]any)[0]} {
+		if lb := lb.(map[string]any); lb["configNotApplied"] != true || lb["status"] != "Ready" {
+			t.Errorf("settings that are not applied: %v", lb)
+		}
+	}
+	f.reader.stale = false
 	targets := targetsOf(one)
 	if vm := targets[0].(map[string]any); vm["status"] != "healthy" || vm["privateIp"] != "10.20.1.5" {
 		t.Errorf("target %v", vm)

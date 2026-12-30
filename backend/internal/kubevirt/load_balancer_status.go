@@ -43,23 +43,23 @@ func (r *StatusReader) SubnetAddresses(ctx context.Context, subnet domain.Subnet
 	return used, nil
 }
 
-// LoadBalancerState says whether a load balancer's pod is ready, and gives each target's state, healthy,
-// unhealthy or unknown, by "<listener port>/<target ID>". The pod is only in the VPC, out of the API's reach, so
-// the states come from its log.
-func (r *StatusReader) LoadBalancerState(ctx context.Context, lb domain.LoadBalancer) (ready bool, targets map[string]string, err error) {
-	targets = map[string]string{}
+// LoadBalancerState reads a load balancer's pod. That is only in the VPC, out of the API's reach, so what it tells comes
+// from its log.
+func (r *StatusReader) LoadBalancerState(ctx context.Context, lb domain.LoadBalancer) (domain.LoadBalancerState, error) {
+	targets := map[string]string{}
+	state := domain.LoadBalancerState{Targets: targets}
 	for _, l := range lb.Listeners {
 		for _, t := range l.Targets {
 			targets[fmt.Sprintf("%d/%s", l.Port, t.ID())] = "unknown"
 		}
 	}
 	if r == nil || r.pods == nil {
-		return false, targets, nil
+		return state, nil
 	}
 	pods := r.pods.CoreV1().Pods(r.namespace)
 	list, err := pods.List(ctx, metav1.ListOptions{LabelSelector: loadBalancerIDLabel + "=" + lb.ID})
 	if err != nil {
-		return false, targets, err
+		return state, err
 	}
 	pod := ""
 	for i := range list.Items {
@@ -68,26 +68,29 @@ func (r *StatusReader) LoadBalancerState(ctx context.Context, lb domain.LoadBala
 		}
 	}
 	if pod == "" {
-		return false, targets, nil
+		return state, nil
 	}
+	state.Ready = true
 	since := loadBalancerLogSeconds
 	// Two rounds of every target, so a round that is just being written does not hide any.
 	tail := int64(200 + 2*len(targets))
 	raw, err := pods.GetLogs(pod, &corev1.PodLogOptions{Container: loadBalancerContainer, SinceSeconds: &since, TailLines: &tail}).Stream(ctx)
 	if err != nil {
-		return true, targets, err
+		return state, err
 	}
 	defer raw.Close()
 	log, err := io.ReadAll(raw)
 	if err != nil {
-		return true, targets, err
+		return state, err
 	}
-	for key, state := range parseLoadBalancerState(string(log)) {
+	said := parseLoadBalancerLog(string(log))
+	for key, target := range said.targets {
 		if _, ok := targets[key]; ok {
-			targets[key] = state
+			targets[key] = target
 		}
 	}
-	return true, targets, nil
+	state.ConfigStale = said.config == "stale"
+	return state, nil
 }
 
 func podReady(pod *corev1.Pod) bool {
@@ -99,10 +102,15 @@ func podReady(pod *corev1.Pod) bool {
 	return false
 }
 
-// parseLoadBalancerState reads the lines loadBalancerScript prints; the last one of a target counts. HAProxy
+type loadBalancerLog struct {
+	targets map[string]string
+	config  string // applied, stale, or empty when nothing is said, as by the script of an older version
+}
+
+// parseLoadBalancerLog reads the lines loadBalancerScript prints; the last one of a target counts. HAProxy
 // adds a count to a state that is about to change, such as "UP 1/3".
-func parseLoadBalancerState(log string) map[string]string {
-	states := map[string]string{}
+func parseLoadBalancerLog(log string) loadBalancerLog {
+	states, config := map[string]string{}, ""
 	for _, line := range strings.Split(log, "\n") {
 		line, ok := strings.CutPrefix(line, "KLB ")
 		if !ok {
@@ -111,6 +119,8 @@ func parseLoadBalancerState(log string) map[string]string {
 		key, state, ok := strings.Cut(line, " ")
 		switch {
 		case !ok:
+		case key == "config":
+			config = state
 		case strings.HasPrefix(state, "UP"):
 			states[key] = "healthy"
 		case strings.HasPrefix(state, "DOWN"):
@@ -119,5 +129,5 @@ func parseLoadBalancerState(log string) map[string]string {
 			states[key] = "unknown"
 		}
 	}
-	return states
+	return loadBalancerLog{states, config}
 }

@@ -162,7 +162,7 @@ func (c lbCluster) checkLog(t *testing.T, lbID string) {
 		t.Errorf("the pod of %s never took a new config, so its log shows nothing about that", lbID)
 	}
 	for _, line := range strings.Split(log, "\n") {
-		if strings.Contains(line, "memory in use") || strings.Contains(line, "config refused") || strings.Contains(line, "reload failed") || strings.Contains(line, "targets are not as configured") {
+		if strings.Contains(line, "memory in use") || strings.Contains(line, "config refused") || strings.Contains(line, "reload failed") || line == "KLB config stale" || strings.Contains(line, "targets are not as configured") {
 			t.Errorf("log of %s: %s", lbID, line)
 		}
 	}

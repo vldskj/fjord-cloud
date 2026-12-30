@@ -293,18 +293,18 @@ func (s loadBalancerRoutes) addState(ctx context.Context, projectID string, lbs 
 		wg.Go(func() {
 			slots <- struct{}{}
 			defer func() { <-slots }()
-			ready, targets, err := reader.LoadBalancerState(ctx, lbs[i])
+			state, err := reader.LoadBalancerState(ctx, lbs[i])
 			if err != nil {
 				log.Printf("read state of load balancer %s: %v", lbs[i].ID, err)
 			}
 			switch {
 			case lbs[i].Status == domain.LoadBalancerDeleting:
-			case ready:
-				lbs[i].Status = "Ready"
+			case state.Ready:
+				lbs[i].Status, lbs[i].ConfigNotApplied = "Ready", state.ConfigStale
 			case err != nil:
 				lbs[i].Status = domain.StatusUnknown
 			}
-			states[i] = targets
+			states[i] = state.Targets
 		})
 	}
 	wg.Wait()

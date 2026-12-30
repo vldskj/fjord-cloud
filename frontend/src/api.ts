@@ -403,6 +403,7 @@ export type LoadBalancer = {
   name: string;
   privateIp: string;
   status: string; // Provisioning | Ready | Deleting | Unknown
+  configNotApplied?: boolean; // its pod could not take the last change: it runs with the settings from before
   addressesUnread?: boolean; // the private IPs of VMs among the targets could not be read
   listeners: LoadBalancerListener[];
   floatingIp: { id: string; address: string } | null;

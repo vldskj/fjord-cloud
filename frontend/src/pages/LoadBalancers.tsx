@@ -7,7 +7,7 @@ import { projectPath, useProject } from "../app/Layout";
 import { keys, neverLoaded, useLoadBalancers, useNetworks, useVPCNetworking } from "../app/queries";
 import { fill } from "../format";
 import { useI18n } from "../i18n";
-import { Alert, Breadcrumbs, Button, Empty, Input, ListCard, Select, Spinner, TableWrap, useSelection } from "../ui";
+import { Alert, Badge, Breadcrumbs, Button, Empty, Input, ListCard, Select, Spinner, TableWrap, useSelection } from "../ui";
 import { BulkDeleteDialog, useDeleteFailureText, StaleAlert } from "./listParts";
 import { HealthCount, LoadBalancerStatus } from "./loadBalancerParts";
 import { NetworkingOffNotice } from "./networkingOff";
@@ -131,7 +131,10 @@ export function LoadBalancers() {
                       <Link to={projectPath(projectId, `load-balancers/${lb.id}`)}>{lb.name}</Link>
                     </td>
                     <td>
-                      <LoadBalancerStatus status={lb.status} />
+                      <span className="row">
+                        <LoadBalancerStatus status={lb.status} />
+                        {lb.configNotApplied && <Badge tone="warning">{t.lbNotApplied}</Badge>}
+                      </span>
                     </td>
                     <td>
                       <Link to={projectPath(projectId, `vpcs/${lb.networkId}`)}>{lb.networkName}</Link>

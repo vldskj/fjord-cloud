@@ -19,7 +19,7 @@ import (
 )
 
 func TestParseLoadBalancerState(t *testing.T) {
-	got := parseLoadBalancerState(strings.Join([]string{
+	got := parseLoadBalancerLog(strings.Join([]string{
 		"KLB 80/vm-a UP", "KLB 80/vm-b DOWN", "KLB 443/vm-a UP", "KLB 80/vm-c no check", "KLB 80/vm-e INI",
 		"[WARNING]  (12) : Server l80-8080/vm-a is DOWN",
 		"reloaded",
@@ -27,8 +27,19 @@ func TestParseLoadBalancerState(t *testing.T) {
 		"KLB 80/vm-d", "KLB", "KLB 443/vm-", // the last line is cut off
 	}, "\n"))
 	want := map[string]string{"80/vm-a": "unhealthy", "80/vm-b": "healthy", "443/vm-a": "healthy", "80/vm-c": "unknown", "80/vm-e": "unknown"}
-	if !reflect.DeepEqual(got, want) {
+	if !reflect.DeepEqual(got.targets, want) || got.config != "" {
 		t.Errorf("got %v, want %v", got, want)
+	}
+	// What the pod said last counts, and a target's line is never taken for it.
+	for log, want := range map[string]string{
+		"KLB config stale\nKLB 80/vm-a UP\nKLB config applied": "applied",
+		"KLB config applied\nKLB config stale\nKLB conf":       "stale",
+		"KLB config stale\nKLB config something new":           "something new",
+		"KLB config/vm-a stale":                                "",
+	} {
+		if got := parseLoadBalancerLog(log); got.config != want || got.targets["config"] != "" {
+			t.Errorf("%q: %+v, want %q", log, got, want)
+		}
 	}
 }
 
@@ -40,7 +51,7 @@ func TestLoadBalancerState(t *testing.T) {
 	going := pod("going", corev1.ConditionTrue)
 	going.DeletionTimestamp = ptr(metav1.Now())
 	var pods []corev1.Pod
-	logStatus := http.StatusOK
+	logStatus, said := http.StatusOK, ""
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch q := r.URL.Query(); r.URL.Path {
 		case "/api/v1/namespaces/fjord-vms/pods":
@@ -55,7 +66,7 @@ func TestLoadBalancerState(t *testing.T) {
 				t.Errorf("read %s", r.URL)
 			}
 			w.WriteHeader(logStatus)
-			fmt.Fprint(w, "KLB 80/data-vm-a UP\nKLB 80/not-a-target UP\n")
+			fmt.Fprint(w, "KLB 80/data-vm-a UP\nKLB 80/not-a-target UP\n"+said)
 		default:
 			t.Errorf("unexpected request %s", r.URL)
 		}
@@ -73,9 +84,9 @@ func TestLoadBalancerState(t *testing.T) {
 	unknown := map[string]string{"80/data-vm-a": "unknown", "80/data-vm-off": "unknown"}
 	check := func(what string, wantReady bool, want map[string]string, wantErr bool) {
 		t.Helper()
-		ready, targets, err := reader.LoadBalancerState(context.Background(), lb)
-		if ready != wantReady || !reflect.DeepEqual(targets, want) || (err != nil) != wantErr {
-			t.Errorf("%s: %v %v %v", what, ready, targets, err)
+		state, err := reader.LoadBalancerState(context.Background(), lb)
+		if state.Ready != wantReady || !reflect.DeepEqual(state.Targets, want) || (err != nil) != wantErr || state.ConfigStale != (said == "KLB config stale\n" && !wantErr) {
+			t.Errorf("%s: %+v %v", what, state, err)
 		}
 	}
 	check("no pod", false, unknown, false)
@@ -83,6 +94,9 @@ func TestLoadBalancerState(t *testing.T) {
 	check("starting", false, unknown, false)
 	pods = []corev1.Pod{going, pod("lb", corev1.ConditionTrue)}
 	check("running", true, map[string]string{"80/data-vm-a": "healthy", "80/data-vm-off": "unknown"}, false)
+	for _, said = range []string{"KLB config stale\n", "KLB config applied\n"} {
+		check(said, true, map[string]string{"80/data-vm-a": "healthy", "80/data-vm-off": "unknown"}, false)
+	}
 	logStatus = http.StatusInternalServerError
 	check("log cannot be read", true, unknown, true)
 }

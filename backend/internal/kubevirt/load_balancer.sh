@@ -1,6 +1,7 @@
 # Runs HAProxy, follows the mounted config, and prints every target's state every 5 seconds as
 # "KLB <port>/<target id> <state>". A config HAProxy refuses is tried once and the running one kept. A stop comes as USR1,
 # the HAProxy image's stop signal, or as TERM.
+# "KLB config applied" or "KLB config stale" says with them whether HAProxy runs the mounted config.
 #
 # A target that only goes on, off or to another address is changed in the running HAProxy, which leaves all connections alone.
 # Anything else takes a reload, and so does a change that did not work out: what counts is what HAProxy says it runs.
@@ -36,12 +37,20 @@ can_follow() {
     END             { exit other || m != n }' "$2" -
 }
 
-# The targets in the file $2 whose listeners are both in the config $1 and in the one that runs.
-shared() { awk 'FNR == 1 { file++ } file < 3 { if (/^listen /) seen[$2, file] = 1; next } { split($1, name, "/") } (name[1], 1) in seen && (name[1], 2) in seen' "$1" /tmp/fixed "$2"; }
+# The targets in the file $2, as wanted and running print them, under the listener that runs on the same port, and with the
+# target port of that one. Those of a port that only one of the config $1 and the one that runs has are left out.
+shared() {
+  awk '
+    FNR == 1             { file++ }
+    file < 3 && /^listen / { split($2, l, "-"); if (file == 1) has[l[1]] = 1; else runs[l[1]] = $2 }
+    file < 3             { next }
+                         { split($1, name, "/"); split(name[1], l, "-"); split($2, at, ":") }
+    l[1] in has && l[1] in runs { split(runs[l[1]], r, "-"); print runs[l[1]] "/" name[2], at[1] ":" r[2] }' "$1" /tmp/fixed "$2" | sort
+}
 
 # Brings the running targets to those of the config $1. It fails when they are not the same afterwards. When that config does
-# not run, $2 is "shared": a listener whose target port changes has another name in it, and the targets under the name that
-# runs must not go off for that.
+# not run, $2 is "shared": a listener whose target port changes has another name in it, and its targets go on and off under the
+# name that runs. What only one of the two configs has on a port stays as it is.
 follow() {
   wanted "$1" > /tmp/wanted
   running > /tmp/running || return 1
@@ -118,11 +127,13 @@ trap 'kill -TERM $pid; wait $pid; exit 0' TERM USR1
 # A failed reload is tried three times more, after 1, 5 and 25 minutes. Each one refuses new connections for a second or two,
 # and counts for mworker-max-reloads: the fourth is the last that keeps the open connections when it works.
 first_wait=${FJORD_RETRY_SECONDS:-60}
+state=applied refused=
 tick=0 wrong=0 tries=0 wait=$first_wait next=0
 while kill -0 $pid 2>/dev/null; do
   if ! cmp -s /cfg/haproxy.cfg /tmp/seen.cfg; then
     cp /cfg/haproxy.cfg /tmp/seen.cfg
     if haproxy -c -q -f /tmp/seen.cfg; then
+      refused=
       cp /tmp/seen.cfg /tmp/good.cfg
       see_what_runs
       if [ $taken != $reads ] && ! can_follow /tmp/good.cfg /tmp/fixed && can_follow /tmp/good.cfg /tmp/fixed.new; then
@@ -139,6 +150,7 @@ while kill -0 $pid 2>/dev/null; do
         fi
       fi
     else
+      refused=1
       echo "config refused, keeping the last one"
     fi
   fi
@@ -148,20 +160,28 @@ while kill -0 $pid 2>/dev/null; do
       see_what_runs
       if ! can_follow /tmp/good.cfg /tmp/fixed; then
         # What runs is another config than the last one. The targets of what both have can still go on and off.
+        state=stale
         follow /tmp/good.cfg shared
         if [ $tries -lt 3 ] && [ $tick -ge $next ]; then
           tries=$((tries + 1)) wait=$((wait * 5))
           next=$((tick + wait))
-          reload /tmp/good.cfg || [ $tries -lt 3 ] || echo "the last config does not run, and is not tried again"
+          if reload /tmp/good.cfg; then
+            state=applied
+          elif [ $tries = 3 ]; then
+            echo "the last config does not run, and is not tried again"
+          fi
         fi
       # A change may have gone to a process that was just being replaced. What keeps going wrong gets one reload for a config.
       elif follow /tmp/good.cfg; then
         [ $wrong -ge 2 ] || wrong=0
+        state=applied
       else
         wrong=$((wrong + 1))
         [ $wrong != 2 ] || { echo "targets are not as configured"; reload /tmp/good.cfg; }
         [ $wrong != 4 ] || echo "targets are not as configured after a reload either"
+        [ $wrong -lt 4 ] || state=stale
       fi
+      if [ $refused ]; then echo "KLB config stale"; else echo "KLB config $state"; fi
     fi
   fi
   tick=$((tick + 1))

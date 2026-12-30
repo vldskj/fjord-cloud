@@ -272,7 +272,7 @@ type NetworkStatusReader interface {
 	// SubnetAddresses returns the addresses in use in a subnet, each with the name of the pod or VM that has it.
 	SubnetAddresses(ctx context.Context, subnet domain.Subnet) (map[string]string, error)
 	// LoadBalancerState says whether a load balancer runs, and gives each target's state by "<port>/<target ID>".
-	LoadBalancerState(ctx context.Context, lb domain.LoadBalancer) (ready bool, targets map[string]string, err error)
+	LoadBalancerState(ctx context.Context, lb domain.LoadBalancer) (domain.LoadBalancerState, error)
 }
 
 type ConsoleStreamer interface {
