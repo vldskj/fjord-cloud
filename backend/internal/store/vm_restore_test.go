@@ -155,7 +155,9 @@ func TestHeldOrFailedVMRestore(t *testing.T) {
 	if v := mustVolume(t, db, held.Volumes[0].ID); v.RestoreState != domain.RestoreHeld {
 		t.Fatalf("its volume %+v", v)
 	}
-	if err := db.CheckVMFree(ctx, "platform", got.ID); !errors.Is(err, ErrVMRestoring) || !strings.Contains(err.Error(), "held") {
+	// The refusal leaves out the restore's own words, which are for admins: the VM's restoreReason says why.
+	if err := db.CheckVMFree(ctx, "platform", got.ID); !errors.Is(err, ErrVMRestoring) || !strings.Contains(err.Error(), "held") ||
+		strings.Contains(err.Error(), "already holds data") {
 		t.Fatalf("start a held VM: %v", err)
 	}
 	if _, err := db.AcceptVMRestore(ctx, "platform", "platform-nope"); !errors.Is(err, ErrNotFound) {
@@ -182,7 +184,7 @@ func TestHeldOrFailedVMRestore(t *testing.T) {
 	if got := mustVM(t, db, failed.VirtualMachine.ID); got.RestoreState != domain.RestoreFailed || got.RestoreError != "disk 0 differs from its backup" {
 		t.Fatalf("failed %+v", got)
 	}
-	if err := db.CheckVMFree(ctx, "platform", failed.VirtualMachine.ID); !errors.Is(err, ErrVMRestoring) {
+	if err := db.CheckVMFree(ctx, "platform", failed.VirtualMachine.ID); !errors.Is(err, ErrVMRestoring) || strings.Contains(err.Error(), "differs") {
 		t.Fatalf("start a failed one: %v", err)
 	}
 	if err := db.MarkVirtualMachineDeleting(ctx, "platform", failed.VirtualMachine.ID, nil); err != nil {

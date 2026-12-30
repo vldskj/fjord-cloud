@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/mover"
 )
 
@@ -27,35 +28,41 @@ var moverReasons = []reasonRule{
 }
 
 var backupReasons = []reasonRule{
-	{"VM_RUNNING", []string{"the virtual machine was found running while it was backed up"}},
-	{"VM_NOT_STOPPED", []string{"the virtual machine was not stopped for"}},
-	{"VM_STATE_UNREADABLE", []string{"whether the virtual machine is stopped could not be read"}},
-	{"JOB_NOT_MADE", []string{"the mover's Job could not be made"}},
-	{"JOB_UNREADABLE", []string{"the mover's Job could not be read"}},
-	{"JOB_GONE", []string{"the mover's Job went away"}},
-	{"POD_NOT_STARTED", []string{"its pod did not start"}},
-	{"STALLED", []string{"no progress for"}},
-	{"RESULT_UNREADABLE", []string{"the mover's result could not be read", "the mover copied "}},
-	{"DISK_NOT_AVAILABLE", []string{"the volume's disk is "}},
-	{"MOVER_FAILED", []string{"the mover failed"}},
+	{"VM_RUNNING", []string{domain.FailVMRunningInBackup}},
+	{"VM_NOT_STOPPED", []string{domain.FailVMNotStopped}},
+	{"VM_STATE_UNREADABLE", []string{domain.FailVMStateUnreadable}},
+	{"JOB_NOT_MADE", []string{domain.FailJobNotMade}},
+	{"JOB_UNREADABLE", []string{domain.FailJobUnreadable}},
+	{"JOB_GONE", []string{domain.FailJobGone}},
+	{"POD_NOT_STARTED", []string{domain.FailPodNotStarted}},
+	{"STALLED", []string{domain.FailNoProgress}},
+	{"RESULT_UNREADABLE", []string{domain.FailResultUnreadable, domain.FailCopiedSome}},
+	{"DISK_NOT_AVAILABLE", []string{domain.FailVolumeDisk}},
+	{"MOVER_FAILED", []string{domain.FailMover, domain.FailMoverJob, domain.FailMoverPod}},
 }
 
 var restoreReasons = []reasonRule{
-	{"CANCELLED_HELD", []string{"it was cancelled "}},
-	{"VM_RUNNING", []string{"was found running while its disks were filled", "it was found running before its disks were filled"}},
-	{"DISK_ATTACHED", []string{"its disk was found attached before it was filled"}},
-	{"VM_STATE_UNREADABLE", []string{"whether the virtual machine is stopped could not be read"}},
-	{"JOB_NOT_MADE", []string{"its copy could not be started"}},
-	{"JOB_UNREADABLE", []string{"its copy could not be read"}},
-	{"JOB_GONE", []string{"its copy went away"}},
-	{"POD_NOT_STARTED", []string{"its pod did not start"}},
-	{"STALLED", []string{"made no progress for", "no progress for"}},
-	{"MOVER_FAILED", []string{"the mover failed"}},
+	{"CANCELLED_HELD", []string{domain.FailCancelledStateUnreadable, domain.FailCancelledBeforeStart, domain.FailCancelledCopyUnreadable,
+		domain.FailCancelledBeforeBlank}},
+	{"VM_RUNNING", []string{domain.FailVMRunningInRestore, domain.FailVMRunningBeforeFill}},
+	{"DISK_ATTACHED", []string{domain.FailDiskAttached}},
+	{"VM_NOT_MADE", []string{domain.FailVMNotMade}},
+	{"VM_STATE_UNREADABLE", []string{domain.FailVMStateUnreadable}},
+	{"JOB_NOT_MADE", []string{domain.FailCopyNotStarted}},
+	{"JOB_UNREADABLE", []string{domain.FailCopyUnreadable}},
+	{"JOB_GONE", []string{domain.FailCopyGone}},
+	{"POD_NOT_STARTED", []string{domain.FailPodNotStarted}},
+	{"STALLED", []string{domain.FailCopyStalled, domain.FailNoProgress}},
+	{"DISK_NOT_READY", []string{domain.FailVolumeDisk}},
+	{"MOVER_FAILED", []string{domain.FailMover, domain.FailMoverJob, domain.FailMoverPod}},
 }
 
-// queuedDisk is a VM's or volume's disk that was not ready to be filled: "the volume's disk is Failed", "its root
-// disk (disk 0) is Missing".
-var queuedDisk = regexp.MustCompile(`^(the volume's disk|its (root disk|volume .*|disk \d+) \(disk \d+\)|its disk \d+) is `)
+// queuedDisk is a VM's disk that was not ready to be filled, as domain.FailDiskNotReady says it: "its root disk
+// (disk 0) is Missing".
+var queuedDisk = func() *regexp.Regexp {
+	parts := strings.Split(domain.FailDiskNotReady("\x00", "\x00"), "\x00") // around the disk and its status
+	return regexp.MustCompile("^" + regexp.QuoteMeta(parts[0]) + ".+" + regexp.QuoteMeta(parts[1]) + `\S` + regexp.QuoteMeta(parts[2]))
+}()
 
 func reasonOf(message string, rules ...[]reasonRule) string {
 	for _, list := range rules {
