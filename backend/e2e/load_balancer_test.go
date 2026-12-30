@@ -146,12 +146,14 @@ func (c lbCluster) log(t *testing.T, lbID string, seconds int64) string {
 	return string(raw)
 }
 
-func (c lbCluster) reloads(t *testing.T, lbID string) int {
+// configs counts the configs a load balancer's pod has taken since it started, by a reload or without one.
+func (c lbCluster) configs(t *testing.T, lbID string) int {
 	t.Helper()
-	return strings.Count(c.log(t, lbID, 0), "reload requested")
+	log := c.log(t, lbID, 0)
+	return strings.Count(log, "reload requested") + strings.Count(log, "targets changed")
 }
 
-// checkLog fails the test when a config was refused or a config change cut the open connections. The pod does
+// checkLog fails the test when a config was refused, did not take effect at once or cut the open connections. The pod does
 // that when it uses much memory, which it does not here, or when it cannot read how much it uses.
 func (c lbCluster) checkLog(t *testing.T, lbID string) {
 	t.Helper()
@@ -160,7 +162,7 @@ func (c lbCluster) checkLog(t *testing.T, lbID string) {
 		t.Errorf("the pod of %s never took a new config, so its log shows nothing about that", lbID)
 	}
 	for _, line := range strings.Split(log, "\n") {
-		if strings.Contains(line, "memory in use") || strings.Contains(line, "config refused") {
+		if strings.Contains(line, "memory in use") || strings.Contains(line, "config refused") || strings.Contains(line, "reload failed") || strings.Contains(line, "targets are not as configured") {
 			t.Errorf("log of %s: %s", lbID, line)
 		}
 	}
@@ -476,27 +478,27 @@ func TestLoadBalancer(t *testing.T) {
 		t.Helper()
 		e.mustCall(t, http.MethodPut, base+"/load-balancers/"+lb.ID+"/listeners", map[string]any{"listeners": listeners(algorithm, cidrs, vms...)}, http.StatusOK, nil)
 	}
-	waitReload := func(before int) {
+	waitConfig := func(before int) {
 		t.Helper()
 		took := within(t, 30*time.Second, "the pod to take the new config", func() (bool, string) {
-			now := cluster.reloads(t, lb.ID)
-			return now > before, fmt.Sprintf("%d reloads", now)
+			now := cluster.configs(t, lb.ID)
+			return now > before, fmt.Sprintf("%d configs", now)
 		})
-		time.Sleep(2 * time.Second) // the new process takes over
+		time.Sleep(2 * time.Second) // after a reload the new process takes over
 		t.Logf("config taken after %s", took)
 	}
 	// throughChange changes the algorithm and connects 30 times over ten seconds, starting at once, which
 	// covers the moment the pod switches to the new config.
 	throughChange := func(algorithm, when string) {
 		t.Helper()
-		before := cluster.reloads(t, lb.ID)
+		before := cluster.configs(t, lb.ID)
 		setListeners(algorithm, anywhere, vmA, vmB)
 		got := guestA.count("for i in $(seq 10); do for j in 1 2 3; do "+fetch(lb.PrivateIP)+"; done; sleep 1; done", 3*time.Minute, vmA, vmB, "FAIL")
 		t.Logf("%s: %v", when, got)
 		if got[vmA] != 30 {
 			t.Fatalf("%s: %v, want all 30 answered by the vm that is up", when, got)
 		}
-		if cluster.reloads(t, lb.ID) == before {
+		if cluster.configs(t, lb.ID) == before {
 			t.Errorf("%s: the pod did not take the new config meanwhile", when)
 		}
 	}
@@ -510,15 +512,15 @@ func TestLoadBalancer(t *testing.T) {
 		t.Errorf("20 connections at once: %v", atOnce)
 	}
 
-	reloads := cluster.reloads(t, lb.ID)
+	configs := cluster.configs(t, lb.ID)
 	setListeners("source_ip", anywhere, vmA, vmB)
-	waitReload(reloads)
+	waitConfig(configs)
 	if got := answers(lb.PrivateIP, "source ip"); got[vmA] != 10 && got[vmB] != 10 {
 		t.Errorf("source ip: %v, want all from one vm", got)
 	}
-	reloads = cluster.reloads(t, lb.ID)
+	configs = cluster.configs(t, lb.ID)
 	setListeners("least_connections", anywhere, vmA, vmB)
-	waitReload(reloads)
+	waitConfig(configs)
 	// Both answer at first: it shows that source_ip, which sent all to one VM, is no longer in effect. HAProxy
 	// picks at random among idle servers here, so an even split cannot be expected.
 	if got := answers(lb.PrivateIP, "least connections"); got[vmA] == 0 || got[vmB] == 0 {
@@ -663,14 +665,18 @@ func TestLoadBalancer(t *testing.T) {
 	guestC.conn.Close()
 
 	// Deleting a VM takes it out of the load balancers first.
-	reloads = cluster.reloads(t, lb.ID)
+	reloads := strings.Count(cluster.log(t, lb.ID, 0), "reload requested")
+	configs = cluster.configs(t, lb.ID)
 	e.deleteUntilGone(t, base+"/vms/"+vmB)
 	for _, id := range []string{lb.ID, internal.ID} {
 		if now := getLB(id); !now.all(2, func(target lbTargetView) bool { return target.VMID == vmA }) {
 			t.Errorf("after deleting a vm the targets are %+v", now.Listeners)
 		}
 	}
-	waitReload(reloads)
+	waitConfig(configs)
+	if n := strings.Count(cluster.log(t, lb.ID, 0), "reload requested"); n != reloads {
+		t.Errorf("deleting a vm took %d reloads", n-reloads)
+	}
 	sshAnswers("one vm deleted")
 	if got := answers(lb.PrivateIP, "one vm deleted"); got[vmA] != 10 {
 		t.Errorf("one vm deleted: %v", got)

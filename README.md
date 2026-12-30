@@ -249,6 +249,9 @@ only measurements and are not counted, but a revert that also brings back the ol
 them: it needs the lines for `vm_usage`, `vm_usage_rounds`, `host_usage`, `storage_usage`, `storage_readings` and `storage_answers`, and nothing has to be deleted. `deploy/rollback-checks`
 covers features without tables of their own.
 
+A deploy that changes `backend/internal/kubevirt/load_balancer.sh` restarts the pod of every load balancer once, which
+closes all connections open through them. Undoing such a deploy does the same.
+
 A version from before the subnets' own rules (`spec.acls` of kube-ovn's Subnet) leaves them as they are. After going
 back to one, a subnet added to a VPC can be missing from the rules of the VPC's older subnets, and connections from
 those to it are refused. Deploy a newer version again, which corrects the rules within a minute, or empty `spec.acls`

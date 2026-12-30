@@ -1828,12 +1828,13 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 	floatingIPs.register(router)
 	loadBalancers.register(router)
 	containers := newContainerSync(store, networkProvisioner, deps.Containers, locks, deps.VPCDNS)
-	containerRoutes{deps, store, networkProvisioner, locks, loadBalancers, containers}.register(router)
+	balancerSync := &LoadBalancerSync{routes: loadBalancers, failures: failureLog{"load balancer sync", map[string]time.Time{}}, waited: map[string]int{}}
+	containerRoutes{deps, store, networkProvisioner, locks, loadBalancers, balancerSync, containers}.register(router)
 	kubernetes := newKubernetesSync(store, deps.Kubernetes, locks)
 	kubernetesRoutes{deps, store, locks, deps.Kubernetes, kubernetes}.register(router)
 
 	return router,
-		&LoadBalancerSync{routes: loadBalancers, failures: failureLog{"load balancer sync", map[string]time.Time{}}, waited: map[string]int{}},
+		balancerSync,
 		&VPCDNSSync{dns: dns, vms: provisioner, failures: failureLog{"dns sync", map[string]time.Time{}}},
 		containers,
 		kubernetes,

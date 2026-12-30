@@ -1,6 +1,7 @@
 package kubevirt
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 
@@ -25,16 +26,25 @@ func TestLoadBalancerConfigAlgorithms(t *testing.T) {
 	}
 }
 
-// Only where there is no other target does a connection wait longer for the one there is; one without an address is none.
-func TestLoadBalancerConfigWaitsForItsOnlyTarget(t *testing.T) {
-	lb := testLoadBalancer()
-	lb.Listeners[0].Targets = append(lb.Listeners[0].Targets, domain.LoadBalancerTarget{VMID: "data-vm-off"})
-	if got := BuildLoadBalancerConfig(lb); strings.Count(got, "\n  retries 9\n") != 1 {
-		t.Errorf("one target:\n%s", got)
+// Whether a target is on, and where, is all that changes when one goes off, comes back or gets another address.
+func TestLoadBalancerConfigKeepsTargetsThatAreOff(t *testing.T) {
+	line := regexp.MustCompile(`(?m)^(  server data-vm-b) \S+(.*?)( disabled)?$`)
+	configs := map[string]string{}
+	for address, want := range map[string]string{
+		"10.0.0.6": "10.0.0.6:8080 check inter 5s fall 3 rise 2 init-state down tcp-ut 1m",
+		"10.0.0.7": "10.0.0.7:8080 check inter 5s fall 3 rise 2 init-state down tcp-ut 1m",
+		"":         "0.0.0.0:8080 check inter 5s fall 3 rise 2 init-state down tcp-ut 1m disabled",
+	} {
+		lb := testLoadBalancer()
+		lb.Listeners[0].Targets = append(lb.Listeners[0].Targets, domain.LoadBalancerTarget{VMID: "data-vm-b", PrivateIP: address})
+		got := BuildLoadBalancerConfig(lb)
+		if !strings.Contains(got, "\n  server data-vm-b "+want+"\n") {
+			t.Errorf("%q: got\n%s", address, got)
+		}
+		configs[line.ReplaceAllString(got, "$1$2")] = address
 	}
-	lb.Listeners[0].Targets[1].PrivateIP = "10.0.0.6"
-	if got := BuildLoadBalancerConfig(lb); strings.Contains(got, "retries") || strings.Count(got, "\n  server ") != 2 {
-		t.Errorf("two targets:\n%s", got)
+	if len(configs) != 1 {
+		t.Errorf("more than the target's own line changes: %q", configs)
 	}
 }
 
@@ -44,7 +54,9 @@ func TestLoadBalancerConfigWithoutTargets(t *testing.T) {
 	lb.Listeners = append(lb.Listeners, domain.LoadBalancerListener{Port: 443, TargetPort: 8443, Algorithm: domain.AlgorithmRoundRobin,
 		Targets: []domain.LoadBalancerTarget{{VMID: "data-vm-off"}}}) // a VM that is off has no address
 	got := BuildLoadBalancerConfig(lb)
-	if strings.Contains(got, "server data") || !strings.HasSuffix(got, "\nlisten l80-8080\n  bind 10.0.0.252:80\n  balance roundrobin\n  option redispatch 1\n\nlisten l443-8443\n  bind 10.0.0.252:443\n  balance roundrobin\n  option redispatch 1\n") {
+	if !strings.HasSuffix(got, "\nlisten l80-8080\n  bind 10.0.0.252:80\n  balance roundrobin\n  option redispatch 1\n  retries 9\n"+
+		"\nlisten l443-8443\n  bind 10.0.0.252:443\n  balance roundrobin\n  option redispatch 1\n  retries 9\n"+
+		"  server data-vm-off 0.0.0.0:8443 check inter 5s fall 3 rise 2 init-state down tcp-ut 1m disabled\n") {
 		t.Errorf("config\n%s", got)
 	}
 }
@@ -57,7 +69,7 @@ func TestLoadBalancerConfigGlobals(t *testing.T) {
 		"maxconn 2000", "nbthread 4", "mworker-max-reloads 4", "tune.notsent-lowat.client 16384", "tune.notsent-lowat.server 16384",
 		"tune.rcvbuf.client 32768", "tune.rcvbuf.server 16384",
 		"timeout tunnel 1h", "timeout client-fin 1m", "timeout server-fin 1m", "option clitcpka", "option srvtcpka", "srvtcpka-idle 20s", "srvtcpka-intvl 10s", "max-spread-checks 100",
-		"stats socket ipv4@127.0.0.1:9999 level user", "server-state-file /tmp/server-state", "load-server-state-from-file global",
+		"stats socket ipv4@127.0.0.1:9999 level admin", "server-state-file /tmp/server-state", "load-server-state-from-file global",
 	} {
 		if !strings.Contains(got, "\n  "+line+"\n") {
 			t.Errorf("no line %q in\n%s", line, got)
@@ -76,16 +88,22 @@ func TestLoadBalancerConfigTakesNoForeignText(t *testing.T) {
 	lb.Listeners[0].Targets[0].VMName = "vm\n  server x 1.2.3.4:1"
 	lb.Listeners[0].Targets = append(lb.Listeners[0].Targets,
 		domain.LoadBalancerTarget{VMID: "vm\n  server x 1.2.3.4:1", PrivateIP: "10.0.0.6"},
+		domain.LoadBalancerTarget{VMID: "vm;shutdown", PrivateIP: "10.0.0.6"},
 		domain.LoadBalancerTarget{VMID: "$(id)", PrivateIP: "10.0.0.6"},
-		domain.LoadBalancerTarget{VMID: "data-vm-b", PrivateIP: "10.0.0.6\n  server x 1.2.3.4:1"},
-		domain.LoadBalancerTarget{VMID: "data-vm-g", PrivateIP: lb.PrivateIP}, // would connect to itself without end
-		// The guest agent reports a VM's address. These would lead to the pod itself or its neighbors.
-		domain.LoadBalancerTarget{VMID: "data-vm-c", PrivateIP: "127.0.0.1"},
-		domain.LoadBalancerTarget{VMID: "data-vm-d", PrivateIP: "0.0.0.0"},
-		domain.LoadBalancerTarget{VMID: "data-vm-e", PrivateIP: "169.254.169.254"},
-		domain.LoadBalancerTarget{VMID: "data-vm-f", PrivateIP: "fe80::1%eth0"},
 	)
 	if got := BuildLoadBalancerConfig(lb); got != clean {
 		t.Errorf("got\n%s\nwant\n%s", got, clean)
+	}
+	for _, address := range []string{
+		"10.0.0.6\n  server x 1.2.3.4:1", "10.0.0.6;shutdown",
+		lb.PrivateIP, // would connect to itself without end
+		// The guest agent reports a VM's address. These would lead to the pod itself or its neighbors.
+		"127.0.0.1", "0.0.0.0", "169.254.169.254", "fe80::1%eth0",
+	} {
+		lb := testLoadBalancer()
+		lb.Listeners[0].Targets = append(lb.Listeners[0].Targets, domain.LoadBalancerTarget{VMID: "data-vm-b", PrivateIP: address})
+		if got, want := BuildLoadBalancerConfig(lb), clean+"  server data-vm-b 0.0.0.0:8080 check inter 5s fall 3 rise 2 init-state down tcp-ut 1m disabled\n"; got != want {
+			t.Errorf("%q: got\n%s\nwant\n%s", address, got, want)
+		}
 	}
 }

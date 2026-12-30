@@ -112,7 +112,7 @@ func scanLoadBalancerTarget(row pgx.CollectableRow) (loadBalancerTargetRow, erro
 	// The cluster fills in the rest of a target.
 	r := loadBalancerTargetRow{target: domain.LoadBalancerTarget{Status: "unknown"}}
 	subnet := &r.target.Subnet
-	err := row.Scan(&r.loadBalancerID, &r.port, &r.target.VMID, &r.target.VMName, &r.target.ContainerID, &r.target.ContainerName, &r.target.PrivateIP, &subnet.ID, &subnet.CIDR, &subnet.Gateway, &subnet.Type, &r.target.ReservedIPs)
+	err := row.Scan(&r.loadBalancerID, &r.port, &r.target.VMID, &r.target.VMName, &r.target.ContainerID, &r.target.ContainerName, &r.target.PrivateIP, &r.target.Stopped, &subnet.ID, &subnet.CIDR, &subnet.Gateway, &subnet.Type, &r.target.ReservedIPs)
 	return r, err
 }
 
@@ -139,15 +139,15 @@ WHERE load_balancer_id = ANY($1) ORDER BY load_balancer_id, port`, ids)
 		lb.Listeners = append(lb.Listeners, r.listener)
 	}
 	targets, err := queryAll(ctx, q, scanLoadBalancerTarget, `
-SELECT t.load_balancer_id, t.port, t.vm_id, t.vm_name, t.container_id, t.container_name, t.private_ip, s.id, s.cidr, s.gateway, s.type,
+SELECT t.load_balancer_id, t.port, t.vm_id, t.vm_name, t.container_id, t.container_name, t.private_ip, t.stopped, s.id, s.cidr, s.gateway, s.type,
   ARRAY(SELECT private_ip FROM load_balancers WHERE subnet_id = s.id UNION ALL SELECT private_ip FROM containers WHERE subnet_id = s.id
     UNION ALL SELECT private_ip FROM vpc_dns WHERE subnet_id = s.id
     UNION ALL SELECT private_ip FROM kubernetes_clusters WHERE subnet_id = s.id)
 FROM (
-  SELECT t.load_balancer_id, t.port, v.id AS vm_id, v.name AS vm_name, '' AS container_id, '' AS container_name, '' AS private_ip, v.subnet_id
+  SELECT t.load_balancer_id, t.port, v.id AS vm_id, v.name AS vm_name, '' AS container_id, '' AS container_name, '' AS private_ip, false AS stopped, v.subnet_id
   FROM load_balancer_targets t JOIN virtual_machines v ON v.id = t.vm_id
   UNION ALL
-  SELECT t.load_balancer_id, t.port, '', '', c.id, c.name, c.private_ip, c.subnet_id
+  SELECT t.load_balancer_id, t.port, '', '', c.id, c.name, c.private_ip, c.stopped, c.subnet_id
   FROM load_balancer_container_targets t JOIN containers c ON c.id = t.container_id
 ) t
 JOIN subnets s ON s.id = t.subnet_id

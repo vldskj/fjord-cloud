@@ -106,6 +106,29 @@ jobs:
           for name in TestSubnetGuardInOVN TestNetworkGuardInOVN; do grep -q -e "--- PASS: $name " /tmp/ovn.log; done
           if grep -e '--- SKIP' /tmp/ovn.log; then exit 1; fi
 
+  # The load balancers' script against the HAProxy they run.
+  load-balancer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      FJORD_HAPROXY_TEST_IMAGE: docker.io/library/haproxy@sha256:eb760ad68bff4bef110822057c299adf13919dcf21bcd4883e16516e8c7f9388 # v3.4.10-alpine
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - run: podman pull --quiet "$FJORD_HAPROXY_TEST_IMAGE"
+      # A skipped or renamed test would look like a pass.
+      - working-directory: backend
+        run: |
+          go test -count=1 -v ./internal/kubevirt -run InHAProxy > /tmp/haproxy.log || { cat /tmp/haproxy.log; exit 1; }
+          cat /tmp/haproxy.log
+          for name in TestTargetsChangeWithoutAReloadInHAProxy TestTargetsAreRepairedInHAProxy TestAFailedReloadIsTriedAgainInHAProxy TestAConfigThatNeverRunsIsGivenUpInHAProxy TestAFailedChangeOfTheTargetPortKeepsTheTargetsInHAProxy TestTargetsChangeWhileAConfigCannotBeReadInHAProxy TestALateReloadIsPutRightInHAProxy; do grep -q -e "--- PASS: $name " /tmp/haproxy.log; done
+          if grep -e '--- SKIP' /tmp/haproxy.log; then exit 1; fi
+
   frontend:
     name: frontend (${{ matrix.browser }})
     runs-on: ubuntu-24.04
@@ -157,7 +180,7 @@ jobs:
           retention-days: 7
 
   images:
-    needs: [backend, races, network-rules, frontend, restore]
+    needs: [backend, races, network-rules, load-balancer, frontend, restore]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
