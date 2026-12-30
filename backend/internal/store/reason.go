@@ -23,6 +23,8 @@ var moverReasons = []reasonRule{
 	{"STORE_FULL", []string{mover.ErrNoRoom.Error()}},
 	{"CHECKSUM", []string{mover.ErrChecksum.Error()}},
 	{"STORE_OTHER", []string{mover.ErrOtherStore.Error(), StoreNotThisOne}},
+	{"STORE_UNREADABLE", []string{mover.ErrStoreRead.Error()}},
+	{"READ_BACK_DIFFERS", []string{mover.ErrReadBack.Error()}},
 	{"DISK_HAS_DATA", []string{mover.ErrTargetHasData.Error()}},
 	{"DISK_TOO_SMALL", []string{mover.ErrTargetSize.Error()}},
 }
