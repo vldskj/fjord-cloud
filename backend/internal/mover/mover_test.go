@@ -336,7 +336,9 @@ func TestRestoreReadsBackWhatItWrote(t *testing.T) {
 		_, err := f.WriteAt([]byte("lost"), mib)
 		return err
 	}
-	if err := Restore(context.Background(), store, target, Options{Progress: &bytes.Buffer{}}); !errors.Is(err, ErrChecksum) {
+	// The backup's file was read whole and matched; it is the volume that does not hold what was written to it.
+	if err := Restore(context.Background(), store, target, Options{Progress: &bytes.Buffer{}}); !errors.Is(err, ErrReadBack) ||
+		errors.Is(err, ErrChecksum) {
 		t.Fatalf("restore: %v", err)
 	}
 }
