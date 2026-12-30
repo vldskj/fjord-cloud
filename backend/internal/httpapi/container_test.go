@@ -355,6 +355,7 @@ func newContainerFixture(t *testing.T) containerFixture {
 	var loop *ContainerSync
 	f.router, f.sync, _, loop, _, _, _, _, _ = NewRouterWithSyncs(f.deps)
 	loop.interval = time.Millisecond
+	t.Cleanup(loop.Stop) // after the check below, which may wait for a step
 	t.Cleanup(func() {
 		cluster.mu.Lock()
 		defer cluster.mu.Unlock()
@@ -1009,5 +1010,26 @@ func TestContainerLoopCorrectsSecurityGroups(t *testing.T) {
 	f.loop.round(context.Background())
 	if calls := f.takeCalls(); len(calls) != 0 {
 		t.Errorf("a pod that has finished: %q", calls)
+	}
+}
+
+// The steps a request leaves to the background end when the API stops, though the change they follow is not done, and
+// none starts after: a test that drops its database stops them first, so that none goes on into the tests after it.
+func TestContainerFollowsEndWhenStopped(t *testing.T) {
+	f := newContainerFixture(t).withAPI()
+	f.expect("DELETE", apiPath, "", 202, "")
+	f.wantPodCalls("delete ctr-api") // its pod goes on terminating, so the change is followed on
+	stopped := make(chan struct{})
+	go func() { f.loop.Stop(); close(stopped) }()
+	select {
+	case <-stopped:
+	case <-time.After(patience):
+		t.Fatal("Stop waited for a change that is not done")
+	}
+	f.cluster.gone("ctr-api")
+	f.expect("DELETE", apiPath, "", 202, "") // a request after Stop is answered, and leaves nothing running
+	time.Sleep(20 * time.Millisecond)
+	if calls := f.takeCalls(); len(calls) != 0 {
+		t.Errorf("steps taken after Stop: %q", calls)
 	}
 }

@@ -194,6 +194,23 @@ type twoProjects struct {
 	halted   *fakeSnapshotReader
 	volumes  fakeVolumeStates
 	deps     Dependencies
+	follows  []*ContainerSync // of each router made, stopped by close
+}
+
+// route makes the router again from deps.
+func (w *twoProjects) route() {
+	var containers *ContainerSync
+	w.router, _, _, containers, _, _, _, _, _ = NewRouterWithSyncs(w.deps)
+	w.follows = append(w.follows, containers)
+}
+
+// close stops the steps its requests left to the background, which would otherwise go on with the database closed
+// and write to the log of the tests after this one, and then closes the database.
+func (w *twoProjects) close() {
+	for _, s := range w.follows {
+		s.Stop()
+	}
+	w.store.Close()
 }
 
 func newTwoProjects(t *testing.T, database string, before *twoProjects) *twoProjects {
@@ -225,7 +242,7 @@ func newTwoProjects(t *testing.T, database string, before *twoProjects) *twoProj
 		Kubernetes: &Kubernetes{Store: store, ControlPlanes: w.k8s, Tenants: w.k8s, Workers: fakeWorkers{w.k8s}, Links: w.k8s,
 			Versions: []string{"v1.37.0", "v1.36.0"}, MaxClusters: 9}}
 	w.deps.Backups = &Backups{Store: store, Line: NewBackupLine(store, newFakeMover(), w.volumes, w.vms, 0), ReadMiBps: 40}
-	w.router = NewRouterWithDependencies(w.deps)
+	w.route()
 	return w
 }
 
@@ -617,7 +634,7 @@ func TestThingsOfOtherProjects(t *testing.T) {
 	mine := first.fill("mine", "own", "10.55.")
 	theirs := first.fill("theirs", secret, secretNet)
 	missing := nobodys(theirs)
-	first.store.Close()
+	first.close()
 	// What still ran in the background must not hold the template.
 	if _, err := databases.conn.Exec(ctx, `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1`, template); err != nil {
 		t.Fatal(err)
@@ -629,7 +646,7 @@ func TestThingsOfOtherProjects(t *testing.T) {
 			t.Run(fmt.Sprintf("%s#%d", route, i), func(t *testing.T) {
 				_, address := databases.create(t, template)
 				w := newTwoProjects(t, address, first)
-				defer w.store.Close()
+				defer w.close()
 				before := w.tables()
 
 				pathOnly, _, _ := strings.Cut(c.path, "?")
@@ -741,7 +758,7 @@ func TestLocksGoByProject(t *testing.T) {
 	quietLog(t)
 	_, address := databases.create(t, "")
 	w := newTwoProjects(t, address, nil)
-	defer w.store.Close()
+	defer w.close()
 	if err := w.store.ApplySchema(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -749,7 +766,7 @@ func TestLocksGoByProject(t *testing.T) {
 	theirs := w.fill("theirs", secret, secretNet)
 	w.deps.Provisioner = slowDisks{w.vms, make(chan string), make(chan struct{})}
 	w.deps.NetworkProvisioner = slowNetworks{w.networks, make(chan string), make(chan struct{})}
-	w.router = NewRouterWithDependencies(w.deps)
+	w.route()
 	disks, networks := w.deps.Provisioner.(slowDisks), w.deps.NetworkProvisioner.(slowNetworks)
 
 	var changes sync.WaitGroup

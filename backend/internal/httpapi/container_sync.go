@@ -42,6 +42,11 @@ type ContainerSync struct {
 	retries  map[string]*containerRetry
 	now      func() time.Time
 	interval time.Duration
+
+	// The steps follow leaves to the background end when stopping ends; Stop waits for them in runs.
+	stopping context.Context
+	stop     context.CancelFunc
+	runs     sync.WaitGroup
 }
 
 // containerRetry spaces out the pods that replace a container's lost ones.
@@ -53,10 +58,21 @@ type containerRetry struct {
 }
 
 func newContainerSync(store Store, provisioner NetworkProvisioner, cluster ContainerCluster, locks *vpcLocks, vpcDNS bool) *ContainerSync {
+	stopping, stop := context.WithCancel(context.Background())
 	return &ContainerSync{
 		store: store, provisioner: provisioner, cluster: cluster, locks: locks, vpcDNS: vpcDNS, failures: failureLog{"container sync", map[string]time.Time{}},
 		followed: map[string]time.Time{}, retries: map[string]*containerRetry{}, now: time.Now, interval: containerStepInterval,
+		stopping: stopping, stop: stop,
 	}
+}
+
+// Stop ends the steps that requests left to the background and waits for them; none starts after. A change they
+// did not finish is taken up by the loop of the next API that runs.
+func (s *ContainerSync) Stop() {
+	s.mu.Lock()
+	s.stop()
+	s.mu.Unlock()
+	s.runs.Wait()
 }
 
 // Run looks at all containers once and then at every interval until ctx ends.
@@ -138,10 +154,17 @@ func (s *ContainerSync) follow(c domain.Container) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.stopping.Err() != nil {
+		return
+	}
 	_, running := s.followed[c.ID]
 	s.followed[c.ID] = s.now().Add(containerFollowTime)
 	if !running {
-		go s.run(c)
+		s.runs.Add(1)
+		go func() {
+			defer s.runs.Done()
+			s.run(c)
+		}()
 	}
 }
 
@@ -150,20 +173,23 @@ func (s *ContainerSync) run(c domain.Container) {
 		s.mu.Lock()
 		until := s.followed[c.ID]
 		s.mu.Unlock()
-		settled, err := s.step(context.Background(), c)
-		if err != nil {
+		settled, err := s.step(s.stopping, c)
+		if err != nil && s.stopping.Err() == nil {
 			log.Printf("container %s: %v", c.ID, err)
 		}
 		s.mu.Lock()
 		// A request that came during the step may want something else.
-		if s.followed[c.ID].Equal(until) && (settled || s.now().After(until)) {
+		if s.stopping.Err() != nil || s.followed[c.ID].Equal(until) && (settled || s.now().After(until)) {
 			delete(s.followed, c.ID)
 			s.mu.Unlock()
 			return
 		}
 		s.mu.Unlock()
 		if !settled || err != nil {
-			time.Sleep(s.interval)
+			select {
+			case <-s.stopping.Done():
+			case <-time.After(s.interval):
+			}
 		}
 	}
 }
