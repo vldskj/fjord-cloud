@@ -22,6 +22,9 @@ type Volume struct {
 	SizeBytes int64  `json:"sizeBytes"`
 	// VMID is the attached virtual machine, empty when detached.
 	VMID string `json:"vmId,omitempty"`
+	// VMMoving says that an admin moves that virtual machine to another host, which keeps the volume as it is. Only a volume
+	// asked for by itself tells it. It is left out when it could not be read: what the move is in the way of is refused then.
+	VMMoving bool `json:"vmMoving,omitempty"`
 	// Status and StatusMessage come from the cluster; the store leaves them empty.
 	Status        string `json:"status,omitempty"`
 	StatusMessage string `json:"statusMessage,omitempty"`

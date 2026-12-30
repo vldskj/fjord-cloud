@@ -404,14 +404,14 @@ func registerVolumeRoutes(router chi.Router, store Store, provisioner Provisione
 				writeVolumeError(w, 0, err)
 				return
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"data": withVolumeState(ctx, reader, []domain.Volume{v})[0]})
+			writeJSON(w, http.StatusOK, map[string]any{"data": moves.tell(ctx, withVolumeState(ctx, reader, []domain.Volume{v})[0])})
 			return
 		}
 		one := applyVolumeStates([]domain.Volume{v}, states)
 		if !read {
 			one = stateUnread(one)
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"data": one[0]})
+		writeJSON(w, http.StatusOK, map[string]any{"data": moves.tell(ctx, one[0])})
 	})
 
 	router.Post(base, func(w http.ResponseWriter, r *http.Request) {
