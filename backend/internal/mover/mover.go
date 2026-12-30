@@ -5,6 +5,7 @@ package mover
 
 import (
 	"bytes"
+	"compress/flate"
 	"compress/gzip"
 	"context"
 	"crypto/rand"
@@ -32,6 +33,12 @@ var (
 	ErrTargetSize = errors.New("the volume cannot hold the backup's disk")
 	// ErrTargetHasData is returned, before anything is written, when the volume to fill is not blank.
 	ErrTargetHasData = errors.New("the volume already holds data")
+	// ErrStoreRead is returned when the store fails to give a backup's file, as when its share went away for a while:
+	// the file may well be whole, unlike one with ErrChecksum.
+	ErrStoreRead = errors.New("the backup's files could not be read from the store")
+	// ErrReadBack is returned when a volume, read back after it was filled, does not hold the backup's disk, which
+	// was read whole and matched: the volume's storage did not keep what was written.
+	ErrReadBack = errors.New("the volume read back does not hold what was written to it")
 	// ErrOtherStore is returned when the store's mark is not the one the database knows, or there is none.
 	ErrOtherStore = errors.New("the backup store is not the one this cloud's database knows")
 )
@@ -39,6 +46,9 @@ var (
 // afterWrite runs on the target after it is written and synced, before it is read back: it drops the target from
 // the page cache, so that the read back comes from the storage. Tests break the target there.
 var afterWrite = dropCache
+
+// openDiskFile opens a backup's disk file. Tests make the store fail there.
+var openDiskFile = func(path string) (io.ReadCloser, error) { return os.Open(path) }
 
 // beforeWrite runs once the target is found blank, before the first byte is written. Tests look there.
 var beforeWrite = func() {}
@@ -329,17 +339,28 @@ func readManifest(dir string) (Manifest, error) {
 	return m, nil
 }
 
+// readFailure tells why a disk file could not be read: one that is not a whole gzip stream is not the file written
+// (ErrChecksum); any other error is the store's (ErrStoreRead), and the file may be whole.
+func readFailure(err error) error {
+	var corrupt flate.CorruptInputError
+	if errors.Is(err, gzip.ErrHeader) || errors.Is(err, gzip.ErrChecksum) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, io.EOF) || errors.As(err, &corrupt) {
+		return fmt.Errorf("%w: %v", ErrChecksum, err)
+	}
+	return fmt.Errorf("%w: %w", ErrStoreRead, err)
+}
+
 // expand reads a disk file of dir and gives each chunk of the disk to each, then checks the disk's size and hash.
 // Its progress is reported from base on.
 func expand(ctx context.Context, dir string, d Disk, o Options, base int64, each func(off int64, b []byte) error) error {
-	f, err := os.Open(filepath.Join(dir, d.File))
+	f, err := openDiskFile(filepath.Join(dir, d.File))
 	if err != nil {
 		return err
 	}
 	defer f.Close()
 	z, err := gzip.NewReader(f)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrChecksum, err)
+		return readFailure(err)
 	}
 	diskHash := sha256.New()
 	pace := &pacer{rate: o.ReadBytesPerSecond, start: time.Now()}
@@ -370,7 +391,7 @@ func expand(ctx context.Context, dir string, d Disk, o Options, base int64, each
 			break
 		}
 		if rerr != nil {
-			return fmt.Errorf("%w: %v", ErrChecksum, rerr)
+			return readFailure(rerr)
 		}
 	}
 	switch {
@@ -485,7 +506,7 @@ func RestoreDisks(ctx context.Context, dir string, targets []string, o Options) 
 			return err
 		}
 		if hex.EncodeToString(h.Sum(nil)) != m.Disks[i].DiskSHA256 {
-			return fmt.Errorf("%w: disk %d read back is not the backup's disk", ErrChecksum, i)
+			return fmt.Errorf("%w: disk %d", ErrReadBack, i)
 		}
 		base += m.Disks[i].SizeBytes
 	}
