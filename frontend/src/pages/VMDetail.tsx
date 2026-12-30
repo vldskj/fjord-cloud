@@ -71,6 +71,7 @@ export function VMDetail() {
     refetchInterval: untilLost<VirtualMachineDetail>((query) =>
       vmActionSettling(projectId) ||
       query.state.data?.moving ||
+      query.state.data?.movingRunning ||
       query.state.data?.rootDiskGrowing ||
       isVMBusy(query.state.data?.runtimeStatus ?? "") ||
       isMediaBusy(query.state.data?.media)
@@ -141,6 +142,8 @@ export function VMDetail() {
   const backup = vmBackupWaiting(backups.data?.data, vm.id);
   // The volumes, the CD-ROM drive and the snapshots of a VM that is being deleted, or moved by a restart, stay as they are.
   const going = deleting ? t.errorVM_DELETING : data.moving ? t.holdMoving : undefined;
+  // A move that keeps the VM running holds only its disks and its CD-ROM drive.
+  const diskMove = data.movingRunning ? t.holdMoving : undefined;
   const held = going ?? backupHold(t, backup, restoreState);
   const attached = (volumes.data ?? []).filter((v) => v.vmId === vm.id);
   const ownSnapshots = (snapshots.data ?? []).filter((s) => s.source === "rootdisk" && s.vmId === vm.id);
@@ -334,6 +337,7 @@ export function VMDetail() {
       <StaleAlert query={detail} />
       {data.stateUnread && <Alert tone="warning" title={t.loadStale} />}
       {data.moving && <Alert tone="info">{t.vmMoving}</Alert>}
+      {data.movingRunning && <Alert tone="info">{t.vmMovingRunning}</Alert>}
       {backingUp && (
         <CreateBackupDialog
           projectId={projectId}
@@ -470,14 +474,14 @@ export function VMDetail() {
           rootSize={formatQuantity(data.pvcCapacity) || formatBytes(vm.rootDiskBytes)}
           rootGrowing={Boolean(data.rootDiskGrowing)}
           rootGrowMessage={data.rootDiskGrowMessage}
-          volumesBlocked={held}
-          driveBlocked={going}
+          volumesBlocked={held ?? diskMove}
+          driveBlocked={going ?? diskMove}
           rootBusy={
             reverting
               ? t.errorVM_REVERTING
               : deleting
                 ? t.errorVM_DELETING
-                : data.moving
+                : data.moving || data.movingRunning
                   ? t.errorVM_MOVING
                   : restoreState
                     ? t.growRestoring

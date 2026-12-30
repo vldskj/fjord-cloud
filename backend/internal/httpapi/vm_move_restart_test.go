@@ -84,25 +84,30 @@ func TestUserRequestsDuringAMoveByRestart(t *testing.T) {
 	const vm = "/api/v1/projects/mine/vms/mine-web"
 	f := newMoveFixture(t, "Running", moveHost("kvm2", "", 4<<30))
 	f.moves.move = domain.VMMove{ID: "move-1", VMID: "mine-web", State: domain.VMMoveStarting}
-	// A move of a running VM is in the way of none of these, and is nothing the user is told of.
+	// A move of a running VM is in the way of none of these.
 	for _, action := range []string{"/start", "/restart"} {
 		if w := f.send("root", "POST", vm+action, ""); w.Code != http.StatusAccepted {
 			t.Errorf("%s: %d %s", action, w.Code, w.Body)
 		}
 	}
-	moving := func() any {
+	moving := func() [2]any {
 		var detail struct{ Data map[string]any }
 		if err := json.Unmarshal(f.send("root", "GET", vm, "").Body.Bytes(), &detail); err != nil {
 			t.Fatal(err)
 		}
-		return detail.Data["moving"]
+		return [2]any{detail.Data["moving"], detail.Data["movingRunning"]}
 	}
-	if moving() != nil {
-		t.Error("a move of a running VM is shown")
+	if got := moving(); got != [2]any{nil, true} {
+		t.Errorf("a move of a running VM is told as %v", got)
 	}
-	f.moves.move.Restarts = true
-	if moving() != true {
-		t.Error("a move by a restart is not shown")
+	ended := time.Now()
+	f.moves.move.EndedAt = &ended
+	if got := moving(); got != [2]any{nil, nil} {
+		t.Errorf("a move that has ended is told as %v", got)
+	}
+	f.moves.move.EndedAt, f.moves.move.Restarts = nil, true
+	if got := moving(); got != [2]any{true, nil} {
+		t.Errorf("a move by a restart is told as %v", got)
 	}
 	f.want(f.send("root", "POST", vm+"/start", ""), http.StatusConflict, "VM_MOVING")
 	f.want(f.send("root", "POST", vm+"/restart", ""), http.StatusConflict, "VM_MOVING")

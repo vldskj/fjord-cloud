@@ -19,7 +19,10 @@ async function open(page: Page, path: string, m: Mock) {
     "/auth/me": { id: "me", displayName: "나", role: "user", mustChangePassword: false },
     "/projects": [{ id: "p", name: "P", description: "", createdAt }],
     "/projects/p/vms": [vm],
-    "/projects/p/vms/x": { virtualMachine: vm, runtimeStatus: vm.status, events: [], securityGroups: [], dataVolumePhase: "Succeeded", pvcCapacity: "20Gi", media, ...m.detail },
+    // Made for each request, as a test may change m.detail on the way.
+    get "/projects/p/vms/x"() {
+      return { virtualMachine: vm, runtimeStatus: vm.status, events: [], securityGroups: [], dataVolumePhase: "Succeeded", pvcCapacity: "20Gi", media, ...m.detail };
+    },
     "/projects/p/volumes": [volume],
     "/projects/p/volumes/d": volume,
     "/projects/p/snapshots": m.snapshots ?? [],
@@ -80,6 +83,22 @@ test("a VM that a move turns off and on keeps its disks and snapshots as they ar
   await off(page, ["볼륨 추가", "떼기", "바꾸기", "빼기"], reason);
   await page.getByRole("tab", { name: "스냅샷" }).click();
   await off(page, ["스냅샷 뜨기", "스냅샷으로 되돌리기"], reason);
+});
+
+test("a VM that is moved while it runs keeps only its disks and its ISO, until the move is done", async ({ page }) => {
+  const reason = "관리자가 가상 머신을 옮기는 중입니다";
+  const told = page.getByText("관리자가 가상 머신을 켜 둔 채 다른 호스트로 옮기는 중입니다");
+  const detail: Row = { movingRunning: true };
+  await open(page, "vms/x", { vm: { status: "Running" }, volume: attached, detail, backups: [] });
+  await expect(told).toBeVisible();
+  await on(page, ["중지", "다시 시작", "삭제"]);
+  await page.getByRole("tab", { name: "볼륨" }).click();
+  await off(page, ["볼륨 추가", "떼기", "바꾸기", "빼기"], reason);
+  await expect(button(page, "크기 늘리기")).toBeDisabled();
+  delete detail.movingRunning;
+  // Sooner than the page is read when nothing goes on.
+  await expect(told).toHaveCount(0, { timeout: 7000 });
+  await on(page, ["볼륨 추가", "떼기"]);
 });
 
 test("a VM being deleted keeps its volumes and its ISO", async ({ page }) => {

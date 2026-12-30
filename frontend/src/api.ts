@@ -283,6 +283,7 @@ export type VirtualMachineDetail = {
   internalName?: string; // the VM's name inside its VPC
   events: RuntimeEvent[] | null; // null when the cluster reported none
   moving?: boolean; // an admin moves it to another host by turning it off and on
+  movingRunning?: boolean; // an admin moves it to another host while it runs
   stateUnread?: boolean; // the cluster did not answer in time: what only it knows is left out
   // The disk that keeps the VM from starting, as it could not be made. A volume has its name.
   failedDisk?: { kind: "root" | "volume" | "installIso" | "driverIso" | "media"; name?: string };
