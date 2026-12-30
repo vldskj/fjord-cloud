@@ -752,3 +752,26 @@ func TestDisksStorage(t *testing.T) {
 		t.Errorf("no class named: %s", got)
 	}
 }
+
+// Why the store's storage cannot be told says what is the matter with it, not that the cluster did not answer.
+func TestDisksStorageSaysWhy(t *testing.T) {
+	ctx := context.Background()
+	class := &storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: "disks"}, Provisioner: "nfs.csi.k8s.io",
+		Parameters: map[string]string{"server": "10.0.0.5", "share": "/export"}}
+	for name, c := range map[string]struct {
+		objects []runtime.Object
+		want    string
+	}{
+		"store not bound": {[]runtime.Object{class, boundClaim("fjord-backups", "")}, "not bound"},
+		"store not nfs": {[]runtime.Object{class, &corev1.PersistentVolume{ObjectMeta: metav1.ObjectMeta{Name: "pv-s"}},
+			boundClaim("fjord-backups", "pv-s")}, "not on NFS"},
+		"no store":      {[]runtime.Object{class}, "not there"},
+		"store pv gone": {[]runtime.Object{class, boundClaim("fjord-backups", "pv-s")}, "not there"},
+	} {
+		m, _ := testMover(c.objects...)
+		m.settings.DiskStorageClass = "disks"
+		if _, why := m.DisksStorage(ctx); !strings.Contains(why, c.want) || strings.Contains(why, "did not answer") || strings.Contains(why, "pv-s") {
+			t.Errorf("%s: %q, want it to say %q", name, why, c.want)
+		}
+	}
+}

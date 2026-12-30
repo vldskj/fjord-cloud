@@ -581,6 +581,12 @@ func (m *MoverJobs) remove(ctx context.Context, name string, there *batchv1.Job)
 	return err == nil && len(pods) == 0, err
 }
 
+var (
+	// errClaimNotBound and errVolumeNotOnNFS are why a claim's NFS server is not known, other than a failed read.
+	errClaimNotBound  = errors.New("not bound")
+	errVolumeNotOnNFS = errors.New("not on NFS")
+)
+
 // nfsServer is the NFS server of a claim's volume, or an error when it is not an NFS CSI volume bound to one.
 func (m *MoverJobs) nfsServer(ctx context.Context, claim string) (string, error) {
 	pvc, err := m.client.CoreV1().PersistentVolumeClaims(m.namespace).Get(ctx, claim, metav1.GetOptions{})
@@ -588,14 +594,14 @@ func (m *MoverJobs) nfsServer(ctx context.Context, claim string) (string, error)
 		return "", err
 	}
 	if pvc.Spec.VolumeName == "" {
-		return "", errors.New("not bound")
+		return "", errClaimNotBound
 	}
 	pv, err := m.client.CoreV1().PersistentVolumes().Get(ctx, pvc.Spec.VolumeName, metav1.GetOptions{})
 	if err != nil {
 		return "", err
 	}
 	if pv.Spec.CSI == nil || pv.Spec.CSI.Driver != "nfs.csi.k8s.io" || pv.Spec.CSI.VolumeAttributes["server"] == "" {
-		return "", fmt.Errorf("volume %s is not on NFS", pv.Name)
+		return "", fmt.Errorf("volume %s: %w", pv.Name, errVolumeNotOnNFS)
 	}
 	return pv.Spec.CSI.VolumeAttributes["server"], nil
 }
@@ -632,7 +638,7 @@ func (m *MoverJobs) DisksStorage(ctx context.Context) (storage, why string) {
 	}
 	store, err := m.nfsServer(ctx, m.settings.StoreClaim)
 	if err != nil {
-		return StoreStorageUnknown, "the store's volume is not known to be on NFS: " + readFailure(ctx, err)
+		return StoreStorageUnknown, "the store's NFS server is not known: " + readFailure(ctx, err)
 	}
 	if store == class.Parameters["server"] {
 		return StoreSameStorage, ""
@@ -645,12 +651,16 @@ func readFailure(ctx context.Context, err error) string {
 	switch {
 	case ctx.Err() != nil:
 		return "the cluster did not answer in time"
+	case errors.Is(err, errClaimNotBound):
+		return "its claim is not bound to a volume"
+	case errors.Is(err, errVolumeNotOnNFS):
+		return "its volume is not on NFS"
 	case apierrors.IsNotFound(err):
 		return "it is not there"
 	case apierrors.IsForbidden(err):
 		return "the API may not read it"
 	default:
-		return "the cluster did not answer"
+		return "the read failed"
 	}
 }
 
