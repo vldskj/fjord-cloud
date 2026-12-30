@@ -52,8 +52,10 @@ type Volume struct {
 	// volume cannot be attached before.
 	RestoreState string `json:"restoreState,omitempty"`
 	// RestoreError is why filling it from its backup failed.
-	RestoreError string    `json:"restoreError,omitempty"`
-	CreatedAt    time.Time `json:"createdAt"`
+	RestoreError string `json:"restoreError,omitempty"`
+	// RestoreReason is a short code for RestoreError; none when unknown.
+	RestoreReason string    `json:"restoreReason,omitempty"`
+	CreatedAt     time.Time `json:"createdAt"`
 }
 
 type CreateVolumeInput struct {

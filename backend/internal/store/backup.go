@@ -138,6 +138,7 @@ func scanBackup(row pgx.Row) (domain.Backup, error) {
 	if err != nil {
 		return domain.Backup{}, err
 	}
+	b.StatusReason = BackupReason(b.StatusMessage)
 	if err := json.Unmarshal(disks, &b.Disks); err != nil {
 		return domain.Backup{}, err
 	}

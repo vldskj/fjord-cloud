@@ -334,6 +334,7 @@ func TestLineFailures(t *testing.T) {
 	if got := lt.status(failed); got.Status != domain.BackupFailed || got.StatusMessage != "the backup store has no room for this disk" {
 		t.Fatalf("failed %+v", got)
 	}
+	wantReason(t, 334, lt.status(failed).StatusReason, "STORE_FULL")
 	stalled := lt.backup("s", lt.volume("s"))
 	lt.round()
 	lt.round()
@@ -342,6 +343,7 @@ func TestLineFailures(t *testing.T) {
 	if got := lt.status(stalled); got.Status != domain.BackupFailed || !strings.Contains(got.StatusMessage, "no progress") {
 		t.Fatalf("stalled %+v", got)
 	}
+	wantReason(t, 342, lt.status(stalled).StatusReason, "STALLED")
 	// One whose pod never started says why it waited.
 	waiting := lt.backup("w", lt.volume("w"))
 	lt.round()
@@ -352,6 +354,7 @@ func TestLineFailures(t *testing.T) {
 	if got := lt.status(waiting); got.Status != domain.BackupFailed || !strings.Contains(got.StatusMessage, "its pod did not start (CreateContainerConfigError)") {
 		t.Fatalf("waiting %+v", got)
 	}
+	wantReason(t, 352, lt.status(waiting).StatusReason, "POD_NOT_STARTED")
 	vanished := lt.backup("g", lt.volume("g"))
 	lt.round()
 	lt.mover.Remove(lt.ctx, kubevirt.MoverJobName("backup", vanished.ID))
@@ -359,6 +362,7 @@ func TestLineFailures(t *testing.T) {
 	if got := lt.status(vanished); got.Status != domain.BackupFailed || !strings.Contains(got.StatusMessage, "went away") {
 		t.Fatalf("vanished %+v", got)
 	}
+	wantReason(t, 359, lt.status(vanished).StatusReason, "JOB_GONE")
 	// A volume that is not available when its turn comes is not copied.
 	busy := lt.volume("busy")
 	nb := lt.backup("busy-1", busy)
@@ -368,6 +372,7 @@ func TestLineFailures(t *testing.T) {
 	if got := lt.status(nb); got.Status != domain.BackupFailed || !strings.Contains(got.StatusMessage, "Missing") {
 		t.Fatalf("missing volume %+v", got)
 	}
+	wantReason(t, 368, lt.status(nb).StatusReason, "DISK_NOT_AVAILABLE")
 	for _, s := range lt.mover.started {
 		if s == "backup "+nb.ID {
 			t.Fatal("a Job was made for a volume that is not there")
@@ -460,6 +465,7 @@ func TestLineRestores(t *testing.T) {
 	if got, _ := lt.db.GetVolume(lt.ctx, "platform", bad.ID); got.RestoreState != domain.RestoreFailed || !strings.Contains(got.RestoreError, "Failed") {
 		t.Fatalf("bad %+v", got)
 	}
+	wantReason(t, 460, func() domain.Volume { v, _ := lt.db.GetVolume(lt.ctx, "platform", bad.ID); return v }().RestoreReason, "DISK_NOT_READY")
 	// A cancelled one is deleted once its pod is gone, in the cluster too.
 	c, _ := lt.db.CreateVolumeFromBackup(lt.ctx, "platform", "cancelled", b)
 	lt.states[c.ID] = kubevirt.VolumeState{Status: kubevirt.VolumeAvailable}
@@ -580,6 +586,7 @@ func TestLineSkipsRestoresNotReady(t *testing.T) {
 	if got := lt.volumeNow(attached.ID); got.RestoreState != domain.RestoreHeld || !strings.Contains(got.RestoreError, "attached") {
 		t.Fatalf("attached %q %q", got.RestoreState, got.RestoreError)
 	}
+	wantReason(t, 580, lt.volumeNow(attached.ID).RestoreReason, "DISK_ATTACHED")
 	lt.mover.set("restore", ready.ID, func(s *kubevirt.MoverState) { s.Done, s.Result = true, "{}" })
 	lt.round()
 	lt.older(missing.ID, 3*time.Minute)
@@ -591,6 +598,7 @@ func TestLineSkipsRestoresNotReady(t *testing.T) {
 	if got := lt.volumeNow(creating.ID); got.RestoreState != domain.RestoreFailed || !strings.Contains(got.RestoreError, "Creating") {
 		t.Fatalf("creating, old %q %q", got.RestoreState, got.RestoreError)
 	}
+	wantReason(t, 591, lt.volumeNow(creating.ID).RestoreReason, "DISK_NOT_READY")
 	if slices.Contains(lt.prov.volumes.deleted, attached.ID) {
 		t.Fatal("the attached volume's disk was deleted")
 	}
@@ -619,6 +627,7 @@ func TestLineHoldsVolumesThatMayHoldData(t *testing.T) {
 	if got := lt.volumeNow(vanished.ID); got.RestoreState != domain.RestoreHeld {
 		t.Fatalf("vanished %q %q", got.RestoreState, got.RestoreError)
 	}
+	wantReason(t, 619, lt.volumeNow(vanished.ID).RestoreReason, "JOB_GONE")
 	for _, id := range []string{refused.ID, vanished.ID} {
 		if slices.Contains(lt.prov.volumes.deleted, id) {
 			t.Fatalf("%s was deleted", id)
@@ -664,6 +673,7 @@ func TestLineGivesUpOnAJobItCannotRead(t *testing.T) {
 	if got := lt.status(b); got.Status != domain.BackupFailed || !strings.Contains(got.StatusMessage, "could not be read") {
 		t.Fatalf("unread %+v", got)
 	}
+	wantReason(t, 664, lt.status(b).StatusReason, "JOB_UNREADABLE")
 }
 
 // Members are told that the store had no room, not how big it is.
@@ -714,12 +724,13 @@ func TestLineInReadOnlyMode(t *testing.T) {
 // database was put back: the volume is held, not deleted, whether its Job runs, went away or cannot be read.
 func TestLineCancelBeforeBlankHolds(t *testing.T) {
 	for _, c := range []struct {
-		name  string
-		after func(lt *lineTest, v domain.Volume)
+		name   string
+		after  func(lt *lineTest, v domain.Volume)
+		reason string
 	}{
-		{"reading", func(*lineTest, domain.Volume) {}},
-		{"gone", func(lt *lineTest, v domain.Volume) { lt.mover.Remove(lt.ctx, kubevirt.MoverJobName("restore", v.ID)) }},
-		{"unread", func(lt *lineTest, _ domain.Volume) { lt.mover.stateErr = errors.New("the kubelet does not answer") }},
+		{"reading", func(*lineTest, domain.Volume) {}, "CANCELLED_HELD"},
+		{"gone", func(lt *lineTest, v domain.Volume) { lt.mover.Remove(lt.ctx, kubevirt.MoverJobName("restore", v.ID)) }, "JOB_GONE"},
+		{"unread", func(lt *lineTest, _ domain.Volume) { lt.mover.stateErr = errors.New("the kubelet does not answer") }, "CANCELLED_HELD"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			lt := newLineTest(t)
@@ -738,6 +749,7 @@ func TestLineCancelBeforeBlankHolds(t *testing.T) {
 			if got := lt.volumeNow(v.ID); got.RestoreState != domain.RestoreHeld || !strings.Contains(got.RestoreError, "partly filled") {
 				t.Fatalf("%q %q", got.RestoreState, got.RestoreError)
 			}
+			wantReason(t, 738, lt.volumeNow(v.ID).RestoreReason, c.reason)
 			if slices.Contains(lt.prov.volumes.deleted, v.ID) {
 				t.Fatal("its disk was deleted")
 			}
@@ -797,6 +809,7 @@ func TestLineFailureBeforeBlankHolds(t *testing.T) {
 	if got := lt.volumeNow(stalled.ID); got.RestoreState != domain.RestoreHeld {
 		t.Fatalf("stalled: %q %q", got.RestoreState, got.RestoreError)
 	}
+	wantReason(t, 797, lt.volumeNow(stalled.ID).RestoreReason, "STALLED")
 }
 
 // The read-only list says what goes: a cancelled restore's volume and disk, a cancelled backup's files.
@@ -864,6 +877,7 @@ func TestLineBacksUpAVM(t *testing.T) {
 	if got := lt.status(b); got.Status != domain.BackupFailed || !strings.Contains(got.StatusMessage, "disk") {
 		t.Fatalf("one file for two disks: %+v", got)
 	}
+	wantReason(t, 864, lt.status(b).StatusReason, "RESULT_UNREADABLE")
 
 	vm2, b2 := lt.vmBackup("vbm")
 	halted[vm2.ID] = true
@@ -887,6 +901,7 @@ func TestLineBacksUpAVM(t *testing.T) {
 	if got := lt.status(b3); got.Status != domain.BackupFailed || !strings.Contains(got.StatusMessage, "running") {
 		t.Fatalf("the VM ran meanwhile: %+v", got)
 	}
+	wantReason(t, 887, lt.status(b3).StatusReason, "VM_RUNNING")
 	if len(lt.mover.jobs) != 0 {
 		t.Fatalf("its job is left: %v", lt.mover.jobs)
 	}
@@ -992,6 +1007,7 @@ func TestLineRestoresAVM(t *testing.T) {
 		!strings.Contains(got.RestoreError, "root disk") {
 		t.Fatalf("a disk that could not be made: %+v", got)
 	}
+	wantReason(t, 991, lt.vmRestore(failed.VirtualMachine.ID).RestoreReason, "DISK_NOT_READY")
 
 	started := lt.restoreVM("vrl-started", b, halted)
 	halted[started.VirtualMachine.ID] = false
@@ -1018,6 +1034,7 @@ func TestLineRestoresAVM(t *testing.T) {
 	if got := lt.vmRestore(running.VirtualMachine.ID); got.RestoreState != domain.RestoreHeld || !strings.Contains(got.RestoreError, "running") {
 		t.Fatalf("started while filled: %+v", got)
 	}
+	wantReason(t, 1018, lt.vmRestore(running.VirtualMachine.ID).RestoreReason, "VM_RUNNING")
 	if len(lt.mover.jobs) != 0 {
 		t.Fatalf("its job is left: %v", lt.mover.jobs)
 	}
@@ -1032,6 +1049,7 @@ func TestLineRestoresAVM(t *testing.T) {
 	if got := lt.vmRestore(cancelled.VirtualMachine.ID); got.RestoreState != domain.RestoreFailed || got.RestoreError != storepkg.RestoreCancelled {
 		t.Fatalf("cancelled after the disks were found blank: %+v", got)
 	}
+	wantReason(t, 1032, lt.vmRestore(cancelled.VirtualMachine.ID).RestoreReason, "CANCELLED")
 }
 
 // While whether a VM is stopped cannot be read, its backup and its filling wait; past the stall time the backup fails
@@ -1059,6 +1077,7 @@ func TestLineEndsVMWorkItCannotRead(t *testing.T) {
 	if got := lt.status(b); got.Status != domain.BackupFailed || !strings.Contains(got.StatusMessage, "could not be read") {
 		t.Fatalf("not ended past the stall time: %+v", got)
 	}
+	wantReason(t, 1059, lt.status(b).StatusReason, "VM_STATE_UNREADABLE")
 	delete(unreadVMs, vm.ID)
 
 	ready := lt.readyVMBackup("vur", halted)
@@ -1078,6 +1097,7 @@ func TestLineEndsVMWorkItCannotRead(t *testing.T) {
 	if got := lt.vmRestore(id); got.RestoreState != domain.RestoreHeld || !strings.Contains(got.RestoreError, "could not be read") {
 		t.Fatalf("not held past the stall time: %+v", got)
 	}
+	wantReason(t, 1078, lt.vmRestore(id).RestoreReason, "VM_STATE_UNREADABLE")
 
 	cancelled := lt.restoreVM("vur-cancel", ready, halted)
 	lt.round()
@@ -1227,5 +1247,14 @@ func TestTheStorageReadEndsAndSaysWhyOnce(t *testing.T) {
 	}
 	if n := strings.Count(out.String(), "not NFS"); n != 1 {
 		t.Errorf("a new reason logged %d times: %q", n, out.String())
+	}
+}
+
+// wantReason sees that a failure the line wrote has the code meant: a change of its words that the codes do not follow
+// fails here.
+func wantReason(t *testing.T, at int, got, want string) {
+	t.Helper()
+	if got != want {
+		t.Errorf("the failure checked at line %d has the code %q, want %q", at, got, want)
 	}
 }

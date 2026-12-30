@@ -45,6 +45,7 @@ func scanVolume(row pgx.Row) (domain.Volume, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Volume{}, ErrVolumeNotFound
 	}
+	v.RestoreReason = RestoreReason(v.RestoreError)
 	return v, err
 }
 

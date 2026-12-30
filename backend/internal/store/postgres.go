@@ -487,6 +487,7 @@ func scanVirtualMachine(row pgx.Row) (domain.VirtualMachine, error) {
 		&vm.SourceBackupID, &vm.RestoreState, &vm.RestoreError, &vm.GuestHostname); err != nil {
 		return domain.VirtualMachine{}, err
 	}
+	vm.RestoreReason = RestoreReason(vm.RestoreError)
 	if machineTypeID != nil {
 		vm.MachineTypeID = *machineTypeID
 	}

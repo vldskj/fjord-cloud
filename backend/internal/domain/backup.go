@@ -83,6 +83,8 @@ type Backup struct {
 	Disks         []BackupDisk `json:"-"`
 	Status        string       `json:"status"`
 	StatusMessage string       `json:"statusMessage,omitempty"`
+	// StatusReason is a short code for StatusMessage, for the screens to say in words of their own; none when unknown.
+	StatusReason string `json:"statusReason,omitempty"`
 	// ProgressBytes is how much of the disk has been read, and ProgressAt when it last grew.
 	ProgressBytes int64      `json:"progressBytes,omitempty"`
 	ProgressAt    *time.Time `json:"-"`

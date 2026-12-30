@@ -255,6 +255,8 @@ type VirtualMachine struct {
 	SourceBackupID string `json:"sourceBackupId,omitempty"`
 	RestoreState   string `json:"restoreState,omitempty"`
 	RestoreError   string `json:"restoreError,omitempty"`
+	// RestoreReason is a short code for RestoreError; none when unknown.
+	RestoreReason string `json:"restoreReason,omitempty"`
 	// GuestHostname is, for a VM made from a backup, the name its guest had; empty for any other, whose guest is
 	// named after its ID.
 	GuestHostname string `json:"-"`

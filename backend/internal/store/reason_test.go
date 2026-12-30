@@ -1,0 +1,69 @@
+package store
+
+import (
+	"fmt"
+	"testing"
+
+	"github.com/vldskj/fjord-cloud/backend/internal/mover"
+)
+
+// A failure's code is read from its message, as the line and the mover write it; one that is none of theirs has none.
+func TestBackupReason(t *testing.T) {
+	for message, want := range map[string]string{
+		mover.ErrNoRoom.Error(): "STORE_FULL",
+		fmt.Errorf("%w: the disk's SHA-256 differs", mover.ErrChecksum).Error(): "CHECKSUM",
+		mover.ErrOtherStore.Error(): "STORE_OTHER",
+		StoreNotThisOne:             "STORE_OTHER",
+		"the virtual machine was found running while it was backed up":       "VM_RUNNING",
+		"the virtual machine was not stopped for 10m0s":                      "VM_NOT_STOPPED",
+		"whether the virtual machine is stopped could not be read for 10m0s": "VM_STATE_UNREADABLE",
+		"the mover's Job could not be made for 10m0s":                        "JOB_NOT_MADE",
+		"the mover's Job could not be read for 10m0s":                        "JOB_UNREADABLE",
+		"the mover's Job went away before it ended":                          "JOB_GONE",
+		"no progress for 10m0s":                                              "STALLED",
+		"no progress for 10m0s; its pod did not start (Unschedulable)":       "POD_NOT_STARTED",
+		"the mover's result could not be read":                               "RESULT_UNREADABLE",
+		"the mover copied 1 disks of 2":                                      "RESULT_UNREADABLE",
+		"the volume's disk is Missing":                                       "DISK_NOT_AVAILABLE",
+		"the mover failed":                                                   "MOVER_FAILED",
+		"":                                                                   "",
+		"open /store/x: permission denied":                                   "",
+	} {
+		if got := BackupReason(message); got != want {
+			t.Errorf("%q: %q, want %q", message, got, want)
+		}
+	}
+}
+
+func TestRestoreReason(t *testing.T) {
+	held := "; it may hold data it was not made from, or be partly filled"
+	for message, want := range map[string]string{
+		RestoreCancelled: "CANCELLED",
+		"it was cancelled before its copy found the disk blank" + held:                                                    "CANCELLED_HELD",
+		"it was cancelled before its copy started; it may hold data it was not made from":                                 "CANCELLED_HELD",
+		"the virtual machine was found running while its disks were filled" + held:                                        "VM_RUNNING",
+		"it was found running before its disks were filled; they may hold data it was not made from":                      "VM_RUNNING",
+		"its disk was found attached before it was filled (Attached); it may hold data":                                   "DISK_ATTACHED",
+		"whether the virtual machine is stopped could not be read for 10m0s" + held:                                       "VM_STATE_UNREADABLE",
+		"its copy could not be started for 10m0s; it may hold data it was not made from":                                  "JOB_NOT_MADE",
+		"its copy could not be read for 10m0s" + held:                                                                     "JOB_UNREADABLE",
+		"its copy went away before it ended" + held:                                                                       "JOB_GONE",
+		"its copy made no progress for 10m0s before it found the disk blank" + held:                                       "STALLED",
+		"its copy made no progress for 10m0s before it found the disk blank; its pod did not start (ErrImagePull)" + held: "POD_NOT_STARTED",
+		"no progress for 10m0s": "STALLED",
+		fmt.Errorf("%w: a byte near offset 0 of disk 1 is not zero; nothing was written", mover.ErrTargetHasData).Error() + " (volume data (disk 1))": "DISK_HAS_DATA",
+		fmt.Errorf("%w: disk 0 of the backup is 2 bytes, its volume 1", mover.ErrTargetSize).Error():                                                  "DISK_TOO_SMALL",
+		fmt.Errorf("%w: disk 0 read back is not the backup's disk", mover.ErrChecksum).Error():                                                        "CHECKSUM",
+		mover.ErrOtherStore.Error():                               "STORE_OTHER",
+		"the volume's disk is Failed for more than 30m0s":         "DISK_NOT_READY",
+		"its root disk (disk 0) is Failed":                        "DISK_NOT_READY",
+		"its volume data (disk 1) is Missing":                     "DISK_NOT_READY",
+		"the mover failed; it may hold data it was not made from": "MOVER_FAILED",
+		"":               "",
+		"something else": "",
+	} {
+		if got := RestoreReason(message); got != want {
+			t.Errorf("%q: %q, want %q", message, got, want)
+		}
+	}
+}
