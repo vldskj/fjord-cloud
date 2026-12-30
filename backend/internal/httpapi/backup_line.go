@@ -61,8 +61,8 @@ type MoverJobs interface {
 	State(ctx context.Context, name string) (kubevirt.MoverState, error)
 	Remove(ctx context.Context, name string) (bool, error)
 	StoreStorage(ctx context.Context, diskClaim string) string
-	// DisksStorage is StoreStorage for the disks VMs are given, without one of them.
-	DisksStorage(ctx context.Context) string
+	// DisksStorage is StoreStorage for the disks VMs are given, without one of them, and why it cannot be told.
+	DisksStorage(ctx context.Context) (storage, why string)
 }
 
 // volumeDeleter deletes a volume's disks in the cluster.
@@ -114,8 +114,10 @@ type BackupLine struct {
 
 	mu     sync.Mutex
 	status BackupLineStatus
-	// storageReadAt is when the disks' storage was last read for status.Storage.
+	// storageReadAt is when the disks' storage was last read for status.Storage; storageWhy, why it could not be told
+	// then, as last logged.
 	storageReadAt time.Time
+	storageWhy    string
 }
 
 func NewBackupLine(store BackupLineStore, jobs MoverJobs, volumes VolumeStateReader, disks volumeDeleter, reservePercent int64) *BackupLine {
@@ -208,6 +210,10 @@ const (
 	storageRefresh = 10 * time.Minute
 )
 
+// storageReadTimeout bounds a read of the disks' storage, which every round may do: a cluster that takes the
+// connection and does not answer would hold the line up.
+var storageReadTimeout = 10 * time.Second
+
 // readStorage reads whether the store is on the disks' storage when that is due, so a line that has started no
 // backup, as after the API started again, tells it as well.
 func (l *BackupLine) readStorage(ctx context.Context) {
@@ -221,11 +227,19 @@ func (l *BackupLine) readStorage(ctx context.Context) {
 	if !due {
 		return
 	}
-	storage := l.jobs.DisksStorage(ctx)
+	readCtx, cancel := context.WithTimeout(ctx, storageReadTimeout)
+	storage, why := l.jobs.DisksStorage(readCtx)
+	cancel()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.storageReadAt = time.Now()
 	l.keepStorage(storage)
+	if why != l.storageWhy {
+		if why != "" {
+			log.Printf("backup store: whether it is on the disks' storage cannot be told: %s", why)
+		}
+		l.storageWhy = why
+	}
 }
 
 // keepStorage keeps what is now known of the store's storage: one that cannot be told does not hide what was. The

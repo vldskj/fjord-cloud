@@ -618,22 +618,40 @@ func (m *MoverJobs) StoreStorage(ctx context.Context, diskClaim string) string {
 }
 
 // DisksStorage is StoreStorage for the disks VMs are given: the store compared with their storage class's NFS server.
-func (m *MoverJobs) DisksStorage(ctx context.Context) string {
+// When that cannot be told, why says so, in words of its own: never a server, a path or the cluster's own message.
+func (m *MoverJobs) DisksStorage(ctx context.Context) (storage, why string) {
 	if m.settings.DiskStorageClass == "" {
-		return StoreStorageUnknown
+		return StoreStorageUnknown, "the disks' storage class is not named"
 	}
 	class, err := m.client.StorageV1().StorageClasses().Get(ctx, m.settings.DiskStorageClass, metav1.GetOptions{})
-	if err != nil || class.Provisioner != "nfs.csi.k8s.io" || class.Parameters["server"] == "" {
-		return StoreStorageUnknown
+	switch {
+	case err != nil:
+		return StoreStorageUnknown, "the disks' storage class cannot be read: " + readFailure(ctx, err)
+	case class.Provisioner != "nfs.csi.k8s.io" || class.Parameters["server"] == "":
+		return StoreStorageUnknown, "the disks' storage class is not NFS"
 	}
 	store, err := m.nfsServer(ctx, m.settings.StoreClaim)
 	if err != nil {
-		return StoreStorageUnknown
+		return StoreStorageUnknown, "the store's volume is not known to be on NFS: " + readFailure(ctx, err)
 	}
 	if store == class.Parameters["server"] {
-		return StoreSameStorage
+		return StoreSameStorage, ""
 	}
-	return StoreOtherStorage
+	return StoreOtherStorage, ""
+}
+
+// readFailure says why a read failed in words of its own, as the cluster's message may name its address.
+func readFailure(ctx context.Context, err error) string {
+	switch {
+	case ctx.Err() != nil:
+		return "the cluster did not answer in time"
+	case apierrors.IsNotFound(err):
+		return "it is not there"
+	case apierrors.IsForbidden(err):
+		return "the API may not read it"
+	default:
+		return "the cluster did not answer"
+	}
 }
 
 // CheckResult is what a check of the store found, as the mover writes it.

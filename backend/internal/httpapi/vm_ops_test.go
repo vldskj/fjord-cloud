@@ -233,7 +233,8 @@ func TestAForceStopTellsAMoveItsUserStoppedTheVM(t *testing.T) {
 	provisioner, moves := &recordingProvisioner{}, &fakeMoves{}
 	router := NewRouterWithDependencies(Dependencies{Version: "test", Store: &fakeCatalogStore{vms: []domain.VirtualMachine{vm}},
 		Provisioner: provisioner, VMMoves: &VMMoves{Store: moves},
-		StatusReader: fakeStatusReader{statuses: map[string]string{vm.ID: "Stopping"}}})
+		StatusReader: fakeStatusReader{statuses: map[string]string{vm.ID: "Stopping"},
+			details: map[string]domain.VirtualMachineDetail{vm.ID: {VirtualMachine: vm, RuntimeStatus: "Stopping", VMIPhase: "Succeeded"}}}})
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/projects/platform/vms/platform-web-01/force-stop", nil))
 	if rec.Code != http.StatusAccepted || !slices.Contains(moves.did, "user stops") || len(provisioner.forceStoppedVMs) != 1 {

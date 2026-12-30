@@ -742,12 +742,13 @@ func TestDisksStorage(t *testing.T) {
 	} {
 		m, _ := testMover(c.objects...)
 		m.settings.DiskStorageClass = "disks"
-		if got := m.DisksStorage(ctx); got != c.want {
-			t.Errorf("%s: %s, want %s", name, got, c.want)
+		got, why := m.DisksStorage(ctx)
+		if got != c.want || (why == "") != (c.want != StoreStorageUnknown) || strings.Contains(why, "10.0.0") {
+			t.Errorf("%s: %s (%q), want %s", name, got, why, c.want)
 		}
 	}
 	m, _ := testMover(append([]runtime.Object{class("nfs.csi.k8s.io", "10.0.0.5")}, store...)...)
-	if got := m.DisksStorage(ctx); got != StoreStorageUnknown {
+	if got, _ := m.DisksStorage(ctx); got != StoreStorageUnknown {
 		t.Errorf("no class named: %s", got)
 	}
 }

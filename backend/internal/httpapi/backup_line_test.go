@@ -75,6 +75,8 @@ type fakeMover struct {
 	// disksStorage is what DisksStorage tells, read diskReads times.
 	disksStorage string
 	diskReads    int
+	// disksHang has DisksStorage wait for its context, as a cluster that takes the connection and does not answer.
+	disksHang bool
 }
 
 func newFakeMover() *fakeMover {
@@ -144,11 +146,19 @@ func (f *fakeMover) Remove(_ context.Context, name string) (bool, error) {
 }
 func (f *fakeMover) StoreStorage(context.Context, string) string { return f.storage }
 
-func (f *fakeMover) DisksStorage(context.Context) string {
+func (f *fakeMover) DisksStorage(ctx context.Context) (string, string) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.diskReads++
-	return f.disksStorage
+	storage, hang := f.disksStorage, f.disksHang
+	f.mu.Unlock()
+	if hang {
+		<-ctx.Done()
+		return kubevirt.StoreStorageUnknown, "the cluster did not answer"
+	}
+	if storage == kubevirt.StoreStorageUnknown {
+		return storage, "the storage class is not NFS"
+	}
+	return storage, ""
 }
 
 // set changes what a Job says.
@@ -1187,5 +1197,35 @@ func TestABackupThatCannotTellTheStorageKeepsWhatWasKnown(t *testing.T) {
 	}
 	if got := lt.line.Status().Storage; got != kubevirt.StoreOtherStorage {
 		t.Fatalf("%s, want other kept", got)
+	}
+}
+
+// A cluster that takes the connection and does not answer holds a round up for storageReadTimeout only. Why the
+// storage cannot be told is logged once, not at every read, and again when it changes.
+func TestTheStorageReadEndsAndSaysWhyOnce(t *testing.T) {
+	lt := newLineTest(t)
+	defer func(was time.Duration) { storageReadTimeout = was }(storageReadTimeout)
+	storageReadTimeout = 50 * time.Millisecond
+	var out strings.Builder
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+	lt.mover.disksHang = true
+	done := make(chan struct{})
+	go func() { lt.round(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the round waited for the storage read")
+	}
+	lt.line.storageReadAt = lt.line.storageReadAt.Add(-time.Minute)
+	lt.round()
+	lt.mover.disksHang = false
+	lt.line.storageReadAt = lt.line.storageReadAt.Add(-time.Minute)
+	lt.round()
+	if n := strings.Count(out.String(), "did not answer"); n != 1 {
+		t.Errorf("logged %d times: %q", n, out.String())
+	}
+	if n := strings.Count(out.String(), "not NFS"); n != 1 {
+		t.Errorf("a new reason logged %d times: %q", n, out.String())
 	}
 }
