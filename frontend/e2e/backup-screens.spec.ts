@@ -289,8 +289,39 @@ test("a volume whose restore failed says why once", async ({ page }) => {
   await page.route("**/api/v1/projects/p/volumes/p-free", (route) => route.fulfill({ json: { data: { id: "p-free", projectId: "p", name: "logs", sizeBytes: 20 * GiB, status: "Failed",
     statusMessage: "could not be made from its backup: x", restoreError: "x", restoreState: "Failed", restoreReason: "CHECKSUM", sourceBackupId: "b-ready", createdAt: at } } }));
   await page.goto("/projects/p/volumes/p-free");
-  await expect(page.getByRole("alert")).toHaveText("백업으로 채우지 못했습니다백업 파일이 저장한 것과 다릅니다");
+  await expect(page.getByRole("alert")).toHaveText("백업으로 채우지 못했습니다백업 파일이 손상되었습니다");
   await expect(page.getByText(/could not be made/)).toHaveCount(0);
+});
+
+test("a held volume on its way off a VM says what still has it, and why it is held only once", async ({ page }) => {
+  await serve(page);
+  const held = { id: "p-free", projectId: "p", name: "logs", sizeBytes: 20 * GiB, status: "Detaching", statusMessage: "virtual machine p-vm still has it",
+    restoreError: "its disk was found attached before it was filled", restoreReason: "DISK_ATTACHED" as string | undefined, restoreState: "Held", sourceBackupId: "b-ready", createdAt: at };
+  await page.route("**/api/v1/projects/p/volumes/p-free", (route) => route.fulfill({ json: { data: held } }));
+  await page.goto("/projects/p/volumes/p-free");
+  await expect(page.getByText("p-vm")).toBeVisible();
+  await expect(page.getByText("채우기 전에 볼륨이 이미 붙어 있었습니다")).toHaveCount(1);
+  // Nor is there a box with nothing in it when the reason has no code.
+  held.restoreReason = undefined;
+  await page.reload();
+  await expect(page.getByText("p-vm")).toBeVisible();
+  await expect(page.locator(".alert").filter({ hasNotText: /./ })).toHaveCount(0);
+});
+
+test("a backup that could not be deleted says so and why", async ({ page }) => {
+  const state = await serve(page, { role: "admin" });
+  const stuck = { id: "b-stuck", projectId: "p", name: "web-0503", kind: "volume", sourceId: "p-web", sourceName: "web", sizeBytes: 30 * GiB, status: "Deleting", createdAt: at,
+    statusMessage: "the mover failed" as string | undefined, statusReason: "MOVER_FAILED" as string | undefined };
+  state.backups.push(stuck);
+  await page.goto("/projects/p/backups/b-stuck");
+  const alert = page.getByRole("alert").filter({ hasText: "백업을 삭제하지 못했습니다" });
+  await expect(alert).toContainText("작업 중에 오류가 났습니다");
+  await expect(alert).toContainText("the mover failed");
+  // One that is just being deleted has nothing to tell.
+  stuck.statusMessage = stuck.statusReason = undefined;
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "web-0503" })).toBeVisible();
+  await expect(alert).toHaveCount(0);
 });
 
 test("every code the API gives for a failure has a phrase", () => {

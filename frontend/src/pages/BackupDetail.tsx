@@ -149,7 +149,14 @@ export function BackupDetail() {
         </p>
       )}
       {remove.isError && <Alert tone="error">{errorText(remove.error)}</Alert>}
-      {backup.status === "Failed" && <FailureAlert tone="error" title={t.backupFailedTitle} reason={backup.statusReason} message={backup.statusMessage} />}
+      {(backup.status === "Failed" || (backup.status === "Deleting" && backup.statusMessage)) && (
+        <FailureAlert
+          tone="error"
+          title={backup.status === "Deleting" ? t.backupDeleteFailedTitle : t.backupFailedTitle}
+          reason={backup.statusReason}
+          message={backup.statusMessage}
+        />
+      )}
       <Card title={t.backupInfo}>
         <DescriptionList
           items={[

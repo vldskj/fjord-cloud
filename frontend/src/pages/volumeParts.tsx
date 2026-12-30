@@ -55,7 +55,8 @@ export function volumeTone(status: string): Tone {
 
 // volumeMessage is why a volume has its status. The API names the VM that still has a detached one by its ID.
 export function volumeMessage(t: Messages, volume: Volume, vms?: VirtualMachine[]) {
-  if (volume.restoreState === "Held" || volume.restoreState === "Failed") {
+  // A held one may be in use or on its way off a VM: its status is then about that.
+  if (volume.restoreState && (volume.status === "Held" || volume.status === "Failed")) {
     return whyText(t, volume.restoreReason);
   }
   const vmId = volume.status === "Detaching" && /^virtual machine (\S+) still /.exec(volume.statusMessage ?? "")?.[1];

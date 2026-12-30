@@ -253,7 +253,7 @@ export function VolumeDetail() {
       {volume.restoreState === "Failed" && (
         <FailureAlert tone="error" title={t.vmRestoreFailedTitle} reason={volume.restoreReason} message={volume.restoreError || volume.statusMessage} />
       )}
-      {volume.statusMessage && volume.restoreState !== "Failed" &&
+      {volumeMessage(t, volume, vms.data) && volume.restoreState !== "Failed" &&
         (volume.status === "Failed" || volume.status === "Attaching" || volume.status === "Detaching" || volume.status === "Reverting") && (
         <Alert tone={volume.status === "Failed" ? "error" : "info"}>{volumeMessage(t, volume, vms.data)}</Alert>
       )}
