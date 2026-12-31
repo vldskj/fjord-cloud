@@ -36,6 +36,7 @@ const (
 	FailCopyStalled              = "its copy made no progress for "
 	FailDiskAttached             = "its disk was found attached before it was filled ("
 	FailVMNotMade                = "it could not be made in the cluster"
+	FailBlankDiskNotMade         = "the blank disk could not be made"
 	FailMayHoldData              = "; it may hold data it was not made from"
 	FailPartlyFilled             = ", or be partly filled"
 )

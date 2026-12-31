@@ -3,13 +3,15 @@ package store
 import (
 	"errors"
 	"fmt"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/mover"
 )
 
-// A failure's code is read from its message, as the line and the mover write it; one that is none of theirs has none.
+// A failure's code is read from its message, as the line and the mover write it; one that is none of theirs is UNKNOWN.
 func TestBackupReason(t *testing.T) {
 	for message, want := range map[string]string{
 		mover.ErrNoRoom.Error(): "STORE_FULL",
@@ -31,9 +33,11 @@ func TestBackupReason(t *testing.T) {
 		domain.FailMoverJob:                                                  "MOVER_FAILED",
 		domain.FailMoverJob + " (DeadlineExceeded)":                          "MOVER_FAILED",
 		domain.FailMoverPod:                                                  "MOVER_FAILED",
-		fmt.Errorf("%w: %w", mover.ErrStoreRead, errors.New("read x: stale NFS file handle")).Error(): "STORE_UNREADABLE",
+		fmt.Errorf("%w: %w", mover.ErrStoreRead, errors.New("read x: stale NFS file handle")).Error():              "STORE_UNREADABLE",
+		fmt.Errorf("%w: %w", mover.ErrSpaceUnreadable, errors.New("statfs /store: stale NFS file handle")).Error(): "STORE_SPACE_UNREADABLE",
 		"":                                 "",
-		"open /store/x: permission denied": "",
+		"open /store/x: permission denied": "UNKNOWN",
+		"read 10 bytes of a 20 byte disk":  "UNKNOWN",
 	} {
 		if got := BackupReason(message); got != want {
 			t.Errorf("%q: %q, want %q", message, got, want)
@@ -69,8 +73,9 @@ func TestRestoreReason(t *testing.T) {
 		domain.FailVMNotMade:                                      "VM_NOT_MADE",
 		fmt.Errorf("%w: %w", mover.ErrStoreRead, errors.New("read x: input/output error")).Error() + " (root disk (disk 0))": "STORE_UNREADABLE",
 		fmt.Errorf("%w: disk 1", mover.ErrReadBack).Error() + " (volume data (disk 1))":                                      "READ_BACK_DIFFERS",
-		"":               "",
-		"something else": "",
+		domain.FailBlankDiskNotMade: "DISK_NOT_READY",
+		"":                          "",
+		"something else":            "UNKNOWN",
 	} {
 		if got := RestoreReason(message); got != want {
 			t.Errorf("%q: %q, want %q", message, got, want)
@@ -97,6 +102,25 @@ func TestOlderMoverWords(t *testing.T) {
 		}
 		if got := BackupReason(message); got != want {
 			t.Errorf("backup %q: %q, want %q", message, got, want)
+		}
+	}
+}
+
+// Every code a failure can have is said on the screens, in each language: a failure is not shown without its reason.
+func TestEveryReasonIsSaid(t *testing.T) {
+	words, err := os.ReadFile("../../../frontend/src/i18n.ts")
+	if err != nil {
+		t.Skipf("no screens here: %v", err)
+	}
+	codes := []string{unknownReason, "CANCELLED", "DISK_NOT_READY"}
+	for _, list := range [][]reasonRule{moverReasons, backupReasons, restoreReasons} {
+		for _, r := range list {
+			codes = append(codes, r.code)
+		}
+	}
+	for _, code := range codes {
+		if n := strings.Count(string(words), "\n  why"+code+": "); n != 2 {
+			t.Errorf("%s is said %d times, want 2 (Korean and English)", code, n)
 		}
 	}
 }
