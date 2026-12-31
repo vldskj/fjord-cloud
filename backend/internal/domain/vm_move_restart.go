@@ -35,7 +35,7 @@ const (
 type VMRestartLook struct {
 	Exists   bool   // the VM is in the cluster
 	Halted   bool   // it is not to run
-	Instance bool   // it runs, starts or stops
+	Instance bool   // it runs, starts or stops, or may yet start as the cluster has not taken in that it is Halted
 	Running  bool   // it runs, and is to run on
 	Host     string // where
 	Tied     bool   // a move has tied it to a host
