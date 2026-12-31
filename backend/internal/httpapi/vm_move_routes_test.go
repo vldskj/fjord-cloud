@@ -222,6 +222,44 @@ func TestVolumesStayPutWhileAVMMoves(t *testing.T) {
 	}
 }
 
+func TestAVolumeTellsThatItsVMMoves(t *testing.T) {
+	const volumes = "/api/v1/projects/mine/volumes/"
+	f := newMoveFixture(t, "Running", moveHost("kvm2", "", 4<<30))
+	told := func(id string) any {
+		t.Helper()
+		w := f.send("member", "GET", volumes+id, "")
+		var detail struct{ Data map[string]any }
+		if err := json.Unmarshal(w.Body.Bytes(), &detail); err != nil || w.Code != http.StatusOK || detail.Data["id"] != id {
+			t.Fatalf("%s: %d %s", id, w.Code, w.Body)
+		}
+		if strings.Contains(w.Body.String(), "kvm") {
+			t.Errorf("a member is told a host: %s", w.Body)
+		}
+		return detail.Data["vmMoving"]
+	}
+	if got := told("mine-v"); got != nil {
+		t.Errorf("without a move: %v", got)
+	}
+	f.moves.move = domain.VMMove{ID: "move-1", VMID: "mine-web", FromHost: "kvm1", State: domain.VMMoveMoving}
+	for _, restarts := range []bool{false, true} {
+		f.moves.move.Restarts = restarts
+		if got := told("mine-v"); got != true {
+			t.Errorf("restarts %v: %v", restarts, got)
+		}
+		if got := told("mine-free"); got != nil {
+			t.Errorf("restarts %v, a volume of no VM: %v", restarts, got)
+		}
+	}
+	f.moves.fails = "moving"
+	if got := told("mine-v"); got != nil {
+		t.Errorf("not known: %v", got)
+	}
+	f.moves.fails, f.moves.move.EndedAt = "", &time.Time{}
+	if got := told("mine-v"); got != nil {
+		t.Errorf("once it is there: %v", got)
+	}
+}
+
 func TestNoVolumeIsMadeForAVMThatMoves(t *testing.T) {
 	const volumes = "/api/v1/projects/mine/volumes"
 	const body = `{"name":"new","sizeGiB":1,"vmId":"mine-web"}`

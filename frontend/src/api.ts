@@ -621,6 +621,7 @@ export type Volume = {
   name: string;
   sizeBytes: number;
   vmId?: string; // the attached VM
+  vmMoving?: boolean; // an admin moves that VM to another host; only a volume read by itself tells it
   // Creating | Available | Attaching | InUse | Detaching | Reverting | Failed | Missing
   status: string;
   statusMessage?: string;

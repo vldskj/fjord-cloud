@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import { shot } from "./shot";
+
 // What the API refuses while something else goes on with the same VM or volume is off on its pages, with the reason.
 
 const createdAt = "2026-12-27T00:00:00Z";
@@ -100,6 +102,23 @@ test("a VM that is moved while it runs keeps only its disks and its ISO, until t
   await expect(told).toHaveCount(0, { timeout: 7000 });
   await on(page, ["볼륨 추가", "떼기"]);
 });
+
+for (const status of ["Running", "Stopped"]) {
+  test(`a volume stays as it is while its VM, ${status} now, is moved`, async ({ page }) => {
+    const reason = "관리자가 가상 머신을 옮기는 중입니다";
+    const volume: Row = { id: "d", projectId: "p", name: "data-1", sizeBytes: 20 * GIB, createdAt, ...attached, vmMoving: true };
+    await open(page, "volumes/d", { vm: { status }, backups: [] });
+    await page.route("**/api/v1/projects/p/volumes/d", (route) => route.fulfill({ json: { data: volume } }));
+    await page.reload();
+    await off(page, ["떼기", "크기 늘리기", "스냅샷 뜨기"], reason);
+    await expect(page.getByText(`스냅샷 뜨기 · 크기 늘리기 · 떼기: ${reason}`)).toBeVisible();
+    await shot(page, `volume-vm-moving-${status}`);
+    delete volume.vmMoving;
+    // Sooner than the page is read when nothing goes on.
+    await expect(button(page, "떼기")).toBeEnabled({ timeout: 7000 });
+    await on(page, ["크기 늘리기"]);
+  });
+}
 
 test("a VM being deleted keeps its volumes and its ISO", async ({ page }) => {
   await open(page, "vms/x/volumes", { volume: attached, vm: { status: "Deleting" } });
