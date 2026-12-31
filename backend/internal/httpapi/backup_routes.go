@@ -86,8 +86,12 @@ func (b *Backups) estimate(ctx context.Context, bytes int64) (int64, error) {
 			seconds += copySeconds(max(ahead.SizeBytes-ahead.ProgressBytes, 0), b.ReadMiBps)
 		}
 	}
-	return seconds, nil
+	// It is given in steps of estimateStep, up.
+	return (seconds + estimateStep - 1) / estimateStep * estimateStep, nil
 }
+
+// estimateStep is the step an estimate is given in, in seconds.
+const estimateStep = 5 * 60
 
 // backupRecord is the admin route that deletes a backup's record only.
 const backupRecord = "/api/v1/admin/backup-records/{projectID}/{backupID}"

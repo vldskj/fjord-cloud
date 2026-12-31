@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -711,5 +712,69 @@ func TestBackupInUseNamesTheVolume(t *testing.T) {
 	err := db.MarkBackupDeleting(ctx, "platform", b.ID)
 	if !errors.Is(err, ErrBackupInUse) || !strings.Contains(err.Error(), "uv-"+sfx) {
 		t.Fatalf("delete: %v", err)
+	}
+}
+
+// The line takes turns between projects across restores and backups: a project whose volumes wait to be filled one
+// after the other does not hold back another's backup. A backup to delete still goes before a backup to copy.
+func TestLineTakesTurnsBetweenProjects(t *testing.T) {
+	db, ctx, sfx := backupTestDB(t)
+	ready := func(project, name string) domain.Backup {
+		t.Helper()
+		b := mustBackup(t, db, project, name, createTestVolume(t, db, ctx, project, name+"-src"))
+		if err := db.StartBackupWork(ctx, domain.BackupWork{Kind: BackupWorkBackup, Backup: b}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.FinishBackup(ctx, b.ID, []domain.BackupDisk{{File: "disk-0.img.gz"}}, ""); err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	d := ready("data", "td-"+sfx)
+	old := ready("platform", "tp-"+sfx)
+	exec(t, db, `UPDATE backup_store SET last_project = ''`)
+	for i := range 3 {
+		if _, err := db.CreateVolumeFromBackup(ctx, "data", fmt.Sprintf("tr%d-%s", i, sfx), d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waiting := mustBackup(t, db, "platform", "tw-"+sfx, createTestVolume(t, db, ctx, "platform", "tw-src-"+sfx))
+	take := func() domain.BackupWork {
+		t.Helper()
+		w, ok, err := db.NextBackupWork(ctx)
+		if err != nil || !ok {
+			t.Fatalf("next: %v %v", ok, err)
+		}
+		if err := db.StartBackupWork(ctx, w); err != nil {
+			t.Fatal(err)
+		}
+		switch w.Kind {
+		case BackupWorkRestore:
+			err = db.FinishRestore(ctx, w.Volume.ID, "")
+		case BackupWorkDelete:
+			err = db.FinishBackupDelete(ctx, w.Backup.ID)
+		default:
+			err = db.FinishBackup(ctx, w.Backup.ID, nil, "")
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+	if w := take(); w.Kind != BackupWorkRestore || w.Volume.ProjectID != "data" {
+		t.Fatalf("first: %s of %s", w.Kind, w.Backup.ProjectID)
+	}
+	// Another project's backup to delete goes first: it frees space for the copy that is its turn.
+	if err := db.MarkBackupDeleting(ctx, "platform", old.ID); err != nil {
+		t.Fatal(err)
+	}
+	if w := take(); w.Kind != BackupWorkDelete || w.Backup.ID != old.ID {
+		t.Fatalf("second: %s %s, want delete %s", w.Kind, w.Backup.ID, old.ID)
+	}
+	if w := take(); w.Kind != BackupWorkBackup || w.Backup.ID != waiting.ID {
+		t.Fatalf("third: %s %s, want backup %s", w.Kind, w.Backup.ID, waiting.ID)
+	}
+	if w := take(); w.Kind != BackupWorkRestore || w.Volume.ProjectID != "data" {
+		t.Fatalf("fourth: %s of %s", w.Kind, w.Backup.ProjectID)
 	}
 }
