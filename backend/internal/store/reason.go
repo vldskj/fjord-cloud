@@ -124,6 +124,8 @@ var imageReasons = []reasonRule{
 	{"SOURCE_SNAPSHOT_GONE", []string{domain.FailImageSnapshotGone}},
 	{"SOURCE_SNAPSHOT_FAILED", []string{domain.FailImageSnapshotFailed}},
 	{"IMAGE_CACHE_NOT_MADE", []string{domain.FailImageCacheNotCreated}},
+	{"IMAGE_FORMAT", []string{domain.FailImageFormatRefused}},
+	{"IMAGE_IMPORT_FAILED", []string{domain.FailImageImport}},
 	{"IMAGE_TOO_LARGE", []string{"DataVolume too small to contain image", "is larger than the reported available storage",
 		"A larger PVC is required", "no space left on device", "disk quota exceeded"}},
 	{"IMAGE_FORMAT", []string{"Invalid format ", "invalid because it has invalid backing file", "could not create gzip reader",

@@ -9,6 +9,10 @@ import (
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/mover"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"strconv"
 )
 
 // A failure's code is read from its message, as the line and the mover write it; one that is none of theirs is UNKNOWN.
@@ -149,9 +153,10 @@ func TestImageReason(t *testing.T) {
 		"원본 스냅샷이 사라졌습니다":      "SOURCE_SNAPSHOT_GONE",
 		"원본 스냅샷을 만들지 못했습니다":   "SOURCE_SNAPSHOT_FAILED",
 		`the image cache could not be created: DataVolume.cdi.kubevirt.io "image-a" is invalid: spec: Required value`: "IMAGE_CACHE_NOT_MADE",
-		"the image import failed": "UNKNOWN",
-		"something new":           "UNKNOWN",
-		"":                        "",
+		"the image import failed": "IMAGE_IMPORT_FAILED",
+		"쓸 수 없는 형식입니다. qcow2, raw, iso 파일 하나로 다시 등록하세요": "IMAGE_FORMAT",
+		"something new": "UNKNOWN",
+		"":              "",
 	} {
 		if got := ImageReason(message); got != want {
 			t.Errorf("%q: %q, want %q", message, got, want)
@@ -197,5 +202,69 @@ func TestRevertReason(t *testing.T) {
 		if got := RevertReason(message); got != want {
 			t.Errorf("%q: %q, want %q", message, got, want)
 		}
+	}
+}
+
+// The words this console writes as a failed image's statusMessage are each a constant of domain's that a code is read
+// from, never words written where the image is failed: a member would read those as UNKNOWN.
+func TestEveryImageFailureOfOursHasACode(t *testing.T) {
+	fset := token.NewFileSet()
+	failures, err := parser.ParseFile(fset, "../domain/failures.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ours := 0
+	ast.Inspect(failures, func(n ast.Node) bool {
+		spec, ok := n.(*ast.ValueSpec)
+		if !ok || len(spec.Values) != 1 || !strings.HasPrefix(spec.Names[0].Name, "FailImage") {
+			return true
+		}
+		words, _ := strconv.Unquote(spec.Values[0].(*ast.BasicLit).Value)
+		ours++
+		if code := ImageReason(words); code == "" || code == unknownReason {
+			t.Errorf("domain.%s %q is read as %q", spec.Names[0].Name, words, code)
+		}
+		return true
+	})
+	if ours < 7 {
+		t.Fatalf("found %d of domain's image failures", ours)
+	}
+	// Where an image is failed: the image cache, an upload, and what the API does to old images when it starts.
+	for _, file := range []string{"../kubevirt/image_cache.go", "../httpapi/image_upload.go", "../../cmd/api/main.go"} {
+		parsed, err := parser.ParseFile(fset, file, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(parsed, func(n ast.Node) bool {
+			var words ast.Expr
+			switch n := n.(type) {
+			case *ast.CallExpr:
+				name := ""
+				switch fun := n.Fun.(type) {
+				case *ast.Ident:
+					name = fun.Name
+				case *ast.SelectorExpr:
+					name = fun.Sel.Name
+				}
+				if (name == "fail" || name == "FailImageUpload") && len(n.Args) > 0 {
+					words = n.Args[len(n.Args)-1]
+				}
+			case *ast.KeyValueExpr:
+				if key, ok := n.Key.(*ast.Ident); ok && key.Name == "StatusMessage" {
+					words = n.Value
+				}
+			}
+			for words != nil {
+				if binary, ok := words.(*ast.BinaryExpr); ok {
+					words = binary.X // the words a message begins with
+					continue
+				}
+				if literal, ok := words.(*ast.BasicLit); ok && literal.Kind == token.STRING {
+					t.Errorf("%s: an image fails with words of its own, %s, not domain's", fset.Position(literal.Pos()), literal.Value)
+				}
+				break
+			}
+			return true
+		})
 	}
 }

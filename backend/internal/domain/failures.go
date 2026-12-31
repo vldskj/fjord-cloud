@@ -53,6 +53,7 @@ const (
 	FailImageDataLost        = "이미지 데이터가 사라졌습니다"
 	FailImageSnapshotGone    = "원본 스냅샷이 사라졌습니다"
 	FailImageSnapshotFailed  = "원본 스냅샷을 만들지 못했습니다"
+	FailImageFormatRefused   = "쓸 수 없는 형식입니다. qcow2, raw, iso 파일 하나로 다시 등록하세요"
 	FailImageImport          = "the image import failed"
 	FailImageCacheNotCreated = "the image cache could not be created: "
 	FailRevertDiskNotMade    = "the cluster could not make the new disk"
