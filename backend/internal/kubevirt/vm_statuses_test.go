@@ -76,7 +76,7 @@ func TestStatusesAreThoseOfOneVMAtATime(t *testing.T) {
 		vms = append(vms, vm)
 		return vm
 	}
-	for a, vmStatus := range []string{"-", "", "Provisioning", "Starting", "Running", "Stopping", "Stopped", "Terminating", "ErrorUnschedulable", "ErrorPvcNotFound", "DataVolumeError", "CrashLoopBackOff"} {
+	for a, vmStatus := range []string{"-", "", "Provisioning", "Starting", "Running", "Stopping", "Stopped", "Terminating", "ErrorUnschedulable", "ErrorPvcNotFound", "DataVolumeError", "CrashLoopBackOff", "ErrImagePull", "Unknown"} {
 		for b, phase := range []string{"-", "", "Pending", "Scheduling", "Running", "Succeeded", "Failed"} {
 			for c, disk := range []string{"-", "", "Pending", "ImportInProgress", "Succeeded", "Failed"} {
 				add(fmt.Sprintf("web-%d-%d-%d", a, b, c), "web", vmStatus, phase, disk)

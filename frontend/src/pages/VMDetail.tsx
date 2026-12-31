@@ -133,6 +133,8 @@ export function VMDetail() {
   const reverting = status === "Reverting";
   const deleting = status === "Deleting";
   const paused = status === "Paused";
+  // The cluster goes on trying to start it.
+  const startFailure = status === "Failed" && { CrashLoopBackOff: t.detailStartRetried, ImagePullBackOff: t.detailImageNotPulled }[data.failureReason];
   // A stopping guest still runs, and one that does not shut down is watched from its console, while the API says so.
   const consoleOpen = data.consoleAvailable;
   // A VM made from a backup cannot start until its disks are filled and, if held, kept; while it is being filled it
@@ -404,7 +406,12 @@ export function VMDetail() {
             : { root: t.detailFailedRoot, media: t.detailFailedMedia, installIso: t.detailFailedCdrom, driverIso: t.detailFailedCdrom }[data.failedDisk.kind]}
         </Alert>
       )}
-      {!data.failedDisk && (data.failureReason || data.failureMessage) && (
+      {!data.failedDisk && startFailure && (
+        <Alert tone="error" title={t.detailFailure}>
+          {startFailure}
+        </Alert>
+      )}
+      {!data.failedDisk && !startFailure && (data.failureReason || data.failureMessage) && (
         <Alert tone="error" title={t.detailFailure}>
           {data.failureReason && <strong className="mono">{data.failureReason}</strong>}{" "}
           {data.failureReason === "FailedBackendStorageCreate" ? t.detailNoVMStateStorage : data.failureMessage}
