@@ -25,7 +25,7 @@ func (s *fakeCatalogStore) CreateImage(_ context.Context, projectID string, inpu
 	if s.createImageErr != nil {
 		return domain.Image{}, s.createImageErr
 	}
-	image := domain.Image{ID: projectID + "-" + input.Name, ProjectID: projectID, Name: input.Name, OSType: input.OSType, SourceURL: input.SourceURL, Status: "Ready", VirtualSizeBytes: input.VirtualSizeBytes}
+	image := domain.Image{ID: projectID + "-" + input.Name, ProjectID: projectID, Scope: "project", Name: input.Name, OSType: input.OSType, SourceURL: input.SourceURL, Status: "Ready", VirtualSizeBytes: input.VirtualSizeBytes}
 	s.images = append(s.images, image)
 	return image, nil
 }

@@ -100,6 +100,9 @@ func hideHosts(value any, names []string, known bool, shares []domain.StorageSha
 				}
 			}
 		}
+		if source, ok := value["sourceUrl"].(string); ok && value["scope"] != "project" {
+			value["sourceUrl"] = serverAndPath(source)
+		}
 		_, code := value["code"] // an error of this API, in its own words
 		program, _ := value["messageFromProgram"].(bool)
 		for key, item := range value {
@@ -115,7 +118,7 @@ func hideHosts(value any, names []string, known bool, shares []domain.StorageSha
 			case code:
 				value[key] = hideHostNames(hideShares(text, shares), names) // an address in it is one that the user gave
 			default:
-				value[key] = hideServers(hideHostNames(hideShares(hideStorage(text), shares), names))
+				value[key] = hideServers(hideHostNames(hideShares(hideStorage(shortAddresses(text)), shares), names))
 			}
 		}
 	}
