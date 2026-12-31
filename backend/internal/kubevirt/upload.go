@@ -81,6 +81,17 @@ func (u *Uploader) phase(ctx context.Context, image domain.Image) (string, error
 	return statusField(dv, "phase"), nil
 }
 
+// FileRefusedError is CDI's upload server saying it got the whole file and could not make a disk of it: a damaged or
+// unknown format, or a disk larger than its volume. Words are the server's own.
+type FileRefusedError struct{ Words string }
+
+func (e *FileRefusedError) Error() string { return e.Words }
+
+// uploadServerRefused begins what CDI v1.67.0's upload server answers when it could not make a disk of a file
+// (pkg/uploadserver/uploadserver.go handleStreamError), with 400 when the disk is too large and 500 otherwise. The
+// proxy passes it on as it is (pkg/uploadproxy/uploadproxy.go proxyUploadRequest).
+const uploadServerRefused = "Saving stream failed: "
+
 // Send streams body (size bytes) into the image's DataVolume. It returns when the proxy has taken it all.
 func (u *Uploader) Send(ctx context.Context, image domain.Image, body io.Reader, size int64) error {
 	dataVolume := image.CacheVolume
@@ -110,6 +121,10 @@ func (u *Uploader) Send(ctx context.Context, image domain.Image, body io.Reader,
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		message, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		words := strings.TrimSpace(string(message))
+		if (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusInternalServerError) && strings.HasPrefix(words, uploadServerRefused) {
+			return &FileRefusedError{Words: words}
+		}
 		return fmt.Errorf("upload to %s: %s: %s", dataVolume, resp.Status, strings.TrimSpace(string(message)))
 	}
 	return nil

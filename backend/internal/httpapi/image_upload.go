@@ -268,7 +268,15 @@ func receiveUpload(w http.ResponseWriter, r *http.Request, deps Dependencies, st
 			log.Printf("upload %s: progress: %v", imageID, err)
 		}
 	}}
-	if err := deps.ImageUploader.Send(stream, *image, counter, want.size); err != nil || counter.sent != want.size {
+	err = deps.ImageUploader.Send(stream, *image, counter, want.size)
+	if refused := (*kubevirt.FileRefusedError)(nil); errors.As(err, &refused) {
+		// The cluster got the file and could not make a disk of it: sending it again would not help.
+		log.Printf("upload %s: refused after %d of %d bytes: %v", imageID, counter.sent, want.size, err)
+		fail(refused.Words)
+		writeError(w, http.StatusUnprocessableEntity, "IMAGE_FILE_REFUSED", "the cluster could not make a disk of the file")
+		return
+	}
+	if err != nil || counter.sent != want.size {
 		log.Printf("upload %s: sent %d of %d bytes: %v", imageID, counter.sent, want.size, err)
 		fail(uploadBroken)
 		writeError(w, http.StatusBadGateway, "IMAGE_UPLOAD_FAILED", "the upload broke off")

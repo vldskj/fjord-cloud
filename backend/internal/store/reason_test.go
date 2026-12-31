@@ -161,6 +161,10 @@ func TestImageReason(t *testing.T) {
 		`the image cache could not be created: DataVolume.cdi.kubevirt.io "image-a" is invalid: spec: Required value`: "IMAGE_CACHE_NOT_MADE",
 		"the image import failed": "IMAGE_IMPORT_FAILED",
 		"쓸 수 없는 형식입니다. qcow2, raw, iso 파일 하나로 다시 등록하세요": "IMAGE_FORMAT",
+		// CDI v1.67.0's upload server, for a file it got whole (pkg/uploadserver/uploadserver.go handleStreamError).
+		"Saving stream failed: Unable to process data: Invalid format vmdk for image /scratch/tmpimage":                            "IMAGE_FORMAT",
+		"Saving stream failed: effective image size is larger than the reported available storage: write: no space left on device": "IMAGE_TOO_LARGE",
+		"Saving stream failed: Unable to transfer source data to scratch space: unexpected EOF":                                    "UNKNOWN",
 		"something new": "UNKNOWN",
 		"":              "",
 	} {

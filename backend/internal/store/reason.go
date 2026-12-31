@@ -135,6 +135,10 @@ var imageReasons = []reasonRule{
 	{"IMAGE_DOWNLOAD_BROKEN", []string{"Unable to transfer source data to "}},
 }
 
+// uploadServerRefused begins the words of CDI's upload server for a file it could not make a disk of, as
+// kubevirt.FileRefusedError carries them.
+const uploadServerRefused = "Saving stream failed: "
+
 // httpAnswer is the answer of an image's address that was not 200, as CDI says it.
 var httpAnswer = regexp.MustCompile(`expected status code \d+, got (\d{3})`)
 
@@ -171,6 +175,10 @@ func ImageReason(message string) string {
 	}
 	message = anAddress.ReplaceAllString(message, `""`)
 	if code := reasonOf(message, imageReasons); code != "" {
+		// An upload that broke off after the upload server got the file whole is none the user can tell.
+		if code == "IMAGE_DOWNLOAD_BROKEN" && strings.Contains(message, uploadServerRefused) {
+			return unknownReason
+		}
 		return code
 	}
 	if m := httpAnswer.FindStringSubmatch(message); m != nil {

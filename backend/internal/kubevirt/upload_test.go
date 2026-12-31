@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"io"
 	"math/big"
 	"net/http"
@@ -146,5 +147,36 @@ func TestUploaderLeavesAnotherImagesVolume(t *testing.T) {
 	}
 	if err := uploader.Send(context.Background(), later, strings.NewReader("x"), 1); err != nil || !asked {
 		t.Errorf("its own: %v, %v", asked, err)
+	}
+}
+
+// When CDI's upload server cannot make a disk of the file it got whole, it says so in words of its own (CDI v1.67.0
+// pkg/uploadserver/uploadserver.go handleStreamError); a file that broke off on its way is no such answer.
+func TestUploaderTellsAFileTheClusterRefused(t *testing.T) {
+	for _, tc := range []struct {
+		code    int
+		answer  string
+		refused bool
+	}{
+		{http.StatusInternalServerError, "Saving stream failed: Unable to convert source data to target format: Conversion to Raw failed", true},
+		{http.StatusBadRequest, "Saving stream failed: effective image size is larger than the reported available storage: x", true},
+		{http.StatusInternalServerError, "no space left", false},
+		{http.StatusBadGateway, "", false},
+	} {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.WriteHeader(tc.code)
+			_, _ = io.WriteString(w, tc.answer)
+		}))
+		uploader := NewUploader("fjord-vms", uploadClient(uploadProxyCA(server), uploadVolume(alpineUpload, "UploadReady")), server.URL)
+		err := uploader.Send(context.Background(), alpineUpload, strings.NewReader("x"), 1)
+		server.Close()
+		var refused *FileRefusedError
+		if errors.As(err, &refused) != tc.refused || err == nil {
+			t.Errorf("%d %q: %v, refused %v", tc.code, tc.answer, err, tc.refused)
+		}
+		if tc.refused && refused.Words != tc.answer {
+			t.Errorf("words %q, want %q", refused.Words, tc.answer)
+		}
 	}
 }

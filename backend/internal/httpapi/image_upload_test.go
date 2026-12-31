@@ -464,3 +464,23 @@ func TestRegisterUploadLimitsTheClaimedDiskToTheLargestRootDisk(t *testing.T) {
 		t.Fatalf("1 TiB disk with custom sizes up to 2 TiB: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+// A file the cluster got whole but could not make a disk of is no broken upload: the image keeps the cluster's words,
+// read as a reason of the file, and the answer says it is the file.
+func TestARefusedFileIsNotABrokenUpload(t *testing.T) {
+	f := newUploadFixture(1 << 40)
+	words := "Saving stream failed: Unable to process data: Invalid format vmdk for image /scratch/tmpimage"
+	f.uploader.sendErr = &kubevirt.FileRefusedError{Words: words}
+	file := qcow2File(1<<30, 1000)
+	_, image := f.register(t, "/api/v1/projects/platform/images", file, nil)
+	rec := f.put("/api/v1/projects/platform/images/"+image.ID+"/upload", bytes.NewReader(file), int64(len(file)))
+	if rec.Code != http.StatusUnprocessableEntity || errorCode(t, rec) != "IMAGE_FILE_REFUSED" {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	if got := f.image(image.ID); got.Status != "Failed" || got.StatusMessage != words {
+		t.Fatalf("%s %q", got.Status, got.StatusMessage)
+	}
+	if len(f.cache.deleted) != 1 {
+		t.Fatalf("cache deleted %v", f.cache.deleted)
+	}
+}
