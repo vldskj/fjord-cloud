@@ -124,10 +124,10 @@ func snapshotState(obj *unstructured.Unstructured) SnapshotState {
 	return st
 }
 
-// VirtualMachineHalted says whether a VM is stopped by its user: run strategy Halted and no VMI. A VM whose
-// strategy is Always but whose VMI is briefly gone does not count, as KubeVirt starts it again by itself, nor does
-// one with a start still asked for, which KubeVirt sets back to Always. A VM missing from the cluster cannot run, so it
-// counts as halted.
+// VirtualMachineHalted says whether a VM is stopped by its user: run strategy Halted, acted on by KubeVirt
+// (haltActedOn), and no VMI. A VM whose strategy is Always but whose VMI is briefly gone does not count, as KubeVirt
+// starts it again by itself, nor does one with a start still asked for, which KubeVirt sets back to Always. A VM
+// missing from the cluster cannot run, so it counts as halted.
 func (r *StatusReader) VirtualMachineHalted(ctx context.Context, vmID string) (bool, error) {
 	vm, err := r.get(ctx, schema.GroupVersionResource{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachines"}, vmID)
 	if apierrors.IsNotFound(err) {
@@ -137,6 +137,9 @@ func (r *StatusReader) VirtualMachineHalted(ctx context.Context, vmID string) (b
 		return false, err
 	}
 	if strategy, _, _ := unstructured.NestedString(vm.Object, "spec", "runStrategy"); strategy != "Halted" {
+		return false, nil
+	}
+	if !haltActedOn(vm) {
 		return false, nil
 	}
 	requests, _, _ := unstructured.NestedSlice(vm.Object, "status", "stateChangeRequests")
@@ -150,6 +153,23 @@ func (r *StatusReader) VirtualMachineHalted(ctx context.Context, vmID string) (b
 		return true, nil
 	}
 	return false, err
+}
+
+// haltActedOn says whether KubeVirt's controller has acted on a VM's run strategy Halted: until it has, it may still
+// be making a VMI under the strategy it acted on before, which it then deletes. It keeps the strategy it acted on in
+// status.runStrategy once the VM has had a VMI (kubevirt v1.9.1 pkg/virt-controller/watch/vm/vm.go:2499-2503). One
+// that has had none keeps none: then what it printed tells that it means to start none, as with no VMI it prints
+// Stopped only when it expects none (vm.go:2600-2606), and makes none while a disk is not ready (vm.go:3308-3314).
+func haltActedOn(vm *unstructured.Unstructured) bool {
+	acted, _, _ := unstructured.NestedString(vm.Object, "status", "runStrategy")
+	if acted != "" {
+		return acted == "Halted"
+	}
+	switch printable, _, _ := unstructured.NestedString(vm.Object, "status", "printableStatus"); printable {
+	case "Stopped", "Provisioning", "DataVolumeError", "ErrorPvcNotFound":
+		return true
+	}
+	return false
 }
 
 // SnapshotsSupported says whether the cluster serves VolumeSnapshots: a list answering "not found" means

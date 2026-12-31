@@ -320,3 +320,19 @@ func TestAVMWhoseEndedVMIIsStillThereIsStopping(t *testing.T) {
 		}
 	}
 }
+
+// A VM its user stopped whose stop KubeVirt has not acted on yet is stopping, even when it says stopped: a VMI may
+// still come under the strategy KubeVirt acted on last. Once it has, or when it never started one, it is stopped.
+func TestAStopNotActedOnYetIsStopping(t *testing.T) {
+	dv := objectWithStatus("DataVolume", "Succeeded", "")
+	for acted, want := range map[string]string{"Always": "Stopping", "Halted": "Stopped", "": "Stopped"} {
+		vm := objectWithStatus("VirtualMachine", "Stopped", "")
+		_ = unstructured.SetNestedField(vm.Object, "Halted", "spec", "runStrategy")
+		if acted != "" {
+			_ = unstructured.SetNestedField(vm.Object, acted, "status", "runStrategy")
+		}
+		if got := runtimeStatus(vm, nil, dv); got != want {
+			t.Errorf("acted on %q: %s, want %s", acted, got, want)
+		}
+	}
+}
