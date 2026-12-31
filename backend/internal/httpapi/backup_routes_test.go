@@ -328,9 +328,21 @@ func TestBackupEstimate(t *testing.T) {
 	v := e.volume(t, "data")
 	code, body := e.do(t, http.MethodGet, projectBase+"/volumes/"+v.ID+"/backup-estimate", "")
 	// Each 1 GiB at 40 MiB/s is 25.6 s, plus 60 s: the waiting backup ahead, then its own. A restore reads its disk
-	// three times: to see it is blank, to fill it, and to check it.
-	if code != http.StatusOK || data(body)["seconds"] != float64(2*(26+60)+77+60) {
+	// three times: to see it is blank, to fill it, and to check it. What is ahead, 223 s, is given in steps of five
+	// minutes; its own copy, 86 s, as it is.
+	if code != http.StatusOK || data(body)["seconds"] != float64(300+26+60) {
 		t.Fatalf("estimate: %d %v", code, body)
+	}
+	// Whatever its own size, what is ahead is told in the same step.
+	for gib := range 4 {
+		own, err := e.db.CreateVolume(ctx, "platform", domain.CreateVolumeInput{Name: fmt.Sprintf("own-%d", gib), SizeGiB: gib + 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, body := e.do(t, http.MethodGet, projectBase+"/volumes/"+own.ID+"/backup-estimate", "")
+		if ahead := int64(data(body)["seconds"].(float64)) - copySeconds(own.SizeBytes, 40); ahead != 300 {
+			t.Fatalf("%d GiB: %v, %d s ahead", gib+1, body, ahead)
+		}
 	}
 	if code, body := e.do(t, http.MethodGet, projectBase+"/volumes/nope/backup-estimate", ""); code != http.StatusNotFound {
 		t.Fatalf("unknown volume: %d %v", code, body)

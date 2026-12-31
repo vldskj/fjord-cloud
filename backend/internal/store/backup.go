@@ -79,6 +79,9 @@ ALTER TABLE backups ADD COLUMN IF NOT EXISTS retry_at timestamptz;
 -- store_read_at is when a check last read this store, mark and all. A version before it kept only the last check, so a
 -- last check that went well counts too (GetBackupStore).
 ALTER TABLE backup_store ADD COLUMN IF NOT EXISTS store_read_at timestamptz;
+
+-- Whether the line's last work was a delete: a delete and other work take turns.
+ALTER TABLE backup_store ADD COLUMN IF NOT EXISTS last_was_delete boolean NOT NULL DEFAULT false;
 `
 
 var (
@@ -244,17 +247,33 @@ func (p *Postgres) listBackups(ctx context.Context, where string, args ...any) (
 	return backups, rows.Err()
 }
 
-// nextInTurn picks, among rows of one kind, the oldest of the first project after the one that went last, going round
-// to the first project when none is after it.
+// nextInTurn picks, among rows, the oldest of the first project after the one that went last, going round to the
+// first project when none is after it.
 const nextInTurn = ` ORDER BY (project_id <= (SELECT last_project FROM backup_store)), project_id, created_at, id LIMIT 1`
 
+// waitingInTurn is what waits to be filled or copied, for the first project after the one that went last: its
+// volumes waiting to be made from a backup first, as somebody waits for them, then its VMs, then its backups to
+// copy. Projects take turns across all of these.
+const waitingInTurn = `SELECT kind, id FROM (
+  SELECT 0 AS rank, '` + BackupWorkRestore + `' AS kind, id, project_id, created_at FROM volumes
+    WHERE restore_state = 'Queued' AND vm_id IS NULL AND id <> ALL($1)
+  UNION ALL
+  SELECT 1, '` + BackupWorkRestoreVM + `', id, project_id, created_at FROM virtual_machines WHERE restore_state = 'Queued' AND id <> ALL($1)
+  UNION ALL
+  SELECT 2, '` + BackupWorkBackup + `', id, project_id, created_at FROM backups
+    WHERE status = 'Queued' AND (retry_at IS NULL OR retry_at <= now())
+) w ORDER BY (project_id <= (SELECT last_project FROM backup_store)), project_id, rank, created_at, id LIMIT 1`
+
 // NextBackupWork returns what the line is to do next, and false when it is doing something, or there is nothing to do.
-// Volumes waiting to be made from a backup go first, as somebody waits for them; then backups whose files are to go,
-// as they free space; then backups to copy.
-// Restores of the volumes in skip are passed over: their disks are not ready.
+// A backup whose files are to go, as it frees space, and the work whose turn it is (waitingInTurn) take turns: one
+// delete, then one of the rest, and deletes one after the other only when nothing else waits. When it is a backup's
+// turn, the deletes not tried yet go one after the other first, as they free the room a copy may need; one that failed
+// does not, as it may fail again. A delete does not take a project's turn.
+// Restores of the volumes and VMs in skip are passed over: their disks are not ready.
 func (p *Postgres) NextBackupWork(ctx context.Context, skip ...string) (domain.BackupWork, bool, error) {
 	var kind string
-	if err := p.pool.QueryRow(ctx, `SELECT work_kind FROM backup_store`).Scan(&kind); err != nil {
+	var lastWasDelete bool
+	if err := p.pool.QueryRow(ctx, `SELECT work_kind, last_was_delete FROM backup_store`).Scan(&kind, &lastWasDelete); err != nil {
 		return domain.BackupWork{}, false, err
 	}
 	if kind != "" {
@@ -263,44 +282,61 @@ func (p *Postgres) NextBackupWork(ctx context.Context, skip ...string) (domain.B
 	if skip == nil {
 		skip = []string{}
 	}
-	// A volume a VM's restore fills is attached to that VM, and is filled with it.
-	v, err := scanVolume(p.pool.QueryRow(ctx, `SELECT `+volumeSelectColumns+` FROM volumes
-WHERE restore_state = 'Queued' AND vm_id IS NULL AND id <> ALL($1)`+nextInTurn, skip))
-	if err == nil {
+	var next, id string
+	if err := p.pool.QueryRow(ctx, waitingInTurn, skip).Scan(&next, &id); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return domain.BackupWork{}, false, err
+	}
+	untried := false
+	if next == BackupWorkBackup {
+		if err := p.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM backups WHERE status = $1 AND retry_at IS NULL)`,
+			domain.BackupDeleting).Scan(&untried); err != nil {
+			return domain.BackupWork{}, false, err
+		}
+	}
+	if next == "" || !lastWasDelete || untried {
+		// One not tried yet goes before one that failed: a backup waits for those.
+		b, err := scanBackup(p.pool.QueryRow(ctx, `SELECT `+backupSelectColumns+` FROM backups
+WHERE status = $1 AND (retry_at IS NULL OR retry_at <= now())
+ORDER BY retry_at IS NOT NULL, (project_id <= (SELECT last_project FROM backup_store)), project_id, created_at, id LIMIT 1`,
+			domain.BackupDeleting))
+		if err == nil {
+			return domain.BackupWork{Kind: BackupWorkDelete, Backup: b}, true, nil
+		}
+		if !errors.Is(err, ErrBackupNotFound) || next == "" {
+			return domain.BackupWork{}, false, ignoreNotFound(err, ErrBackupNotFound)
+		}
+	}
+	switch next {
+	case BackupWorkRestore:
+		// A volume a VM's restore fills is attached to that VM, and is filled with it.
+		v, err := scanVolume(p.pool.QueryRow(ctx, `SELECT `+volumeSelectColumns+` FROM volumes WHERE id = $1`, id))
+		if err != nil {
+			return domain.BackupWork{}, false, err
+		}
 		age, err := ageOf(ctx, p.pool, "volumes", v.ID)
 		if err != nil {
 			return domain.BackupWork{}, false, err
 		}
 		b, err := p.GetBackup(ctx, v.ProjectID, v.SourceBackupID)
 		return domain.BackupWork{Kind: BackupWorkRestore, Backup: b, Volume: v, Age: age}, err == nil, err
-	}
-	if !errors.Is(err, ErrVolumeNotFound) {
-		return domain.BackupWork{}, false, err
-	}
-	var vmID string
-	err = p.pool.QueryRow(ctx, `SELECT id FROM virtual_machines WHERE restore_state = 'Queued' AND id <> ALL($1)`+nextInTurn, skip).Scan(&vmID)
-	if err == nil {
-		vm, volumes, b, err := p.vmRestoreWork(ctx, p.pool, vmID)
+	case BackupWorkRestoreVM:
+		vm, volumes, b, err := p.vmRestoreWork(ctx, p.pool, id)
 		if err != nil {
 			return domain.BackupWork{}, false, err
 		}
-		age, err := ageOf(ctx, p.pool, "virtual_machines", vmID)
+		age, err := ageOf(ctx, p.pool, "virtual_machines", id)
 		return domain.BackupWork{Kind: BackupWorkRestoreVM, Backup: b, VM: vm, Volumes: volumes, Age: age}, err == nil, err
 	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return domain.BackupWork{}, false, err
+	b, err := scanBackup(p.pool.QueryRow(ctx, `SELECT `+backupSelectColumns+` FROM backups WHERE id = $1`, id))
+	return domain.BackupWork{Kind: BackupWorkBackup, Backup: b}, err == nil, err
+}
+
+// ignoreNotFound is err, or nil when it is notFound.
+func ignoreNotFound(err, notFound error) error {
+	if errors.Is(err, notFound) {
+		return nil
 	}
-	for _, w := range []struct{ kind, status string }{{BackupWorkDelete, domain.BackupDeleting}, {BackupWorkBackup, domain.BackupQueued}} {
-		b, err := scanBackup(p.pool.QueryRow(ctx, `SELECT `+backupSelectColumns+` FROM backups
-WHERE status = $1 AND (retry_at IS NULL OR retry_at <= now())`+nextInTurn, w.status))
-		if err == nil {
-			return domain.BackupWork{Kind: w.kind, Backup: b}, true, nil
-		}
-		if !errors.Is(err, ErrBackupNotFound) {
-			return domain.BackupWork{}, false, err
-		}
-	}
-	return domain.BackupWork{}, false, nil
+	return err
 }
 
 // workID is what work_id holds for a piece of work: the volume of a restore, the backup otherwise.
@@ -354,7 +390,11 @@ WHERE id = $1 AND status = 'Queued'`, w.Backup.ID)
 		if tag.RowsAffected() == 0 {
 			return ErrBackupWorkGone
 		}
-		return takeLine(ctx, tx, w.Kind, workID(w), w.Backup.ProjectID)
+		project := w.Backup.ProjectID
+		if w.Kind == BackupWorkDelete {
+			project = "" // it takes no project's turn
+		}
+		return takeLine(ctx, tx, w.Kind, workID(w), project)
 	})
 }
 
@@ -362,6 +402,7 @@ WHERE id = $1 AND status = 'Queued'`, w.Backup.ID)
 func takeLine(ctx context.Context, tx pgx.Tx, kind, id, project string) error {
 	_, err := tx.Exec(ctx, `
 UPDATE backup_store SET work_kind = $1, work_id = $2, last_project = CASE WHEN $3 = '' THEN last_project ELSE $3 END,
+  last_was_delete = CASE WHEN $1 = '`+BackupWorkCheck+`' THEN last_was_delete ELSE $1 = '`+BackupWorkDelete+`' END,
   work_started = false, work_progress = 0, work_progress_at = now(), work_outcome_at = NULL, work_failure = '', work_result = ''`,
 		kind, id, project)
 	return err
