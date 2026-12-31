@@ -93,6 +93,16 @@ test("each of three storages is told of by its name", async ({ page }) => {
   await shot(page, "storage-three");
 });
 
+test("a storage that was never read is told of by its volume", async ({ page }) => {
+  await serve(page, [storage("nfs-main", 40), storage("", null, { kind: "unread", vmDisks: false, system: true, claim: "fjord-system/fjord-postgres", driver: "", server: "", path: "", allocatedBytes: null })]);
+  await page.goto("/admin/cluster");
+  await expect(stat(page, "저장소")).toContainText("1 / 2개 정상");
+  await expect(card(page, "저장소 (2)").getByRole("row").nth(2)).toHaveText("확인 안 됨볼륨 fjord-system/fjord-postgres확인 안 됨확인 안 됨시스템확인 안 됨—");
+  await expect(card(page, "저장소 (2)").getByRole("link")).toHaveCount(1); // there is no page of it
+  await expect(alerts(page)).toHaveCount(0);
+  await shot(page, "storage-never-read");
+});
+
 for (const [percent, text, role] of [[79.9, "정상", ""], [80, "남은 양 적음", "status"], [90, "남은 양 매우 적음", "alert"]] as const) {
   test(`a storage that is ${percent}% full is ${text}`, async ({ page }) => {
     await serve(page, [], { "/admin/storages/nfs-main": { ...storage("nfs-main", percent), ...given }, "/admin/storages/nfs-main/usage": usageOf(60, 60, percent * 10) });

@@ -66,11 +66,25 @@ func TestStorages(t *testing.T) {
 	if got, err := storages.Storages(context.Background()); err == nil || !slices.Equal(got, want) {
 		t.Errorf("without the cluster: %+v %v", got, err)
 	}
-	// When it never did, that of VMs' disks is there all the same.
+	// When it never did, that of VMs' disks is there all the same, and so is that of the own volume, whose name is not known.
 	storages, _ = storagesOf(t)
 	storages.client = client
-	if got, err := storages.Storages(context.Background()); err == nil || !slices.Equal(got, []domain.Storage{{Name: "fast", Kind: domain.StorageUnread, VMDisks: true}}) {
+	if got, err := storages.Storages(context.Background()); err == nil || !slices.Equal(got, []domain.Storage{{Name: "fast", Kind: domain.StorageUnread, VMDisks: true},
+		{Kind: domain.StorageUnread, System: true, Claim: "fjord-vms/db"}}) {
 		t.Errorf("never read: %+v %v", got, err)
+	}
+	if answered, _ := storages.Answers(context.Background()); len(answered) != 0 {
+		t.Errorf("one that was never read answers: %v", answered)
+	}
+	// Once it was read it is no longer apart.
+	away = false
+	if got, _ := storages.Storages(context.Background()); len(got) != 2 || got[1].Name != "slow" || got[1].Claim != "" {
+		t.Errorf("read at last: %+v", got)
+	}
+	// A claim that is not there, as one misspelled, is not passed over either.
+	storages.claims = append(storages.claims, claimKey{"fjord-vms", "bd"})
+	if got, err := storages.Storages(context.Background()); err == nil || len(got) != 3 || got[2].Claim != "fjord-vms/bd" || got[2].Name != "" {
+		t.Errorf("no such claim: %+v %v", got, err)
 	}
 	// One storage for all is one, and both things.
 	away = false

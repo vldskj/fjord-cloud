@@ -113,12 +113,19 @@ func volumeOf(claim *unstructured.Unstructured, rank int) (sharedVolume, bool) {
 }
 
 // Storages returns the storages, that of VMs' disks first and the others by name. They are there also with an error: as
-// they last were, or with StorageUnread.
+// they last were, or with StorageUnread. Last are those of own volumes that were never read, by their claims.
 func (s *Storages) Storages(ctx context.Context) ([]domain.Storage, error) {
 	classes, err := s.classes(ctx)
 	storages := make([]domain.Storage, len(classes))
 	for i, class := range classes {
 		storages[i] = class.Storage
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, key := range s.claims {
+		if _, read := s.volumes[key]; !read {
+			storages = append(storages, domain.Storage{Kind: domain.StorageUnread, System: true, Claim: key.namespace + "/" + key.name})
+		}
 	}
 	return storages, err
 }

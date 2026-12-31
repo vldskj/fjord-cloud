@@ -99,9 +99,16 @@ export function StorageTable({ storages }: { storages: Storage[] }) {
           {storages.map((storage) => {
             const { usage, allocatedBytes } = storage;
             return (
-              <tr key={storage.name}>
+              <tr key={storage.name || storage.claim}>
                 <td>
-                  <Link to={storagePath(storage.name)}>{storage.name}</Link>
+                  {storage.claim ? (
+                    <div className="cell-main">
+                      <span className="muted">{t.statusUnknown}</span>
+                      <span className="cell-sub">{fill(t.storageOfVolume, { name: storage.claim })}</span>
+                    </div>
+                  ) : (
+                    <Link to={storagePath(storage.name)}>{storage.name}</Link>
+                  )}
                 </td>
                 <td>{kindText(storage, t)}</td>
                 <td>
