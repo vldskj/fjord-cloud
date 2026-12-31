@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	"github.com/vldskj/fjord-cloud/backend/internal/testdb"
 )
 
 func TestNewPostgresRejectsEmptyDatabaseURL(t *testing.T) {
@@ -20,10 +20,7 @@ func TestNewPostgresRejectsEmptyDatabaseURL(t *testing.T) {
 }
 
 func TestPostgresAppliesSchemaAndSeedsCatalog(t *testing.T) {
-	databaseURL := os.Getenv("FJORD_STORE_TEST_DATABASE_URL")
-	if databaseURL == "" {
-		t.Skip("FJORD_STORE_TEST_DATABASE_URL is required for store integration tests")
-	}
+	databaseURL := testdb.URL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	db, err := NewPostgres(databaseURL)
@@ -82,10 +79,7 @@ func TestPostgresAppliesSchemaAndSeedsCatalog(t *testing.T) {
 }
 
 func TestPostgresCreatesVirtualMachineProvisioningPlan(t *testing.T) {
-	databaseURL := os.Getenv("FJORD_STORE_TEST_DATABASE_URL")
-	if databaseURL == "" {
-		t.Skip("FJORD_STORE_TEST_DATABASE_URL is required for store integration tests")
-	}
+	databaseURL := testdb.URL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	db, err := NewPostgres(databaseURL)
@@ -133,10 +127,7 @@ func TestPostgresCreatesVirtualMachineProvisioningPlan(t *testing.T) {
 }
 
 func TestPostgresDeletesVirtualMachineRecord(t *testing.T) {
-	databaseURL := os.Getenv("FJORD_STORE_TEST_DATABASE_URL")
-	if databaseURL == "" {
-		t.Skip("FJORD_STORE_TEST_DATABASE_URL is required for store integration tests")
-	}
+	databaseURL := testdb.URL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	db, err := NewPostgres(databaseURL)
@@ -172,10 +163,7 @@ func TestPostgresDeletesVirtualMachineRecord(t *testing.T) {
 }
 
 func TestPostgresRejectsDeletingNATGatewayAnchorWhileOtherPublicSubnetsRemain(t *testing.T) {
-	databaseURL := os.Getenv("FJORD_STORE_TEST_DATABASE_URL")
-	if databaseURL == "" {
-		t.Skip("FJORD_STORE_TEST_DATABASE_URL is required for store integration tests")
-	}
+	databaseURL := testdb.URL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	db, err := NewPostgres(databaseURL)
@@ -214,10 +202,7 @@ func TestPostgresRejectsDeletingNATGatewayAnchorWhileOtherPublicSubnetsRemain(t 
 }
 
 func TestPostgresKeepsSubnetsInsideVPCCIDR(t *testing.T) {
-	databaseURL := os.Getenv("FJORD_STORE_TEST_DATABASE_URL")
-	if databaseURL == "" {
-		t.Skip("FJORD_STORE_TEST_DATABASE_URL is required for store integration tests")
-	}
+	databaseURL := testdb.URL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	db, err := NewPostgres(databaseURL)
@@ -260,10 +245,7 @@ func TestPostgresKeepsSubnetsInsideVPCCIDR(t *testing.T) {
 }
 
 func TestPostgresCreateVirtualMachineReturnsCatalogSentinels(t *testing.T) {
-	databaseURL := os.Getenv("FJORD_STORE_TEST_DATABASE_URL")
-	if databaseURL == "" {
-		t.Skip("FJORD_STORE_TEST_DATABASE_URL is required for store integration tests")
-	}
+	databaseURL := testdb.URL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	db, err := NewPostgres(databaseURL)
@@ -306,10 +288,7 @@ ON CONFLICT (id) DO NOTHING`); err != nil {
 }
 
 func TestPostgresCreatesAndDeletesImages(t *testing.T) {
-	databaseURL := os.Getenv("FJORD_STORE_TEST_DATABASE_URL")
-	if databaseURL == "" {
-		t.Skip("FJORD_STORE_TEST_DATABASE_URL is required for store integration tests")
-	}
+	databaseURL := testdb.URL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	db, err := NewPostgres(databaseURL)
@@ -360,10 +339,7 @@ func TestPostgresCreatesAndDeletesImages(t *testing.T) {
 }
 
 func TestPostgresRejectsMachineTypeTooSmallForImage(t *testing.T) {
-	databaseURL := os.Getenv("FJORD_STORE_TEST_DATABASE_URL")
-	if databaseURL == "" {
-		t.Skip("FJORD_STORE_TEST_DATABASE_URL is required for store integration tests")
-	}
+	databaseURL := testdb.URL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	db, err := NewPostgres(databaseURL)
@@ -415,10 +391,7 @@ func TestPostgresRejectsMachineTypeTooSmallForImage(t *testing.T) {
 }
 
 func TestPostgresPublicImages(t *testing.T) {
-	databaseURL := os.Getenv("FJORD_STORE_TEST_DATABASE_URL")
-	if databaseURL == "" {
-		t.Skip("FJORD_STORE_TEST_DATABASE_URL is required for store integration tests")
-	}
+	databaseURL := testdb.URL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	db, err := NewPostgres(databaseURL)
@@ -516,10 +489,7 @@ func TestPostgresPublicImages(t *testing.T) {
 }
 
 func TestPostgresSeedImagesAreReady(t *testing.T) {
-	databaseURL := os.Getenv("FJORD_STORE_TEST_DATABASE_URL")
-	if databaseURL == "" {
-		t.Skip("FJORD_STORE_TEST_DATABASE_URL is required for store integration tests")
-	}
+	databaseURL := testdb.URL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	db, err := NewPostgres(databaseURL)
@@ -556,10 +526,7 @@ func TestPostgresSeedImagesAreReady(t *testing.T) {
 }
 
 func TestPostgresMachineTypeAdmin(t *testing.T) {
-	databaseURL := os.Getenv("FJORD_STORE_TEST_DATABASE_URL")
-	if databaseURL == "" {
-		t.Skip("FJORD_STORE_TEST_DATABASE_URL is required for store integration tests")
-	}
+	databaseURL := testdb.URL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	db, err := NewPostgres(databaseURL)
@@ -669,10 +636,7 @@ func TestPostgresMachineTypeAdmin(t *testing.T) {
 }
 
 func TestPostgresDeletedSeedMachineTypeStaysDeleted(t *testing.T) {
-	databaseURL := os.Getenv("FJORD_STORE_TEST_DATABASE_URL")
-	if databaseURL == "" {
-		t.Skip("FJORD_STORE_TEST_DATABASE_URL is required for store integration tests")
-	}
+	databaseURL := testdb.URL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	db, err := NewPostgres(databaseURL)
@@ -705,10 +669,7 @@ VALUES ('large', 'Large', 4, 4294967296, 21474836480, true) ON CONFLICT DO NOTHI
 }
 
 func TestPostgresImageCacheStates(t *testing.T) {
-	databaseURL := os.Getenv("FJORD_STORE_TEST_DATABASE_URL")
-	if databaseURL == "" {
-		t.Skip("FJORD_STORE_TEST_DATABASE_URL is required for store integration tests")
-	}
+	databaseURL := testdb.URL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	db, err := NewPostgres(databaseURL)
@@ -796,10 +757,7 @@ func TestPostgresImageCacheStates(t *testing.T) {
 
 // A newer version that was rolled back leaves its tables, whose rows may refer to a subnet.
 func TestPostgresRefusesDeletingSubnetAnUnknownTableUses(t *testing.T) {
-	databaseURL := os.Getenv("FJORD_STORE_TEST_DATABASE_URL")
-	if databaseURL == "" {
-		t.Skip("FJORD_STORE_TEST_DATABASE_URL is required for store integration tests")
-	}
+	databaseURL := testdb.URL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	db, err := NewPostgres(databaseURL)

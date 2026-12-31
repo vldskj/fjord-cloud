@@ -19,15 +19,13 @@ import (
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
 	"github.com/vldskj/fjord-cloud/backend/internal/readonly"
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
+	"github.com/vldskj/fjord-cloud/backend/internal/testdb"
 )
 
 // ownTestDB is a database of the test's own: the backup line is the whole database's.
 func ownTestDB(t *testing.T) (*storepkg.Postgres, string) {
 	t.Helper()
-	admin := os.Getenv("FJORD_STORE_TEST_DATABASE_URL")
-	if admin == "" {
-		t.Skip("FJORD_STORE_TEST_DATABASE_URL is required")
-	}
+	admin := testdb.URL(t)
 	ctx := context.Background()
 	conn, err := pgx.Connect(ctx, admin)
 	if err != nil {

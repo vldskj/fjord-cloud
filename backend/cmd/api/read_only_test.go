@@ -27,6 +27,8 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/scheme"
+
+	"github.com/vldskj/fjord-cloud/backend/internal/testdb"
 )
 
 // The test binary is the API too, so that the test runs it as it is deployed.
@@ -402,10 +404,7 @@ func contents(t *testing.T, databaseURL string) map[string]string {
 // An API with an older database that is read only changes neither the cluster nor the database, and its list is what an
 // API that may write then does.
 func TestReadOnlyTellsWhatWouldChange(t *testing.T) {
-	admin := os.Getenv("FJORD_STORE_TEST_DATABASE_URL")
-	if admin == "" {
-		t.Skip("FJORD_STORE_TEST_DATABASE_URL is required")
-	}
+	admin := testdb.URL(t)
 	if testing.Short() {
 		t.Skip("takes minutes")
 	}

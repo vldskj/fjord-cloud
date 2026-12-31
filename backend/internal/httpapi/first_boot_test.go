@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +15,7 @@ import (
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
+	"github.com/vldskj/fjord-cloud/backend/internal/testdb"
 )
 
 // firstBootUserData is the user data the VM of the last plan gets, as the cluster would be given it; "" without any.
@@ -35,10 +35,7 @@ func firstBootUserData(t *testing.T, prov *recordingProvisioner) string {
 // fields left empty gets user data that leaves the image's accounts alone, and a Windows image, which has no
 // cloud-init, gets none. A request with no cloudInit at all gets none either, unless it mounts new volumes.
 func TestEmptyLoginFieldsReachTheFirstBoot(t *testing.T) {
-	admin := os.Getenv("FJORD_STORE_TEST_DATABASE_URL")
-	if admin == "" {
-		t.Skip("FJORD_STORE_TEST_DATABASE_URL is required")
-	}
+	admin := testdb.URL(t)
 	// A database of its own, so that it neither needs nor touches what other tests leave in the shared one.
 	ctx := context.Background()
 	conn, err := pgx.Connect(ctx, admin)

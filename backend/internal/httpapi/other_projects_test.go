@@ -30,6 +30,7 @@ import (
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
 	storepkg "github.com/vldskj/fjord-cloud/backend/internal/store"
+	"github.com/vldskj/fjord-cloud/backend/internal/testdb"
 )
 
 // projectCall is a request that a member of the project "mine" may make. <kind> stands for the ID of a thing: of an own
@@ -578,10 +579,7 @@ type testDatabases struct {
 
 func newTestDatabases(t *testing.T) *testDatabases {
 	t.Helper()
-	admin := os.Getenv("FJORD_STORE_TEST_DATABASE_URL")
-	if admin == "" {
-		t.Skip("FJORD_STORE_TEST_DATABASE_URL is required")
-	}
+	admin := testdb.URL(t)
 	conn, err := pgx.Connect(context.Background(), admin)
 	if err != nil {
 		t.Fatal(err)

@@ -5,19 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"os"
 	"testing"
 	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+	"github.com/vldskj/fjord-cloud/backend/internal/testdb"
 )
 
 func openStoreTestDB(t *testing.T) (*Postgres, string) {
 	t.Helper()
-	databaseURL := os.Getenv("FJORD_STORE_TEST_DATABASE_URL")
-	if databaseURL == "" {
-		t.Skip("FJORD_STORE_TEST_DATABASE_URL is required for store integration tests")
-	}
+	databaseURL := testdb.URL(t)
 	db, err := NewPostgres(databaseURL)
 	if err != nil {
 		t.Fatalf("new postgres: %v", err)
