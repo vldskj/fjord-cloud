@@ -126,14 +126,15 @@ func (s *turns) count(n int) map[string]int {
 	return seen
 }
 
-// Many backups of one project to delete do not hold back another project's restore: a delete and the work whose turn
-// it is take turns. A backup to copy waits until they are all deleted, as they make the room it may need.
+// Many backups of one project to delete do not hold back another project's restore whose turn it is: a delete and
+// the restore take turns. When a backup's turn comes, the deletes not tried yet go one after the other first, as they
+// make the room it may need.
 func TestManyDeletesDoNotHoldBackARestore(t *testing.T) {
 	s := newTurns(t)
 	s.deleting("data", 6)
 	s.waiting("platform", 1)
 	s.restoring("zeta", 1)
-	s.last("data")
+	s.last("platform")
 	want := "delete data,restore zeta,delete data,delete data,delete data,delete data,delete data,backup platform"
 	if got := strings.Join(s.order(8), ","); got != want {
 		t.Fatalf("order:\n got %s\nwant %s", got, want)
@@ -170,9 +171,10 @@ func TestFailingDeletesDoNotHoldTheLine(t *testing.T) {
 	s.deleting("data", 5)
 	s.waiting("platform", 10)
 	s.restoring("zeta", 10)
-	// Backups wait until each delete has been tried once: the four restores in between are zeta's.
+	// The first backup's turn, second, has the deletes not tried yet go first; then the deletes that failed take turns
+	// with the rest.
 	seen := s.count(20)
-	if seen["delete data"] != 10 || seen["backup platform"] != 3 || seen["restore zeta"] != 7 {
+	if seen["delete data"] != 12 || seen["backup platform"] != 4 || seen["restore zeta"] != 4 {
 		t.Fatalf("twenty turns: %v", seen)
 	}
 }
@@ -226,5 +228,59 @@ func TestADeleteNotTriedGoesBeforeOneThatFailed(t *testing.T) {
 	}
 	if got := strings.Join(s.order(3), ","); got != "delete platform,backup platform,delete platform" {
 		t.Fatalf("order: %s", got)
+	}
+}
+
+// Deletes waiting, and a project that keeps asking for restores, do not hold another project's backup for as many
+// restores as there are deletes: when its turn comes, the deletes go one after the other, then the backup.
+func TestABackupsTurnHasTheDeletesGoFirst(t *testing.T) {
+	s := newTurns(t)
+	s.deleting("data", 12)
+	s.restoring("data", 12)
+	s.waiting("platform", 1)
+	s.last("")
+	want := "delete data,restore data" + strings.Repeat(",delete data", 11) + ",backup platform"
+	if got := strings.Join(s.order(14), ","); got != want {
+		t.Fatalf("order:\n got %s\nwant %s", got, want)
+	}
+}
+
+// Deletes asked while the deletes before a backup go one after the other are done before it too, and still that ends:
+// only backups there are can be deleted, and none is made meanwhile.
+func TestDeletesAskedMeanwhileEnd(t *testing.T) {
+	s := newTurns(t)
+	more := make([]string, 5)
+	for i := range more {
+		more[i] = s.ready("platform").ID
+	}
+	s.deleting("platform", 2)
+	s.waiting("platform", 1)
+	var got []string
+	for range 8 {
+		if len(more) > 0 {
+			if err := s.db.MarkBackupDeleting(s.ctx, "platform", more[0]); err != nil {
+				t.Fatal(err)
+			}
+			more = more[1:]
+		}
+		got = append(got, s.take())
+	}
+	want := strings.TrimPrefix(strings.Repeat(",delete platform", 7), ",") + ",backup platform"
+	if strings.Join(got, ",") != want {
+		t.Fatalf("order:\n got %s\nwant %s", strings.Join(got, ","), want)
+	}
+}
+
+// What a backup's turn costs a restore whose turn comes after it: it waits for the deletes not tried yet, which are
+// as many as the backups there are to delete.
+func TestARestoreAfterABackupsTurnWaitsForItsDeletes(t *testing.T) {
+	s := newTurns(t)
+	s.deleting("data", 6)
+	s.waiting("platform", 1)
+	s.restoring("zeta", 1)
+	s.last("data")
+	want := strings.TrimPrefix(strings.Repeat(",delete data", 6), ",") + ",backup platform,restore zeta"
+	if got := strings.Join(s.order(8), ","); got != want {
+		t.Fatalf("order:\n got %s\nwant %s", got, want)
 	}
 }

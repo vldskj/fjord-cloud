@@ -19,7 +19,8 @@ func backupTestDB(t *testing.T) (*Postgres, context.Context, string) {
 	exec(t, db, `DELETE FROM backups`)
 	exec(t, db, `UPDATE volumes SET restore_state = '' WHERE restore_state <> ''`)
 	exec(t, db, `UPDATE virtual_machines SET restore_state = '' WHERE restore_state <> ''`)
-	exec(t, db, `UPDATE backup_store SET work_kind = '', work_id = '', last_project = '', store_id = '', check_error = '', store_read_at = NULL`)
+	exec(t, db, `UPDATE backup_store SET work_kind = '', work_id = '', last_project = '', store_id = '', check_error = '', store_read_at = NULL,
+  last_was_delete = false`)
 	t.Cleanup(func() {
 		exec(t, db, `DELETE FROM backups`)
 		exec(t, db, `UPDATE volumes SET restore_state = '' WHERE restore_state <> ''`)

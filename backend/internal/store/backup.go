@@ -253,8 +253,7 @@ const nextInTurn = ` ORDER BY (project_id <= (SELECT last_project FROM backup_st
 
 // waitingInTurn is what waits to be filled or copied, for the first project after the one that went last: its
 // volumes waiting to be made from a backup first, as somebody waits for them, then its VMs, then its backups to
-// copy. Projects take turns across all of these. No backup is copied while a backup to delete has not been tried
-// yet: deletes free the room a copy may need. One whose delete failed does not hold copies back, as it may fail again.
+// copy. Projects take turns across all of these.
 const waitingInTurn = `SELECT kind, id FROM (
   SELECT 0 AS rank, '` + BackupWorkRestore + `' AS kind, id, project_id, created_at FROM volumes
     WHERE restore_state = 'Queued' AND vm_id IS NULL AND id <> ALL($1)
@@ -263,13 +262,13 @@ const waitingInTurn = `SELECT kind, id FROM (
   UNION ALL
   SELECT 2, '` + BackupWorkBackup + `', id, project_id, created_at FROM backups
     WHERE status = 'Queued' AND (retry_at IS NULL OR retry_at <= now())
-      AND NOT EXISTS (SELECT 1 FROM backups WHERE status = 'Deleting' AND retry_at IS NULL)
 ) w ORDER BY (project_id <= (SELECT last_project FROM backup_store)), project_id, rank, created_at, id LIMIT 1`
 
 // NextBackupWork returns what the line is to do next, and false when it is doing something, or there is nothing to do.
 // A backup whose files are to go, as it frees space, and the work whose turn it is (waitingInTurn) take turns: one
-// delete, then one of the rest, and deletes one after the other only when nothing else waits. A delete does not take
-// a project's turn.
+// delete, then one of the rest, and deletes one after the other only when nothing else waits. When it is a backup's
+// turn, the deletes not tried yet go one after the other first, as they free the room a copy may need; one that failed
+// does not, as it may fail again. A delete does not take a project's turn.
 // Restores of the volumes and VMs in skip are passed over: their disks are not ready.
 func (p *Postgres) NextBackupWork(ctx context.Context, skip ...string) (domain.BackupWork, bool, error) {
 	var kind string
@@ -287,9 +286,15 @@ func (p *Postgres) NextBackupWork(ctx context.Context, skip ...string) (domain.B
 	if err := p.pool.QueryRow(ctx, waitingInTurn, skip).Scan(&next, &id); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return domain.BackupWork{}, false, err
 	}
-	if next == "" || !lastWasDelete {
-		// One not tried yet goes before one that failed: copies wait for those, and one that fails again would keep
-		// them waiting.
+	untried := false
+	if next == BackupWorkBackup {
+		if err := p.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM backups WHERE status = $1 AND retry_at IS NULL)`,
+			domain.BackupDeleting).Scan(&untried); err != nil {
+			return domain.BackupWork{}, false, err
+		}
+	}
+	if next == "" || !lastWasDelete || untried {
+		// One not tried yet goes before one that failed: a backup waits for those.
 		b, err := scanBackup(p.pool.QueryRow(ctx, `SELECT `+backupSelectColumns+` FROM backups
 WHERE status = $1 AND (retry_at IS NULL OR retry_at <= now())
 ORDER BY retry_at IS NOT NULL, (project_id <= (SELECT last_project FROM backup_store)), project_id, created_at, id LIMIT 1`,
