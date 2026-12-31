@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"regexp"
 	"strings"
 
@@ -10,7 +11,7 @@ import (
 
 // A failure's code is read from its message, which the backup line and the mover write in words of their own; the
 // screens show a short phrase by the code, and the message itself to admins. A message that is none of theirs has no
-// code. httpapi's backup line tests see that each message they make has the code meant.
+// code but UNKNOWN. httpapi's backup line tests see that each message they make has the code meant.
 
 // reasonRule gives a code to a message that holds one of the words, the first rule that matches.
 type reasonRule struct {
@@ -27,6 +28,7 @@ var moverReasons = []reasonRule{
 	{"CHECKSUM", []string{mover.ErrChecksum.Error()}},
 	{"STORE_OTHER", []string{mover.ErrOtherStore.Error(), StoreNotThisOne}},
 	{"STORE_UNREADABLE", []string{mover.ErrStoreRead.Error()}},
+	{"STORE_SPACE_UNREADABLE", []string{mover.ErrSpaceUnreadable.Error()}},
 	{"READ_BACK_DIFFERS", []string{mover.ErrReadBack.Error()}},
 	{"DISK_HAS_DATA", []string{mover.ErrTargetHasData.Error()}},
 	{"DISK_TOO_SMALL", []string{mover.ErrTargetSize.Error()}},
@@ -58,7 +60,7 @@ var restoreReasons = []reasonRule{
 	{"JOB_GONE", []string{domain.FailCopyGone}},
 	{"POD_NOT_STARTED", []string{domain.FailPodNotStarted}},
 	{"STALLED", []string{domain.FailCopyStalled, domain.FailNoProgress}},
-	{"DISK_NOT_READY", []string{domain.FailVolumeDisk}},
+	{"DISK_NOT_READY", []string{domain.FailVolumeDisk, domain.FailBlankDiskNotMade}},
 	{"MOVER_FAILED", []string{domain.FailMover, domain.FailMoverJob, domain.FailMoverPod}},
 }
 
@@ -82,16 +84,20 @@ func reasonOf(message string, rules ...[]reasonRule) string {
 	return ""
 }
 
-// BackupReason is the code of why a backup failed, or why its delete did, read from its message; "" when it has none.
+// unknownReason is the code of a failure whose message is none of the line's or the mover's words.
+const unknownReason = "UNKNOWN"
+
+// BackupReason is the code of why a backup failed, or why its delete did, read from its message; "" when there is
+// none.
 func BackupReason(message string) string {
 	if message == "" {
 		return ""
 	}
-	return reasonOf(message, moverReasons, backupReasons)
+	return cmp.Or(reasonOf(message, moverReasons, backupReasons), unknownReason)
 }
 
-// RestoreReason is the code of why a volume's or a VM's restore failed or is held, read from its message; "" when it
-// has none.
+// RestoreReason is the code of why a volume's or a VM's restore failed or is held, read from its message; "" when
+// there is none.
 func RestoreReason(message string) string {
 	switch {
 	case message == "":
@@ -105,5 +111,5 @@ func RestoreReason(message string) string {
 	if queuedDisk.MatchString(message) {
 		return "DISK_NOT_READY"
 	}
-	return ""
+	return unknownReason
 }

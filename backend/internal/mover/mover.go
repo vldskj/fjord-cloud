@@ -41,6 +41,8 @@ var (
 	ErrReadBack = errors.New("the volume read back does not hold what was written to it")
 	// ErrOtherStore is returned when the store's mark is not the one the database knows, or there is none.
 	ErrOtherStore = errors.New("the backup store is not the one this cloud's database knows")
+	// ErrSpaceUnreadable is a backup whose store's free room could not be read.
+	ErrSpaceUnreadable = errors.New("read the room in the store")
 )
 
 // afterWrite runs on the target after it is written and synced, before it is read back: it drops the target from
@@ -157,7 +159,7 @@ func (c *counter) Write(b []byte) (int, error) {
 func (o Options) roomFor(dir string, more int64) error {
 	s, err := o.Space(dir)
 	if err != nil {
-		return fmt.Errorf("read the room in the store: %w", err)
+		return fmt.Errorf("%w: %w", ErrSpaceUnreadable, err)
 	}
 	if s.Free-more < s.Total*o.ReservePercent/100 {
 		return fmt.Errorf("%w: %d bytes free of %d, %d to keep free, %d more to write", ErrNoRoom, s.Free, s.Total, s.Total*o.ReservePercent/100, more)

@@ -82,6 +82,10 @@ func (w *memberWriter) withoutHosts(value any) (any, error) {
 	return plain, nil
 }
 
+// reasonOf are the fields of a failure's words that have a code: a member gets only the code. Its words are of the
+// cluster and the store, and the screens say the code in words of their own.
+var reasonOf = map[string]string{"statusMessage": "statusReason", "restoreError": "restoreReason"}
+
 func hideHosts(value any, names []string, known bool, shares []domain.StorageShare) {
 	switch value := value.(type) {
 	case []any:
@@ -89,6 +93,13 @@ func hideHosts(value any, names []string, known bool, shares []domain.StorageSha
 			hideHosts(item, names, known, shares)
 		}
 	case map[string]any:
+		for words, code := range reasonOf {
+			if code, ok := value[code].(string); ok && code != "" {
+				if _, ok := value[words]; ok {
+					value[words] = code
+				}
+			}
+		}
 		_, code := value["code"] // an error of this API, in its own words
 		program, _ := value["messageFromProgram"].(bool)
 		for key, item := range value {

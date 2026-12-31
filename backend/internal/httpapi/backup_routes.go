@@ -419,7 +419,7 @@ func registerBackupRoutes(router chi.Router, backups *Backups, store Store, prov
 		// A blank disk of the backup's size, which the line fills in its turn.
 		if err := provisioner.CreateVolume(r.Context(), v); err != nil {
 			log.Printf("provision volume %s from backup %s: %v", v.ID, b.ID, err)
-			if ferr := backups.Store.FailQueuedRestore(r.Context(), v.ID, "the blank disk could not be made"); ferr != nil {
+			if ferr := backups.Store.FailQueuedRestore(r.Context(), v.ID, domain.FailBlankDiskNotMade); ferr != nil {
 				log.Printf("fail restore of %s: %v", v.ID, ferr)
 			}
 			removeFailedVolume(r.Context(), store, provisioner, v)
