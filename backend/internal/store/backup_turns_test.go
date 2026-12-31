@@ -1,0 +1,176 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"testing"
+
+	"github.com/vldskj/fjord-cloud/backend/internal/domain"
+)
+
+// turns runs the line on a database: each piece of work it takes is started and ended at once.
+type turns struct {
+	t           *testing.T
+	db          *Postgres
+	ctx         context.Context
+	sfx         string
+	n           int
+	failDeletes bool // a delete fails, and may be tried again at once, as when each fails after the others' wait
+}
+
+func newTurns(t *testing.T) *turns {
+	db, ctx, sfx := backupTestDB(t)
+	exec(t, db, `INSERT INTO projects (id, name, description) VALUES ('zeta', 'Zeta', '') ON CONFLICT DO NOTHING`)
+	t.Cleanup(func() {
+		exec(t, db, `DELETE FROM backups WHERE project_id = 'zeta'`)
+		exec(t, db, `DELETE FROM volumes WHERE project_id = 'zeta'`)
+		exec(t, db, `DELETE FROM projects WHERE id = 'zeta'`)
+	})
+	return &turns{t: t, db: db, ctx: ctx, sfx: sfx}
+}
+
+func (s *turns) name(what string) string {
+	s.n++
+	return fmt.Sprintf("%s%d-%s", what, s.n, s.sfx)
+}
+
+// ready is a backup of project that is ready.
+func (s *turns) ready(project string) domain.Backup {
+	s.t.Helper()
+	b := mustBackup(s.t, s.db, project, s.name("b"), createTestVolume(s.t, s.db, s.ctx, project, s.name("src")))
+	if err := s.db.StartBackupWork(s.ctx, domain.BackupWork{Kind: BackupWorkBackup, Backup: b}); err != nil {
+		s.t.Fatal(err)
+	}
+	if err := s.db.FinishBackup(s.ctx, b.ID, []domain.BackupDisk{{File: "disk-0.img.gz"}}, ""); err != nil {
+		s.t.Fatal(err)
+	}
+	return b
+}
+
+func (s *turns) deleting(project string, n int) {
+	s.t.Helper()
+	for range n {
+		if err := s.db.MarkBackupDeleting(s.ctx, project, s.ready(project).ID); err != nil {
+			s.t.Fatal(err)
+		}
+	}
+}
+
+func (s *turns) restoring(project string, n int) {
+	s.t.Helper()
+	b := s.ready(project)
+	for range n {
+		if _, err := s.db.CreateVolumeFromBackup(s.ctx, project, s.name("r"), b); err != nil {
+			s.t.Fatal(err)
+		}
+	}
+}
+
+func (s *turns) waiting(project string, n int) {
+	s.t.Helper()
+	for range n {
+		mustBackup(s.t, s.db, project, s.name("w"), createTestVolume(s.t, s.db, s.ctx, project, s.name("ws")))
+	}
+}
+
+// last sets the project that went last, as when the line ran before.
+func (s *turns) last(project string) {
+	exec(s.t, s.db, `UPDATE backup_store SET last_project = '`+project+`'`)
+}
+
+// take runs the next piece of work, and says what it was: its kind and its project, as "restore data".
+func (s *turns) take() string {
+	s.t.Helper()
+	w, ok, err := s.db.NextBackupWork(s.ctx)
+	if err != nil || !ok {
+		s.t.Fatalf("next: %v %v", ok, err)
+	}
+	if err := s.db.StartBackupWork(s.ctx, w); err != nil {
+		s.t.Fatal(err)
+	}
+	switch w.Kind {
+	case BackupWorkRestore:
+		err = s.db.FinishRestore(s.ctx, w.Volume.ID, "")
+	case BackupWorkDelete:
+		if s.failDeletes {
+			err = s.db.FailBackupDelete(s.ctx, w.Backup.ID, "the store did not answer")
+			exec(s.t, s.db, `UPDATE backups SET retry_at = NULL WHERE id = '`+w.Backup.ID+`'`)
+		} else {
+			err = s.db.FinishBackupDelete(s.ctx, w.Backup.ID)
+		}
+	default:
+		err = s.db.FinishBackup(s.ctx, w.Backup.ID, nil, "")
+	}
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return w.Kind + " " + w.Backup.ProjectID
+}
+
+func (s *turns) count(n int) map[string]int {
+	s.t.Helper()
+	seen := map[string]int{}
+	for range n {
+		seen[s.take()]++
+	}
+	return seen
+}
+
+// Many backups of one project to delete do not hold back another project's restore: a delete and the work whose turn
+// it is take turns.
+func TestManyDeletesDoNotHoldBackARestore(t *testing.T) {
+	s := newTurns(t)
+	s.deleting("data", 6)
+	s.waiting("platform", 1)
+	s.restoring("zeta", 1)
+	s.last("data")
+	seen := s.count(4)
+	if seen["restore zeta"] != 1 || seen["backup platform"] != 1 || seen["delete data"] != 2 {
+		t.Fatalf("the first four: %v", seen)
+	}
+}
+
+// Deletes that fail and are tried again do not hold the line: the work whose turn it is gets every other turn.
+func TestFailingDeletesDoNotHoldTheLine(t *testing.T) {
+	s := newTurns(t)
+	s.failDeletes = true
+	s.deleting("data", 5)
+	s.waiting("platform", 10)
+	s.restoring("zeta", 10)
+	seen := s.count(20)
+	if seen["delete data"] != 10 || seen["backup platform"] != 5 || seen["restore zeta"] != 5 {
+		t.Fatalf("twenty turns: %v", seen)
+	}
+}
+
+// A project whose volumes wait to be filled one after the other does not hold back another's delete.
+func TestRestoresDoNotHoldBackADelete(t *testing.T) {
+	s := newTurns(t)
+	s.restoring("data", 8)
+	s.deleting("platform", 1)
+	s.last("")
+	if got := s.take(); got != "delete platform" {
+		t.Fatalf("first: %s", got)
+	}
+}
+
+// All of these at once: deletes that keep failing, and two projects with restores and backups waiting.
+func TestTurnsWithEverythingWaiting(t *testing.T) {
+	s := newTurns(t)
+	s.failDeletes = true
+	s.deleting("zeta", 3)
+	s.restoring("data", 6)
+	s.waiting("data", 3)
+	s.restoring("platform", 3)
+	s.waiting("platform", 6)
+	seen := s.count(24)
+	if seen["delete zeta"] != 12 {
+		t.Fatalf("deletes: %v", seen)
+	}
+	if data, platform := seen["restore data"]+seen["backup data"], seen["restore platform"]+seen["backup platform"]; data != 6 || platform != 6 {
+		t.Fatalf("the projects: %v", seen)
+	}
+	if seen["restore data"] < 3 || seen["restore platform"] != 3 {
+		t.Fatalf("restores go first in their project: %v", seen)
+	}
+}

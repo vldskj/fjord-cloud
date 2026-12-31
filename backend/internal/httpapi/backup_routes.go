@@ -76,18 +76,19 @@ func (b *Backups) estimate(ctx context.Context, bytes int64) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	seconds := copySeconds(bytes, b.ReadMiBps)
+	var ahead int64
 	// A restore reads its disk three times: to see it is blank, to fill it, and to check it.
 	for _, size := range restores {
-		seconds += copySeconds(3*size, b.ReadMiBps)
+		ahead += copySeconds(3*size, b.ReadMiBps)
 	}
-	for _, ahead := range all {
-		if ahead.Status == domain.BackupQueued || ahead.Status == domain.BackupRunning {
-			seconds += copySeconds(max(ahead.SizeBytes-ahead.ProgressBytes, 0), b.ReadMiBps)
+	for _, waiting := range all {
+		if waiting.Status == domain.BackupQueued || waiting.Status == domain.BackupRunning {
+			ahead += copySeconds(max(waiting.SizeBytes-waiting.ProgressBytes, 0), b.ReadMiBps)
 		}
 	}
-	// It is given in steps of estimateStep, up.
-	return (seconds + estimateStep - 1) / estimateStep * estimateStep, nil
+	// What is ahead in the line is given in steps of estimateStep, up; its own copy as it is.
+	ahead = (ahead + estimateStep - 1) / estimateStep * estimateStep
+	return ahead + copySeconds(bytes, b.ReadMiBps), nil
 }
 
 // estimateStep is the step an estimate is given in, in seconds.

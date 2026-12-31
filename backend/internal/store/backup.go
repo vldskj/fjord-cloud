@@ -79,6 +79,9 @@ ALTER TABLE backups ADD COLUMN IF NOT EXISTS retry_at timestamptz;
 -- store_read_at is when a check last read this store, mark and all. A version before it kept only the last check, so a
 -- last check that went well counts too (GetBackupStore).
 ALTER TABLE backup_store ADD COLUMN IF NOT EXISTS store_read_at timestamptz;
+
+-- Whether the line's last work was a delete: a delete and other work take turns.
+ALTER TABLE backup_store ADD COLUMN IF NOT EXISTS last_was_delete boolean NOT NULL DEFAULT false;
 `
 
 var (
@@ -262,12 +265,14 @@ const waitingInTurn = `SELECT kind, id FROM (
 ) w ORDER BY (project_id <= (SELECT last_project FROM backup_store)), project_id, rank, created_at, id LIMIT 1`
 
 // NextBackupWork returns what the line is to do next, and false when it is doing something, or there is nothing to do.
-// Projects take turns (waitingInTurn); when a backup to copy is next, a backup whose files are to go goes before it,
-// as it frees space. A delete does not take a project's turn.
+// A backup whose files are to go, as it frees space, and the work whose turn it is (waitingInTurn) take turns: one
+// delete, then one of the rest, and deletes one after the other only when nothing else waits. A delete does not take
+// a project's turn.
 // Restores of the volumes and VMs in skip are passed over: their disks are not ready.
 func (p *Postgres) NextBackupWork(ctx context.Context, skip ...string) (domain.BackupWork, bool, error) {
 	var kind string
-	if err := p.pool.QueryRow(ctx, `SELECT work_kind FROM backup_store`).Scan(&kind); err != nil {
+	var lastWasDelete bool
+	if err := p.pool.QueryRow(ctx, `SELECT work_kind, last_was_delete FROM backup_store`).Scan(&kind, &lastWasDelete); err != nil {
 		return domain.BackupWork{}, false, err
 	}
 	if kind != "" {
@@ -279,6 +284,16 @@ func (p *Postgres) NextBackupWork(ctx context.Context, skip ...string) (domain.B
 	var next, id string
 	if err := p.pool.QueryRow(ctx, waitingInTurn, skip).Scan(&next, &id); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return domain.BackupWork{}, false, err
+	}
+	if next == "" || !lastWasDelete {
+		b, err := scanBackup(p.pool.QueryRow(ctx, `SELECT `+backupSelectColumns+` FROM backups
+WHERE status = $1 AND (retry_at IS NULL OR retry_at <= now())`+nextInTurn, domain.BackupDeleting))
+		if err == nil {
+			return domain.BackupWork{Kind: BackupWorkDelete, Backup: b}, true, nil
+		}
+		if !errors.Is(err, ErrBackupNotFound) || next == "" {
+			return domain.BackupWork{}, false, ignoreNotFound(err, ErrBackupNotFound)
+		}
 	}
 	switch next {
 	case BackupWorkRestore:
@@ -301,16 +316,7 @@ func (p *Postgres) NextBackupWork(ctx context.Context, skip ...string) (domain.B
 		age, err := ageOf(ctx, p.pool, "virtual_machines", id)
 		return domain.BackupWork{Kind: BackupWorkRestoreVM, Backup: b, VM: vm, Volumes: volumes, Age: age}, err == nil, err
 	}
-	// A backup to copy is next, or nothing is: a backup to delete goes first.
-	b, err := scanBackup(p.pool.QueryRow(ctx, `SELECT `+backupSelectColumns+` FROM backups
-WHERE status = $1 AND (retry_at IS NULL OR retry_at <= now())`+nextInTurn, domain.BackupDeleting))
-	if err == nil {
-		return domain.BackupWork{Kind: BackupWorkDelete, Backup: b}, true, nil
-	}
-	if !errors.Is(err, ErrBackupNotFound) || next == "" {
-		return domain.BackupWork{}, false, ignoreNotFound(err, ErrBackupNotFound)
-	}
-	b, err = scanBackup(p.pool.QueryRow(ctx, `SELECT `+backupSelectColumns+` FROM backups WHERE id = $1`, id))
+	b, err := scanBackup(p.pool.QueryRow(ctx, `SELECT `+backupSelectColumns+` FROM backups WHERE id = $1`, id))
 	return domain.BackupWork{Kind: BackupWorkBackup, Backup: b}, err == nil, err
 }
 
@@ -375,7 +381,7 @@ WHERE id = $1 AND status = 'Queued'`, w.Backup.ID)
 		}
 		project := w.Backup.ProjectID
 		if w.Kind == BackupWorkDelete {
-			project = "" // it goes before a copy, in that copy's turn
+			project = "" // it takes no project's turn
 		}
 		return takeLine(ctx, tx, w.Kind, workID(w), project)
 	})
@@ -385,6 +391,7 @@ WHERE id = $1 AND status = 'Queued'`, w.Backup.ID)
 func takeLine(ctx context.Context, tx pgx.Tx, kind, id, project string) error {
 	_, err := tx.Exec(ctx, `
 UPDATE backup_store SET work_kind = $1, work_id = $2, last_project = CASE WHEN $3 = '' THEN last_project ELSE $3 END,
+  last_was_delete = CASE WHEN $1 = '`+BackupWorkCheck+`' THEN last_was_delete ELSE $1 = '`+BackupWorkDelete+`' END,
   work_started = false, work_progress = 0, work_progress_at = now(), work_outcome_at = NULL, work_failure = '', work_result = ''`,
 		kind, id, project)
 	return err

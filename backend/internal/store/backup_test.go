@@ -138,7 +138,7 @@ func TestBackupWorkOrder(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// A backup to delete goes before one to copy, and a volume to fill before both.
+	// A backup to delete goes first, then the volume to fill, which goes before a backup to copy.
 	a3 := mustBackup(t, db, "data", "a3-"+sfx, createTestVolume(t, db, ctx, "data", "wa3-"+sfx))
 	if err := db.MarkBackupDeleting(ctx, "data", a1.ID); err != nil {
 		t.Fatal(err)
@@ -152,6 +152,15 @@ func TestBackupWorkOrder(t *testing.T) {
 	}
 	if restored.SourceBackupID != p1.ID || restored.RestoreState != domain.RestoreQueued || restored.SizeBytes != p1.SizeBytes {
 		t.Fatalf("restored volume %+v", restored)
+	}
+	if w := next(); w.Kind != "delete" || w.Backup.ID != a1.ID {
+		t.Fatalf("got %s %s, want delete %s still", w.Kind, w.Backup.ID, a1.ID)
+	}
+	if err := db.StartBackupWork(ctx, domain.BackupWork{Kind: BackupWorkDelete, Backup: a1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.FinishBackupDelete(ctx, a1.ID); err != nil {
+		t.Fatal(err)
 	}
 	if w := next(); w.Kind != "restore" || w.Volume.ID != restored.ID || w.Backup.ID != p1.ID {
 		t.Fatalf("got %s %s, want restore of %s", w.Kind, w.Volume.ID, restored.ID)
