@@ -532,6 +532,7 @@ export type Storage = {
   kind: "nfs" | "other" | "unread"; // unread: the cluster did not say
   vmDisks: boolean;
   system: boolean; // has volumes of Fjord Cloud itself
+  claim?: string; // the volume whose storage was never read: it has no name then
   // Empty when it has none.
   driver: string;
   server: string;

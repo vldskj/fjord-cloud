@@ -1,10 +1,13 @@
 package kubevirt
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
 	"maps"
 	"net"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -66,11 +69,25 @@ func TestStorages(t *testing.T) {
 	if got, err := storages.Storages(context.Background()); err == nil || !slices.Equal(got, want) {
 		t.Errorf("without the cluster: %+v %v", got, err)
 	}
-	// When it never did, that of VMs' disks is there all the same.
+	// When it never did, that of VMs' disks is there all the same, and so is that of the own volume, whose name is not known.
 	storages, _ = storagesOf(t)
 	storages.client = client
-	if got, err := storages.Storages(context.Background()); err == nil || !slices.Equal(got, []domain.Storage{{Name: "fast", Kind: domain.StorageUnread, VMDisks: true}}) {
+	if got, err := storages.Storages(context.Background()); err == nil || !slices.Equal(got, []domain.Storage{{Name: "fast", Kind: domain.StorageUnread, VMDisks: true},
+		{Kind: domain.StorageUnread, System: true, Claim: "fjord-vms/db"}}) {
 		t.Errorf("never read: %+v %v", got, err)
+	}
+	if answered, _ := storages.Answers(context.Background()); len(answered) != 0 {
+		t.Errorf("one that was never read answers: %v", answered)
+	}
+	// Once it was read it is no longer apart.
+	away = false
+	if got, _ := storages.Storages(context.Background()); len(got) != 2 || got[1].Name != "slow" || got[1].Claim != "" {
+		t.Errorf("read at last: %+v", got)
+	}
+	// A claim that is not there, as one misspelled, is not passed over either.
+	storages.claims = append(storages.claims, claimKey{"fjord-vms", "bd"})
+	if got, err := storages.Storages(context.Background()); err == nil || len(got) != 3 || got[2].Claim != "fjord-vms/bd" || got[2].Name != "" {
+		t.Errorf("no such claim: %+v %v", got, err)
 	}
 	// One storage for all is one, and both things.
 	away = false
@@ -78,6 +95,37 @@ func TestStorages(t *testing.T) {
 	storages.vmClass = "slow"
 	if got, _ := storages.Storages(context.Background()); len(got) != 1 || !got[0].VMDisks || !got[0].System {
 		t.Errorf("one for all: %+v", got)
+	}
+}
+
+// A claim without a storage class is read well and tells of no storage: only the log can say why it stays unknown, and once.
+func TestAClaimWithoutAClassIsLoggedOnce(t *testing.T) {
+	var written bytes.Buffer
+	log.SetOutput(&written)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	storages, client := storagesOf(t, claim("bare", ""), storageClassObject("fast", nfsDriver, nil), storageClassObject("slow", nfsDriver, nil))
+	storages.claims = append(storages.claims, claimKey{"fjord-vms", "bare"})
+	for range 3 {
+		if got, err := storages.Storages(context.Background()); err != nil || len(got) != 3 || got[2].Claim != "fjord-vms/bare" {
+			t.Fatalf("%+v %v", got, err)
+		}
+	}
+	if said := strings.Count(written.String(), "volume claim fjord-vms/bare has no storage class"); said != 1 || strings.Count(written.String(), "\n") != 1 {
+		t.Errorf("said %d times: %q", said, written.String())
+	}
+	// Made anew with a class it is known, and once more without one it is news again.
+	bare := func(class string) {
+		if err := client.Tracker().Update(pvcGVR, claim("bare", class), "fjord-vms"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := storages.Storages(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bare("slow")
+	bare("")
+	if said := strings.Count(written.String(), "has no storage class"); said != 2 {
+		t.Errorf("said %d times in all", said)
 	}
 }
 

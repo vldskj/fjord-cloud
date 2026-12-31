@@ -33,6 +33,9 @@ type Storage struct {
 	Kind    StorageKind `json:"kind"`
 	VMDisks bool        `json:"vmDisks"`
 	System  bool        `json:"system"`
+	// Claim is the volume of Fjord Cloud's own, as namespace/name, whose storage was never read. Such a storage has no
+	// name, and may be one of the others.
+	Claim string `json:"claim,omitempty"`
 
 	// Only for admins, and empty when it has none.
 	Driver string `json:"driver"`

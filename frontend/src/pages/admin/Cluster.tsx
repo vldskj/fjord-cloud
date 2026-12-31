@@ -40,7 +40,7 @@ export function Cluster() {
 
       <StaleAlert query={hosts.isError && hosts.data ? hosts : storages} />
       {hosts.data?.map((host) => <HostDown key={host.name} host={host} />)}
-      {storages.data?.map((storage) => <StorageAlert key={storage.name} storage={storage} />)}
+      {storages.data?.map((storage) => <StorageAlert key={storage.name || storage.claim} storage={storage} />)}
       {hosts.data && <Totals hosts={hosts.data} storages={storages.data} />}
       <Card
         title={
