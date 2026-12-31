@@ -265,9 +265,13 @@ func TestHeldRestoreRoutes(t *testing.T) {
 	}
 	e.states[v.ID] = kubevirt.VolumeState{Status: kubevirt.VolumeAvailable}
 	code, body := e.do(t, http.MethodGet, projectBase+"/volumes/"+v.ID, "")
+	// Why it is held is in restoreError, not in its status's message.
 	if code != http.StatusOK || data(body)["status"] != volumeHeld || data(body)["restoreState"] != domain.RestoreHeld ||
-		!strings.Contains(fmt.Sprint(data(body)["statusMessage"]), "found attached") {
+		!strings.Contains(fmt.Sprint(data(body)["restoreError"]), "found attached") || data(body)["statusMessage"] != nil {
 		t.Fatalf("get: %d %v", code, body)
+	}
+	if code, body := e.do(t, http.MethodGet, projectBase+"/volumes", ""); code != http.StatusOK || strings.Contains(fmt.Sprint(body), "statusMessage:its disk") {
+		t.Fatalf("list: %d %v", code, body)
 	}
 	if code, body := e.do(t, http.MethodPost, projectBase+"/volumes/"+v.ID+"/restore/cancel", ""); code != http.StatusConflict || errCode(body) != "RESTORE_NOT_RUNNING" {
 		t.Fatalf("cancel a held one: %d %v", code, body)
