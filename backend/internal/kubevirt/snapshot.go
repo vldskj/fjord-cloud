@@ -125,8 +125,9 @@ func snapshotState(obj *unstructured.Unstructured) SnapshotState {
 }
 
 // VirtualMachineHalted says whether a VM is stopped by its user: run strategy Halted and no VMI. A VM whose
-// strategy is Always but whose VMI is briefly gone does not count, as KubeVirt starts it again by itself. A
-// VM missing from the cluster cannot run, so it counts as halted.
+// strategy is Always but whose VMI is briefly gone does not count, as KubeVirt starts it again by itself, nor does
+// one with a start still asked for, which KubeVirt sets back to Always. A VM missing from the cluster cannot run, so it
+// counts as halted.
 func (r *StatusReader) VirtualMachineHalted(ctx context.Context, vmID string) (bool, error) {
 	vm, err := r.get(ctx, schema.GroupVersionResource{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachines"}, vmID)
 	if apierrors.IsNotFound(err) {
@@ -137,6 +138,12 @@ func (r *StatusReader) VirtualMachineHalted(ctx context.Context, vmID string) (b
 	}
 	if strategy, _, _ := unstructured.NestedString(vm.Object, "spec", "runStrategy"); strategy != "Halted" {
 		return false, nil
+	}
+	requests, _, _ := unstructured.NestedSlice(vm.Object, "status", "stateChangeRequests")
+	for _, request := range requests {
+		if request, ok := request.(map[string]any); ok && request["action"] == "Start" {
+			return false, nil
+		}
 	}
 	_, err = r.get(ctx, schema.GroupVersionResource{Group: "kubevirt.io", Version: "v1", Resource: "virtualmachineinstances"}, vmID)
 	if apierrors.IsNotFound(err) {
