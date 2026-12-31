@@ -89,3 +89,34 @@ func (f failingAfter) Read(b []byte) (int, error) {
 	}
 	return n, err
 }
+
+// A backup's file or its list that the store fails to open is a read that failed too; one that is not there is not.
+func TestOpeningAFileTheStoreFailsToGiveIsAFailedRead(t *testing.T) {
+	defer func(o func(string) (io.ReadCloser, error), r func(string) ([]byte, error)) {
+		openDiskFile, readManifestFile = o, r
+	}(openDiskFile, readManifestFile)
+	stale := &os.PathError{Op: "open", Path: "x", Err: syscall.ESTALE}
+	for name, broken := range map[string]func(){
+		"disk file": func() { openDiskFile = func(string) (io.ReadCloser, error) { return nil, stale } },
+		"list":      func() { readManifestFile = func(string) ([]byte, error) { return nil, stale } },
+	} {
+		t.Run(name, func(t *testing.T) {
+			openDiskFile, readManifestFile = func(p string) (io.ReadCloser, error) { return os.Open(p) }, os.ReadFile
+			store, target := backedUp(t)
+			broken()
+			err := Restore(context.Background(), store, target, Options{Progress: &bytes.Buffer{}})
+			if !errors.Is(err, ErrStoreRead) || !errors.Is(err, syscall.ESTALE) {
+				t.Fatalf("restore: %v", err)
+			}
+		})
+	}
+	t.Run("not there", func(t *testing.T) {
+		openDiskFile, readManifestFile = func(p string) (io.ReadCloser, error) { return os.Open(p) }, os.ReadFile
+		store, target := backedUp(t)
+		os.Remove(filepath.Join(store, "disk-0.img.gz"))
+		if err := Restore(context.Background(), store, target, Options{Progress: &bytes.Buffer{}}); errors.Is(err, ErrStoreRead) ||
+			!errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("restore: %v", err)
+		}
+	})
+}

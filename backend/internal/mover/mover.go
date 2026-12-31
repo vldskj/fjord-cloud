@@ -50,6 +50,9 @@ var afterWrite = dropCache
 // openDiskFile opens a backup's disk file. Tests make the store fail there.
 var openDiskFile = func(path string) (io.ReadCloser, error) { return os.Open(path) }
 
+// readManifestFile reads a backup's list of disks. Tests make the store fail there.
+var readManifestFile = os.ReadFile
+
 // beforeWrite runs once the target is found blank, before the first byte is written. Tests look there.
 var beforeWrite = func() {}
 
@@ -319,9 +322,9 @@ func syncDir(dir string) error {
 }
 
 func readManifest(dir string) (Manifest, error) {
-	raw, err := os.ReadFile(filepath.Join(dir, ManifestFile))
+	raw, err := readManifestFile(filepath.Join(dir, ManifestFile))
 	if err != nil {
-		return Manifest{}, err
+		return Manifest{}, openFailure(err)
 	}
 	var m Manifest
 	if err := json.Unmarshal(raw, &m); err != nil {
@@ -337,6 +340,15 @@ func readManifest(dir string) (Manifest, error) {
 		}
 	}
 	return m, nil
+}
+
+// openFailure tells why a backup's file could not be opened: one that is not there is told as it is, any other error is
+// the store's (ErrStoreRead).
+func openFailure(err error) error {
+	if errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrStoreRead, err)
 }
 
 // readFailure tells why a disk file could not be read: one that is not a whole gzip stream is not the file written
@@ -355,7 +367,7 @@ func readFailure(err error) error {
 func expand(ctx context.Context, dir string, d Disk, o Options, base int64, each func(off int64, b []byte) error) error {
 	f, err := openDiskFile(filepath.Join(dir, d.File))
 	if err != nil {
-		return err
+		return openFailure(err)
 	}
 	defer f.Close()
 	z, err := gzip.NewReader(f)

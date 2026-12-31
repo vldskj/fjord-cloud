@@ -21,6 +21,9 @@ type reasonRule struct {
 // Read first: what the mover found, which a held restore's message adds its own words to.
 var moverReasons = []reasonRule{
 	{"STORE_FULL", []string{mover.ErrNoRoom.Error()}},
+	// An older mover told a failed read and a volume read back wrong as ErrChecksum, with these words after it.
+	{"STORE_UNREADABLE", []string{mover.ErrChecksum.Error() + ": read /"}},
+	{"READ_BACK_DIFFERS", []string{"read back is not the backup's disk"}},
 	{"CHECKSUM", []string{mover.ErrChecksum.Error()}},
 	{"STORE_OTHER", []string{mover.ErrOtherStore.Error(), StoreNotThisOne}},
 	{"STORE_UNREADABLE", []string{mover.ErrStoreRead.Error()}},
