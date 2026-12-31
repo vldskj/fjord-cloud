@@ -48,7 +48,7 @@ export function VolumeDetail() {
     queryKey: [...keys.volumes(projectId), volumeId],
     queryFn: ({ signal }) => api.volume(projectId, volumeId, signal),
     refetchInterval: untilLost<Volume>((query) =>
-      isVolumeBusy(query.state.data?.status ?? "") || query.state.data?.growing ? BUSY_REFRESH_MS : LIST_REFRESH_MS,
+      isVolumeBusy(query.state.data?.status ?? "") || query.state.data?.growing || query.state.data?.vmMoving ? BUSY_REFRESH_MS : LIST_REFRESH_MS,
     ),
   });
   const cancelRevert = useMutation({
@@ -87,7 +87,8 @@ export function VolumeDetail() {
   const loadError = [vms, ...(snapshotsOn ? [snapshots] : [])].find((query) => query.isError && !query.data)?.error;
   const waiting = volumeBackupWaiting(backups.data?.data, volume);
   const busy = backupHold(t, waiting, vm?.restoreState);
-  const blocked = volume.vmId && !vms.data ? unknown(vms) : (snapshotBlockReason(t, volume, vm) ?? busy);
+  const moving = volume.vmMoving ? t.holdMoving : undefined;
+  const blocked = moving ?? (volume.vmId && !vms.data ? unknown(vms) : (snapshotBlockReason(t, volume, vm) ?? busy));
   const reverting = volume.status === "Reverting";
   const ownBackups = (backups.data?.data ?? []).filter((b) => b.sourceId === volume.id);
   const restoringNow = volume.status === "Restoring" && volume.restoreState !== "Cancelling";
@@ -96,7 +97,7 @@ export function VolumeDetail() {
   const heldInUse = held && volume.status !== "Held";
   // What a snapshot or a backup of the volume, or its VM, keeps from happening to it.
   const ownHold = snapshotHold(t, own) ?? busy;
-  const detachBlocked = vm?.status === "Deleting" ? t.errorVM_DELETING : busy;
+  const detachBlocked = vm?.status === "Deleting" ? t.errorVM_DELETING : (moving ?? busy);
   const notAvailable = volume.status === "Available" ? undefined : fill(t.revertBlockedBusy, { status: volumeStatusText(t, volume.status) });
   const attachBlocked = notAvailable ?? ownHold;
   const backupBlocked = !backups.data ? unknown(backups) : !backups.data.store.known ? t.backupStoreUnknown : (backupBlockReason(t, volume) ?? ownHold ?? growthHold(t, growthOn, volume.growing, volume.growMessage));
@@ -112,7 +113,7 @@ export function VolumeDetail() {
           ? fill(t.growBackupWaiting, { name: waiting.name })
           : volume.status !== "Available" && volume.status !== "InUse"
             ? t.growNeedsState
-            : undefined;
+            : moving;
 
   async function onCancelRestore() {
     const ok = await confirm({

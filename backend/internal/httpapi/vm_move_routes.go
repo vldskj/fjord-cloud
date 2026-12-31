@@ -38,6 +38,20 @@ func (m *VMMoves) refuse(w http.ResponseWriter, r *http.Request, vmID string) bo
 	return answerMoving(w, vmID, moving, err)
 }
 
+// tell returns the volume with whether the VM it is attached to is being moved: refuse then refuses to change it.
+func (m *VMMoves) tell(ctx context.Context, v domain.Volume) domain.Volume {
+	if m == nil || v.VMID == "" {
+		return v
+	}
+	moving, _, err := m.Store.VMMoving(ctx, v.VMID)
+	if err != nil {
+		log.Printf("volume %s: read whether %s is being moved: %v", v.ID, v.VMID, err)
+		return v
+	}
+	v.VMMoving = moving
+	return v
+}
+
 // refuseRestarting is refuse for what only a move by a restart is in the way of: it turns the VM off and on by itself.
 func (m *VMMoves) refuseRestarting(w http.ResponseWriter, r *http.Request, vmID string) bool {
 	if m == nil {

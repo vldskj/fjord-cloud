@@ -59,7 +59,6 @@ func TestRestoreReason(t *testing.T) {
 		"no progress for 10m0s": "STALLED",
 		fmt.Errorf("%w: a byte near offset 0 of disk 1 is not zero; nothing was written", mover.ErrTargetHasData).Error() + " (volume data (disk 1))": "DISK_HAS_DATA",
 		fmt.Errorf("%w: disk 0 of the backup is 2 bytes, its volume 1", mover.ErrTargetSize).Error():                                                  "DISK_TOO_SMALL",
-		fmt.Errorf("%w: disk 0 read back is not the backup's disk", mover.ErrChecksum).Error():                                                        "CHECKSUM",
 		mover.ErrOtherStore.Error():                               "STORE_OTHER",
 		"the volume's disk is Failed for more than 30m0s":         "DISK_NOT_READY",
 		"its root disk (disk 0) is Failed":                        "DISK_NOT_READY",
@@ -75,6 +74,29 @@ func TestRestoreReason(t *testing.T) {
 	} {
 		if got := RestoreReason(message); got != want {
 			t.Errorf("%q: %q, want %q", message, got, want)
+		}
+	}
+}
+
+// What an older mover wrote, before it told a failed read and a volume read back wrong from a file that differs, is
+// read as what it was: its words for those come after ErrChecksum's.
+func TestOlderMoverWords(t *testing.T) {
+	older := mover.ErrChecksum.Error()
+	for message, want := range map[string]string{
+		older + ": read /store/b-1/disk-0.img.gz: stale NFS file handle": "STORE_UNREADABLE",
+		older + ": disk 0 read back is not the backup's disk":            "READ_BACK_DIFFERS",
+		older + ": gzip: invalid header":                                 "CHECKSUM",
+		older + ": flate: corrupt input before offset 5":                 "CHECKSUM",
+		older + ": the disk's SHA-256 differs":                           "CHECKSUM",
+	} {
+		if got := RestoreReason(message); got != want {
+			t.Errorf("restore %q: %q, want %q", message, got, want)
+		}
+		if want == "READ_BACK_DIFFERS" {
+			continue // a backup does not fill a volume
+		}
+		if got := BackupReason(message); got != want {
+			t.Errorf("backup %q: %q, want %q", message, got, want)
 		}
 	}
 }
