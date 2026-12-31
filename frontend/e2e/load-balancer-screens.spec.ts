@@ -187,6 +187,25 @@ test("a load balancer deleted under its page is said to be gone", async ({ page 
   await expect(page.getByText("로드 밸런서를 찾을 수 없습니다")).toBeVisible();
 });
 
+test("a port the load balancer uses itself is not taken, but a listener that has it can be edited", async ({ page }) => {
+  const state = await serve(page);
+  await page.goto("/projects/p/load-balancers/new");
+  await field(page, "이름").fill("web");
+  await field(page, "리스너 1 대상 포트").fill("9999");
+  await field(page, "리스너 1 포트").fill("9999");
+  await expect(page.getByText("로드 밸런서가 쓰는 포트", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "로드 밸런서 만들기" })).toBeDisabled();
+  await shot(page, "load-balancer-port-reserved");
+  await field(page, "리스너 1 포트").fill("80");
+  await expect(page.getByText("로드 밸런서가 쓰는 포트", { exact: true })).toBeHidden();
+  await expect(page.getByRole("button", { name: "로드 밸런서 만들기" })).toBeEnabled();
+
+  state.listeners.push(listener(9999, ["vm-a"]));
+  await page.goto("/projects/p/load-balancers/lb-1/listeners/9999");
+  await expect(page.getByRole("button", { name: "저장" })).toBeEnabled();
+  await expect(page.getByText("로드 밸런서가 쓰는 포트", { exact: true })).toBeHidden();
+});
+
 test("the create page keeps its picks when a VPC appears, and tells of a floating IP that was not attached", async ({ page }) => {
   const state = await serve(page);
   await page.goto("/projects/p/load-balancers/new");

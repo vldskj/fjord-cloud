@@ -33,6 +33,8 @@ func loadBalancerError(action string, err error) *apiError {
 		return &apiError{http.StatusNotFound, "LOAD_BALANCER_NOT_FOUND", "load balancer was not found"}
 	case errors.Is(err, storepkg.ErrInvalidLoadBalancerName), errors.Is(err, domain.ErrInvalidListeners):
 		return &apiError{http.StatusBadRequest, "INVALID_LOAD_BALANCER_REQUEST", err.Error()}
+	case errors.Is(err, domain.ErrListenerPortReserved):
+		return &apiError{http.StatusBadRequest, "LISTENER_PORT_RESERVED", err.Error()}
 	case errors.Is(err, storepkg.ErrLoadBalancerTarget):
 		return &apiError{http.StatusBadRequest, "INVALID_LOAD_BALANCER_TARGET", err.Error()}
 	case errors.Is(err, storepkg.ErrRecreated):
@@ -414,6 +416,10 @@ func (s loadBalancerRoutes) create(w http.ResponseWriter, r *http.Request) {
 		loadBalancerError("check listeners", err).write(w)
 		return
 	}
+	if err := domain.CheckListenerPorts(request.Listeners, nil); err != nil {
+		loadBalancerError("check listeners", err).write(w)
+		return
+	}
 	lb, apiErr := s.createLocked(r, request)
 	if apiErr != nil {
 		apiErr.write(w)
@@ -598,6 +604,9 @@ func (s loadBalancerRoutes) replaceLocked(r *http.Request, listeners []domain.Lo
 		return before, apiErr
 	}
 	defer unlock()
+	if err := domain.CheckListenerPorts(listeners, before.Listeners); err != nil {
+		return before, loadBalancerError("check listeners", err)
+	}
 	ctx, cancel := changeContext(r)
 	defer cancel()
 	lb, err := s.store.ReplaceLoadBalancerListeners(ctx, before.ProjectID, before.ID, listeners)

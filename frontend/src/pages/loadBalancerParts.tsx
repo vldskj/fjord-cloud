@@ -124,15 +124,28 @@ function readCidrs(text: string) {
   return [...new Set(ranges.map((range) => (range ? formatCidr(range.start, range.bits) : "")))];
 }
 
-// checkListener reads a draft. input is undefined while something is missing or wrong; the messages say what is
+// The port a load balancer uses itself, which the API refuses for a new listener.
+const RESERVED_PORT = 9999;
+
+function portError(port: number | undefined, takenPorts: (number | undefined)[], ownPort: number | undefined, t: Messages) {
+  if (!port) {
+    return t.lbCheckPort;
+  }
+  if (takenPorts.includes(port)) {
+    return t.lbCheckPortTaken;
+  }
+  return port === RESERVED_PORT && port !== ownPort ? t.lbCheckPortReserved : "";
+}
+
+// checkListener reads a draft. ownPort is the port the listener has already. input is undefined while something is missing or wrong; the messages say what is
 // wrong, not what is still missing.
-export function checkListener(draft: ListenerDraft, takenPorts: (number | undefined)[], t: Messages) {
+export function checkListener(draft: ListenerDraft, takenPorts: (number | undefined)[], t: Messages, ownPort?: number) {
   const port = readPort(draft.port);
   const targetPort = readPort(draft.targetPort);
   const allowedCidrs = readCidrs(draft.cidrs);
   const { vmIds, vmCreatedAt, containerIds } = draft;
   const errors = {
-    port: draft.port.trim() === "" ? "" : !port ? t.lbCheckPort : takenPorts.includes(port) ? t.lbCheckPortTaken : "",
+    port: draft.port.trim() === "" ? "" : portError(port, takenPorts, ownPort, t),
     targetPort: draft.targetPort.trim() === "" || targetPort ? "" : t.lbCheckPort,
     cidrs: draft.cidrs.trim() === "" ? "" : !allowedCidrs ? t.lbCheckCidr : allowedCidrs.length > MAX_CIDRS ? t.lbCheckCidrCount : "",
     targets: vmIds.length + containerIds.length > MAX_TARGETS ? t.lbCheckTargets : "",

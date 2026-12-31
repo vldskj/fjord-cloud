@@ -31,6 +31,23 @@ const (
 // ErrInvalidListeners is returned for a malformed listener list; the wrapping error says what is wrong.
 var ErrInvalidListeners = errors.New("invalid load balancer listeners")
 
+// LoadBalancerOwnPort is a port that a load balancer uses itself, so no new listener gets it.
+const LoadBalancerOwnPort = 9999
+
+// ErrListenerPortReserved is returned for a new listener on LoadBalancerOwnPort.
+var ErrListenerPortReserved = fmt.Errorf("port %d is used by the load balancer itself", LoadBalancerOwnPort)
+
+// CheckListenerPorts returns ErrListenerPortReserved when a listener is on LoadBalancerOwnPort, but for a load balancer that
+// has one there already: that one can go on, and its other listeners can change. NormalizeListeners takes the port, as it is
+// also given what is put back after a failed change.
+func CheckListenerPorts(listeners []LoadBalancerListenerInput, now []LoadBalancerListener) error {
+	if slices.ContainsFunc(listeners, func(l LoadBalancerListenerInput) bool { return l.Port == LoadBalancerOwnPort }) &&
+		!slices.ContainsFunc(now, func(l LoadBalancerListener) bool { return l.Port == LoadBalancerOwnPort }) {
+		return ErrListenerPortReserved
+	}
+	return nil
+}
+
 // LoadBalancer spreads TCP connections to its listener ports over VMs and
 // containers of its VPC. It lives on one subnet and
 // keeps its private IP until it is deleted.

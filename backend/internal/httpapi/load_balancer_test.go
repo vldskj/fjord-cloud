@@ -452,6 +452,30 @@ func TestLoadBalancerRoutes(t *testing.T) {
 	f.expect("DELETE", "/networks/platform-app/subnets/platform-app-a", "", 409, "SUBNET_HAS_LOAD_BALANCERS")
 }
 
+// 9999 is a port the load balancer uses itself. One that has a listener on it from before can still be changed, with or
+// without that listener.
+func TestListenerPortReserved(t *testing.T) {
+	f := newLBFixture(t, nil)
+	const listeners = "/load-balancers/lb-web/listeners"
+	const with, without = `{"port":9999,"targetPort":80}`, `{"port":443,"targetPort":9999}`
+	put := func(all string) string { return `{"listeners":[` + all + `]}` }
+	f.expect("POST", "/load-balancers", strings.Replace(webBody, `"port":80,`, `"port":9999,`, 1), 400, "LISTENER_PORT_RESERVED")
+	f.expect("POST", "/load-balancers", webBody, 201, "")
+	f.provisioner.loadBalancerCalls = nil
+	f.expect("PUT", listeners, put(without+","+with), 400, "LISTENER_PORT_RESERVED")
+	f.wantCalls()
+
+	f.store.loadBalancers[0].Listeners[0].Port = 9999
+	f.expect("PUT", listeners, put(with+","+without), 200, "")
+	f.failCalls(1) // what is put back has the port too
+	f.expect("PUT", listeners, put(without), 502, "LOAD_BALANCER_PROVISION_FAILED")
+	if ports := f.store.loadBalancers[0].Listeners; len(ports) != 2 || ports[0].Port != 9999 {
+		t.Errorf("after a failed change: %+v", ports)
+	}
+	f.expect("PUT", listeners, put(without), 200, "")
+	f.expect("PUT", listeners, put(with), 400, "LISTENER_PORT_RESERVED")
+}
+
 func TestLoadBalancersNeedVPCNetworking(t *testing.T) {
 	f := newLBFixture(t, func(d *Dependencies) { d.VPCNetworkingUnavailable = true })
 	f.expect("POST", "/load-balancers", webBody, 409, "VPC_NETWORKING_UNAVAILABLE")

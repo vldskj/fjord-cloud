@@ -53,6 +53,7 @@ function ListenerForm({ lb, listener }: { lb: LoadBalancer; listener?: LoadBalan
     draft,
     others.map((item) => item.port),
     t,
+    listener?.port,
   );
   const valid = input !== undefined && choices.ready;
   const title = listener ? t.lbListenerEdit : t.lbListenerAdd;

@@ -1,6 +1,7 @@
 package kubevirt
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -69,7 +70,7 @@ func TestLoadBalancerConfigGlobals(t *testing.T) {
 		"maxconn 2000", "nbthread 4", "mworker-max-reloads 4", "tune.notsent-lowat.client 16384", "tune.notsent-lowat.server 16384",
 		"tune.rcvbuf.client 32768", "tune.rcvbuf.server 16384",
 		"timeout tunnel 1h", "timeout client-fin 1m", "timeout server-fin 1m", "option clitcpka", "option srvtcpka", "srvtcpka-idle 20s", "srvtcpka-intvl 10s", "max-spread-checks 100",
-		"stats socket ipv4@127.0.0.1:9999 level admin", "server-state-file /tmp/server-state", "load-server-state-from-file global",
+		fmt.Sprintf("stats socket ipv4@127.0.0.1:%d level admin", domain.LoadBalancerOwnPort), "server-state-file /tmp/server-state", "load-server-state-from-file global",
 	} {
 		if !strings.Contains(got, "\n  "+line+"\n") {
 			t.Errorf("no line %q in\n%s", line, got)
