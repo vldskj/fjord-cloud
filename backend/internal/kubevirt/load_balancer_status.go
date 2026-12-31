@@ -18,9 +18,9 @@ var ovnIPs = schema.GroupVersionResource{Group: "kubeovn.io", Version: "v1", Res
 
 const (
 	loadBalancerContainer = "haproxy"
-	// loadBalancerLogSeconds covers a few rounds of target states. Anything older may be of a target that has
-	// left the config since.
-	loadBalancerLogSeconds = int64(20)
+	// loadBalancerLogSeconds covers a few rounds of target states, also while a reload fails, when 18 s went by between
+	// two of them. Anything older may be of a target that has left the config since.
+	loadBalancerLogSeconds = int64(40)
 )
 
 // SubnetAddresses returns the addresses kube-ovn has given out in a subnet, also those it keeps for VMs that

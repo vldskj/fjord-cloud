@@ -62,7 +62,7 @@ func TestLoadBalancerState(t *testing.T) {
 			json.NewEncoder(w).Encode(corev1.PodList{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "PodList"}, Items: pods})
 		case "/api/v1/namespaces/fjord-vms/pods/lb/log":
 			// Old lines would show a target that was taken out of the config as it last was.
-			if q.Get("container") != "haproxy" || q.Get("sinceSeconds") != "20" || q.Get("tailLines") != "204" {
+			if q.Get("container") != "haproxy" || q.Get("sinceSeconds") != "40" || q.Get("tailLines") != "204" {
 				t.Errorf("read %s", r.URL)
 			}
 			w.WriteHeader(logStatus)

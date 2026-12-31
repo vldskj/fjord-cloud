@@ -163,7 +163,7 @@ test("a load balancer that could not take its last change says so, in the list a
   const state = await serve(page);
   await page.goto("/projects/p/load-balancers");
   const row = page.getByRole("row", { name: /10\.0\.1\.250/ });
-  const told = page.getByText("바꾼 설정이 적용되지 않아 이전 설정으로 동작합니다");
+  const told = page.getByText("적용되지 않은 설정이 있습니다");
   await expect(row).toContainText("사용 가능");
   await expect(row).not.toContainText("적용 안 됨");
   state.notApplied = true;
