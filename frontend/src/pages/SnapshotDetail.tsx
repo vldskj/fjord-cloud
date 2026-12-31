@@ -24,6 +24,7 @@ import {
 import { VolumeStatus } from "./volumeParts";
 import { MakeImageDialog } from "./makeImageDialog";
 import { Alert, Button, Card, DescriptionList, Empty, PageHeader, Spinner, useConfirm } from "../ui";
+import { FailureAlert } from "./failureParts";
 import { StaleAlert } from "./listParts";
 import { volumeBackupWaiting, vmBackupWaiting } from "./backupParts";
 import { backupHold, snapshotHold } from "./holdParts";
@@ -169,7 +170,9 @@ export function SnapshotDetail() {
       )}
       {loadError && <Alert tone="error">{errorText(loadError)}</Alert>}
       {remove.isError && <Alert tone="error">{errorText(remove.error)}</Alert>}
-      {snapshot.statusMessage && snapshot.status === "Failed" && <Alert tone="error">{snapshot.statusMessage}</Alert>}
+      {snapshot.statusMessage && snapshot.status === "Failed" && (
+        <FailureAlert tone="error" title={t.snapFailedTitle} reason={snapshot.statusReason} message={snapshot.statusMessage} />
+      )}
       <div className="grid-2">
         <Card title={t.volInfo}>
           <DescriptionList

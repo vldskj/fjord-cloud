@@ -198,6 +198,7 @@ export type Image = {
   vmBackups?: number; // VM backups made with it, which it is needed to restore: own images, and public ones in the admin listing
   cacheStatus?: string;
   statusMessage?: string; // why the import failed
+  statusReason?: string; // a code for statusMessage, when it has one
   sourceKind: "url" | "upload" | "snapshot";
   sourceSnapshotId?: string;
   sourceName?: string; // "<snapshot> (<vm>)" for an image made from a snapshot; kept after the snapshot goes
@@ -222,6 +223,7 @@ export type VirtualMachine = {
   privateIp?: string; // in the VM list only, while the VM runs
   revertingTo?: string; // the snapshot its root disk is being reverted to
   revertError?: string; // why the last revert of its root disk failed
+  revertReason?: string; // a code for revertError, when it has one
   osType: string; // linux or windows
   firmware: string; // bios or efi
   // A VM installed from an ISO: imageId is the install ISO, still in CD-ROM 0 while installIsoAttached, and
@@ -632,6 +634,7 @@ export type Volume = {
   sourceSnapshotId?: string; // the snapshot it was made from
   revertingTo?: string; // the snapshot it is being reverted to
   revertError?: string; // why the last revert failed
+  revertReason?: string; // a code for revertError, when it has one
   growing?: boolean; // the cluster has not given the disk sizeBytes yet
   growMessage?: string; // what the cluster says against growing it
   stateUnread?: boolean; // the cluster did not answer in time: status is what the database alone implies
@@ -718,6 +721,7 @@ export type Snapshot = {
   // Creating | Ready | Failed | Missing | Unknown
   status: string;
   statusMessage?: string;
+  statusReason?: string; // a code for statusMessage, when it has one
   stateUnread?: boolean; // the cluster did not answer in time: status is what the database alone implies
   createdAt: string;
 };

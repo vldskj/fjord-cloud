@@ -241,7 +241,7 @@ func settleRevert(ctx context.Context, store Store, provisioner Provisioner, loc
 	}
 	message := st.Message
 	if message == "" {
-		message = "the cluster could not make the new disk"
+		message = domain.FailRevertDiskNotMade
 	}
 	if err := store.EndRevert(ctx, projectID, v.ID, v.RevertDisk, message); errors.Is(err, storepkg.ErrRevertChanged) {
 		return true, nil

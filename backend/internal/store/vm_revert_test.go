@@ -128,11 +128,11 @@ func TestVMRevertEndAndRetry(t *testing.T) {
 	if err := db.EndVMRevert(ctx, "platform", vm.ID, 0, "stale"); !errors.Is(err, ErrVMRevertChanged) {
 		t.Fatalf("stale end: %v", err)
 	}
-	if err := db.EndVMRevert(ctx, "platform", vm.ID, 1, "no space"); err != nil {
+	if err := db.EndVMRevert(ctx, "platform", vm.ID, 1, "Claim Lost"); err != nil {
 		t.Fatal(err)
 	}
 	after, _ := db.GetVirtualMachine(ctx, "platform", vm.ID)
-	if after.RevertingTo != "" || after.RevertError != "no space" || after.RootDiskGeneration != 0 {
+	if after.RevertingTo != "" || after.RevertError != "Claim Lost" || after.RevertReason != "REVERT_DISK_LOST" || after.RootDiskGeneration != 0 {
 		t.Fatalf("after end %+v", after)
 	}
 	next, err := db.StartVMRevert(ctx, "platform", vm.ID, "snap-a", func(domain.VirtualMachine) error { return nil })

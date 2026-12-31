@@ -84,7 +84,7 @@ func TestRevertFailsOrCancels(t *testing.T) {
 		t.Fatalf("fail: %v", err)
 	}
 	after, _ := db.GetVolume(ctx, "platform", v.ID)
-	if after.RevertingTo != "" || after.RevertError != "no space left" || after.DiskGeneration != 0 {
+	if after.RevertingTo != "" || after.RevertError != "no space left" || after.RevertReason != "UNKNOWN" || after.DiskGeneration != 0 {
 		t.Fatalf("after failure %+v", after)
 	}
 	// A new revert clears the old error; cancelling leaves none.

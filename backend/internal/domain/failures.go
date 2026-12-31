@@ -44,3 +44,16 @@ const (
 // FailDiskNotReady is why a VM made from a backup could not be filled: its disk, named as the backup line names it,
 // is not ready.
 func FailDiskNotReady(disk, status string) string { return "its " + disk + " is " + status }
+
+// The words an image's statusMessage and a revert's revertError are made of, where this console writes them; store's
+// ImageReason and RevertReason read a code from them, and from what CDI and the snapshot driver write.
+const (
+	FailImageUploadBroken    = "업로드가 끊겼습니다"
+	FailImageUploadMismatch  = "올린 파일이 등록한 파일과 다릅니다"
+	FailImageDataLost        = "이미지 데이터가 사라졌습니다"
+	FailImageSnapshotGone    = "원본 스냅샷이 사라졌습니다"
+	FailImageSnapshotFailed  = "원본 스냅샷을 만들지 못했습니다"
+	FailImageImport          = "the image import failed"
+	FailImageCacheNotCreated = "the image cache could not be created: "
+	FailRevertDiskNotMade    = "the cluster could not make the new disk"
+)

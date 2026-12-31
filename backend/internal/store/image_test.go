@@ -275,3 +275,31 @@ func TestImageFirmwareOfMissingVMIsNotFound(t *testing.T) {
 		t.Fatalf("expected ErrNotFound, got %v", err)
 	}
 }
+
+// An image's code is read along with its words.
+func TestAnImagesReasonIsRead(t *testing.T) {
+	db, ctx, sfx := openVolumeTestDB(t)
+	t.Cleanup(func() { exec(t, db, `DELETE FROM images WHERE name LIKE '%-' || $1`, sfx) })
+	project := "platform"
+	image, err := db.CreateUploadImage(ctx, &project, domain.CreateUploadImageInput{
+		Name: "why-" + sfx, OSType: "linux", Format: domain.ImageFormatISO, FileName: "a.iso", VirtualSizeBytes: 60 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SetImageCacheState(ctx, image.ID, image.CacheStatus, domain.ImageCacheState{CacheVolume: image.CacheVolume,
+		CacheStatus: domain.ImageCacheFailed, Status: "Failed", StatusMessage: domain.FailImageUploadBroken}); err != nil {
+		t.Fatal(err)
+	}
+	images, err := db.ListImages(ctx, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, got := range images {
+		if got.ID == image.ID && (got.StatusMessage != domain.FailImageUploadBroken || got.StatusReason != "IMAGE_UPLOAD_BROKEN") {
+			t.Fatalf("read %q, %q", got.StatusMessage, got.StatusReason)
+		} else if got.ID == image.ID {
+			return
+		}
+	}
+	t.Fatal("the image is not listed")
+}

@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
 	"github.com/vldskj/fjord-cloud/backend/internal/kubevirt"
@@ -79,5 +80,55 @@ func TestAHeldVolumeInUseKeepsTheClustersWords(t *testing.T) {
 		RestoreReason: "DISK_ATTACHED"}}, map[string]kubevirt.VolumeState{"v": {Status: "Detaching", Message: said}})
 	if volumes[0].Status != "Detaching" || volumes[0].StatusMessage != said {
 		t.Fatalf("%+v", volumes[0])
+	}
+}
+
+// An image's and a snapshot's failure, and a revert's, reach somebody who is no admin as their codes too; an admin
+// gets the words.
+func TestMembersGetImageSnapshotAndRevertCodes(t *testing.T) {
+	sent := "Unable to connect to http data source: expected status code 200, got 404. Status: 404 Not Found"
+	value := map[string]any{"data": map[string]any{
+		"image":    domain.Image{ID: "i", Status: "Failed", StatusMessage: sent, StatusReason: "IMAGE_URL_NOT_FOUND"},
+		"snapshot": domain.Snapshot{ID: "s", StatusMessage: "failed to create archive for snapshot: exit status 1: tar: /x", StatusReason: "SNAPSHOT_COPY_FAILED"},
+		"volume":   domain.Volume{ID: "v", RevertError: "Claim Lost", RevertReason: "REVERT_DISK_LOST"},
+		"vm":       domain.VirtualMachine{ID: "m", RevertError: "the cluster could not make the new disk", RevertReason: "REVERT_NOT_MADE"},
+	}}
+	for _, admin := range []bool{false, true} {
+		rec := httptest.NewRecorder()
+		var w http.ResponseWriter = rec
+		if !admin {
+			w = &memberWriter{ResponseWriter: rec}
+		}
+		writeJSON(w, http.StatusOK, value)
+		var got struct{ Data map[string]map[string]any }
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		for what, want := range map[string][3]string{
+			"image statusMessage":    {got.Data["image"]["statusMessage"].(string), "IMAGE_URL_NOT_FOUND", sent},
+			"snapshot statusMessage": {got.Data["snapshot"]["statusMessage"].(string), "SNAPSHOT_COPY_FAILED", "failed to create archive"},
+			"volume revertError":     {got.Data["volume"]["revertError"].(string), "REVERT_DISK_LOST", "Claim Lost"},
+			"vm revertError":         {got.Data["vm"]["revertError"].(string), "REVERT_NOT_MADE", "the cluster could not make"},
+		} {
+			if !admin && want[0] != want[1] {
+				t.Errorf("member's %s: %q, want %q", what, want[0], want[1])
+			}
+			if admin && !strings.HasPrefix(want[0], want[2]) {
+				t.Errorf("admin's %s: %q, want the words", what, want[0])
+			}
+		}
+	}
+}
+
+// A snapshot's code is read from what the cluster says of it, where its status is filled in.
+func TestASnapshotsReasonComesWithItsStatus(t *testing.T) {
+	reader := &fakeSnapshotReader{states: map[string]kubevirt.SnapshotState{
+		"s1": {Status: kubevirt.SnapshotFailed, Message: "VolumeSnapshotContent is missing"},
+		"s2": {Status: kubevirt.SnapshotReady},
+	}}
+	ready := time.Now()
+	got := withSnapshotState(t.Context(), t.Context(), nil, reader, []domain.Snapshot{{ID: "s1"}, {ID: "s2", ReadyAt: &ready}})
+	if got[0].StatusReason != "SNAPSHOT_RECORD_LOST" || got[1].StatusReason != "" {
+		t.Errorf("reasons %q, %q; want SNAPSHOT_RECORD_LOST and none", got[0].StatusReason, got[1].StatusReason)
 	}
 }

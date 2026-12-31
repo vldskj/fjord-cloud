@@ -106,13 +106,13 @@ type UploadActivity interface {
 }
 
 // imageUploadBroken is the message of an image whose upload stopped before its file was sent.
-const imageUploadBroken = "업로드가 끊겼습니다"
+const imageUploadBroken = domain.FailImageUploadBroken
 
 // UploadStartWindow is how long a registered upload may wait for its file before it counts as abandoned.
 const UploadStartWindow = 10 * time.Minute
 
 // imageDataLost is the message of an image whose cache is gone with nothing left to fill it again from.
-const imageDataLost = "이미지 데이터가 사라졌습니다"
+const imageDataLost = domain.FailImageDataLost
 
 // ImageCacheStore is what the image cache needs from the database.
 type ImageCacheStore interface {
@@ -288,7 +288,7 @@ func (c *ImageCache) reconcileImage(ctx context.Context, image domain.Image) (er
 		case statusField(dv, "phase") == "Succeeded":
 			ready()
 		case statusField(dv, "phase") == "Failed":
-			fail("the image import failed")
+			fail(domain.FailImageImport)
 			c.dropFailedImport(ctx, state.CacheVolume)
 		case uploading:
 			// The uploader records progress from the bytes it sends; CDI reports none, and no import events,
@@ -349,7 +349,7 @@ func (c *ImageCache) reconcileImage(ctx context.Context, image domain.Image) (er
 			case err == nil:
 				state.CacheStatus, applied = domain.ImageCacheImporting, true
 			case apierrors.IsInvalid(err) || apierrors.IsForbidden(err) || apierrors.IsBadRequest(err):
-				fail("the image cache could not be created: " + err.Error())
+				fail(domain.FailImageCacheNotCreated + err.Error())
 			default:
 				return err
 			}
@@ -396,10 +396,10 @@ func (c *ImageCache) snapshotReady(ctx context.Context, image domain.Image, fail
 	case err != nil:
 		return false, fmt.Errorf("read snapshot %s: %w", image.SourceSnapshotID, err)
 	case !exists:
-		fail("원본 스냅샷이 사라졌습니다")
+		fail(domain.FailImageSnapshotGone)
 		return false, nil
 	case failed:
-		fail("원본 스냅샷을 만들지 못했습니다")
+		fail(domain.FailImageSnapshotFailed)
 		return false, nil
 	}
 	return ready, nil
@@ -478,7 +478,7 @@ func (c *ImageCache) deleteVolume(ctx context.Context, name string) error {
 
 // notACacheMessage is what an image whose cache's name is another disk's says.
 func notACacheMessage(err error) string {
-	return "the image cache could not be created: " + err.Error() + "; another disk has its name"
+	return domain.FailImageCacheNotCreated + err.Error() + "; another disk has its name"
 }
 
 // errNotACache is in the error of onlyCacheNamed.

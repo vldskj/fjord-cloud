@@ -66,6 +66,7 @@ func withSnapshotState(ctx, read context.Context, store Store, reader SnapshotSt
 		switch {
 		case ok:
 			s.Status, s.StatusMessage, s.StoredBytes = st.Status, st.Message, st.StoredBytes
+			s.StatusReason = storepkg.SnapshotReason(st.Message)
 			// As pendingSnapshotHold has it.
 			s.HoldsDisk = s.ReadyAt == nil && (st.Status == kubevirt.SnapshotCreating || st.Status == kubevirt.SnapshotFailed)
 			if st.Status == kubevirt.SnapshotReady && s.ReadyAt == nil {

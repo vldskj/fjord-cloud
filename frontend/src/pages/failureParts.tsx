@@ -11,6 +11,13 @@ export function whyText(t: Messages, reason?: string): string | undefined {
   return key in t ? t[key as keyof Messages] : undefined;
 }
 
+// useFailureWords is the phrase of a failure's code, and for admins the API's own sentence as well.
+export function useFailureWords(reason?: string, message?: string): { why?: string; own?: string } {
+  const { t } = useI18n();
+  const me = useMe();
+  return { why: whyText(t, reason), own: me.data?.role === "admin" ? message : undefined };
+}
+
 type FailureProps = { tone: "error" | "warning"; title: string; reason?: string; message?: string; action?: ReactNode };
 
 // FailureAlert says what failed and why. The API's own sentence is for admins only.
