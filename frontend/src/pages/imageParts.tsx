@@ -338,13 +338,20 @@ export function ImageTable({
   );
 }
 
-// ImageFailure says why an image failed in a phrase of its code; an admin finds the API's own sentence on it.
+// ImageFailure says why an image failed in a phrase of its code; an admin reads the API's own sentence under it.
 function ImageFailure({ image }: { image: Image }) {
   const { t } = useI18n();
   const { why, own } = useFailureWords(image.statusReason, image.statusMessage);
   return (
-    <span className="cell-sub" style={{ color: "var(--c-error)" }} title={own}>
-      {fill(t.imgFailedReason, { reason: why ?? t.whyUNKNOWN })}
-    </span>
+    <>
+      <span className="cell-sub" style={{ color: "var(--c-error)" }}>
+        {fill(t.imgFailedReason, { reason: why ?? t.whyUNKNOWN })}
+      </span>
+      {own && (
+        <span className="cell-sub small mono" lang="en" style={{ overflowWrap: "anywhere" }}>
+          {own}
+        </span>
+      )}
+    </>
   );
 }

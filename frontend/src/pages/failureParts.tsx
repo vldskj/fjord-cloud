@@ -22,10 +22,7 @@ type FailureProps = { tone: "error" | "warning"; title: string; reason?: string;
 
 // FailureAlert says what failed and why. The API's own sentence is for admins only.
 export function FailureAlert({ tone, title, reason, message, action }: FailureProps) {
-  const { t } = useI18n();
-  const me = useMe();
-  const why = whyText(t, reason);
-  const own = me.data?.role === "admin" ? message : undefined;
+  const { why, own } = useFailureWords(reason, message);
   return (
     <Alert tone={tone} title={title} action={action}>
       {(why || own) && (

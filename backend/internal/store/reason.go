@@ -135,12 +135,20 @@ var imageReasons = []reasonRule{
 	{"IMAGE_DOWNLOAD_BROKEN", []string{"Unable to transfer source data to "}},
 }
 
-// httpAnswer is the answer of an image's address that was not 200, as CDI says it: a 4xx says the address is wrong.
-var httpAnswer = regexp.MustCompile(`expected status code \d+, got ([1-5])\d\d`)
+// httpAnswer is the answer of an image's address that was not 200, as CDI says it.
+var httpAnswer = regexp.MustCompile(`expected status code \d+, got (\d{3})`)
+
+// anAddress is an address in an image's words, quoted as Go's HTTP client quotes it or not: it is the user's, and
+// words in it are not read.
+var anAddress = regexp.MustCompile(`"[^"]*://[^"]*"|\S+://\S+`)
 
 // snapshotReasons are the words of csi-snapshotter and snapshot-controller v8.4.0, and of csi-driver-nfs v4.13.3
 // inside them. A failed copy is read before a failed mount: the driver's copy holds the server's own words.
 var snapshotReasons = []reasonRule{
+	// The CSI codes csi-snapshotter does not take for a final failure: the snapshot may still be being taken, and is
+	// tried again (pkg/sidecar-controller/snapshot_controller.go isCSIFinalError).
+	{"SNAPSHOT_SLOW", []string{"code = DeadlineExceeded"}},
+	{"SNAPSHOT_RETRYING", []string{"code = Unavailable", "code = ResourceExhausted", "code = Aborted", "code = Canceled"}},
 	{"SNAPSHOT_COPY_FAILED", []string{"failed to create archive for snapshot", "failed to make subdirectory"}},
 	{"SNAPSHOT_STORAGE_UNREACHABLE", []string{"failed to mount snapshot nfs server", "failed to mount src nfs server"}},
 	{"SNAPSHOT_SOURCE_MISSING", []string{"PVC source for snapshot", "failed to create source volume", "failed to create nfsSnapshot"}},
@@ -161,12 +169,16 @@ func ImageReason(message string) string {
 	if message == "" {
 		return ""
 	}
+	message = anAddress.ReplaceAllString(message, `""`)
 	if code := reasonOf(message, imageReasons); code != "" {
 		return code
 	}
 	if m := httpAnswer.FindStringSubmatch(message); m != nil {
-		if m[1] == "4" {
+		switch {
+		case m[1] == "404" || m[1] == "410":
 			return "IMAGE_URL_NOT_FOUND"
+		case m[1][0] == '4':
+			return "IMAGE_URL_REFUSED"
 		}
 		return "IMAGE_URL_UNREACHABLE"
 	}

@@ -116,7 +116,7 @@ func TestEveryReasonIsSaid(t *testing.T) {
 	if err != nil {
 		t.Skipf("no screens here: %v", err)
 	}
-	codes := []string{unknownReason, "CANCELLED", "DISK_NOT_READY", "IMAGE_URL_NOT_FOUND", "IMAGE_URL_UNREACHABLE"}
+	codes := []string{unknownReason, "CANCELLED", "DISK_NOT_READY", "IMAGE_URL_NOT_FOUND", "IMAGE_URL_UNREACHABLE", "IMAGE_URL_REFUSED"}
 	for _, list := range [][]reasonRule{moverReasons, backupReasons, restoreReasons, imageReasons, snapshotReasons, revertReasons} {
 		for _, r := range list {
 			codes = append(codes, r.code)
@@ -134,16 +134,22 @@ func TestEveryReasonIsSaid(t *testing.T) {
 // controller makes of it (pkg/controller/util.go:413-421).
 func TestImageReason(t *testing.T) {
 	for message, want := range map[string]string{
-		"Unable to connect to http data source: expected status code 200, got 404. Status: 404 Not Found":                                         "IMAGE_URL_NOT_FOUND",
-		"Unable to connect to http data source: expected status code 200, got 403. Status: 403 Forbidden":                                         "IMAGE_URL_NOT_FOUND",
-		"Unable to connect to http data source: expected status code 200, got 503. Status: 503 Service Unavailable":                               "IMAGE_URL_UNREACHABLE",
-		`Unable to connect to http data source: HTTP request errored: Get "http://images.test/a.img": dial tcp: lookup images.test: no such host`: "IMAGE_URL_UNREACHABLE",
-		"Unable to process data: Unable to transfer source data to scratch space: unexpected EOF":                                                 "IMAGE_DOWNLOAD_BROKEN",
-		"Unable to process data: Invalid format vmdk for image /scratch/tmpimage":                                                                 "IMAGE_FORMAT",
-		"Unable to process data: Image /scratch/tmpimage is invalid because it has invalid backing file base.qcow2":                               "IMAGE_FORMAT",
-		"Unable to process data: Unable to transfer source data to scratch space: could not create gzip reader: gzip: invalid header":             "IMAGE_FORMAT",
-		"Unable to process data: Unable to convert source data to target format: Conversion to Raw failed: exit status 1":                         "IMAGE_FORMAT",
-		"Unable to process data: unable to determine original qcow2 file size from {}":                                                            "IMAGE_FORMAT",
+		"Unable to connect to http data source: expected status code 200, got 404. Status: 404 Not Found":         "IMAGE_URL_NOT_FOUND",
+		"Unable to connect to http data source: expected status code 200, got 403. Status: 403 Forbidden":         "IMAGE_URL_REFUSED",
+		"Unable to connect to http data source: expected status code 200, got 410. Status: 410 Gone":              "IMAGE_URL_NOT_FOUND",
+		"Unable to connect to http data source: expected status code 200, got 401. Status: 401 Unauthorized":      "IMAGE_URL_REFUSED",
+		"Unable to connect to http data source: expected status code 200, got 429. Status: 429 Too Many Requests": "IMAGE_URL_REFUSED",
+		// The address is the user's: words in it are not read.
+		`Unable to connect to http data source: HTTP request errored: Get "http://images.test/a?x=no+space+left+on+device": dial tcp: connection refused`: "IMAGE_URL_UNREACHABLE",
+		`Unable to connect to http data source: HTTP request errored: Get "http://images.test/Invalid format /disk quota exceeded": EOF`:                  "IMAGE_URL_UNREACHABLE",
+		"Unable to connect to http data source: expected status code 200, got 503. Status: 503 Service Unavailable":                                       "IMAGE_URL_UNREACHABLE",
+		`Unable to connect to http data source: HTTP request errored: Get "http://images.test/a.img": dial tcp: lookup images.test: no such host`:         "IMAGE_URL_UNREACHABLE",
+		"Unable to process data: Unable to transfer source data to scratch space: unexpected EOF":                                                         "IMAGE_DOWNLOAD_BROKEN",
+		"Unable to process data: Invalid format vmdk for image /scratch/tmpimage":                                                                         "IMAGE_FORMAT",
+		"Unable to process data: Image /scratch/tmpimage is invalid because it has invalid backing file base.qcow2":                                       "IMAGE_FORMAT",
+		"Unable to process data: Unable to transfer source data to scratch space: could not create gzip reader: gzip: invalid header":                     "IMAGE_FORMAT",
+		"Unable to process data: Unable to convert source data to target format: Conversion to Raw failed: exit status 1":                                 "IMAGE_FORMAT",
+		"Unable to process data: unable to determine original qcow2 file size from {}":                                                                    "IMAGE_FORMAT",
 		"DataVolume too small to contain image": "IMAGE_TOO_LARGE",
 		"Unable to process data: virtual image size 2147483648 is larger than the reported available storage 1073741824. A larger PVC is required": "IMAGE_TOO_LARGE",
 		"Unable to process data: Unable to convert source data to target format: write /data/disk.img: no space left on device":                    "IMAGE_TOO_LARGE",
@@ -182,6 +188,11 @@ func TestSnapshotReason(t *testing.T) {
 		"Snapshot failed to bind VolumeSnapshotContent, the object has been changed": "SNAPSHOT_RECORD_LOST",
 		"Failed to create snapshot content with error snapshot controller failed":    "SNAPSHOT_RECORD_LOST",
 		"Snapshot status update failed, the server is busy":                          "UNKNOWN",
+		// What csi-snapshotter v8.4.0 does not take for a final failure, and tries again (isCSIFinalError).
+		took + `DeadlineExceeded desc = context deadline exceeded"`:                           "SNAPSHOT_SLOW",
+		took + `Unavailable desc = connection error: desc = "transport: error while dialing"`: "SNAPSHOT_RETRYING",
+		took + `Aborted desc = An operation with the given Volume ID x already exists"`:       "SNAPSHOT_RETRYING",
+		took + `ResourceExhausted desc = too many"`:                                           "SNAPSHOT_RETRYING",
 		"": "",
 	} {
 		if got := SnapshotReason(message); got != want {

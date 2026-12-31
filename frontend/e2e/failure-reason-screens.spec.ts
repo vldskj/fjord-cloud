@@ -51,6 +51,7 @@ for (const role of ["user", "admin"] as const) {
 
     await page.goto("/projects/p/images");
     await expect(page.getByText(ko.imgFailedReason.replace("{reason}", ko.whyIMAGE_URL_NOT_FOUND))).toBeVisible();
+    await own(failures.image.words); // under the phrase, not only under the pointer
     await expect(page.getByText(failures.image.code)).toHaveCount(0);
     await shot(page, `image-failed-${role}`);
 

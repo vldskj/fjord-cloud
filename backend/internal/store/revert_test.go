@@ -172,3 +172,31 @@ func TestRevertLeavesTheNumberOfADiskInTheWay(t *testing.T) {
 		t.Fatalf("vm after %+v", got)
 	}
 }
+
+// A new revert clears why the last one failed, its code too.
+func TestANewRevertClearsTheOldReason(t *testing.T) {
+	db, ctx, sfx := openVolumeTestDB(t)
+	v := createTestVolume(t, db, ctx, "platform", "rvr-"+sfx)
+	first, err := db.StartRevert(ctx, "platform", v.ID, "snap-a", func(domain.Volume) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.EndRevert(ctx, "platform", v.ID, first.RevertDisk, "Claim Lost"); err != nil {
+		t.Fatal(err)
+	}
+	second, err := db.StartRevert(ctx, "platform", v.ID, "snap-a", func(domain.Volume) error { return nil })
+	if err != nil || second.RevertError != "" || second.RevertReason != "" {
+		t.Fatalf("%v %q %q", err, second.RevertError, second.RevertReason)
+	}
+	vm := createTestVM(t, db, ctx, "platform", "rvr-"+sfx)
+	if _, err := db.StartVMRevert(ctx, "platform", vm.ID, "snap-a", func(domain.VirtualMachine) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.EndVMRevert(ctx, "platform", vm.ID, 1, "Claim Lost"); err != nil {
+		t.Fatal(err)
+	}
+	again, err := db.StartVMRevert(ctx, "platform", vm.ID, "snap-a", func(domain.VirtualMachine) error { return nil })
+	if err != nil || again.RevertError != "" || again.RevertReason != "" {
+		t.Fatalf("%v %q %q", err, again.RevertError, again.RevertReason)
+	}
+}
