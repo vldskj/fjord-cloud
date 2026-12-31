@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/vldskj/fjord-cloud/backend/internal/domain"
@@ -15,7 +16,7 @@ type turns struct {
 	ctx         context.Context
 	sfx         string
 	n           int
-	failDeletes bool // a delete fails, and may be tried again at once, as when each fails after the others' wait
+	failDeletes bool // a delete fails, and its next try is due at once, as when it fails after the others' wait
 }
 
 func newTurns(t *testing.T) *turns {
@@ -94,7 +95,7 @@ func (s *turns) take() string {
 	case BackupWorkDelete:
 		if s.failDeletes {
 			err = s.db.FailBackupDelete(s.ctx, w.Backup.ID, "the store did not answer")
-			exec(s.t, s.db, `UPDATE backups SET retry_at = NULL WHERE id = '`+w.Backup.ID+`'`)
+			exec(s.t, s.db, `UPDATE backups SET retry_at = now() - interval '1 second' WHERE id = '`+w.Backup.ID+`'`)
 		} else {
 			err = s.db.FinishBackupDelete(s.ctx, w.Backup.ID)
 		}
@@ -107,6 +108,15 @@ func (s *turns) take() string {
 	return w.Kind + " " + w.Backup.ProjectID
 }
 
+func (s *turns) order(n int) []string {
+	s.t.Helper()
+	var got []string
+	for range n {
+		got = append(got, s.take())
+	}
+	return got
+}
+
 func (s *turns) count(n int) map[string]int {
 	s.t.Helper()
 	seen := map[string]int{}
@@ -117,16 +127,39 @@ func (s *turns) count(n int) map[string]int {
 }
 
 // Many backups of one project to delete do not hold back another project's restore: a delete and the work whose turn
-// it is take turns.
+// it is take turns. A backup to copy waits until they are all deleted, as they make the room it may need.
 func TestManyDeletesDoNotHoldBackARestore(t *testing.T) {
 	s := newTurns(t)
 	s.deleting("data", 6)
 	s.waiting("platform", 1)
 	s.restoring("zeta", 1)
 	s.last("data")
-	seen := s.count(4)
-	if seen["restore zeta"] != 1 || seen["backup platform"] != 1 || seen["delete data"] != 2 {
-		t.Fatalf("the first four: %v", seen)
+	want := "delete data,restore zeta,delete data,delete data,delete data,delete data,delete data,backup platform"
+	if got := strings.Join(s.order(8), ","); got != want {
+		t.Fatalf("order:\n got %s\nwant %s", got, want)
+	}
+}
+
+// A backup asked for after four deletes is copied once the four are gone, not when the first is.
+func TestABackupWaitsForTheDeletesBeforeIt(t *testing.T) {
+	s := newTurns(t)
+	s.deleting("platform", 4)
+	s.waiting("platform", 1)
+	want := "delete platform,delete platform,delete platform,delete platform,backup platform"
+	if got := strings.Join(s.order(5), ","); got != want {
+		t.Fatalf("order:\n got %s\nwant %s", got, want)
+	}
+}
+
+// Deletes that failed before do not hold back a backup: they take turns with it.
+func TestDeletesThatFailedLetABackupGo(t *testing.T) {
+	s := newTurns(t)
+	s.failDeletes = true
+	s.deleting("platform", 2)
+	exec(t, s.db, `UPDATE backups SET retry_at = now() - interval '1 second' WHERE status = 'Deleting'`)
+	s.waiting("platform", 1)
+	if got := strings.Join(s.order(2), ","); got != "delete platform,backup platform" {
+		t.Fatalf("order: %s", got)
 	}
 }
 
@@ -137,8 +170,9 @@ func TestFailingDeletesDoNotHoldTheLine(t *testing.T) {
 	s.deleting("data", 5)
 	s.waiting("platform", 10)
 	s.restoring("zeta", 10)
+	// Backups wait until each delete has been tried once: the four restores in between are zeta's.
 	seen := s.count(20)
-	if seen["delete data"] != 10 || seen["backup platform"] != 5 || seen["restore zeta"] != 5 {
+	if seen["delete data"] != 10 || seen["backup platform"] != 3 || seen["restore zeta"] != 7 {
 		t.Fatalf("twenty turns: %v", seen)
 	}
 }
@@ -172,5 +206,25 @@ func TestTurnsWithEverythingWaiting(t *testing.T) {
 	}
 	if seen["restore data"] < 3 || seen["restore platform"] != 3 {
 		t.Fatalf("restores go first in their project: %v", seen)
+	}
+}
+
+// A delete that failed and is due again does not go before one not tried yet, which holds back the copies: else a
+// delete that keeps failing would hold them back for good.
+func TestADeleteNotTriedGoesBeforeOneThatFailed(t *testing.T) {
+	s := newTurns(t)
+	s.deleting("platform", 1)
+	exec(t, s.db, `UPDATE backups SET retry_at = now() - interval '1 second' WHERE status = 'Deleting'`)
+	s.deleting("platform", 1)
+	s.waiting("platform", 1)
+	var untried string
+	if err := s.db.pool.QueryRow(s.ctx, `SELECT id FROM backups WHERE status = 'Deleting' AND retry_at IS NULL`).Scan(&untried); err != nil {
+		t.Fatal(err)
+	}
+	if w, _, err := s.db.NextBackupWork(s.ctx); err != nil || w.Kind != BackupWorkDelete || w.Backup.ID != untried {
+		t.Fatalf("first: %s %s %v, want delete %s", w.Kind, w.Backup.ID, err, untried)
+	}
+	if got := strings.Join(s.order(3), ","); got != "delete platform,backup platform,delete platform" {
+		t.Fatalf("order: %s", got)
 	}
 }

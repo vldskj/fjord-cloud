@@ -253,7 +253,8 @@ const nextInTurn = ` ORDER BY (project_id <= (SELECT last_project FROM backup_st
 
 // waitingInTurn is what waits to be filled or copied, for the first project after the one that went last: its
 // volumes waiting to be made from a backup first, as somebody waits for them, then its VMs, then its backups to
-// copy. Projects take turns across all of these.
+// copy. Projects take turns across all of these. No backup is copied while a backup to delete has not been tried
+// yet: deletes free the room a copy may need. One whose delete failed does not hold copies back, as it may fail again.
 const waitingInTurn = `SELECT kind, id FROM (
   SELECT 0 AS rank, '` + BackupWorkRestore + `' AS kind, id, project_id, created_at FROM volumes
     WHERE restore_state = 'Queued' AND vm_id IS NULL AND id <> ALL($1)
@@ -262,6 +263,7 @@ const waitingInTurn = `SELECT kind, id FROM (
   UNION ALL
   SELECT 2, '` + BackupWorkBackup + `', id, project_id, created_at FROM backups
     WHERE status = 'Queued' AND (retry_at IS NULL OR retry_at <= now())
+      AND NOT EXISTS (SELECT 1 FROM backups WHERE status = 'Deleting' AND retry_at IS NULL)
 ) w ORDER BY (project_id <= (SELECT last_project FROM backup_store)), project_id, rank, created_at, id LIMIT 1`
 
 // NextBackupWork returns what the line is to do next, and false when it is doing something, or there is nothing to do.
@@ -286,8 +288,12 @@ func (p *Postgres) NextBackupWork(ctx context.Context, skip ...string) (domain.B
 		return domain.BackupWork{}, false, err
 	}
 	if next == "" || !lastWasDelete {
+		// One not tried yet goes before one that failed: copies wait for those, and one that fails again would keep
+		// them waiting.
 		b, err := scanBackup(p.pool.QueryRow(ctx, `SELECT `+backupSelectColumns+` FROM backups
-WHERE status = $1 AND (retry_at IS NULL OR retry_at <= now())`+nextInTurn, domain.BackupDeleting))
+WHERE status = $1 AND (retry_at IS NULL OR retry_at <= now())
+ORDER BY retry_at IS NOT NULL, (project_id <= (SELECT last_project FROM backup_store)), project_id, created_at, id LIMIT 1`,
+			domain.BackupDeleting))
 		if err == nil {
 			return domain.BackupWork{Kind: BackupWorkDelete, Backup: b}, true, nil
 		}
