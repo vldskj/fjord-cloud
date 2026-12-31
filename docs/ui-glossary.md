@@ -78,6 +78,7 @@
 | 리스너에 접속할 수 있는 주소 범위 | 허용 대역 | Allowed CIDRs | 화이트리스트 |
 | 대상 상태 | 정상, 비정상, 확인 전 | Healthy, Unhealthy, Not checked | |
 | 로드 밸런서 상태 | 만드는 중, 사용 가능, 삭제 중 | Creating, Available, Deleting | |
+| 바꾼 설정으로 동작하지 않는 로드 밸런서의 배지 | 변경 적용 안 됨 | Change not applied | |
 | 이미지 하나를 가상 머신 없이 실행하는 것 | 컨테이너 | Container | 파드, Pod, 인스턴스 |
 | 컨테이너가 받아 쓰는 이미지의 위치 | 이미지 주소 | Image address | 이미지 URL, 레지스트리 경로 |
 | 컨테이너의 vCPU·메모리 조합 | 크기 | Size | 머신 타입, 사양 |
