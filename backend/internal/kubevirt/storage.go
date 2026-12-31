@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"net"
 	"slices"
@@ -41,6 +42,8 @@ type Storages struct {
 	mu      sync.Mutex
 	volumes map[claimKey]sharedVolume
 	known   map[string]storageClass
+	// silent are the claims that were read and told of no storage, which the log has once.
+	silent map[claimKey]bool
 }
 
 // claimKey is a volume claim.
@@ -61,7 +64,7 @@ type storageClass struct {
 // NewStorages takes Fjord Cloud's own volume claims as "namespace/name,...", those that a pod always mounts first: they
 // tell how full a storage is also while no VM is on. Empty is none.
 func NewStorages(status *StatusReader, claims string) (*Storages, error) {
-	s := &Storages{client: status.client, vmClass: status.storageClassName, volumes: map[claimKey]sharedVolume{}, known: map[string]storageClass{}}
+	s := &Storages{client: status.client, vmClass: status.storageClassName, volumes: map[claimKey]sharedVolume{}, known: map[string]storageClass{}, silent: map[claimKey]bool{}}
 	for _, claim := range strings.Split(claims, ",") {
 		if claim = strings.TrimSpace(claim); claim == "" {
 			continue
@@ -88,9 +91,17 @@ func (s *Storages) ownVolumes(ctx context.Context) (map[claimKey]sharedVolume, e
 			}
 			s.mu.Lock()
 			defer s.mu.Unlock()
-			if volume, ok := volumeOf(claim, i); ok {
+			volume, ok := volumeOf(claim, i)
+			if ok {
 				s.volumes[key] = volume
+			} else if !s.silent[key] {
+				why := "tells no size"
+				if volume.class == "" {
+					why = "has no storage class"
+				}
+				log.Printf("FJORD_STORAGE_CLAIMS: volume claim %s/%s %s, so its storage is not known", key.namespace, key.name, why)
 			}
+			s.silent[key] = !ok
 		}
 	}
 	together(reads...)

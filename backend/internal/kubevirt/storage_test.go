@@ -1,10 +1,13 @@
 package kubevirt
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
 	"maps"
 	"net"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -92,6 +95,37 @@ func TestStorages(t *testing.T) {
 	storages.vmClass = "slow"
 	if got, _ := storages.Storages(context.Background()); len(got) != 1 || !got[0].VMDisks || !got[0].System {
 		t.Errorf("one for all: %+v", got)
+	}
+}
+
+// A claim without a storage class is read well and tells of no storage: only the log can say why it stays unknown, and once.
+func TestAClaimWithoutAClassIsLoggedOnce(t *testing.T) {
+	var written bytes.Buffer
+	log.SetOutput(&written)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	storages, client := storagesOf(t, claim("bare", ""), storageClassObject("fast", nfsDriver, nil), storageClassObject("slow", nfsDriver, nil))
+	storages.claims = append(storages.claims, claimKey{"fjord-vms", "bare"})
+	for range 3 {
+		if got, err := storages.Storages(context.Background()); err != nil || len(got) != 3 || got[2].Claim != "fjord-vms/bare" {
+			t.Fatalf("%+v %v", got, err)
+		}
+	}
+	if said := strings.Count(written.String(), "volume claim fjord-vms/bare has no storage class"); said != 1 || strings.Count(written.String(), "\n") != 1 {
+		t.Errorf("said %d times: %q", said, written.String())
+	}
+	// Made anew with a class it is known, and once more without one it is news again.
+	bare := func(class string) {
+		if err := client.Tracker().Update(pvcGVR, claim("bare", class), "fjord-vms"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := storages.Storages(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bare("slow")
+	bare("")
+	if said := strings.Count(written.String(), "has no storage class"); said != 2 {
+		t.Errorf("said %d times in all", said)
 	}
 }
 
