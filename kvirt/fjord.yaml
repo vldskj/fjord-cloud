@@ -715,7 +715,7 @@ spec:
         - name: FJORD_BACKUP_PVC
           value: fjord-backups
         - name: FJORD_MOVER_IMAGE
-          value: ghcr.io/vldskj/fjord-api:4350f5ba1a873eb5fc4850d005b81185a8f99a4f
+          value: ghcr.io/vldskj/fjord-api:93836efd4bb80f95d7d45135b4bebc36980877ad
         - name: POSTGRES_PASSWORD
           valueFrom:
             secretKeyRef:
@@ -747,7 +747,7 @@ spec:
           value: "true"
         - name: FJORD_OVN_EXTERNAL_NETWORK
           value: ovn-vpc-external-network
-        image: ghcr.io/vldskj/fjord-api:4350f5ba1a873eb5fc4850d005b81185a8f99a4f
+        image: ghcr.io/vldskj/fjord-api:93836efd4bb80f95d7d45135b4bebc36980877ad
         imagePullPolicy: IfNotPresent
         name: api
         ports:
@@ -821,7 +821,7 @@ spec:
                 operator: DoesNotExist
             weight: 100
       containers:
-      - image: ghcr.io/vldskj/fjord-web:4350f5ba1a873eb5fc4850d005b81185a8f99a4f
+      - image: ghcr.io/vldskj/fjord-web:93836efd4bb80f95d7d45135b4bebc36980877ad
         imagePullPolicy: IfNotPresent
         name: web
         ports:
