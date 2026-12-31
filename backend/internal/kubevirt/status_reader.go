@@ -483,6 +483,14 @@ func runtimeStatus(vm *unstructured.Unstructured, vmi *unstructured.Unstructured
 	if strings.Contains(strings.ToLower(vmStatus), "error") || strings.Contains(strings.ToLower(vmStatus), "failed") {
 		return "Failed"
 	}
+	if notStarting(vm) != "" {
+		return "Failed"
+	}
+	// It cannot tell, typically as the VM's host does not answer (kubevirt v1.9.1
+	// staging/src/kubevirt.io/api/core/v1/types.go:2075).
+	if vmStatus == "Unknown" {
+		return domain.StatusUnknown
+	}
 	// KubeVirt's own order puts Stopping before Paused and Paused before Running
 	// (kubevirt v1.9.1 pkg/virt-controller/watch/vm/vm.go setPrintableStatus).
 	if vmStatus == "Stopping" || vmStatus == "Paused" {
@@ -503,6 +511,29 @@ func runtimeStatus(vm *unstructured.Unstructured, vmi *unstructured.Unstructured
 		return "Stopped"
 	}
 	return "Provisioning"
+}
+
+// Why a VM does not start, for what KubeVirt goes on trying again.
+const (
+	startKeepsFailing = "CrashLoopBackOff"
+	imageNotPulled    = "ImagePullBackOff"
+)
+
+// notStarting says why a VM that KubeVirt starts again and again does not come up, or nothing. Between two tries it says
+// CrashLoopBackOff and during one Starting, as of any VM, but keeps the count of the failures until the VM runs
+// (kubevirt v1.9.1 pkg/virt-controller/watch/vm/vm.go syncStartFailureStatus).
+func notStarting(vm *unstructured.Unstructured) string {
+	switch statusField(vm, "printableStatus") {
+	case "CrashLoopBackOff":
+		return startKeepsFailing
+	case "ErrImagePull", "ImagePullBackOff":
+		return imageNotPulled
+	case "Starting":
+		if failures, _, _ := unstructured.NestedInt64(vm.Object, "status", "startFailure", "consecutiveFailCount"); failures > 0 {
+			return startKeepsFailing
+		}
+	}
+	return ""
 }
 
 // objectOf is an object's content, nil for none.
@@ -529,6 +560,10 @@ func runtimeDetail(vm domain.VirtualMachine, kubeVM *unstructured.Unstructured, 
 			runtime, reason, message = "Failed", "ImportFailed", failure
 		}
 	}
+	// The console has words for these. What the cluster says of an image names its registry.
+	if why := notStarting(kubeVM); why != "" && runtime == "Failed" && reason != "FailedBackendStorageCreate" {
+		reason, message = why, ""
+	}
 	detail := domain.VirtualMachineDetail{
 		VirtualMachine:   vm,
 		RuntimeStatus:    runtime,
@@ -546,6 +581,7 @@ func runtimeDetail(vm domain.VirtualMachine, kubeVM *unstructured.Unstructured, 
 	if pvc != nil {
 		detail.RootDiskGrowing, detail.RootDiskGrowMessage = claimGrowth(claimBytes(vm.RootDiskBytes, 0), pvc.Object)
 	}
+	detail.Restarting = kubeVM != nil && restartUnderWay(kubeVM)
 	if vmi == nil {
 		return detail
 	}

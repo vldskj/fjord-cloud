@@ -58,7 +58,8 @@ export function VMList() {
   // Each power action goes only to the picked VMs it applies to.
   const targetsOf: Record<PowerAction, typeof all> = {
     start: selection.picked.filter((vm) => vm.status === "Stopped"),
-    stop: selection.picked.filter((vm) => vm.status === "Running" || vm.status === "Paused"),
+    // One that failed to start may still be tried again by the cluster until it is stopped.
+    stop: selection.picked.filter((vm) => vm.status === "Running" || vm.status === "Paused" || vm.status === "Failed"),
     restart: selection.picked.filter((vm) => vm.status === "Running"),
   };
 

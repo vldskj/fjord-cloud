@@ -171,6 +171,8 @@ func (v *VMMover) LookAtRestart(ctx context.Context, vmID string) (domain.VMRest
 		var generation string
 		generation, look.ByMove = vm.GetAnnotations()[haltedAnnotation]
 		look.Since = generation == strconv.FormatInt(vm.GetGeneration(), 10)
+		// Until KubeVirt has acted on it, an instance may still come up on the host the VM was on.
+		look.Instance = !haltActedOn(vm)
 	}
 	vmi, err := v.client.Resource(vmInstances).Namespace(v.namespace).Get(ctx, vmID, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {

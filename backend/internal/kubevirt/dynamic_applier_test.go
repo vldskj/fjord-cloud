@@ -111,10 +111,14 @@ func TestResourceMappingRejectsUnsupportedResource(t *testing.T) {
 
 func TestRestartVirtualMachineCallsKubeVirtSubresource(t *testing.T) {
 	var gotMethod, gotPath string
-	status := http.StatusAccepted
+	status, requests := http.StatusAccepted, `[]`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotMethod, gotPath = r.Method, r.URL.Path
 		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(`{"apiVersion":"kubevirt.io/v1","kind":"VirtualMachine","metadata":{"name":"platform-web-01"},"status":{"stateChangeRequests":` + requests + `}}`))
+			return
+		}
+		gotMethod, gotPath = r.Method, r.URL.Path
 		w.WriteHeader(status)
 		if status == http.StatusConflict {
 			_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Conflict","code":409}`))
@@ -138,6 +142,15 @@ func TestRestartVirtualMachineCallsKubeVirtSubresource(t *testing.T) {
 	status = http.StatusConflict
 	if err := applier.RestartVirtualMachine(context.Background(), "fjord-vms", "platform-web-01"); !errors.Is(err, ErrVirtualMachineNotRunning) {
 		t.Fatalf("KubeVirt's 409 should mean not running, got %v", err)
+	}
+
+	// KubeVirt answers 500 while an earlier restart is under way (v1.9.1 pkg/virt-api/rest/lifecycle.go
+	// getChangeRequestJson), so it is not asked then.
+	gotMethod, status = "", http.StatusInternalServerError
+	for _, requests = range []string{`[{"action":"Stop","uid":"uid-1"},{"action":"Start"}]`, `[{"action":"Start"}]`} {
+		if err := applier.RestartVirtualMachine(context.Background(), "fjord-vms", "platform-web-01"); !errors.Is(err, ErrVirtualMachineRestarting) || gotMethod != "" {
+			t.Fatalf("with %s asked for: %v, KubeVirt was asked with %q", requests, err, gotMethod)
+		}
 	}
 }
 

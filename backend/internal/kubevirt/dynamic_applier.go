@@ -694,13 +694,32 @@ func (a *DynamicApplier) MutateVirtualMachine(ctx context.Context, namespace str
 // ErrVirtualMachineNotRunning is returned when KubeVirt refuses a restart because the VM is not running.
 var ErrVirtualMachineNotRunning = errors.New("virtual machine is not running")
 
+// ErrVirtualMachineRestarting is returned for a restart while an earlier one is under way.
+var ErrVirtualMachineRestarting = errors.New("virtual machine is being restarted")
+
+// restartUnderWay says whether a restart of a VM is under way: KubeVirt keeps what it still has to do for it until the new
+// instance is there.
+func restartUnderWay(vm *unstructured.Unstructured) bool {
+	strategy, _, _ := unstructured.NestedString(vm.Object, "spec", "runStrategy")
+	requests, _, _ := unstructured.NestedSlice(vm.Object, "status", "stateChangeRequests")
+	return strategy != "Halted" && len(requests) > 0
+}
+
 // RestartVirtualMachine calls PUT .../virtualmachines/{name}/restart on KubeVirt's subresource API, which
 // the dynamic client cannot reach.
 func (a *DynamicApplier) RestartVirtualMachine(ctx context.Context, namespace string, name string) error {
 	if a == nil || a.rest == nil {
 		return fmt.Errorf("kubernetes client is not configured")
 	}
-	err := a.rest.Put().
+	// KubeVirt answers a second restart with an internal error, which could be anything.
+	vm, err := a.client.Resource(virtualMachines).Namespace(namespace).Get(ctx, name, v1.GetOptions{})
+	if err != nil {
+		return err
+	}
+	if restartUnderWay(vm) {
+		return fmt.Errorf("restart %s/%s: %w", namespace, name, ErrVirtualMachineRestarting)
+	}
+	err = a.rest.Put().
 		AbsPath("/apis/subresources.kubevirt.io/v1/namespaces", namespace, "virtualmachines", name, "restart").
 		SetHeader("Content-Type", "application/json").
 		Body([]byte("{}")).

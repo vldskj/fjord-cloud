@@ -85,6 +85,14 @@ func TestVMMoverLooksAtRestart(t *testing.T) {
 	if err := unstructured.SetNestedField(halted.Object, "Halted", "spec", "runStrategy"); err != nil {
 		t.Fatal(err)
 	}
+	// Turned off, but KubeVirt has not acted on that yet, so it may still make an instance on the host the VM was on.
+	asked := halted.DeepCopy()
+	if err := unstructured.SetNestedField(asked.Object, "Always", "status", "runStrategy"); err != nil {
+		t.Fatal(err)
+	}
+	if err := unstructured.SetNestedField(halted.Object, "Halted", "status", "runStrategy"); err != nil {
+		t.Fatal(err)
+	}
 	on := vmToMove(t, `{}`)
 	for name, c := range map[string]struct {
 		mover *VMMover
@@ -92,6 +100,7 @@ func TestVMMoverLooksAtRestart(t *testing.T) {
 	}{
 		"gone":     {moverOf(), domain.VMRestartLook{}},
 		"off":      {moverOf(halted), domain.VMRestartLook{Exists: true, Halted: true}},
+		"asked":    {moverOf(asked), domain.VMRestartLook{Exists: true, Halted: true, Instance: true}},
 		"goes off": {moverOf(halted, vmi("Running", false)), domain.VMRestartLook{Exists: true, Halted: true, Instance: true, Host: "kvm2"}},
 		"ends":     {moverOf(on, vmi("Running", true)), domain.VMRestartLook{Exists: true, Instance: true, Host: "kvm2"}},
 		"starts":   {moverOf(on, vmi("Scheduled", false)), domain.VMRestartLook{Exists: true, Instance: true, Host: "kvm2"}},

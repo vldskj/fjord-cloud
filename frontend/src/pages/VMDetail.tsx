@@ -133,6 +133,8 @@ export function VMDetail() {
   const reverting = status === "Reverting";
   const deleting = status === "Deleting";
   const paused = status === "Paused";
+  // The cluster goes on trying to start it.
+  const startFailure = status === "Failed" && { CrashLoopBackOff: t.detailStartRetried, ImagePullBackOff: t.detailImageNotPulled }[data.failureReason];
   // A stopping guest still runs, and one that does not shut down is watched from its console, while the API says so.
   const consoleOpen = data.consoleAvailable;
   // A VM made from a backup cannot start until its disks are filled and, if held, kept; while it is being filled it
@@ -151,6 +153,7 @@ export function VMDetail() {
   const diskHold =
     rootHold ?? snapshotHold(t, (snapshots.data ?? []).filter((s) => s.source !== "rootdisk" && attached.some((v) => v.id === s.volumeId)));
   const startBlocked = reverting ? t.errorVM_REVERTING : restoreState ? t.errorVM_RESTORING : backup ? fill(t.vmBackupWaiting, { name: backup.name }) : data.moving ? t.holdMoving : diskHold;
+  const restartBlocked = data.moving ? t.holdMoving : data.restarting && !startFailure && !deleting ? t.errorVM_RESTARTING : undefined;
   const deleteBlocked = reverting ? t.errorVM_REVERTING : deleting ? t.errorVM_DELETING : filling ? t.errorVM_RESTORING : (rootHold ?? (restoreState ? undefined : backupHold(t, backup)));
   const imageBlocked = reverting ? t.makeImageReverting : held;
   const backupBlocked = !backups.data
@@ -295,7 +298,7 @@ export function VMDetail() {
                 {t.vmStop}
               </Button>
             )}
-            <Button icon={RotateCw} disabled={!running || data.moving} title={data.moving ? t.holdMoving : undefined} loading={action.isPending && action.variables?.kind === "restart"} onClick={() => run("restart")}>
+            <Button icon={RotateCw} disabled={!running || Boolean(restartBlocked)} title={restartBlocked} loading={action.isPending && action.variables?.kind === "restart"} onClick={() => run("restart")}>
               {t.vmRestart}
             </Button>
             {backupsOn && (
@@ -404,7 +407,12 @@ export function VMDetail() {
             : { root: t.detailFailedRoot, media: t.detailFailedMedia, installIso: t.detailFailedCdrom, driverIso: t.detailFailedCdrom }[data.failedDisk.kind]}
         </Alert>
       )}
-      {!data.failedDisk && (data.failureReason || data.failureMessage) && (
+      {!data.failedDisk && startFailure && (
+        <Alert tone="error" title={t.detailFailure}>
+          {startFailure}
+        </Alert>
+      )}
+      {!data.failedDisk && !startFailure && (data.failureReason || data.failureMessage) && (
         <Alert tone="error" title={t.detailFailure}>
           {data.failureReason && <strong className="mono">{data.failureReason}</strong>}{" "}
           {data.failureReason === "FailedBackendStorageCreate" ? t.detailNoVMStateStorage : data.failureMessage}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -21,7 +22,7 @@ func (p *recordingProvisioner) ForceStopVirtualMachine(_ context.Context, vm dom
 
 func (p *recordingProvisioner) RestartVirtualMachine(_ context.Context, vm domain.VirtualMachine) error {
 	p.restartedVMs = append(p.restartedVMs, vm)
-	return nil
+	return p.restartErr
 }
 
 type fakeBootLogReader struct {
@@ -56,6 +57,17 @@ func TestRestartVirtualMachine(t *testing.T) {
 	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/projects/platform/vms/platform-web-01/restart", nil))
 	if rec.Code != http.StatusConflict || errorCode(t, rec) != "VM_NOT_RUNNING" || len(provisioner.restartedVMs) != 0 {
 		t.Fatalf("expected 409 VM_NOT_RUNNING without a restart, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// A second restart while the first is under way is refused with why, rather than told as one that failed.
+func TestRestartDuringARestart(t *testing.T) {
+	router, provisioner := opsRouter("Running", Dependencies{})
+	provisioner.restartErr = fmt.Errorf("restart: %w", kubevirt.ErrVirtualMachineRestarting)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/projects/platform/vms/platform-web-01/restart", nil))
+	if rec.Code != http.StatusConflict || errorCode(t, rec) != "VM_RESTARTING" {
+		t.Fatalf("expected 409 VM_RESTARTING, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 
