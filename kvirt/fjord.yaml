@@ -156,6 +156,12 @@ rules:
 - apiGroups:
   - kubevirt.io
   resources:
+  - virtualmachines/status
+  verbs:
+  - patch
+- apiGroups:
+  - kubevirt.io
+  resources:
   - virtualmachineinstances
   verbs:
   - get
@@ -715,7 +721,7 @@ spec:
         - name: FJORD_BACKUP_PVC
           value: fjord-backups
         - name: FJORD_MOVER_IMAGE
-          value: ghcr.io/vldskj/fjord-api:d50abd84324ba07aa066c6a9c202f4375afe848d
+          value: ghcr.io/vldskj/fjord-api:8e85839151bba3f9f0ca559e82e63f7fba950252
         - name: POSTGRES_PASSWORD
           valueFrom:
             secretKeyRef:
@@ -747,7 +753,7 @@ spec:
           value: "true"
         - name: FJORD_OVN_EXTERNAL_NETWORK
           value: ovn-vpc-external-network
-        image: ghcr.io/vldskj/fjord-api:d50abd84324ba07aa066c6a9c202f4375afe848d
+        image: ghcr.io/vldskj/fjord-api:8e85839151bba3f9f0ca559e82e63f7fba950252
         imagePullPolicy: IfNotPresent
         name: api
         ports:
@@ -821,7 +827,7 @@ spec:
                 operator: DoesNotExist
             weight: 100
       containers:
-      - image: ghcr.io/vldskj/fjord-web:d50abd84324ba07aa066c6a9c202f4375afe848d
+      - image: ghcr.io/vldskj/fjord-web:8e85839151bba3f9f0ca559e82e63f7fba950252
         imagePullPolicy: IfNotPresent
         name: web
         ports:
