@@ -159,6 +159,17 @@ func vmObject(name, runStrategy string) *unstructured.Unstructured {
 	}}
 }
 
+// withStatus is a VM as KubeVirt's controller left it: the run strategy it last acted on (none before it first made
+// a VMI) and what it printed.
+func withStatus(vm *unstructured.Unstructured, runStrategy, printable string) *unstructured.Unstructured {
+	status := map[string]any{"printableStatus": printable}
+	if runStrategy != "" {
+		status["runStrategy"] = runStrategy
+	}
+	vm.Object["status"] = status
+	return vm
+}
+
 func TestVirtualMachineHalted(t *testing.T) {
 	asked := vmObject("vm-a", "Halted")
 	if err := unstructured.SetNestedSlice(asked.Object, []any{map[string]any{"action": "Start"}}, "status", "stateChangeRequests"); err != nil {
@@ -169,7 +180,17 @@ func TestVirtualMachineHalted(t *testing.T) {
 		objects []runtime.Object
 		want    bool
 	}{
-		{"halted, no VMI", []runtime.Object{vmObject("vm-a", "Halted")}, true},
+		{"halted, no VMI", []runtime.Object{withStatus(vmObject("vm-a", "Halted"), "Halted", "Stopped")}, true},
+		// KubeVirt may still be making a VMI under the strategy it acted on last: not halted until it acts on Halted.
+		{"halted, the stop not acted on yet", []runtime.Object{withStatus(vmObject("vm-a", "Halted"), "Always", "Starting")}, false},
+		{"halted, the stop not acted on, said stopped", []runtime.Object{withStatus(vmObject("vm-a", "Halted"), "Always", "Stopped")}, false},
+		// Before its first VMI the controller keeps no run strategy: what it printed tells whether it means to start it.
+		{"never started", []runtime.Object{withStatus(vmObject("vm-a", "Halted"), "", "Stopped")}, true},
+		{"never started, disks being made", []runtime.Object{withStatus(vmObject("vm-a", "Halted"), "", "Provisioning")}, true},
+		{"never started, a disk failed", []runtime.Object{withStatus(vmObject("vm-a", "Halted"), "", "DataVolumeError")}, true},
+		{"never started, its disk not made yet", []runtime.Object{withStatus(vmObject("vm-a", "Halted"), "", "ErrorPvcNotFound")}, true},
+		{"its first start under way", []runtime.Object{withStatus(vmObject("vm-a", "Halted"), "", "Starting")}, false},
+		{"not looked at by KubeVirt yet", []runtime.Object{vmObject("vm-a", "Halted")}, false},
 		{"halted, but KubeVirt is about to start it", []runtime.Object{asked}, false},
 		{"always, VMI gone for a moment", []runtime.Object{vmObject("vm-a", "Always")}, false},
 		{"halted but still shutting down", []runtime.Object{vmObject("vm-a", "Halted"), vmiObject("vm-a", nil)}, false},
