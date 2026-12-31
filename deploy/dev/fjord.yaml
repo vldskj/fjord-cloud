@@ -71,6 +71,10 @@ rules:
   - apiGroups: ["kubevirt.io"]
     resources: ["virtualmachines"]
     verbs: ["get", "list", "create", "update", "patch", "delete"]
+  # Taking back a restart before a VM is turned off, or KubeVirt turns it on again.
+  - apiGroups: ["kubevirt.io"]
+    resources: ["virtualmachines/status"]
+    verbs: ["patch"]
   # The patch is for a running VM's security groups.
   - apiGroups: ["kubevirt.io"]
     resources: ["virtualmachineinstances"]

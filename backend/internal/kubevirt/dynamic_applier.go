@@ -636,6 +636,29 @@ func (a *DynamicApplier) VMAnnotations(ctx context.Context, namespace string) (m
 	return all, nil
 }
 
+func (a *DynamicApplier) HaltVirtualMachine(ctx context.Context, namespace string, name string) error {
+	if a == nil || a.client == nil {
+		return fmt.Errorf("dynamic client is not configured")
+	}
+	if err := dropStateChangeRequests(ctx, a.client, namespace, name); err != nil {
+		return err
+	}
+	return a.SetVirtualMachineRunStrategy(ctx, namespace, name, "Halted")
+}
+
+// dropStateChangeRequests takes back what KubeVirt still has to do for a restart, and is called before a VM is written Halted.
+// A restart leaves a start asked for until the new instance is there, and KubeVirt turns a Halted VM without an instance
+// on again for it (syncRunStrategy in its pkg/virt-controller/watch/vm/vm.go). After Halted would be too late. Nobody else's
+// start is lost: StartVirtualMachine asks by the run strategy.
+func dropStateChangeRequests(ctx context.Context, client dynamic.Interface, namespace, name string) error {
+	// The patch names no version, so what KubeVirt writes meanwhile stays, and KubeVirt's own write of an older one fails.
+	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		_, err := client.Resource(virtualMachines).Namespace(namespace).
+			Patch(ctx, name, types.MergePatchType, []byte(`{"status":{"stateChangeRequests":null}}`), v1.PatchOptions{}, "status")
+		return err
+	})
+}
+
 func (a *DynamicApplier) SetVirtualMachineRunStrategy(ctx context.Context, namespace string, name string, runStrategy string) error {
 	if a == nil || a.client == nil {
 		return fmt.Errorf("dynamic client is not configured")

@@ -160,12 +160,17 @@ func vmObject(name, runStrategy string) *unstructured.Unstructured {
 }
 
 func TestVirtualMachineHalted(t *testing.T) {
+	asked := vmObject("vm-a", "Halted")
+	if err := unstructured.SetNestedSlice(asked.Object, []any{map[string]any{"action": "Start"}}, "status", "stateChangeRequests"); err != nil {
+		t.Fatal(err)
+	}
 	cases := []struct {
 		name    string
 		objects []runtime.Object
 		want    bool
 	}{
 		{"halted, no VMI", []runtime.Object{vmObject("vm-a", "Halted")}, true},
+		{"halted, but KubeVirt is about to start it", []runtime.Object{asked}, false},
 		{"always, VMI gone for a moment", []runtime.Object{vmObject("vm-a", "Always")}, false},
 		{"halted but still shutting down", []runtime.Object{vmObject("vm-a", "Halted"), vmiObject("vm-a", nil)}, false},
 		{"running", []runtime.Object{vmObject("vm-a", "Always"), vmiObject("vm-a", nil)}, false},

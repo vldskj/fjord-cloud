@@ -105,8 +105,14 @@ func untieVM(vm map[string]any) error {
 	return tie.write(vm)
 }
 
-// Restart does one act of a move by a restart: domain.VMMoveHalt and the others. Each is one write to the VM.
+// Restart does one act of a move by a restart: domain.VMMoveHalt and the others. Each is one write to the VM, but for the
+// halt, which first takes back a restart that its user asked for just before.
 func (v *VMMover) Restart(ctx context.Context, move domain.VMMove, act string) error {
+	if act == domain.VMMoveHalt {
+		if err := dropStateChangeRequests(ctx, v.client, v.namespace, move.VMID); err != nil {
+			return err
+		}
+	}
 	vms := v.client.Resource(virtualMachines).Namespace(v.namespace)
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		vm, err := vms.Get(ctx, move.VMID, metav1.GetOptions{})

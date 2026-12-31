@@ -257,6 +257,10 @@ func (a *recordingApplier) VMAnnotations(context.Context, string) (map[string][]
 	return a.vmAnnotations, nil
 }
 
+func (a *recordingApplier) HaltVirtualMachine(ctx context.Context, namespace string, name string) error {
+	return a.SetVirtualMachineRunStrategy(ctx, namespace, name, "Halted")
+}
+
 func (a *recordingApplier) SetVirtualMachineRunStrategy(_ context.Context, _ string, _ string, runStrategy string) error {
 	a.runStrategies = append(a.runStrategies, runStrategy)
 	a.calls = append(a.calls, "run strategy "+runStrategy)

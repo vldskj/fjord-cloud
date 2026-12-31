@@ -22,6 +22,7 @@ var apiNeeds = map[string][]string{
 		"kubevirt.io/virtualmachines: get list create update patch delete",
 		"kubevirt.io/virtualmachineinstances: get list patch",
 		"kubevirt.io/virtualmachineinstancemigrations: get create delete",
+		"kubevirt.io/virtualmachines/status: patch",
 		"subresources.kubevirt.io/virtualmachines/stop: update",
 		"subresources.kubevirt.io/virtualmachines/restart: update",
 		"subresources.kubevirt.io/virtualmachineinstances/console: get",

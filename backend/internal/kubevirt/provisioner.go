@@ -66,6 +66,8 @@ type Applier interface {
 	// it already.
 	UsableFloatingIPs(ctx context.Context) (map[string]bool, error)
 	SetVirtualMachineRunStrategy(ctx context.Context, namespace string, name string, runStrategy string) error
+	// HaltVirtualMachine sets the run strategy Halted, so that the VM stays off also when it is being restarted.
+	HaltVirtualMachine(ctx context.Context, namespace string, name string) error
 	// RestartVirtualMachine reboots a running VM through KubeVirt's restart subresource.
 	RestartVirtualMachine(ctx context.Context, namespace string, name string) error
 	// StopVirtualMachineNow ends a VM's instance without waiting for its guest to shut down, through KubeVirt's
@@ -266,7 +268,7 @@ func (p *Provisioner) ForceStopVirtualMachine(ctx context.Context, vm domain.Vir
 		return errors.New("kubevirt applier is not configured")
 	}
 	// A VM being deleted may be gone by now, which is what is wanted.
-	if err := p.applier.SetVirtualMachineRunStrategy(ctx, p.namespace, vm.ID, "Halted"); err != nil && !apierrors.IsNotFound(err) {
+	if err := p.applier.HaltVirtualMachine(ctx, p.namespace, vm.ID); err != nil && !apierrors.IsNotFound(err) {
 		return err
 	}
 	err := p.applier.StopVirtualMachineNow(ctx, p.namespace, vm.ID)
@@ -280,5 +282,5 @@ func (p *Provisioner) StopVirtualMachine(ctx context.Context, vm domain.VirtualM
 	if p == nil || p.applier == nil {
 		return errors.New("kubevirt applier is not configured")
 	}
-	return p.applier.SetVirtualMachineRunStrategy(ctx, p.namespace, vm.ID, "Halted")
+	return p.applier.HaltVirtualMachine(ctx, p.namespace, vm.ID)
 }
