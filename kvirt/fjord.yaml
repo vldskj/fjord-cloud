@@ -715,7 +715,7 @@ spec:
         - name: FJORD_BACKUP_PVC
           value: fjord-backups
         - name: FJORD_MOVER_IMAGE
-          value: ghcr.io/vldskj/fjord-api:b59c18bd2d1e941c2921474640de25dacdc3e43b
+          value: ghcr.io/vldskj/fjord-api:4350f5ba1a873eb5fc4850d005b81185a8f99a4f
         - name: POSTGRES_PASSWORD
           valueFrom:
             secretKeyRef:
@@ -747,7 +747,7 @@ spec:
           value: "true"
         - name: FJORD_OVN_EXTERNAL_NETWORK
           value: ovn-vpc-external-network
-        image: ghcr.io/vldskj/fjord-api:b59c18bd2d1e941c2921474640de25dacdc3e43b
+        image: ghcr.io/vldskj/fjord-api:4350f5ba1a873eb5fc4850d005b81185a8f99a4f
         imagePullPolicy: IfNotPresent
         name: api
         ports:
@@ -821,7 +821,7 @@ spec:
                 operator: DoesNotExist
             weight: 100
       containers:
-      - image: ghcr.io/vldskj/fjord-web:b59c18bd2d1e941c2921474640de25dacdc3e43b
+      - image: ghcr.io/vldskj/fjord-web:4350f5ba1a873eb5fc4850d005b81185a8f99a4f
         imagePullPolicy: IfNotPresent
         name: web
         ports:
@@ -985,6 +985,43 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
+  labels:
+    fjord-cloud.io/policy: gateway-egress
+  name: egress-gateway
+  namespace: fjord-vms
+spec:
+  egress:
+  - ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+    to:
+    - ipBlock:
+        cidr: 172.31.0.2/32
+  - to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+        except:
+        - 0.0.0.0/8
+        - 10.0.0.0/8
+        - 100.64.0.0/10
+        - 127.0.0.0/8
+        - 169.254.0.0/16
+        - 172.16.0.0/12
+        - 192.168.0.0/16
+        - 198.18.0.0/15
+        - 224.0.0.0/4
+        - 240.0.0.0/4
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: egress-gateway
+  policyTypes:
+  - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
   name: fjord-mover
   namespace: fjord-vms
 spec:
@@ -1080,6 +1117,53 @@ spec:
   podSelector:
     matchLabels:
       cdi.kubevirt.io: importer
+  policyTypes:
+  - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    fjord-cloud.io/policy: gateway-egress
+  name: kubernetes-link
+  namespace: fjord-vms
+spec:
+  egress:
+  - ports:
+    - port: 6443
+      protocol: TCP
+    - port: 8132
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: fjord-kubernetes
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: kubernetes-link
+  policyTypes:
+  - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    fjord-cloud.io/policy: gateway-egress
+  name: vpc-dns
+  namespace: fjord-vms
+spec:
+  egress:
+  - ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+    to:
+    - ipBlock:
+        cidr: 172.31.0.2/32
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: vpc-dns
   policyTypes:
   - Egress
 ---
