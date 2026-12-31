@@ -1416,6 +1416,10 @@ func NewRouterWithSyncs(deps Dependencies) (http.Handler, *LoadBalancerSync, *VP
 				writeError(w, http.StatusConflict, "VM_NOT_RUNNING", "only a running virtual machine can be restarted")
 				return
 			}
+			if errors.Is(err, kubevirt.ErrVirtualMachineRestarting) {
+				writeError(w, http.StatusConflict, "VM_RESTARTING", "the virtual machine is being restarted")
+				return
+			}
 			log.Printf("restart %s: %v", vm.ID, err)
 			writeError(w, http.StatusBadGateway, "VM_RESTART_FAILED", "failed to restart virtual machine")
 			return

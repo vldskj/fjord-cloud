@@ -408,6 +408,8 @@ type VirtualMachineDetail struct {
 	Moving bool `json:"moving,omitempty"`
 	// MovingRunning says that an admin moves the VM to another host while it runs. At most one of the two is true.
 	MovingRunning bool `json:"movingRunning,omitempty"`
+	// Restarting says that a restart was asked for and the VM's new instance is not there yet.
+	Restarting bool `json:"restarting,omitempty"`
 	// FailedDisk is why the VM does not start; nil unless it has Failed for one.
 	FailedDisk *FailedDisk `json:"failedDisk,omitempty"`
 }

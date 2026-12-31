@@ -19,6 +19,7 @@ type recordingProvisioner struct {
 	startedVMs      []domain.VirtualMachine
 	forceStoppedVMs []domain.VirtualMachine
 	forceStopErr    error
+	restartErr      error
 	stoppedVMs      []domain.VirtualMachine
 	restartedVMs    []domain.VirtualMachine
 	createErr       error

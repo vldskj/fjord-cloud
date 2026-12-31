@@ -106,3 +106,26 @@ func TestStartRightAfterAStop(t *testing.T) {
 		t.Errorf("run strategy %s", strategy)
 	}
 }
+
+// The page tells of a restart from when it is asked for, while the VM still says that it runs, until the new instance is there.
+func TestDetailTellsOfARestart(t *testing.T) {
+	running := objectWithStatus("VirtualMachineInstance", "", "Running")
+	for _, c := range []struct {
+		strategy string
+		requests []any
+		want     bool
+	}{
+		{"Always", []any{map[string]any{"action": "Stop", "uid": "uid-1"}, map[string]any{"action": "Start"}}, true},
+		{"Always", []any{map[string]any{"action": "Start"}}, true},
+		{"Always", nil, false},
+		{"Halted", []any{map[string]any{"action": "Stop", "uid": "uid-1"}}, false}, // a force stop
+	} {
+		vm := objectWithStatus("VirtualMachine", "Running", "")
+		_ = unstructured.SetNestedField(vm.Object, c.strategy, "spec", "runStrategy")
+		_ = unstructured.SetNestedSlice(vm.Object, c.requests, "status", "stateChangeRequests")
+		detail := runtimeDetail(testVirtualMachine(), vm, running, objectWithStatus("DataVolume", "", "Succeeded"), nil, nil, nil)
+		if detail.Restarting != c.want {
+			t.Errorf("%s with %v: restarting %v", c.strategy, c.requests, detail.Restarting)
+		}
+	}
+}

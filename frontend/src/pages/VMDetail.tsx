@@ -153,6 +153,7 @@ export function VMDetail() {
   const diskHold =
     rootHold ?? snapshotHold(t, (snapshots.data ?? []).filter((s) => s.source !== "rootdisk" && attached.some((v) => v.id === s.volumeId)));
   const startBlocked = reverting ? t.errorVM_REVERTING : restoreState ? t.errorVM_RESTORING : backup ? fill(t.vmBackupWaiting, { name: backup.name }) : data.moving ? t.holdMoving : diskHold;
+  const restartBlocked = data.moving ? t.holdMoving : data.restarting && !startFailure && !deleting ? t.errorVM_RESTARTING : undefined;
   const deleteBlocked = reverting ? t.errorVM_REVERTING : deleting ? t.errorVM_DELETING : filling ? t.errorVM_RESTORING : (rootHold ?? (restoreState ? undefined : backupHold(t, backup)));
   const imageBlocked = reverting ? t.makeImageReverting : held;
   const backupBlocked = !backups.data
@@ -297,7 +298,7 @@ export function VMDetail() {
                 {t.vmStop}
               </Button>
             )}
-            <Button icon={RotateCw} disabled={!running || data.moving} title={data.moving ? t.holdMoving : undefined} loading={action.isPending && action.variables?.kind === "restart"} onClick={() => run("restart")}>
+            <Button icon={RotateCw} disabled={!running || Boolean(restartBlocked)} title={restartBlocked} loading={action.isPending && action.variables?.kind === "restart"} onClick={() => run("restart")}>
               {t.vmRestart}
             </Button>
             {backupsOn && (

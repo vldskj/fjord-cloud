@@ -282,6 +282,7 @@ export type VirtualMachineDetail = {
   floatingIp?: { id: string; address: string };
   internalName?: string; // the VM's name inside its VPC
   events: RuntimeEvent[] | null; // null when the cluster reported none
+  restarting?: boolean; // asked for, and its new instance is not there yet
   moving?: boolean; // an admin moves it to another host by turning it off and on
   movingRunning?: boolean; // an admin moves it to another host while it runs
   stateUnread?: boolean; // the cluster did not answer in time: what only it knows is left out

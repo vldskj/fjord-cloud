@@ -60,6 +60,16 @@ test("a VM that does not come up is stopped from the list", async ({ page }) => 
   await expect.poll(() => calls).toEqual(["POST vms/p-web-01/stop"]);
 });
 
+// Right after a restart was asked for the VM still says that it runs.
+test("a VM that is being restarted is not restarted again, and can be stopped", async ({ page }) => {
+  await serve(page, "Running", { restarting: true, vmiPhase: "Running" });
+  await page.goto("/projects/p/vms/p-web-01");
+  const restart = page.getByRole("button", { name: "다시 시작", exact: true });
+  await expect(restart).toBeDisabled();
+  await expect(restart).toHaveAttribute("title", "가상 머신을 다시 시작하는 중입니다");
+  await expect(page.getByRole("button", { name: "중지", exact: true })).toBeEnabled();
+});
+
 test("a VM that the cluster cannot tell of is not called failed, and can be stopped", async ({ page }) => {
   await serve(page, "Unknown");
   await page.goto("/projects/p/vms/p-web-01");
