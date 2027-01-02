@@ -45,7 +45,7 @@ export function BackupDetail() {
   const volumes = useVolumes(projectId);
   const vms = useVMs(projectId);
   const machineTypes = useAllMachineTypes();
-  const list = useBackups(projectId);
+  const list = useBackups(projectId, true);
   const [restoring, setRestoring] = useState(false);
   const detail = useQuery({
     queryKey: [...keys.backups(projectId), backupId],

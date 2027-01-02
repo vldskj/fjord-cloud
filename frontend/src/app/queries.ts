@@ -248,7 +248,7 @@ export function useFloatingIPsOn() {
 
 // useKeyPairsOn says whether the API keeps key pairs. An older one does not, and does not say so either.
 export function useKeyPairsOn() {
-  return useHealth().data?.keyPairs === true;
+  return useServed("keyPairs");
 }
 
 // useMonitoringOn says whether the API keeps what VMs use, on the same terms.
@@ -258,7 +258,7 @@ export function useMonitoringOn() {
 
 // useKeyPairs is the key pairs of who is logged in, newest first.
 export function useKeyPairs() {
-  return useQuery({ queryKey: keys.keyPairs, queryFn: ({ signal }) => api.keyPairs(signal), enabled: useKeyPairsOn(), staleTime: 30000, refetchInterval: untilRead });
+  return useQuery({ queryKey: keys.keyPairs, queryFn: ({ signal }) => api.keyPairs(signal), enabled: useKeyPairsOn() === true, staleTime: 30000, refetchInterval: untilRead });
 }
 
 export function useSecurityGroups(projectId: string) {
@@ -294,7 +294,7 @@ export const neverLoaded = (query: { data?: unknown; errorUpdateCount: number })
 
 // useServed says whether this cluster serves something, undefined until the API answers. When that cannot be read it
 // says yes: a screen then asks for the thing itself and tells how that went, and the shell tells the rest (Layout).
-function useServed(feature: "containers" | "kubernetes" | "snapshots") {
+function useServed(feature: "containers" | "kubernetes" | "snapshots" | "keyPairs" | "backups") {
   const health = useHealth();
   return health.data ? health.data[feature] === true : neverLoaded(health) || undefined;
 }
@@ -406,9 +406,9 @@ export function useSnapshots(projectId: string, enabled: boolean | undefined) {
   });
 }
 
-// useBackupsOn says whether this cloud has a backup store; off until the API says so.
+// useBackupsOn says whether this cloud has a backup store.
 export function useBackupsOn() {
-  return useHealth().data?.backups === true;
+  return useServed("backups");
 }
 
 const busyBackupStatuses = new Set(["Queued", "Running", "Cancelling", "Deleting"]);
@@ -417,11 +417,11 @@ export function isBackupBusy(status: string) {
   return busyBackupStatuses.has(status);
 }
 
-export function useBackups(projectId: string, enabled = true) {
+export function useBackups(projectId: string, enabled: boolean | undefined) {
   return useQuery({
     queryKey: keys.backups(projectId),
     queryFn: ({ signal }) => api.backups(projectId, signal),
-    enabled: projectId !== "" && enabled,
+    enabled: projectId !== "" && enabled === true,
     refetchInterval: (query) => (query.state.data?.data ?? []).some((b: Backup) => isBackupBusy(b.status)) ? BUSY_REFRESH_MS : LIST_REFRESH_MS,
   });
 }

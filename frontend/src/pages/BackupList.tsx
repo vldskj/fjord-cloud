@@ -94,11 +94,11 @@ export function BackupList() {
         }
         selected={selection.picked.length > 0 ? fill(t.selectedCount, { n: selection.picked.length }) : undefined}
       >
-        {!on ? (
+        {on === false ? (
           <div style={{ padding: 16 }}>
             <Alert tone="info">{t.errorBACKUPS_UNAVAILABLE}</Alert>
           </div>
-        ) : backups.isLoading ? (
+        ) : on === undefined || backups.isLoading ? (
           <Empty title={<Spinner label={t.loading} />} />
         ) : backups.isError && !backups.data ? (
           <div style={{ padding: 16 }}>

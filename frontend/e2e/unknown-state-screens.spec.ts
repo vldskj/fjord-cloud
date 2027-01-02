@@ -134,3 +134,26 @@ test("the backup store's card says when it is not read any more", async ({ page 
   await expect(card).toContainText("연결됨");
   await shot(page, "backup-store-stale");
 });
+
+for (const [how, fails, waits] of [["before the API answers", [], ["/health"]], ["when it cannot be read", ["/health"], []]] as const) {
+  test(`key pairs and backups are not said to be planned or missing ${how}`, async ({ page }) => {
+    await serve(page, {}, [...fails], [...waits]);
+    await page.goto("/projects/p");
+    const menu = page.getByRole("navigation");
+    await expect(menu.getByRole("link", { name: "스냅샷" })).toBeVisible();
+    await expect(menu.getByText("예정")).toHaveCount(0);
+    await menu.getByRole("link", { name: "키 페어" }).click();
+    await expect(page.getByRole("heading", { name: /내 키 페어/ })).toBeVisible();
+    await expect(page.getByText("키 페어가 없습니다")).toHaveCount(fails.length); // read, and none, when it asks for them itself
+    await menu.getByRole("link", { name: "백업" }).click();
+    await expect(page.getByRole("heading", { name: /^백업/ })).toBeVisible();
+    await expect(page.getByText("백업 저장소가 없습니다")).toHaveCount(0);
+  });
+}
+
+test("where backups are off the menu says so as before", async ({ page }) => {
+  await serve(page);
+  await page.route("**/api/v1/health", (route) => route.fulfill({ json: { ...health, backups: false } }));
+  await page.goto("/projects/p");
+  await expect(page.getByRole("navigation").locator(".nav-item-planned")).toHaveText(["백업예정"]);
+});

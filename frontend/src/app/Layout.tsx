@@ -219,7 +219,7 @@ export function Layout() {
                 <NavItem to={projectPath(projectId, "images")} icon={ImageIcon}>
                   {t.navImages}
                 </NavItem>
-                {keyPairsOn ? (
+                {keyPairsOn !== false ? (
                   <NavItem to={projectPath(projectId, "key-pairs")} icon={KeyRound}>
                     {t.navKeyPairs}
                   </NavItem>
@@ -261,7 +261,7 @@ export function Layout() {
                 ) : (
                   <PlannedItem icon={Camera}>{t.navSnapshots}</PlannedItem>
                 )}
-                {backupsOn ? (
+                {backupsOn !== false ? (
                   <NavItem to={projectPath(projectId, "backups")} icon={Archive}>
                     {t.navBackups}
                   </NavItem>

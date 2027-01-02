@@ -5,7 +5,7 @@ import { api } from "../api";
 import type { KeyPair } from "../api";
 import { copyText } from "../app/clipboard";
 import { projectPath, useProject } from "../app/Layout";
-import { keys, useKeyPairs } from "../app/queries";
+import { keys, useKeyPairs, useKeyPairsOn } from "../app/queries";
 import { fill, formatDateTime } from "../format";
 import { useI18n } from "../i18n";
 import { Alert, Breadcrumbs, Button, DescriptionList, Empty, Input, ListCard, Modal, Spinner, TableWrap, useSelection } from "../ui";
@@ -18,6 +18,7 @@ export function KeyPairs() {
   const { projectId, projectName } = useProject();
   const queryClient = useQueryClient();
   const failureText = useDeleteFailureText();
+  const on = useKeyPairsOn();
   const pairs = useKeyPairs();
   const [search, setSearch] = useState("");
   const [creating, setCreating] = useState(false);
@@ -63,7 +64,7 @@ export function KeyPairs() {
         }
         selected={selection.picked.length > 0 ? fill(t.selectedCount, { n: selection.picked.length }) : undefined}
       >
-        {pairs.isLoading ? (
+        {on === undefined || pairs.isLoading ? (
           <Empty title={<Spinner label={t.loading} />} />
         ) : pairs.isError && !pairs.data ? (
           <div style={{ padding: 16 }}>
