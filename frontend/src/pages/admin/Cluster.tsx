@@ -262,6 +262,8 @@ function BackupStoreCard() {
       ) : !view ? (
         <Alert tone="error">{errorText(store.error)}</Alert>
       ) : (
+        <div className="stack">
+        <StaleAlert query={store} />
         <DescriptionList
           items={[
             { label: t.backupStoreKind, value: storage[view.storage] ?? view.storage },
@@ -293,6 +295,7 @@ function BackupStoreCard() {
             },
           ]}
         />
+        </div>
       )}
     </Card>
   );

@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { shot } from "./shot";
 
 // What could not be read is not said to be fine, nor to be missing.
 const at = "2026-12-31T00:00:00Z";
@@ -119,4 +120,17 @@ test("an error of the cluster goes before what is not known, and a storage that 
   await serve(page, { "/admin/storages": [storage("unknown")] });
   await page.goto("/admin/cluster");
   await expect(title(page)).toHaveText("정상");
+});
+
+test("the backup store's card says when it is not read any more", async ({ page }) => {
+  const api = await serve(page);
+  await page.goto("/admin/cluster");
+  const card = page.locator(".card").filter({ has: page.getByRole("heading", { name: "백업 저장소" }) });
+  await expect(card).toContainText("연결됨");
+  await expect(card.getByRole("alert")).toHaveCount(0);
+  api.fails.add("/admin/backup-store");
+  await api.until("/admin/backup-store", 2);
+  await expect(card.getByRole("alert")).toContainText("최신 상태를 불러오지 못했습니다");
+  await expect(card).toContainText("연결됨");
+  await shot(page, "backup-store-stale");
 });
