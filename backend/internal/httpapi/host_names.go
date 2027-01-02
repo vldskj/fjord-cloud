@@ -84,7 +84,7 @@ func (w *memberWriter) withoutHosts(value any) (any, error) {
 
 // reasonOf are the fields of a failure's words that have a code: a member gets only the code. Its words are of the
 // cluster and the store, and the screens say the code in words of their own.
-var reasonOf = map[string]string{"statusMessage": "statusReason", "restoreError": "restoreReason"}
+var reasonOf = map[string]string{"statusMessage": "statusReason", "restoreError": "restoreReason", "revertError": "revertReason"}
 
 func hideHosts(value any, names []string, known bool, shares []domain.StorageShare) {
 	switch value := value.(type) {

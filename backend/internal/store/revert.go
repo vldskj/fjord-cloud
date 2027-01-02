@@ -38,7 +38,7 @@ func (p *Postgres) StartRevert(ctx context.Context, projectID string, volumeID s
 WHERE id = $1 RETURNING revert_disk`, volumeID, snapshotID).Scan(&v.RevertDisk); err != nil {
 		return domain.Volume{}, err
 	}
-	v.RevertingTo, v.RevertError = snapshotID, ""
+	v.RevertingTo, v.RevertError, v.RevertReason = snapshotID, "", ""
 	if err := clusterCreate(v); err != nil {
 		// A disk in the way was made by something else: its number is not taken, so it stays past what the database
 		// knows, never stale, and the next attempt is refused the same way until a person looks.

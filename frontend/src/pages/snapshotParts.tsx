@@ -10,6 +10,7 @@ import { useI18n } from "../i18n";
 import type { Messages } from "../i18n";
 import { Alert, Badge, Button, Field, Input, Modal, Select } from "../ui";
 import type { Tone } from "../ui";
+import { useFailureWords } from "./failureParts";
 import { useFirstSeen } from "./listParts";
 import { MAX_VOLUMES_PER_VM, volumeNameError, volumeStatusText } from "./volumeParts";
 
@@ -35,8 +36,9 @@ export function snapshotTone(status: string): Tone {
 
 export function SnapshotStatus({ snapshot }: { snapshot: Snapshot }) {
   const { t } = useI18n();
+  const { why, own } = useFailureWords(snapshot.statusReason, snapshot.statusMessage);
   return (
-    <Badge tone={snapshotTone(snapshot.status)} dot title={snapshot.statusMessage}>
+    <Badge tone={snapshotTone(snapshot.status)} dot title={own ?? why}>
       {snapshotStatusText(t, snapshot.status)}
     </Badge>
   );

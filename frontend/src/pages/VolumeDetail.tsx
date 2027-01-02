@@ -247,9 +247,7 @@ export function VolumeDetail() {
         <FailureAlert tone="warning" title={t.volHeldTitle} reason={volume.restoreReason} message={volume.restoreError || volume.statusMessage} />
       )}
       {volume.revertError && !reverting && (
-        <Alert tone="warning" title={t.revertFailedTitle}>
-          {volume.revertError}
-        </Alert>
+        <FailureAlert tone="warning" title={t.revertFailedTitle} reason={volume.revertReason} message={volume.revertError} />
       )}
       {volume.restoreState === "Failed" && (
         <FailureAlert tone="error" title={t.vmRestoreFailedTitle} reason={volume.restoreReason} message={volume.restoreError || volume.statusMessage} />

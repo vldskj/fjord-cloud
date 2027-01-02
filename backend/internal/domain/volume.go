@@ -49,6 +49,8 @@ type Volume struct {
 	RevertingTo string `json:"revertingTo,omitempty"`
 	// RevertError is why the last revert failed; a new revert clears it.
 	RevertError string `json:"revertError,omitempty"`
+	// RevertReason is a short code for RevertError; none when there is none.
+	RevertReason string `json:"revertReason,omitempty"`
 	// SourceBackupID is the backup the volume was made from, if any.
 	SourceBackupID string `json:"sourceBackupId,omitempty"`
 	// RestoreState is where filling the volume from its backup is (domain.Restore*), empty once it is done. The

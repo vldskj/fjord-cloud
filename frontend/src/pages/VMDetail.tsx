@@ -391,9 +391,7 @@ export function VMDetail() {
       {makingImage && <MakeImageDialog projectId={projectId} vm={{ ...vm, status }} onClose={() => setMakingImage(false)} />}
       {action.isError && <Alert tone="error">{errorText(action.error)}</Alert>}
       {vm.revertError && !reverting && (
-        <Alert tone="warning" title={t.revertFailedTitle}>
-          {vm.revertError}
-        </Alert>
+        <FailureAlert tone="warning" title={t.revertFailedTitle} reason={vm.revertReason} message={vm.revertError} />
       )}
       {paused && (
         <Alert tone={data.pauseReason === "IOError" ? "error" : "warning"}>

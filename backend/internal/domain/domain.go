@@ -72,6 +72,8 @@ type Image struct {
 	CacheStatus string `json:"cacheStatus"`
 	// StatusMessage explains a Failed status, or why the cache of a Ready image failed (VMs then download it).
 	StatusMessage string `json:"statusMessage,omitempty"`
+	// StatusReason is a short code for StatusMessage; none when there is none.
+	StatusReason string `json:"statusReason,omitempty"`
 	// SourceKind says where the image comes from: ImageSourceURL, ImageSourceUpload or ImageSourceSnapshot.
 	SourceKind string `json:"sourceKind"`
 	// SourceSnapshotID is the root disk snapshot a snapshot image is filled from; SourceName names the
@@ -229,6 +231,8 @@ type VirtualMachine struct {
 	// RevertingTo is the snapshot the root disk is being reverted to; RevertError is why the last revert failed.
 	RevertingTo string `json:"revertingTo,omitempty"`
 	RevertError string `json:"revertError,omitempty"`
+	// RevertReason is a short code for RevertError; none when there is none.
+	RevertReason string `json:"revertReason,omitempty"`
 	// OSType and Firmware are what the VM runs and boots with: copied from its image, or chosen for an ISO install.
 	OSType   string `json:"osType"`
 	Firmware string `json:"firmware"`

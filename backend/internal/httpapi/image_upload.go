@@ -29,8 +29,8 @@ type ImageUploader interface {
 }
 
 const (
-	uploadBroken   = "업로드가 끊겼습니다"
-	uploadMismatch = "올린 파일이 등록한 파일과 다릅니다"
+	uploadBroken   = domain.FailImageUploadBroken
+	uploadMismatch = domain.FailImageUploadMismatch
 	// progressEvery is how often an upload's progress is written to the database.
 	progressEvery = 2 * time.Second
 )

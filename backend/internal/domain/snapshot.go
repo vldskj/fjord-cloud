@@ -33,6 +33,8 @@ type Snapshot struct {
 	// Status and StatusMessage come from the cluster; the store leaves them empty.
 	Status        string `json:"status,omitempty"`
 	StatusMessage string `json:"statusMessage,omitempty"`
+	// StatusReason is a short code for StatusMessage; none when there is none.
+	StatusReason string `json:"statusReason,omitempty"`
 	// StateUnread says the cluster did not answer in time: Status is what the database alone implies.
 	StateUnread bool `json:"stateUnread,omitempty"`
 	// HoldsDisk says the disk the snapshot is of may still be copied, being taken or failed, and never seen ready: it

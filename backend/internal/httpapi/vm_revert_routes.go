@@ -400,7 +400,7 @@ func settleVMRevert(ctx context.Context, store Store, provisioner Provisioner, l
 	}
 	message := st.Message
 	if message == "" {
-		message = "the cluster could not make the new disk"
+		message = domain.FailRevertDiskNotMade
 	}
 	if err := store.EndVMRevert(ctx, projectID, vm.ID, vm.RevertDisk, message); err != nil {
 		return false, fmt.Errorf("end failed revert of %s: %w", vm.ID, err)

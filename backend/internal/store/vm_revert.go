@@ -41,7 +41,7 @@ func (p *Postgres) StartVMRevert(ctx context.Context, projectID string, vmID str
 WHERE id = $1 RETURNING revert_disk`, vmID, snapshotID).Scan(&vm.RevertDisk); err != nil {
 		return domain.VirtualMachine{}, err
 	}
-	vm.RevertingTo, vm.RevertError = snapshotID, ""
+	vm.RevertingTo, vm.RevertError, vm.RevertReason = snapshotID, "", ""
 	if err := clusterCreate(vm); err != nil {
 		// A disk in the way was made by something else: its number is not taken, so it stays past what the database
 		// knows, never stale, and the next attempt is refused the same way until a person looks.
