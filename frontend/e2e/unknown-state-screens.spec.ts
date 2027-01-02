@@ -54,6 +54,7 @@ async function serve(page: Page, answers: Record<string, unknown> = {}, fails: s
 }
 
 const apiBadge = (page: Page) => page.locator(".topbar-right .badge").filter({ hasText: "API" });
+const title = (page: Page) => page.locator(".page-header .badge");
 
 test("the API is said to be gone after three misses in a row over a minute, and not in a short break", async ({ page }) => {
   const api = await serve(page);
@@ -86,4 +87,36 @@ test("many quick misses are no long break", async ({ page }) => {
     await expect.poll(() => api.asked["/health"]).toBeGreaterThan(before);
   }
   await expect(apiBadge(page)).toHaveText("API 정상");
+});
+
+for (const path of ["/preflight", "/admin/hosts", "/admin/storages"]) {
+  test(`the cluster is not said to be fine when ${path} was never read, nor when it is not read any more`, async ({ page }) => {
+    const api = await serve(page, {}, [path]);
+    await page.goto("/admin/cluster");
+    await page.clock.runFor(5000); // one more try
+    await expect(title(page)).toHaveText("확인 안 됨");
+    api.fails.delete(path);
+    await page.getByRole("button", { name: "다시 점검" }).click();
+    await expect(title(page)).toHaveText("정상");
+    api.fails.add(path);
+    await page.getByRole("button", { name: "다시 점검" }).click();
+    await page.clock.runFor(5000);
+    await expect(title(page)).toHaveText("확인 안 됨");
+  });
+}
+
+test("an error of the cluster goes before what is not known, and a storage that cannot tell changes nothing", async ({ page }) => {
+  await serve(page, { "/admin/storages": [storage("veryLow")] }, ["/admin/hosts"]);
+  await page.goto("/admin/cluster");
+  await page.clock.runFor(5000);
+  await expect(title(page)).toHaveText("오류");
+  await page.unrouteAll();
+  await serve(page, { "/preflight": { status: "Failed", checks: [] } }, ["/admin/storages"]);
+  await page.goto("/admin/cluster");
+  await page.clock.runFor(5000);
+  await expect(title(page)).toHaveText("실패");
+  await page.unrouteAll();
+  await serve(page, { "/admin/storages": [storage("unknown")] });
+  await page.goto("/admin/cluster");
+  await expect(title(page)).toHaveText("정상");
 });

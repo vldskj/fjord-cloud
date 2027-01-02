@@ -16,8 +16,14 @@ export function Cluster() {
   const preflight = useQuery({ queryKey: keys.preflight, queryFn: ({ signal }) => api.preflight(signal), refetchInterval: LIST_REFRESH_MS });
   const hosts = useQuery({ queryKey: keys.adminHosts, queryFn: ({ signal }) => api.admin.hosts(signal), refetchInterval: LIST_REFRESH_MS });
   const storages = useQuery({ queryKey: keys.adminStorages, queryFn: ({ signal }) => api.admin.storages(signal), refetchInterval: 60000 });
-  // The checks do not look at how the storages are.
-  const status = preflight.data && (storages.data?.some((storage) => storage.state === "veryLow" || storage.state === "noAnswer") ? "Error" : preflight.data.status);
+  // The checks do not look at how the storages are. What is wrong goes before what could not be read. A storage that is
+  // unknown does not count: some can never tell.
+  const checked = preflight.isError ? "Unknown" : preflight.data?.status;
+  const status = storages.data?.some((storage) => storage.state === "veryLow" || storage.state === "noAnswer")
+    ? "Error"
+    : checked !== "Failed" && (hosts.isError || storages.isError)
+      ? "Unknown"
+      : checked;
   const backupsOn = useBackupsOn();
 
   return (
