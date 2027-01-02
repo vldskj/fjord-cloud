@@ -101,6 +101,7 @@ export function Layout() {
   const setMe = useSetMe();
   const logout = useMutation({ mutationFn: api.logout, onSuccess: () => setMe(null) });
   const health = useHealth();
+  const apiGone = useAPIGone();
 
   const adminMode = location.pathname === "/admin" || location.pathname.startsWith("/admin/");
   // An admin page about a project is no work in that project.
@@ -129,7 +130,7 @@ export function Layout() {
     navigate(projectPath(nextProjectId, section === "dashboard" ? "" : section));
   }
 
-  const healthStatus = useAPIGone() ? "offline" : health.data?.status ?? "";
+  const healthStatus = apiGone ? "offline" : health.data?.status ?? "";
 
   return (
     <ShellContext.Provider value={{ projectId, projectName }}>
