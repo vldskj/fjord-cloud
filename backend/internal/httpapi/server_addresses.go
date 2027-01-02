@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"net/netip"
+	"net/url"
 	"regexp"
 	"strings"
 
@@ -24,6 +25,29 @@ var (
 
 	sharedAddresses = netip.MustParsePrefix("100.64.0.0/10")
 )
+
+// serverAndPath returns a web address with its server and path only, or nothing when it cannot be read.
+func serverAndPath(address string) string {
+	whole, err := url.Parse(address)
+	if err != nil || whole.Host == "" {
+		return ""
+	}
+	return (&url.URL{Scheme: whole.Scheme, Host: whole.Host, Path: whole.Path, RawPath: whole.RawPath}).String()
+}
+
+var webAddress = regexp.MustCompile(`(?i)\bhttps?://[^\s"<>\\]+`)
+
+// shortAddresses leaves the web addresses in text their servers and paths.
+func shortAddresses(text string) string {
+	return webAddress.ReplaceAllStringFunc(text, func(found string) string {
+		address := strings.TrimRight(found, "'.,;:!)")
+		short := serverAndPath(address)
+		if short == "" {
+			short = "an address"
+		}
+		return short + found[len(address):]
+	})
+}
 
 // hideShares replaces the servers and paths of the shares that are known, with what follows them, such as a disk's name.
 // A path of one part, such as /data, may as well be a user's own: it goes only with its server before it.
