@@ -1,5 +1,6 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
+import { useRef } from "react";
 import { api, ApiError } from "../api";
 import type { Backup, Container, MachineType, Image, KubernetesCluster, LoadBalancer, Network, Subnet, Snapshot, VirtualMachine, VirtualMachineDetail, Volume } from "../api";
 import type { Messages } from "../i18n";
@@ -432,4 +433,21 @@ export function useDiskGrowthOn() {
 
 export function useHealth() {
   return useQuery({ queryKey: keys.health, queryFn: ({ signal }) => api.health(signal), refetchInterval: 30000, retry: 0 });
+}
+
+// The API counts as gone after this many misses in a row, and not before this long after it last answered. It is asked
+// every 30 seconds: a new version of it, which is up within a minute, passes unseen. Coming back to the tab asks at
+// once, so misses alone would add up too fast.
+const API_MISSES = 3;
+const API_SILENT_MS = 60_000;
+
+// useAPIGone says whether the API does not answer, though it may have before.
+export function useAPIGone() {
+  const health = useHealth();
+  const { dataUpdatedAt: at, errorUpdateCount: misses } = health;
+  const answered = useRef({ at, misses });
+  if (answered.current.at !== at) {
+    answered.current = { at, misses };
+  }
+  return neverLoaded(health) || (misses - answered.current.misses >= API_MISSES && Date.now() - at >= API_SILENT_MS);
 }

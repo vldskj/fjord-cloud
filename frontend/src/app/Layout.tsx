@@ -33,7 +33,7 @@ import { closeNotice, useNotices } from "../notices";
 import { NotLoaded } from "../pages/listParts";
 import { ActionMenu, Alert, Badge, Empty, IconButton, Select, Spinner, Switch } from "../ui";
 import { Logo } from "../ui/Logo";
-import { keys, neverLoaded, useBackupsOn, useContainersOn, useHealth, useKeyPairsOn, useKubernetesClusters, useKubernetesOn, useProjects, useSnapshotsOn } from "./queries";
+import { keys, useAPIGone, useBackupsOn, useContainersOn, useHealth, useKeyPairsOn, useKubernetesClusters, useKubernetesOn, useProjects, useSnapshotsOn } from "./queries";
 import { useSession, useSetMe, withNext } from "./session";
 
 const LAST_PROJECT_KEY = "fjord-project";
@@ -129,7 +129,7 @@ export function Layout() {
     navigate(projectPath(nextProjectId, section === "dashboard" ? "" : section));
   }
 
-  const healthStatus = health.data?.status ?? (neverLoaded(health) ? "offline" : "");
+  const healthStatus = useAPIGone() ? "offline" : health.data?.status ?? "";
 
   return (
     <ShellContext.Provider value={{ projectId, projectName }}>
